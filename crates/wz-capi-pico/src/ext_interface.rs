@@ -367,7 +367,7 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
         let Some(written) = runtime_facts_written((*out).struct_size) else {
             return Z_EINVAL;
         };
-        let rows = wz_session_core::process_limits::snapshot::take();
+        let rows = wz_session_core::process_limits::taken_rows();
         let facts = zext_runtime_facts_t {
             struct_size: written,
             message_catalog_entries: rows.message_catalog_entries,
@@ -629,7 +629,7 @@ mod tests {
         };
         // SAFETY: a local the door may write.
         assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::snapshot::held();
+        let rows = wz_session_core::process_limits::held_rows();
         assert_eq!(
             facts,
             zext_runtime_facts_t {
@@ -661,7 +661,7 @@ mod tests {
         };
         // SAFETY: a local the door may write, larger than the bytes its size states.
         assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::snapshot::held();
+        let rows = wz_session_core::process_limits::held_rows();
         assert_eq!(
             facts,
             zext_runtime_facts_t {
@@ -693,7 +693,7 @@ mod tests {
         };
         // SAFETY: a local the door may write, larger than the bytes its size states.
         assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::snapshot::held();
+        let rows = wz_session_core::process_limits::held_rows();
         assert_eq!(
             facts,
             zext_runtime_facts_t {
@@ -1057,7 +1057,16 @@ mod tests {
         // SAFETY: locals the doors may write, a time base whose context outlives every hold.
         unsafe {
             let mut program: zext_owned_time_base_t = core::mem::zeroed();
-            assert_eq!(zext_time_base_new(&mut program, &calls), Z_OK);
+            assert_eq!(
+                zext_time_base_new(
+                    &mut program,
+                    crate::prelude::Box::leak(crate::prelude::Box::new(
+                        crate::time_base::zext_time_base_storage_t::new()
+                    )),
+                    &calls
+                ),
+                Z_OK
+            );
             let mut held: zext_owned_time_base_t = core::mem::zeroed();
             assert_eq!(
                 zext_interface_time_base_hold(zext_time_base_loan(&program), &mut held),
@@ -1126,7 +1135,16 @@ mod tests {
         // SAFETY: locals the doors may write, a time base whose context outlives it.
         unsafe {
             let mut program: zext_owned_time_base_t = core::mem::zeroed();
-            assert_eq!(zext_time_base_new(&mut program, &calls), Z_OK);
+            assert_eq!(
+                zext_time_base_new(
+                    &mut program,
+                    crate::prelude::Box::leak(crate::prelude::Box::new(
+                        crate::time_base::zext_time_base_storage_t::new()
+                    )),
+                    &calls
+                ),
+                Z_OK
+            );
             let mut ms = 0u64;
             assert_eq!(
                 zext_interface_time_base_now_ms64(zext_time_base_loan(&program), &mut ms),

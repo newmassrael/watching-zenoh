@@ -1,4 +1,6 @@
-# An entity's settings changed between its declarations, and read back
+# Entity settings changed between declarations
+
+Status: reference, 2026-12-14.
 
 A program may keep an entity's settings across its declarations: it changes how a publisher sends,
 what metadata its writes carry by default, what a subscriber or a queryable admits, while the
@@ -6,10 +8,10 @@ entity is not declared, and the next declaration takes them. It may also read ba
 publisher was admitted with, read an encoding written as free text as its MIME type and schema,
 check a locality value before it declares with it, and read the id of the request a query came
 under. This note decides, for each of those, what
-wz offers in general and what is left to the program's own adapter layer, by the rule the owner
+wz offers in general and what is left to the program, by the rule the owner
 set on 2026-12-09: wz carries only a mechanism that generalises the need, in wz's and upstream's
-words; a shape that belongs to one consumer (its function names, its arguments, its lifecycle) is
-built in that consumer's adapter, on wz's general doors; and a gain over another implementation is
+words; a shape that belongs to one program (its function names, its arguments, its lifecycle) is
+built in that program, on wz's general doors; and a gain over another implementation is
 stated only once measured.
 
 **The ruling.** A live publisher holds its own sending settings, its retry and its default metadata,
@@ -21,8 +23,8 @@ only the engine can tell the change under the entity's own id. An encoding made 
 read back as that text's MIME and schema by `zext_encoding_get_parts` (section 5), and a query's
 request id by `zext_query_get_request_id`, off by default (section 7). The other needs are met by a
 door wz already exports or by an upstream door wz implements; what is left of them is a record the
-program keeps and the order in which it calls those doors, which is the adapter's. The sections say,
-for each need, its meaning, the wz mechanism, the adapter's share and how a gain would be measured.
+program keeps and the order in which it calls those doors, which is the program's. The sections say,
+for each need, its meaning, the wz mechanism, the program's share and how a gain would be measured.
 
 ## 0. What a change between declarations means on the wire
 
@@ -63,7 +65,7 @@ message or a new door.
   a session-wide switch; zenoh-pico stamps only what a write carries. Whether a build delivers to its
   own session is `ZEXT_CAP_LOCAL_SUBSCRIBER` (`zext_capability_present`) or the
   `Z_FEATURE_LOCAL_SUBSCRIBER` the build's header states.
-- **Adapter's share.** The held record and its validation before anything is written; the refusal
+- **Program's share.** The held record and its validation before anything is written; the refusal
   of a change while declared; a session-local reach refused where the build delivers nothing to
   itself, never widened to the peers; any rule tying congestion control to the platform's blocking
   wait.
@@ -76,7 +78,7 @@ message or a new door.
   `a_live_settings_change_sends_nothing_where_declaring_again_does` (`crates/wz-capi-pico`,
   features `publisher-settings`, `peer`, `config-limits`) holds the live change to 0 and
   the other two to more than 0; the figures are of that build on 2026-12-09. The gain is the
-  live door's over declaring again, which the adapter's own path (section 0) does not take: a
+  live door's over declaring again, which the program's own path (section 0) does not take: a
   change there is made while the publisher is not declared, so it costs what declaring costs.
 
 ## 2. A publisher's default write metadata: encoding, attachment, source
@@ -90,7 +92,7 @@ message or a new door.
   (`docs/design/zext-publication-options.md` section 2). A write states its own in the `encoding`,
   `attachment` and, with `unstable-api`, `source_info` members of `z_publisher_put_options_t`
   (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `} z_publisher_put_options_t;`).
-- **Adapter's share.** The switch that leaves a default's bytes in place while off, and the clearing
+- **Program's share.** The switch that leaves a default's bytes in place while off, and the clearing
   of one by an empty value.
 - **Measurement plan.** Bytes copied and heap taken per write that carries a held attachment and
   source: one copy into the frame and no heap after open are the expected figures (the
@@ -112,7 +114,7 @@ message or a new door.
   is refused with `ZEXT_ERR_UNSUPPORTED` where the build has no local delivery, never turned into
   a remote one; the origin of everyone is the peers' there, and reads back so. `ZEXT_CAP_LOCAL_SUBSCRIBER` and `ZEXT_CAP_LOCAL_QUERYABLE` say whether a
   session-local origin is honoured.
-- **Adapter's share.** The held record of an entity that is not declared, and the choice of a
+- **Program's share.** The held record of an entity that is not declared, and the choice of a
   change in place over the undeclaration and declaration of section 0.
 - **Measurement plan.** Messages sent per change: two (an undeclaration and a declaration, the
   entity under a new id) on the path of section 0; one (the declaration again or the retraction,
@@ -126,9 +128,9 @@ message or a new door.
 - **wz mechanism.** `zext_publisher_get_settings` (QoS, destination, stamping and retry; the QoS one
   atomic word read with no lock), `zext_publisher_get_metadata`, `zext_publisher_get_capacity` and
   `zext_publisher_get_encoding`.
-- **Adapter's share.** Whether it watches matching; that a listener's place is there when it does is
+- **Program's share.** Whether it watches matching; that a listener's place is there when it does is
   the declaration's (`zext_publisher_options_t::matching_listeners`).
-- **Measurement plan.** None: a read of figures the adapter holds has nothing to compare.
+- **Measurement plan.** None: a read of figures the program holds has nothing to compare.
 
 ## 5. An encoding written as free text, read as MIME type and schema
 
@@ -144,7 +146,7 @@ message or a new door.
   it, with no copy, and past them the text the encoding was made from (`text_mime`,
   `text_schema`): the default id's schema split at its first `;`, as zenoh-pico splits a text it
   does name, and the table's text and the schema for every other id.
-- **Adapter's share.** None of the split; which of the two readings a program shows is its own.
+- **Program's share.** None of the split; which of the two readings a program shows is its own.
 - **Measurement plan.** Copies: none on either side; nothing to compare.
 
 ## 6. A locality value checked
@@ -155,7 +157,7 @@ message or a new door.
   `zext_locality_allows_local` and `zext_locality_allows_remote`, which answer as zenoh-pico's
   own predicates do, a value they do not name admitting both
   (`vendor/zenoh-pico/include/zenoh-pico/utils/locality.h` @ `static inline bool _z_locality_allows_local(z_locality_t locality) {`).
-- **Adapter's share.** The check of the three values, and with it whether the build honours a
+- **Program's share.** The check of the three values, and with it whether the build honours a
   session-local one (section 1).
 - **Measurement plan.** None.
 
@@ -174,7 +176,7 @@ message or a new door.
   zenoh-pico in its query (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @
   `uint32_t _request_id;`); every query wz marshals already carries it, so the door adds no byte
   to any object.
-- **Adapter's share.** None. A conformance test arranged by the coordinated method of ISO/IEC 9646
+- **Program's share.** None. A conformance test arranged by the coordinated method of ISO/IEC 9646
   still pairs a query with its request on the wire, at the lower tester; the door is for a program
   that keys what it answered by the request.
 - **Measurement plan.** None: a read of a field the query holds.
@@ -203,5 +205,5 @@ capability reads. A standing entity's settings (section 3):
 `a_queryables_changed_completeness_is_declared_again_under_its_id`. An encoding's text
 (section 5): `a_text_the_table_does_not_name_reads_back_as_its_mime_and_schema`. A query's request
 id (section 7): `each_answer_is_the_code_the_header_states` and
-`a_null_query_is_refused_as_null`. The behaviour of the held record is the adapter's, and so are
+`a_null_query_is_refused_as_null`. The behaviour of the held record is the program's, and so are
 its tests.

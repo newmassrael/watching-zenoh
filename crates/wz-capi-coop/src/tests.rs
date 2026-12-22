@@ -8,6 +8,7 @@
 use std::net::UdpSocket;
 #[cfg(any(feature = "push", feature = "listen"))]
 use std::sync::atomic::AtomicUsize;
+#[cfg(any(feature = "push", feature = "listen"))]
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -1071,20 +1072,6 @@ impl Router {
     /// A stand-in that accepts on `port`, the node `zid` announcing itself as `whatami`.
     fn start_at(port: u16, node: (u8, WhatAmI), catch_all: CatchAll) -> Self {
         Self::start_leasing_at(port, node, ROUTER_LEASE_MS, catch_all)
-    }
-
-    /// [`Self::start`] whose session advertises `lease_ms`: an acceptor keeps its own lease
-    /// under `link-lease` = `dialler-adopts` and paces its keep-alives by it, so a session of a
-    /// shorter lease hears a quiet router in time only from a router of a lease no longer than
-    /// its own.
-    #[cfg(feature = "push")]
-    fn start_leasing(lease_ms: u64, catch_all: CatchAll) -> Self {
-        Self::start_leasing_at(
-            router_port(),
-            (ROUTER_ZID, WhatAmI::Router),
-            lease_ms,
-            catch_all,
-        )
     }
 
     /// [`Self::start_at`] whose session advertises `lease_ms`.
@@ -2904,16 +2891,6 @@ fn delivering_locally(opening: &CoopConfig) -> wz_session_core::policy::SessionP
     policy
 }
 
-/// A session open on the host's links to `router` under `limits`: what the modules still on the
-/// host open a session of lowered limits with (`tests::entity_tables` opens the world's).
-#[cfg(feature = "push")]
-fn open_under(
-    router: &Router,
-    limits: wz_session_core::limits::SessionLimits,
-) -> EngineHold<Engine> {
-    open_with(config(router).under(limits))
-}
-
 /// Step `engine` until `done`, for at most five seconds.
 fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -3147,74 +3124,6 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     for lent in held {
         plain.tx_slot_abort(lent.grant.slot);
     }
-}
-
-/// A session opens to the router, knows it as a router, declares a subscriber the router sees,
-/// receives what the router pushes on the key only when the program steps it, and publishes what
-/// the router receives. The CONTROL is the push before any step: nothing is delivered between
-/// two calls.
-#[test]
-#[cfg(feature = "push")]
-fn a_stepped_client_session_declares_receives_and_publishes() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    assert!(
-        engine.has_router_peer(),
-        "the peer announced itself a router"
-    );
-    assert_eq!(
-        engine.peer_identities(),
-        vec![(vec![0xc3; 4], 0)],
-        "and its zid"
-    );
-
-    let received = Arc::new(AtomicUsize::new(0));
-    let count = received.clone();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                let count = count.clone();
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    assert_eq!(sample.payload, b"hello");
-                    count.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-
-    router.send(Command::Push("demo/a", b"hello"));
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(
-        received.load(Ordering::SeqCst),
-        0,
-        "CONTROL: nothing is delivered while the program does not step the session"
-    );
-    until(&engine, "the push", || received.load(Ordering::SeqCst) == 1);
-
-    engine
-        .publish_on_wire_all(
-            "demo/b",
-            &WireKey::literal(),
-            b"world",
-            // For peers only: with the `local-subscriber` policy on the session's own subscriber
-            // (the one above, which expects what the router pushed) would be handed it too.
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    until(&engine, "the router to receive the put", || {
-        router.seen(|s| {
-            s.samples
-                .iter()
-                .any(|(k, v)| k == "demo/b" && v == b"world")
-        })
-    });
 }
 
 /// A session whose config advertises a batch shorter than the router's InitAck opens to the router
@@ -3603,7 +3512,16 @@ fn a_get_on_a_held_back_key_names_it_whole() {
 
 /// A session open under `config` whose links answer their peers' Interests (the
 /// `interest-answer` policy on, which upstream leaves off, and nothing else selected).
-#[cfg(feature = "interest-answer")]
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
 fn open_answering(config: Stated) -> EngineHold<Engine> {
     let mut policy = crate::engine::resolve_policy(&config);
     policy
@@ -3617,64 +3535,6 @@ fn open_answering(config: Stated) -> EngineHold<Engine> {
         policy,
     )
     .expect("the session opens")
-}
-
-/// A subscriber a peer's session declares after a client asked it for its subscribers, current and
-/// future, is told to that client by the declaration itself, with no Interest's id, as a FUTURE
-/// Interest is answered, under the `interest-answer` policy on: the client's face is told only
-/// what the Interest it keeps asks for, and the session is not stepped after the declaration, so
-/// nothing but the declaration's own fan-out tells it. The CONTROL is the Interest's `DeclareFinal`
-/// with no subscriber before it, the session holding none. Turned red by a link that drops the
-/// Interest under the policy on, by a client's face that keeps nothing of what it is asked (then
-/// told nothing of the subscriber), or by a FUTURE declaration stamped with the Interest's id.
-#[cfg(feature = "interest-answer")]
-#[test]
-fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration() {
-    const INTEREST: u64 = 41;
-    let router =
-        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(config(&router).with(|config| CoopConfig {
-        whatami: WhatAmI::Peer,
-        ..config
-    }));
-    router.send(Command::AskSubscribers(INTEREST, "demo/**"));
-    until(&engine, "the session to answer the Interest", || {
-        router.seen(|s| s.interest_finals.contains(&INTEREST))
-    });
-    assert!(
-        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
-        "CONTROL: no subscriber answered the Interest before one is declared"
-    );
-    let declared_before = router.seen(|s| s.subscribers.len());
-    engine
-        .declare_entity_on_wire(
-            "demo/a",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    // Waited for with the session unstepped.
-    let unstepped = |what: &str, done: &dyn Fn(&Seen) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !router.seen(done) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what} with the session unstepped"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    };
-    unstepped("the declaration the Interest asks for", &|s| {
-        s.subscribers.len() > declared_before
-    });
-    assert!(
-        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
-        "a FUTURE declaration is told with no Interest's id"
-    );
 }
 
 /// A linked peer's Interest is answered under its face's send place, which a send of the
@@ -4154,57 +4014,6 @@ fn the_last_of_two_current_interests_of_one_id_on_two_keys_in_a_frame_is_answere
     }
 }
 
-/// A frame of more CURRENT Interests of distinct ids than the rows of the peer's side keep has
-/// each answered once with its subscriber and its Final under either value: under `answer-once`
-/// an Interest that finds the rows that keep what is put off at their quota is answered as it is
-/// read, as a read with nothing owed answers it, and those put off at the frame's end. Turned red
-/// by an Interest no row could keep owed that is answered by nothing (`OnceRead::NoRoom` taken
-/// as kept).
-#[cfg(all(
-    feature = "std",
-    feature = "interest-answer",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "push",
-    debug_assertions,
-    wz_plans,
-    wz_face_places
-))]
-#[test]
-fn a_frame_of_more_current_interests_than_the_rows_keep_has_each_answered_once() {
-    use wz_session_core::policy::RepeatedCurrentInterest;
-    const FROM: u64 = 300;
-    let asked = u64::try_from(wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS)
-        .expect("a quota of rows a u64 counts")
-        + 2;
-    for value in [
-        RepeatedCurrentInterest::AnswerEach,
-        RepeatedCurrentInterest::AnswerOnce,
-    ] {
-        let router =
-            Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-        let engine = open_answering_under(&router, value);
-        let engine: &Engine = &engine;
-        let _asked = counted_subscriber(engine, "demo/a/x");
-        router.send(Command::AskInFrame(
-            (FROM..FROM + asked).map(|id| (id, "demo/**")).collect(),
-        ));
-        fenced(engine, &router);
-        // What a face put off is written in the order it was kept, which the fence's own may pass.
-        until(engine, "each Interest's Final", || {
-            (FROM..FROM + asked).all(|id| answers_to(&router, id).1 != 0)
-        });
-        for id in FROM..FROM + asked {
-            assert_eq!(
-                answers_to(&router, id),
-                (1, 1),
-                "{value:?}: Interest {id} answered once"
-            );
-        }
-    }
-}
-
 /// Peers' Interests ended while their answers are owed are answered with nothing, the one under
 /// way and one waiting behind it alike, and the Interest the peer did not end is answered whole.
 /// CONTROL: the Push after them is handed while the place is held. Turned red by an end that
@@ -4359,52 +4168,6 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
     );
 }
 
-/// A session whose links answer no Interest answers none a peer asks on a link, as zenoh-pico's
-/// unicast session answers none: one built without this crate's `interest-answer` (as the
-/// zenoh-pico preset builds a peer), or with it under the session's policy of that name off, the
-/// default. No `DeclareFinal` names the Interest, and a subscriber declared after it reaches the
-/// peer as a declaration and not as an answer. The CONTROL is that declaration. It runs where the
-/// session listens, joins groups or its core answers, which another crate of the graph turns on:
-/// there the link drops the Interest unread where the core answers (`lent_interest`) and has no
-/// answer where it does not. Turned red by an answer reaching a link that answers none (the
-/// policy not read, or the drop taken out of the link's dispatch, `DirectSink::on_record`).
-#[cfg(wz_initial_final)]
-#[test]
-fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
-    const INTEREST: u64 = 41;
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    router.send(Command::AskSubscribers(INTEREST, "demo/**"));
-    let declared_before = router.seen(|s| s.subscribers.len());
-    engine
-        .declare_entity_on_wire(
-            "demo/a",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "CONTROL: the declaration", || {
-        router.seen(|s| s.subscribers.len() > declared_before)
-    });
-    // Stepped long enough for the Interest, sent before the declaration, to have been read.
-    let settled = Instant::now() + Duration::from_millis(200);
-    until(&engine, "the Interest to be read", || {
-        Instant::now() >= settled
-    });
-    assert!(
-        !router.seen(|s| s.interest_finals.contains(&INTEREST)),
-        "no DeclareFinal answers the Interest"
-    );
-    assert!(
-        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
-        "no subscriber answers it"
-    );
-}
-
 /// The open builds the session's node clock from its config's ask, over the session's zid as the
 /// session's ABI reads it, and a config that asks for none leaves the engine a clock that stamps
 /// nothing. Turned red by a clock built over a zid other than the session's (`engine_of`), or one
@@ -4530,39 +4293,6 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
     );
 }
 
-/// A subscriber's undeclaration holds the session once: the one hold looks for its row in the
-/// liveliness subscribers' table, which the port's one id space numbers it in too, and then in the
-/// subscribers'. The CONTROL is its declaration, which holds the session once as well. Turned red
-/// by an undeclaration that looks for a liveliness subscriber under a hold of its own (a build
-/// with `liveliness`).
-#[test]
-fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let takes = || engine.takes.core.load(Ordering::SeqCst);
-    let before = takes();
-    let id = engine
-        .declare_entity_on_wire(
-            "demo/a",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-        .expect("the session declares the subscriber")
-        .id;
-    let declared = takes();
-    assert_eq!(
-        declared - before,
-        1,
-        "CONTROL: one hold for the declaration"
-    );
-    engine.undeclare_entity(id);
-    assert_eq!(takes() - declared, 1, "one hold for the undeclaration");
-}
-
 /// Each operation lets the session go as it ends, its lock let go in the drop of its hold: the same
 /// operation on another thread right after takes the session at once. Turned red by a hold whose
 /// drop leaves the lock held, where the other thread waits past the bound.
@@ -4582,52 +4312,6 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
         "the hold before let the session go"
     );
     let _ = engine.declarations_synced();
-}
-
-/// A read step on a session with nothing due reads the session's clock once, before its tasks ran,
-/// and wakes their timers, moves every face, sweeps the gets and looks for a due job by that one
-/// reading, none for its tasks apart from it. The read steps its one link itself and keeps that
-/// link's deadlines (its keep-alive, its lease) with the session's: its wait has that deadline to
-/// work out, and reads the clock once for it, a reading the step after the wait cannot use, as time
-/// passes while the read waits. The session's lock is taken twice: for the wait and for the step. The counts are otherwise the same in every build,
-/// one with groups among them, the session having joined none: the sweep of the gets, each face
-/// and the look for a due job share the step's reading and its take. Where a read steps a face with
-/// no look (a build that takes faces), the wait and the step each read the clock with nothing of the
-/// session held (`SessionDue::now_us`), and the read keeps the wait's buffer for the next read and
-/// takes the session once. The one-lock form (`wz_one_lock`) takes the
-/// session as the face-lock form does: its links' due words and its own due are the target's
-/// atomic word, which its wait reads with nothing held. Turned red by a step that
-/// reads the clock again for its link, a wait that reads it with nothing to bound, an open that
-/// wakes the reader for a scouting group the session does not answer on
-/// (`Session::begin_answering`), whose wake the read serves the session's entry for, or a
-/// read that takes the session for the groups of a session that joined none (a pass over them
-/// beside the walk of `Session::pump`, whose groups' rows move their groups in their own
-/// turns).
-#[test]
-fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_step() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    until(&engine, "the declarations to be told", || {
-        engine.declarations_synced()
-    });
-    let (reads, takes) = (
-        engine.clock_reads(),
-        engine.takes.core.load(Ordering::SeqCst),
-    );
-    let _ = SessionDrive::read(&*engine, false);
-    assert_eq!(
-        engine.clock_reads() - reads,
-        2,
-        "one reading for the step, and one for a wait bounded by the link's own deadlines"
-    );
-    // A read whose pass stepped its face with no look keeps the buffer of waits for the next
-    // read where the session has one reader, and takes the session for nothing else.
-    let step_takes = usize::from(!cfg!(any(feature = "listen", feature = "group")));
-    assert_eq!(
-        engine.takes.core.load(Ordering::SeqCst) - takes,
-        1 + step_takes,
-        "one take for the wait, and one for the step's look where it makes one"
-    );
 }
 
 /// The session's step ends a best-effort chain of its one reassembly Router once the chain is
@@ -4719,197 +4403,6 @@ fn a_growing_sessions_step_leaves_a_best_effort_chain_open() {
     );
     let _ = SessionDrive::read(&*engine, false);
     assert_eq!(open_chains(), 1, "the step leaves the chain open");
-}
-
-/// The samples a read takes from a link that leaves its datagram where it lies are handed to the
-/// subscriber's callback where they lie, each once, with the session free: their payloads are
-/// read in the datagram, which is held back only until the last callback returns. A read that
-/// finds nothing hands nothing out. One thread delivers, so the list of the threads delivering
-/// beside it is never taken. The CONTROL is the count of the samples handed to the subscriber.
-#[test]
-#[cfg(feature = "push")]
-fn a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let received = Arc::new(AtomicUsize::new(0));
-    let count = received.clone();
-    let free: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                let count = count.clone();
-                let free = free.clone();
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    if let Some(engine) = session.upgrade() {
-                        free.lock().unwrap().push(engine.session_is_free());
-                    }
-                    count.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    until(&engine, "the declarations to be told", || {
-        engine.declarations_synced()
-    });
-    let (handed, lent, list) = (
-        engine.samples_handed(),
-        engine.samples_lent(),
-        engine.delivery_list_takes(),
-    );
-    for _ in 0..4 {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(
-        (engine.samples_handed(), engine.samples_lent()),
-        (handed, lent),
-        "a read with nothing to read handed something out"
-    );
-    const SAMPLES: usize = 8;
-    for _ in 0..SAMPLES {
-        router.send(Command::Push("demo/a", b"x"));
-    }
-    std::thread::sleep(Duration::from_millis(200));
-    until(&engine, "the pushes", || {
-        received.load(Ordering::SeqCst) == SAMPLES
-    });
-    assert_eq!(
-        engine.samples_handed() - handed,
-        SAMPLES,
-        "each sample handed once"
-    );
-    assert_eq!(
-        engine.samples_lent() - lent,
-        SAMPLES,
-        "each sample handed where its datagram lies, none copied"
-    );
-    assert_eq!(
-        *free.lock().unwrap(),
-        [true; SAMPLES],
-        "a callback found the session held"
-    );
-    assert_eq!(
-        engine.delivery_list_takes(),
-        list,
-        "one thread delivered, and took the list of the others"
-    );
-}
-
-/// A Push the link lends is handed to the subscribers' plane alone, and what follows it (the
-/// subscribers' tables reconciled, the drains, the Finals owed) is done under the one lookup of
-/// its face its dispatch made: the fan over every plane is handed none of them. The CONTROL is
-/// the subscriber's count of the samples it was handed.
-#[test]
-#[cfg(feature = "push")]
-fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let received = Arc::new(AtomicUsize::new(0));
-    let count = received.clone();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                let count = count.clone();
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    let (alone, lookups, fanned) = engine.push_dispatches();
-    const SAMPLES: usize = 8;
-    for _ in 0..SAMPLES {
-        router.send(Command::Push("demo/a", b"x"));
-    }
-    until(&engine, "the pushes", || {
-        received.load(Ordering::SeqCst) == SAMPLES
-    });
-    let (alone_after, lookups_after, fanned_after) = engine.push_dispatches();
-    assert_eq!(
-        alone_after - alone,
-        SAMPLES,
-        "each Push to the subscribers' plane alone"
-    );
-    // A read that hands a link's Push with nothing of the session held looks the face up for
-    // none of them but the first, which keeps what the others are read by.
-    assert!(
-        lookups_after - lookups <= SAMPLES,
-        "more than one lookup of the face a Push, its drains included"
-    );
-    assert_eq!(
-        fanned_after, fanned,
-        "the fan over every plane was handed a Push"
-    );
-}
-
-/// A subscriber that undeclares itself from inside its callback is handed nothing more, though the
-/// delivery kept its callback and the lane still holds samples for it: the removal from the table
-/// ends what the delivery kept, as a look in the table for each sample would have found nothing.
-#[test]
-#[cfg(feature = "push")]
-fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let received = Arc::new(AtomicUsize::new(0));
-    let count = received.clone();
-    let own: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::new(Mutex::new(None));
-    let own_id = own.clone();
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    let id = engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                let count = count.clone();
-                let own_id = own_id.clone();
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
-                        let id = own_id.lock().unwrap().take();
-                        if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                            engine.undeclare_entity(id);
-                        }
-                    }
-                })
-            }),
-        )
-        .expect("declared")
-        .id;
-    *own.lock().unwrap() = Some(id);
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    for _ in 0..8 {
-        router.send(Command::Push("demo/a", b"x"));
-    }
-    std::thread::sleep(Duration::from_millis(200));
-    until(&engine, "the third push", || {
-        received.load(Ordering::SeqCst) >= 3
-    });
-    // What is left of the pushes is read and passed over.
-    for _ in 0..10 {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(
-        received.load(Ordering::SeqCst),
-        3,
-        "nothing is handed to a subscriber after its undeclaration"
-    );
 }
 
 /// A Push and, after it in the same batch, the retraction of the router's subscriber that opened a
@@ -5020,131 +4513,6 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
         *got.lock().unwrap(),
         sent,
         "the whole batch, in order, by the read that handed its first sample"
-    );
-}
-
-/// A session whose links are all up and settled moves them on no more while nothing that moves
-/// them comes: the reads that hand samples look at no face's value. Once the link's session ends,
-/// a step moves them and finds the link lost, which ends a session that redials none. Turned red
-/// by a read that looks at the link's life with nothing come and nothing due, or a settled session
-/// that misses its link's end.
-#[test]
-#[cfg(feature = "push")]
-fn settled_links_are_moved_only_once_a_link_ends() {
-    const SAMPLES: u8 = 4;
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let got = Arc::new(Mutex::new(Vec::new()));
-    let into = got.clone();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push(sample.payload.to_vec());
-                }),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    // A read more moves what the declaration changed, and leaves the links settled.
-    let _ = SessionDrive::read(&*engine, false);
-    let polls = engine.link_polls();
-    router.send(Command::PushBatch("demo/settled", SAMPLES));
-    until(&engine, "the samples", || {
-        got.lock().unwrap().len() == usize::from(SAMPLES)
-    });
-    assert_eq!(
-        engine.link_polls() - polls,
-        0,
-        "no move of settled links for the samples"
-    );
-    router.send(Command::Close);
-    drop(router);
-    until(&engine, "the link's end to end the session", || {
-        SessionDrive::is_closed(&*engine)
-    });
-    assert!(
-        engine.link_polls() > polls,
-        "CONTROL: the link's end moves the links"
-    );
-}
-
-/// The read that hands what the session's link took from its stack in one receive, eight samples
-/// of one datagram, hands every one of them and moves the session's links once at most, after
-/// the last (none while they are settled, `settled_links_are_moved_only_once_a_link_ends`), in a
-/// build of one thread as in one of threads. The session's delivery lane is lowered below the
-/// datagram's samples; the read hands each record out as it reads it, so the lane's bound does
-/// not end the read while the link keeps the rest. Datagrams the stack still queues are not the
-/// link's input and each is a receive of its own. Turned red by a read that moves the links each
-/// time it hands a record, or one that ends while the link keeps the rest.
-#[test]
-#[cfg(feature = "push")]
-fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
-    use entity_tables::lowered;
-    use wz_session_core::limit_binding::Quota;
-    const SAMPLES: u8 = 8;
-    const RECORDS: usize = 4;
-    // The premise: the datagram holds more samples than a step of either build reads.
-    const _: () = assert!(SAMPLES as usize > RECORDS);
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(
-        &router,
-        lowered(|l| l.select_delivery_lane_events(Quota::at_most(RECORDS))),
-    );
-    let got = Arc::new(Mutex::new(Vec::new()));
-    let into = got.clone();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push(sample.payload.to_vec());
-                }),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    // The router's opening keep-alive goes out ahead of what it reads of the session's
-    // declarations, and may still lie in the session's socket: a push the router sends after it
-    // is handed only once the keep-alive was taken, which leaves the datagram alone there.
-    router.send(Command::Push("demo/first", b"first"));
-    until(&engine, "the push ahead of the datagram", || {
-        got.lock().unwrap().len() == 1
-    });
-    got.lock().unwrap().clear();
-    router.send(Command::PushBatch("demo/batch", SAMPLES));
-    // Nothing steps the session meanwhile, so the datagram lies in its socket before the read.
-    std::thread::sleep(Duration::from_millis(300));
-    let samples = engine.samples_handed();
-    let polls = engine.link_polls();
-    let _ = SessionDrive::read(&*engine, false);
-    let sent: Vec<Vec<u8>> = (0..SAMPLES).map(|index| vec![index]).collect();
-    assert_eq!(
-        *got.lock().unwrap(),
-        sent,
-        "every sample, in order, by the one read"
-    );
-    assert_eq!(
-        engine.samples_handed() - samples,
-        usize::from(SAMPLES),
-        "each sample of the datagram handed once"
-    );
-    assert!(
-        engine.link_polls() - polls <= 1,
-        "one move of the links at most for what the receive took"
     );
 }
 
@@ -5997,43 +5365,6 @@ fn a_session_whose_link_is_lost_holds_no_transport_until_it_dials_again() {
         !engine.peer_identities().is_empty()
     });
     assert!(engine.has_transport());
-}
-
-/// A session keeps its lease while the program steps it: over three of its own leases with
-/// nothing published, the router keeps it and still reaches its subscriber. A session that sent
-/// no keep-alive would be expired by the router after one lease. The router is quiet, so the
-/// session hears it by its keep-alives alone: a router of the session's lease paces them for it
-/// under either `link-lease` rule.
-#[test]
-#[cfg(feature = "push")]
-fn a_stepped_session_keeps_its_lease() {
-    let lease_ms = 600;
-    let router = Router::start_leasing(lease_ms, CatchAll::None);
-    let engine = open_with(config(&router).with(|config| CoopConfig { lease_ms, ..config }));
-    let received = Arc::new(AtomicUsize::new(0));
-    let count = received.clone();
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                let count = count.clone();
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
-        )
-        .expect("the session declares the subscriber");
-    let quiet = Instant::now() + Duration::from_millis(3 * lease_ms);
-    while Instant::now() < quiet {
-        SessionDrive::read(&*engine, false).expect("the session stays open");
-    }
-    assert_eq!(engine.peer_identities(), vec![(vec![0xc3; 4], 0)]);
-    router.send(Command::Push("demo/a", b"still"));
-    until(&engine, "the push after three leases", || {
-        received.load(Ordering::SeqCst) == 1
-    });
 }
 
 /// How many reads a session makes in `span` with nothing arriving.
@@ -7075,7 +6406,7 @@ fn the_abis_places_drop_after_every_watcher_of_the_sessions_faces() {
     assert_eq!(drops(), ["watcher", "places"]);
 }
 
-/// What the drops of [`HoldPlaces`] and of [`WordWritesItsDrop`] wrote, in order: a log of its own,
+/// What the drops of [`HoldPlaces`] and of the time base ([`time_base_dropped`]) wrote, in order: a log of its own,
 /// so the test beside the places' runs on its own log.
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
 static HOLD_DROPS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -7089,28 +6420,17 @@ fn hold_dropped(what: &'static str) {
         .push(what);
 }
 
-/// A program's word that its clock moved on, whose drop is the session's let-go of its hold of the
-/// time base (the watch of the word, `time_base::clock_moves`): it writes its drop to
-/// [`HOLD_DROPS`], and each watch of it, a watch of a waker that wakes nothing as "unwatched".
+/// A program's time that stands at zero.
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
-struct WordWritesItsDrop;
-
-#[cfg(all(feature = "connectivity", feature = "time-base"))]
-impl crate::ClockMoves for WordWritesItsDrop {
-    fn watch(&self, waker: core::task::Waker) {
-        hold_dropped(if waker.will_wake(core::task::Waker::noop()) {
-            "unwatched"
-        } else {
-            "watched"
-        });
-    }
+unsafe extern "C" fn time_stands(_context: *mut core::ffi::c_void) -> u64 {
+    0
 }
 
+/// The program's drop of its time base, which runs as the last hold of it goes: it writes
+/// "word" to [`HOLD_DROPS`].
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
-impl Drop for WordWritesItsDrop {
-    fn drop(&mut self) {
-        hold_dropped("word");
-    }
+unsafe extern "C" fn time_base_dropped(_context: *mut core::ffi::c_void) {
+    hold_dropped("word");
 }
 
 /// The places of an ABI with no row, the last part of the session's state, which write their drop
@@ -7166,22 +6486,34 @@ impl wz_capi_port::EngineCallbacks for HoldCallbacks {
     type FaceListeners = ();
 }
 
-/// A session lets go of its hold of the time base its clock reads, the word of its config
-/// (`CoopConfig::clock_moves`), after every other part of its state, the ABI's places, its last,
-/// among them: a part may hold a copy of the clock, which reads the program's time only while a
-/// hold of it stands. The word's watch of the session's wake goes before any part, the wake among
-/// them. Turned red by a drop of the state that lets the word go with the config, in the engine's
-/// half, its first part, or that keeps its watch past the parts (`open::let_go_state`).
+/// A session lets go of its hold of the time base its clock reads, the watch it makes of the hold
+/// of its config (`CoopConfig::clock_moves`), after every other part of its state, the ABI's
+/// places, its last, among them: a part may hold a copy of the clock, which reads the program's
+/// time only while a hold of it stands. The config's hold is the only one the test leaves, so the
+/// program's drop runs as the session's watch goes. Turned red by a drop of the state that lets
+/// the watch go with the config, in the engine's half, its first part, by an open that leaves the
+/// hold in the config beside the watch, or by a watch kept past the parts
+/// (`open::let_go_state`).
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
 #[test]
 fn a_sessions_hold_of_its_time_base_goes_after_every_part_of_its_state() {
     let router = Router::start(CatchAll::None);
+    // SAFETY: the time base reads no context, and its storage is never taken back.
+    let time_base = unsafe {
+        wz_node_time::time_base::over_calls(
+            Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+            core::ptr::null_mut(),
+            time_stands,
+            Some(time_base_dropped),
+        )
+    }
+    .expect("a storage of its own");
     let engine = Session::<HostLinks, host::Clock, HoldCallbacks>::open_made_in(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
         config(&router).with(|config| CoopConfig {
-            clock_moves: Some(Arc::new(WordWritesItsDrop)),
+            clock_moves: Some(time_base),
             ..config
         }),
         wz_session_core::policy::SessionPolicy::defaults(),
@@ -7192,25 +6524,21 @@ fn a_sessions_hold_of_its_time_base_goes_after_every_part_of_its_state() {
         },
     )
     .expect("the session opens");
-    // What the session's close wrote: the open's watch of its wake, where its stack makes one, is
-    // left out of the log.
+    // What the session's close wrote.
     let drops = || {
         HOLD_DROPS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .copied()
-            .filter(|what| *what != "watched")
-            .collect::<Vec<_>>()
+            .clone()
     };
     assert!(drops().is_empty(), "nothing goes while the session stands");
 
     drop(engine);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while drops().len() < 3 && Instant::now() < deadline {
+    while drops().len() < 2 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(drops(), ["unwatched", "places", "word"]);
+    assert_eq!(drops(), ["places", "word"]);
 }
 
 /// The C handle's drive is the engine's own allocation, held by value: the engine it hands out is
@@ -8542,7 +7870,7 @@ mod link_peer;
 ))]
 #[cfg(feature = "push")]
 mod sample_verdict;
-// Each member is stepped by its read task.
+// Each member is stepped by its read task or by the world's turns.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
 // A full group's stage, in both forms of the engine's calls.
@@ -8719,6 +8047,16 @@ mod put_targets;
     feature = "threads"
 ))]
 mod listen;
+// What a listener's read task counts of itself while its faces are quiet, the task's read made on
+// the test's thread in the simulated world.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+mod quiet_read;
 // What a session does with a message its link's step does not take, read on the wire of its
 // streams.
 #[cfg(all(
@@ -8763,6 +8101,16 @@ mod listen_locators;
 ))]
 #[cfg(feature = "push")]
 mod listen_host;
+// The one place a test whose subject is the host's threads reads the wall clock or sleeps: the
+// guard against a hang its waits share.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[cfg(feature = "push")]
+mod host_guard;
 // A jump of a client's reliable channel under `reliable-gap-reconnect`'s
 // `until-declarations-synced`, before and after its peer ended its initial declarations.
 #[cfg(all(
@@ -8972,6 +8320,11 @@ mod short_writes;
 // count of that socket's drops.
 #[cfg(all(feature = "push", target_os = "linux"))]
 mod udp_loss;
+// What one session's work costs it, counted in the simulated world.
+mod work_counts;
+// A peer's Interests in what a session holds, asked over its link, in the simulated world.
+#[cfg(any(feature = "interest-answer", wz_initial_final))]
+mod peer_interests;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
 #[cfg(all(feature = "push", not(wz_in_place)))]

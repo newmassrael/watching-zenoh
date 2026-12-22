@@ -1,4 +1,6 @@
-# The program's transport: a TLA+ model for SCE's formal judge
+# TLA+ model of the program's transport
+
+Status: reference, 2026-12-22.
 
 A promise, a protocol that refines it, and their configurations, in the form of
 `docs/formal/README.md` (SCE ADR 0115: a promise module at level 1, a protocol at level 2, a
@@ -9,19 +11,11 @@ model is of the contract of `zext_transport_t` (`crates/wz-capi-core/include/zex
 host `crates/wz-session-core/src/app_transport.rs`), for every engine: both engines drive the same
 table through the same host.
 
-Status, 2026-12-02: every configuration here was run with TLC 1.7.4 and answered as
-`models.json` declares. The model found four defects of the table, each fixed on 2026-12-01; the
-configuration that takes the fix out is the record of each (below). The inductive invariant
-`IndInv` of `AppTransport.tla` (with every part in), with `RefInv` and every count bounded
-(`IndInvBounded`), is checked by Apalache for base, step and implies at four sizes, through the
-manifest ("Apalache, by the judge" below). The
-modules of `proof/` prove with TLAPS, for every set of links, listeners, accepted links and
-writers and every bound, that `IndInv` holds initially, that every step keeps it and that it
-implies the six safety invariants (`Spec => []IndInv`), and that the protocol refines the promise
-(`Spec => Refines`), in 52 modules, each proved by its own run.
-TLC checks the same refinement at the holding sizes.
+What each run must answer, and the distinct states of a holding run, are `models.json`'s, judged in
+Layer FM; the inductive runs ("Apalache, by the judge") are among them. The modules of `proof/`
+prove the invariant and the refinement for every size with TLAPS ("TLAPS" below), outside the judge.
 
-## Files
+## 1. Files
 
 | File | What it is |
 |---|---|
@@ -42,7 +36,7 @@ TLC checks the same refinement at the holding sizes.
 | `AppTransport_inductive_without_*.cfg` | One part taken out each, at the constants of the TLC run of that part: the step of `IndInvBounded` fails. |
 | `models.json` | The manifest (`"v": 1`). |
 
-## Each part has a configuration that fails without it
+## 2. Each part has a configuration that fails without it
 
 | Part (constant) | What it keeps | Without it TLC finds | Promise |
 |---|---|---|---|
@@ -71,7 +65,7 @@ run shows one of them fail has a run of its own over the causes
 `ResumeAtOffset`, `OneCallPerLink`, `RefuseTakesNothing`, `FreeWhenNoCallOut`, `OneLender`,
 `KeepLentRow`, and `DrainedAtHalf` for `Refines`), which fails the same way.
 
-## Each check has a run that fails it
+## 3. Each check has a run that fails it
 
 SCE's judge refuses a check no run shows can fail. Where no part of the protocol is what keeps a
 check, its run puts a mutant in place of one step (the "Mutants" of `AppTransport.tla` and
@@ -93,7 +87,7 @@ of `proof/` and the inductive runs read none of them.
 violation to the end at `AppTransport.cfg`'s bounds (without `OneCallPerLink`, 144,126 distinct
 states; the mutant alone, 74,586); with both, a close is asked twice in a trace of a few steps.
 
-## An open answered the same however late it is asked (2026-12-12)
+## 4. An open answered the same however late it is asked (2026-12-12)
 
 A link that ends keeps whether it came up first: the machine has two states for each end, Closing
 and Closed for a link that came up, Withdrawing and Refused for one that never did
@@ -105,13 +99,10 @@ end read a dial that came up as one the other end did not take, where a session 
 it read the link up and its end in the handshake: the answer depended on when the session looked.
 `OpenAnswerKept` states that an answer once given stays; `AppTransport_mutant_end_forgets_up.cfg`
 puts the one closed state back and fails it. The runs that hold check it beside `Refines`. The
-52 modules of `proof/` prove with the new states. Seven needed their cells split for it
-(2026-12-16: `ProgramClosed`, `Release` and `SendAnswered` of both proofs, and the refinement's
-`CoopSendAnswered`): a cell that cites only what it reads has to cite `Gone`, `Ended` or `EndOf`
-too where it reads a set of states by name. In those seven no obligation needs more than a tenth of
-the budget (below); the work of the others was not counted again.
+52 modules of `proof/` prove with the new states: a cell that cites only what it reads cites
+`Gone`, `Ended` or `EndOf` too where it reads a set of states by name.
 
-## Who closes a link both sides end (2026-12-14)
+## 5. Who closes a link both sides end (2026-12-14)
 
 A link ends from either side, and the two ends can cross. `HANDLES` of `transport.h` says who
 closes it: the session calls no close for a link whose end it heard before it let the link go, and
@@ -141,7 +132,7 @@ The checks read variables the table already had, so no step, no variable and no 
 that fails it (the table above); the mutant differs from the protocol only at the crossing itself, a
 link let go, its close due, and the program's word taking it back.
 
-## The defects the model found, fixed 2026-12-01
+## 6. The defects the model found, fixed 2026-12-01
 
 The table before the fix is the protocol with the last four rows taken out: it let a send through
 while the program's open was out (the tokio engine's writer task runs beside the dial; the
@@ -155,7 +146,7 @@ through at a time, frees no row with one out, clears the drained a released link
 writable that comes while a send is out. The tests of `app_link_table.rs` whose names say so turn
 red on the table before the fix.
 
-## Why a link ended (2026-12-02)
+## 7. Why a link ended (2026-12-02)
 
 `AppTransportEndCause.tla` adds to the table the cause of each link's end, as
 `AppLinkTable::end_cause` keeps it. The step that ends a link that carried (Opening, Open or
@@ -178,20 +169,12 @@ again.
 Without `EndByEvent` each reach picks its own, as a stream's did before 2026-12-02: the read the
 peer's close, the write a failure with no number, a stated cause by both. TLC finds, in a trace of nine
 states, the link up, the program's close, and a write that meets the end telling a failure: the order in
-which a session's link events listener was told 255 for a link its peer closed. Run with TLC 1.7.4
-on 2026-12-02 (exit 0 holds, 12 an invariant violated):
+which a session's link events listener was told 255 for a link its peer closed.
 
-| Configuration | Exit | Distinct states | Found |
-|---|---|---|---|
-| `AppTransportEndCause.cfg` | 0 | 602841 | no violation |
-| `AppTransportEndCause_datagram.cfg` | 0 | 581625 | no violation |
-| `AppTransportEndCause_coop.cfg` | 0 | 116548 | no violation |
-| `AppTransportEndCause_accept.cfg` | 0 | 319848 | no violation |
-| `AppTransportEndCause_without_end_by_event.cfg` | 12 | 610 | `EndToldAsDecided` |
+The causes are not in `IndInv` or the TLAPS proofs: the module is checked by TLC at the bounds of
+its configurations.
 
-The causes are not in `IndInv` or the TLAPS proofs: the module is checked by TLC at these bounds.
-
-## The inductive invariant
+## 8. The inductive invariant
 
 `IndInv` is `TypeOK` and `IndRest`: eight conjuncts about the writers' tickets and the host
 (`G1` to `G8`) and, for every link, forty-three about that link (`LinkInv`, `L1` to `L43`).
@@ -221,9 +204,6 @@ run that takes it out and whose step must fail: no clause of `IndInvBounded` rea
 satisfies it, and TLC reaches a state that violates an invariant it implies, so some step from a
 state that satisfies it leaves it. The parts whose runs find only `Refines` or a progress property
 violated have no such run; that failure is TLC's to show.
-
-Run by hand before the judge ran them, base, step and implies held at the first three sizes on
-2026-12-02 (Apalache 0.63.0, nine runs).
 
 ### TLAPS
 
@@ -279,12 +259,12 @@ The prover is built from source, at the commit the pin names (tlapm 1.6.0-pre at
 release binary needs a newer glibc than this machine's.
 
 No gate runs these proofs yet. SCE's judge of theorems (`sce-codegen formal theorems`, SCE ADR
-0179) proves only the skeleton it prints from a `theorems` entry of the manifest, one cell per
-named part of the invariant, and judges no module written by hand; the per-link parts, the typing
-cells and the deterministic budget these modules use have no form in it yet, which
-`docs/sce-proposals/formal-theorems-parts-over-a-set-and-a-budget.md` asks SCE for.
+0179) proves only the skeleton it prints from a `theorems` entry of the manifest and judges no module
+written by hand; the forms these modules need (parts over a set, the typing conjuncts as parts, a
+declared budget of z3's work) are SCE ADR 0221's, and moving the proofs onto them is "Moving the
+proofs onto the judge's declared theorems" below.
 
-## The refinement
+## 9. The refinement
 
 `Refines` is `S!Spec`, the promise under a mapping of the protocol's state: `AbsSt` (where
 each link stands, `StOf`), `AbsCall` (the call of the session's out on it, `CallOf`),
@@ -315,7 +295,7 @@ or leaves the mapped state as it was:
 | `HostTakeClose`, `HostTakeDrained` | unchanged |
 | `HostCall` | `CloseBegin` or `DrainedBegin` |
 
-## Listeners, accepted links and groups
+## 10. Listeners, accepted links and groups
 
 A listener (`Listeners`) is opened like any link and carries nothing itself: the session writes and
 sends nothing on it, and bytes the program hands in on it are refused. On a listener that is up the
@@ -331,7 +311,7 @@ or the datagrams of one source), which is `Datagram`. A group is a datagram link
 each carry the locator they came from; the model counts bytes and carries no locator, and a
 datagram handed in without one is refused with nothing taken, a step that changes nothing.
 
-## The remainder of the cooperative engine
+## 11. The remainder of the cooperative engine
 
 With `Coop` a writer does not keep its own offset: the bytes the program does not take wait in the
 link's remainder, a writer is lent its front run (`Lend`, from `s`, the remainder's start), offers it
@@ -339,7 +319,7 @@ link's remainder, a writer is lent its front run (`Lend`, from `s`, the remainde
 the program took (`GiveBack`). `OnLink` names a send out to the program or back from it; `Lends`
 also names a lent run and one heard and not yet given back (`G9` to `G12`, `L40` to `L43`).
 
-## Moving the proofs onto the judge's declared theorems
+## 12. Moving the proofs onto the judge's declared theorems
 
 A design note, 2026-12-10: whether the modules of `proof/` can become a `theorems` entry of SCE's
 formal judge (SCE ADR 0179: the judge generates one module per action from a declared invariant,
@@ -355,17 +335,10 @@ tuple, and the module per action, its `THEOREM Step<A> == ASSUME Inv, NEW .., A(
 the top module's case split of `Next` are the skeleton's own shape (ADR 0179 was measured on these
 modules).
 
-**What the skeleton cannot say yet.** Each needs a form of the skeleton or a lemma module, and is
-what moving would ask of SCE or of us:
+**What the move needs.** Each is a form of the entry (SCE ADR 0221) or a lemma module:
 
-1. *Parts below the top.* `IndInv == TypeOK /\ IndRest`, and `IndRest` is `G1 .. G12` and one part
-   `\A l \in Links : LinkInv(l)` of forty-three. The skeleton proves `TypeOK'` as one cell and each
-   declared part as one cell with one `BY`: here that is one obligation for the thirty-seven typing
-   conjuncts and one for all forty-three per-link conjuncts, the shape that did not finish. The
-   proofs need the type invariant's parts (`TV1 .. TV37`) and a part quantified over a set
-   (`\A l \in Links : Lk(l)`, its cell opened by `NEW j \in Links`) as forms of the entry, or the
-   invariant restated as fifty-five flat parts and `TypeOK` as thirty-seven (the same predicate;
-   TLC and Apalache read `IndInv`).
+1. *Parts below the top.* The forty-three per-link conjuncts as one part over `Links` and the
+   thirty-seven typing conjuncts as the type invariant's parts, each a cell of its own.
 2. *The facts of an action.* Each step module first derives what the action does to the tickets
    (`<1>p` .. `<1>uc` of `AppTransportProofStepBeginSend.tla`: the new ticket, how `OnLink`,
    `SendHeld`, `ProgramBusy` and `Busy` move), with a `PICK` of the action's choice. A cell's hint
@@ -380,26 +353,22 @@ what moving would ask of SCE or of us:
    `theorems` entry, `IndInv` and `RefInv` together) or a second entry whose invariant is both.
    Each action's step of the promise (the table "The refinement") is a case split by the action's
    branches, which is again a lemma per action named by `hints.refinement.actions`.
-5. *The budget.* The runner calls tlapm with its defaults (`--toolbox 0 0 --nofp --threads n`),
-   that is a five-second wall-clock timeout per obligation, and reads a `timeout` as failed: the
-   verdict would depend on the machine's load, as ours did. The skeleton's printer should write the
-   budget as these modules do, `USE SMTT("rN")` in each module it prints with `N` from the entry,
-   so the verdict is deterministic and the budget is in the discharge key with the text; until it
-   does, the lemma modules of the person carry it for their own cells only.
+5. *The budget.* The entry declares the bound of z3's work these modules use (`USE SMTT("r10")`,
+   30,000,000), and the skeleton prints it into every module (SCE ADR 0221, with ADR 0217).
 6. *The models' own `ASSUME`.* `AppTransport.tla` (line 113) and `AppTransportService.tla` (line
    76) each state the constants' types in an `ASSUME`, which TLC checks. The judge refuses an
    `ASSUME` outside the assumptions module (ADR 0179 D4, `formal/proof-unsound`), so they are named
    as the theorem's assumptions too, or moved into one module both models extend.
 
-**The order, if it is taken.** (a) Ask SCE for 1 and 5 (the forms of the entry and the printed
-budget; 2, 3, 4 and 6 need nothing of SCE); (b) write the lemma modules of 2 and 3 beside `proof/` and keep
+**The order, if it is taken.** (a) SCE took 1 and 5 (ADR 0221; 2, 3, 4 and 6 need nothing
+of SCE); (b) write the lemma modules of 2 and 3 beside `proof/` and keep
 the hand-written modules proving until the generated skeleton proves the same theorems; (c) the
 `theorems` entry in `models.json` with its recorded count, `IndInv` first and the refinement
 second, and `proof/`'s step modules removed in the same change. What it buys: the fifty step
 modules become generated, cannot drift from `Next`, and a cell's default proof cites only
 `DEF A, Ci, TypeOK`, the minimal context these modules now write by hand where it mattered.
 
-## Not modelled yet
+## 13. Not modelled yet
 
 The drive thread of the application-driven mode (a call into the program only on the bound thread,
 and a step refused inside a call). It is the next configuration of this model.

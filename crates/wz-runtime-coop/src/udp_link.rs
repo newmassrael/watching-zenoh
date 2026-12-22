@@ -4471,6 +4471,32 @@ mod tests {
         );
     }
 
+    /// A datagram link whose socket queued two datagrams of its peer holds the second whole once
+    /// it lent the first: a run of the face's walk takes it at the walk's reading with no read of
+    /// the stack, as it takes a stream's batch that lies whole behind the first. CONTROL: once
+    /// the second is lent, none is held. Turned red by a link that reads a queued datagram as no
+    /// whole unit (`StreamFlow::holds_whole_unit`), which would leave it to the next walk.
+    #[test]
+    fn a_datagram_link_holds_the_next_queued_datagram_whole() {
+        let link = lent_driver(Lending::default());
+        let socket = link.held::<Lending>();
+        {
+            let mut queue = socket.inbound.borrow_mut();
+            queue.push_back((b"one".to_vec(), PEER));
+            queue.push_back((b"two".to_vec(), PEER));
+        }
+        assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
+        assert!(
+            link.holds_whole_unit(),
+            "the second datagram lies queued, whole"
+        );
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+        assert!(
+            !link.holds_whole_unit(),
+            "CONTROL: none queued after the second"
+        );
+    }
+
     /// A send the socket had no room for, or refused as longer than it sends, loses that datagram
     /// alone: the driver answers it as `LinkDropCause::NoRoom` or `LinkDropCause::Oversize`,
     /// neither of which closes the session's send gate, and the next datagram goes; any other

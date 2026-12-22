@@ -10,7 +10,7 @@
 
 use core::ffi::c_void;
 
-use super::{DropCall, Program, ReadCall, TimeBaseHold};
+use super::{DropCall, Program, ReadCall, TimeBaseHold, TimeBaseStorage};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
 pub type NowFn = unsafe extern "C" fn(context: *mut c_void) -> u64;
@@ -18,26 +18,32 @@ pub type NowFn = unsafe extern "C" fn(context: *mut c_void) -> u64;
 /// The program's `drop(context)`, run once when the time base is gone.
 pub type DropFn = unsafe extern "C" fn(context: *mut c_void);
 
-/// A time base over the program's `now_ns` and `drop` with `context`, and its first hold. Each
-/// ABI header's threading contract is the program's promise that its read may be made from any
-/// thread of the library.
+/// A time base over the program's `now_ns` and `drop` with `context`, lying in `storage`, and its
+/// first hold; `None` while a hold of the time base `storage` holds stands, and nothing of the
+/// program's is then called. Each ABI header's threading contract is the program's promise that its
+/// read may be made from any thread of the library.
 ///
 /// # Safety
 /// `now_ns` must be safe to call with `context` from any thread for as long as a hold of the time
 /// base remains, and `drop`, when given, once with it after the last read.
 pub unsafe fn over_calls(
+    storage: &'static TimeBaseStorage,
     context: *mut c_void,
     now_ns: NowFn,
     drop: Option<DropFn>,
-) -> TimeBaseHold {
-    TimeBaseHold::over(Program {
-        context,
-        // SAFETY: a call of the C ABI made through a pointer of its `-unwind` form is
-        // ABI-compatible (`fn`, "ABI compatibility"); the signatures are otherwise the same.
-        now_ns: unsafe { core::mem::transmute::<NowFn, ReadCall>(now_ns) },
-        // SAFETY: as above.
-        drop: drop.map(|drop| unsafe { core::mem::transmute::<DropFn, DropCall>(drop) }),
-    })
+) -> Option<TimeBaseHold> {
+    let base = storage.base()?;
+    Some(TimeBaseHold::over(
+        base,
+        Program {
+            context,
+            // SAFETY: a call of the C ABI made through a pointer of its `-unwind` form is
+            // ABI-compatible (`fn`, "ABI compatibility"); the signatures are otherwise the same.
+            now_ns: unsafe { core::mem::transmute::<NowFn, ReadCall>(now_ns) },
+            // SAFETY: as above.
+            drop: drop.map(|drop| unsafe { core::mem::transmute::<DropFn, DropCall>(drop) }),
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -71,8 +77,10 @@ mod tests {
         let program = Program::default();
         program.now_ns.store(42, Ordering::SeqCst);
         let context = &program as *const Program as *mut c_void;
+        static STORAGE: TimeBaseStorage = TimeBaseStorage::new();
         // SAFETY: `program` outlives every hold below.
-        let hold = unsafe { over_calls(context, read, Some(dropped)) };
+        let hold = unsafe { over_calls(&STORAGE, context, read, Some(dropped)) }
+            .expect("a storage of its own");
         assert_eq!(hold.now_ns(), 42);
         let other = hold.clone();
         drop(hold);

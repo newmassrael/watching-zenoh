@@ -1,15 +1,18 @@
 # The session's one table set (L3)
 
-Status: design for phase 4 of `docs/c-abi-architecture.md` (section 5, "One table set"), 2026-11-23.
-It names where every fact of the session's application layer lives today, the one table set of
-`wz-session-core` that will own each of them (P1, P3, P10, P11), the API the engines drive it
-through, the order in which the cooperative engine is reduced to a driver of it, the path of the
-tokio engine onto the same tables, and the saving expected. The tables themselves are
-`wz_session_core::slot_map` and `wz_session_core::session_tables`; no engine uses them yet.
+Status: in progress, 2026-12-20.
+
+Phase 4 of `docs/c-abi-architecture.md` (section 5, "One table set"): where every fact of the
+session's application layer lived when the phase began (sections 1 and 2, read 2026-11-23), the
+one table set of `wz-session-core` that owns each of them (P1, P3, P10, P11), the API the engines
+drive it through, the order in which the cooperative engine is reduced to a driver of it, the path
+of the tokio engine onto the same tables, and the saving expected. The tables are
+`wz_session_core::slot_map` and `wz_session_core::session_tables`, which the cooperative engine
+drives; its code says which steps of section 6 have landed.
 
 ## 1. What is measured
 
-The release form (`os-host`, no `std`, `capi-nostd`), text 363,212 B against zenoh-pico's
+The `capi-nostd` form (`os-host`, no `std`), text 363,212 B against zenoh-pico's
 329,664 B for the same build, function bytes with aliases of one address counted once:
 
 | part of `wz-capi-coop` | bytes |
@@ -280,7 +283,7 @@ An estimate from the measured parts, to be replaced by the ledger's measurement 
 | application half of the registry and its monomorphised session-core registries | part of 14,200 | the tables' code, once |
 | arena plan rows for the engine's own tables | part of 6,400 | one row set from `TableRows` |
 
-The engine's 101.7 KB is expected to fall to 45 to 55 KB, and the sessions area of the release
+The engine's 101.7 KB is expected to fall to 45 to 55 KB, and the sessions area of the `capi-nostd`
 library towards zenoh-pico's 31.7 KB; no number in this section is measured. The tables' own code
 is one non-generic slot core and, per row type, the move in and out of a column, so it does not
 grow with the number of tables the way a registry per kind does.

@@ -12,16 +12,17 @@
 //! side what the other sent. The clock is the simulated world's and stands still.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, InboundRefusal, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::program_storage::Loose;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -51,7 +52,7 @@ type Engine = Session<AppLinks<SeededEntropy>, SetClock>;
 /// far end of each stream link, and how many more writes of a session's it takes.
 #[derive(Default)]
 struct Net {
-    transports: Mutex<Vec<Weak<AppTransport>>>,
+    transports: Mutex<Vec<Option<Loose<AppTransport>>>>,
     port: Mutex<Option<LinkHandle>>,
     far: Mutex<HashMap<(usize, LinkHandle), (usize, LinkHandle)>>,
     /// The writes the program still takes of a session that is not here without bound.
@@ -59,18 +60,29 @@ struct Net {
 }
 
 impl Net {
-    fn transport(&self, session: usize) -> Arc<AppTransport> {
-        self.transports.lock().unwrap()[session]
-            .upgrade()
+    fn transport(&self, session: usize) -> TransportHold {
+        let transports = self.transports.lock().unwrap();
+        // SAFETY: a session's place names its transport while its storage stands (`End`'s drop
+        // empties it), and the lock is held until the hold is made.
+        transports[session]
+            .and_then(|loose| unsafe { loose.hold() })
             .expect("the session's transport")
     }
 
     /// Take `writes` more writes of `session`'s, and none past them, as a full socket takes none.
+    #[cfg(any(
+        all(feature = "query", wz_owes_answers),
+        all(feature = "reassembly-router", not(feature = "grow-with-peers"))
+    ))]
     fn take_only(&self, session: usize, writes: usize) {
         self.writes_left.lock().unwrap().insert(session, writes);
     }
 
     /// Take every write of `session`'s again, and say so of each of its links.
+    #[cfg(any(
+        all(feature = "query", wz_owes_answers),
+        all(feature = "reassembly-router", not(feature = "grow-with-peers"))
+    ))]
     fn take_again(&self, session: usize) {
         self.writes_left.lock().unwrap().remove(&session);
         let links: Vec<LinkHandle> = self
@@ -89,6 +101,17 @@ impl Net {
 
 /// The program as one session's transport sees it.
 struct End(Arc<Net>, usize);
+
+impl Drop for End {
+    fn drop(&mut self) {
+        // The transport is going: its session's place names none after this, though a test failed
+        // under a lock.
+        self.0
+            .transports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)[self.1] = None;
+    }
+}
 
 impl AppPort for End {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
@@ -165,7 +188,7 @@ fn this_thread() -> usize {
 /// test's thread.
 struct Driven {
     engine: EngineHold<Engine>,
-    transport: Arc<AppTransport>,
+    transport: TransportHold,
 }
 
 impl Driven {
@@ -183,11 +206,8 @@ impl Driven {
         let transport = {
             let mut transports = net.transports.lock().unwrap();
             let end = End(Arc::clone(net), transports.len());
-            let transport = Arc::new(
-                AppTransport::new(AppLinkTable::new(), Box::new(end))
-                    .with_thread_reader(this_thread),
-            );
-            transports.push(Arc::downgrade(&transport));
+            let transport = AppTransport::over_port(AppLinkTable::new(), end, Some(this_thread));
+            transports.push(Some(TransportHold::loose(&transport)));
             transport
         };
         transport.bind_drive().expect("the test's thread binds");
@@ -195,10 +215,7 @@ impl Driven {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
         };
-        let links = app_links(SessionTransport::new(
-            Arc::clone(&transport),
-            &config.limits,
-        ));
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         let links = if owner_waits {
             links.waited_by_owner()
         } else {

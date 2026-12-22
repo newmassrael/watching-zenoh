@@ -1,7 +1,8 @@
-# RSS parity: the main thread's stack and the open's frames of the pico ABI library
+# RSS parity: the main thread's stack and the open's frames of the pico C ABI library
 
-Status: design and its first two steps, 2026-12-01, branch `rss-lane-1201` on `dff81b9d55`. The
-perf matrix reads arm W (`libwz_capi_pico`, zenoh-pico's preset on the cooperative engine without
+Status: in progress, 2026-12-14.
+
+Read on `dff81b9d55` (2026-12-01). The perf matrix reads arm W (`libwz_capi_pico`, zenoh-pico's preset on the cooperative engine without
 `std`) above arm P (zenoh-pico 1.10.2, the same switches) in the resident-set row of every judged
 cell. This note reads what the difference is made of, names the largest part's cause in the code,
 and lays the structure that removes it. The broader inventory of the resident set is
@@ -131,7 +132,7 @@ GNU ld 2.42, rustc 1.97.0), read with `readelf`, `nm` and callgrind profiles of 
 
 | reading | value |
 |---|---|
-| the list applied to the matrix's build | yes: arm W is the size gate's release form (`perf_matrix.bench_case`, `NOSTD_RELEASE_FORM` with `capi-run-text.toml`), linked by GNU ld, and the library holds `.text.run` |
+| the list applied to the matrix's build | yes: arm W is the size gate's optimised form (`perf_matrix.bench_case`, `NOSTD_RELEASE_FORM` with `capi-run-text.toml`), linked by GNU ld, and the library holds `.text.run` |
 | `.text.run` | 6,447 bytes: 32 of the list's 739 lines name a function of the build |
 | executable segment | 493,697 bytes, 1,791 functions; `.rodata` (10.9 KB) is a segment of its own |
 | relocations | none on the text (no `TEXTREL`; `.relr.dyn` and `.rela.dyn` write the RW segment) |
@@ -169,7 +170,7 @@ library as linked, against the 480 measured.
    `.init_array` at every load) stays in `.text`, after `.text.run`: one more window a process.
 
 What did not cause it: the list's link (it is applied and GNU ld honours it), `.rodata` and the
-relocations (neither touches a text page), lld (the release form names GNU ld).
+relocations (neither touches a text page), lld (the optimised form names GNU ld).
 
 ### 6.3 The structure
 
@@ -190,7 +191,7 @@ relocations (neither touches a text page), lld (the release form names GNU ld).
 - **S3, the load-time code beside the head** (`.text.load`, `*crtbegin*.o(.text)`), in the
   window the loader's call of `.init` faults anyway. Its own output section, written whatever the
   list, so `.text.run` stays the list's alone and the size gate's finding for a list that placed
-  nothing still fires. Under lld `.init` itself lies past `.text` (lld's own order); the release
+  nothing still fires. Under lld `.init` itself lies past `.text` (lld's own order); the optimised
   form is linked by GNU ld.
 - **S4, a stale list is said without a run** (`perf_matrix.py run-text-check`). The lines that
   name a function of a build, by the same path; below 90% of the lines it exits 1 (STALE), and
@@ -235,11 +236,10 @@ of `smaps_client` and `smaps_server` reads the figure of 6.4.
 
 ## 7. The layout made from the build it lays out
 
-Status: design, 2026-12-08, on `origin/main` `cbfe28f219`. Nothing was built or run for this
-section; every byte figure is one of section 6's. Landed of it, 2026-12-11: the plan is a module a
+Read on `cbfe28f219` (2026-12-08); every byte figure is one of section 6's. Built: the plan is a module a
 build outside the matrix calls (`scripts/lib/run_text.py`), a library is linked by a list of its own
-at its link alone (`capi_library_build.release_command`, `--run-text`), and the Windows package orders
-its second link (L4-3). Landed 2026-12-11 (L4-2, matrix half): `scripts/pico-compare.sh perf`
+at its link alone (`capi_library_build.release_command`, `--run-text`), and the Windows build orders
+its second link (L4-3). L4-2's matrix half: `scripts/pico-compare.sh perf`
 links each wz arm twice by default (`PICO_CMP_RUN_TEXT=own`): link A, a short trace of it, the
 plan, link B, placed only where `run_text.py same` holds; the plan is kept by its key (link A's
 bytes and the trace's words, `run_text.plan_key`), so a library traced before is relinked without
@@ -247,7 +247,7 @@ a trace. `PICO_CMP_RUN_TEXT=committed` keeps the committed list as the baseline 
 layout. A pair (`perf-pair`) reads both sides by one layout: each side's tree laid out by this tree's
 lay-out over its own compilation when both trees can link a first link, else both by the committed
 list, the record naming the side that lacks its own (`perf_matrix.pair_layout`); a run whose sides
-differ is refused. Left: the committed list and the fixed path of `capi-run-text.toml` (the release's half).
+differ is refused. Left: the committed list and the fixed path of `capi-run-text.toml` (the Windows build's half).
 
 ### 7.1 Why a committed list does not hold
 
@@ -260,8 +260,8 @@ since its regeneration (`e65db65617`, Round 4851) shows it:
   inline or put out of line since the trace; only a trace sees that.
 - A regeneration is a pass of the matrix under callgrind. Round 4851 records one outlasting its
   4 h job on a shared host, so it runs rarely and the list is read stale most of the time.
-- The list ships to every repository that pins wz (`scripts/lib/capi_library_build.py` lines 24
-  and 73, `--with-config capi-run-text`). Those builds have other features and other crate
+- Every build of `scripts/lib/capi_library_build.py` with `--with-config capi-run-text` (lines 24
+  and 73) reads the list. Those builds have other features and other crate
   hashes, so even a fresh list lays out a build it did not trace.
 - No matrix reading of the regenerated list exists. The figures of 6.4 are the model's.
 
@@ -270,7 +270,7 @@ since its regeneration (`e65db65617`, Round 4851) shows it:
 The library is linked twice from one compilation, and the list is an intermediate of the build,
 never a file of the tree:
 
-1. **Link A.** The release form as today, without the run-text script.
+1. **Link A.** The optimised form as today, without the run-text script.
 2. **Trace.** Each cell of the run-text set (transport, role, batching), a short run against link
    A under callgrind: enough messages to pass the open, the steady state and the close. Only the
    set of functions each process executed is read. Nothing is timed, so a busy host changes
@@ -283,16 +283,15 @@ never a file of the tree:
    compiled again from the same input. The build asserts that link B's function symbols and
    their sizes are link A's, so the plan names link B's own functions by construction.
    `run-text-check` stays as that assertion: its held share is 1, and below it the build
-   fails rather than ships.
+   fails rather than links.
 
 On Windows the steps are the same, and the plan is written as lld-link's order file
 (`perf_matrix.py run-text-order`, `/ORDER:@`), which no package build links today.
 
-Who reads link B: the matrix's arm W, the Windows package and a pinning repository's build (whose
-trace drives its own library through the same C ABI). The size gate keeps link A: the layout moves
+Who reads link B: the matrix's arm W and the Windows build. The size gate keeps link A: the layout moves
 where functions lie and not what they are, so the bytes differ by alignment alone
 (`crates/.cargo/capi-run-text.toml` lines 14 to 15), and the trace's cost is paid only by a
-build that ships the library or reads its residency.
+build that lays out the library or reads its residency.
 
 What L4 removes: the committed `run-text.ld` (its head becomes the plan writer's docstring), the
 fixed path of `capi-run-text.toml`, the STALE verdict, and every hand edit of the list.
@@ -314,14 +313,14 @@ a multicast role 326. Multicast loses after any layout by function, because a ro
 window of each function it ran, whole, and half of those bytes it never runs (6.1, tcp `ping`).
 What is left is code: less of it, and the run's cold blocks out of its functions. Less code is the
 size program's per-job ceilings (`docs/design/api-one-body-per-job.md` section 1 holds the twin's;
-the release case `pico-release-coop-nostd` gets its own rows). The cold blocks are one probe
+the case `pico-release-coop-nostd` gets its own rows). The cold blocks are one probe
 before any design:
 
-- **P1.** The release form with LLVM's hot-cold splitting (`-C llvm-args=-hot-cold-split=true`):
+- **P1.** The optimised form with LLVM's hot-cold splitting (`-C llvm-args=-hot-cold-split=true`):
   a block that only reaches a cold call (`#[cold]`, a panic) is outlined into a function of its
   own, which no trace names, so L4 lays it past the run. Read, for link B with and without it, the
-  size gate's release case and the model's resident text of 6.4. It is adopted only where the
-  bytes do not rise past the release case's ceiling.
+  size gate's case `pico-release-coop-nostd` and the model's resident text of 6.4. It is adopted
+  only where the bytes do not rise past that case's ceiling.
 
 ### 7.5 Steps
 
@@ -333,16 +332,96 @@ before any design:
 - **L4-2**: `crates/wz-capi-pico/link/run-text.ld` and the fixed path of `capi-run-text.toml`
   go; `capi_library_build.py`'s `capi-run-text` names the plan of the build. The matrix's half
   landed (`perf_matrix.py wz-arm --first-link`, `--run-text`, `lay-out`); the list stays while
-  `PICO_CMP_RUN_TEXT=committed` reads the baseline and the release package has no plan of its own.
-- **L4-3** (Windows): the package build links the order file.
-- **Before the release's half is built**: the release DLL is laid out by the committed list
+  `PICO_CMP_RUN_TEXT=committed` reads the baseline and the Windows build has no plan of its own.
+- **L4-3** (Windows): the Windows build links the order file.
+- **Before the Windows half is built**: the Windows DLL is laid out by the committed list
   (`pico_windows_package.py` `RUN_TEXT_LIST`). The working set of the DLL laid out by that list and
   of the same DLL laid out by a list of its own profile (arm X of `pico-compare.sh perf` traces one
   on Linux, and `pico_windows_package.py --build ... --run-text LIST` takes it) are read on Windows
-  first. The release traces each profile only where the two differ.
+  first. The Windows build traces each profile only where the two differ.
 - **Reading** (the main session): the run of 6.5 with `PERF_SMAPS=1` on link B, tcp and
   multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on
   either.
+
+### 7.6 L4-2's release half (C4-2): the Linux release laid out by its own plan
+
+Design, 2026-12-22. Nothing of it is built yet. The coordinator decided three things:
+
+- D1. wz's Linux release links its library by a plan of its own build: the first link, a trace of
+  it, the plan, the second link (`wz_package.py --run-text`). A committed list goes stale with
+  every change of code without saying so, so the release neither ships its first link unordered nor
+  leaves the order to its consumer. The trace runs the cells `perf_matrix.py lay-out-external`
+  runs, by the one body that runs them, never a copy. Where the trace cannot run, the package build
+  is refused; it does not fall back to a link without a plan.
+- D2. The Windows DLL keeps the committed list until C4-5, as 7.5 says: this step cuts the Linux
+  readers alone, and `crates/wz-capi-pico/link/run-text.ld` stays for one reader,
+  `pico_windows_package.RUN_TEXT_LIST`, until C4-5 deletes it.
+- D3. `scripts/pico-compare.sh` and `scripts/host-bench/perf_matrix.py` are the performance
+  matrix's tools, and their half of this step is the matrix lane's.
+
+**The tracer on the machines that build packages.** `bx-provision <host>` without `--apply`,
+2026-12-22, of pc2, pc3, pc4, pc5, pc6, hkl001, hkl002 and this workstation: no declaration names
+valgrind (no `[platform.linux.tools.valgrind]` in `bx.toml`; `pico-opcount`'s `needs` names it for
+that command alone), so no host's report says whether it has it, and nothing provisions it. pc3
+answered nothing (draining in the fleet) and pc2 had not answered when this was written. Of the
+tools the reference and the probe build with, hkl001, hkl002, pc4 and this workstation report
+`cmake`; hkl001, pc6 and this workstation report `cc`, pc4 lacks it, and pc5 lacks `python3`.
+So the step declares the tracer as a tool of the lanes that package (`needed_by` the package lanes,
+after the fleet's tools are prepared), and the hosted job that packages nightly installs it.
+
+**The package's plan.** `pico-compare.sh`'s `perf_package_arm` holds the chain today: the headers of
+the profile's build (`perf_matrix.py package-include`), the first link (`wz_package.py --first-link`),
+arm X's probe built against it (`perf_external_arm`), the trace and the plan
+(`perf_matrix.py lay-out-external`), then the package linked by it. Its first half, up to the plan,
+becomes one command of the matrix's tool, which `perf_package_arm` calls in place of its own lines,
+and `wz_package.py` calls for a C library of a GNU/Linux platform whose `--run-text` names no list:
+`pico-compare.sh package-plan --platform ID (--profile ID | --profile-file PATH) --first-link LIB
+--out LIST`, the plan of the first link `LIB` written to `LIST`, exit 0, or 2 and why. It does not
+build the first link: `wz_package.py` has built it, and `perf_package_arm` builds it with
+`wz_package.py --first-link` as today. The plan is kept by its key (`run_text.plan_key` of
+the first link's bytes and the trace's words) in a store under the build's target directory, so
+the second build of a reproducibility pair links by the plan the first made, and is byte for byte
+the same. A refused trace, a plan that `run_text.check` does not hold, or a missing tool fails the
+package build with what was refused.
+
+**The size gate keeps the first link** (7.2): its release cases leave `capi-run-text` out, and a
+case laid out by a plan takes it by `case_build`'s `run_text_list` alone. The layout moves where
+functions lie and not what they are, so the images move by alignment alone, once, at that step.
+
+| reader of the committed list | after this step | step |
+|---|---|---|
+| `crates/.cargo/capi-run-text.toml` (its fixed `-T` path) | deleted; the form's `capi-run-text` is the build's plan, rendered into its target directory (`laid_out_args`) | c |
+| `capi_library_build.RELEASE_FORM`, `release_command` | `--release-form` lays out by `--run-text LIST`, refused without one unless `--without capi-run-text` names its absence | c |
+| `capability_cost_gate` release cases | the cases leave the form's layout out (link A) | a |
+| `capability_cost_gate.first_link`, `RUN_TEXT_CONFIG` | deleted once the matrix's tool no longer calls them | c |
+| `capability_cost_gate.RUN_TEXT_SCRIPT`, `link_findings`'s committed default | deleted; the finding reads the plan a build was given | c |
+| `wz_package.Layout` default | the build's own plan (`package-plan`, then the link by it) | c |
+| `wz_cdylib_build::PICO_LINK_SCRIPTS` entry for the list | deleted: both links now name a plan by its content, so a new plan relinks without it | c |
+| `run_text.RUN_TEXT_SCRIPT` | kept as the Windows build's list, under that name | C4-5 |
+| `pico_windows_package.RUN_TEXT_LIST` | kept (D2) | C4-5 |
+| `pico-compare.sh` `PICO_CMP_RUN_TEXT=committed`, `run-text`, `PICO_CMP_FAULT_ADD`; `perf_matrix.py` `run-text-check`'s default script, `pair_layout`'s committed fallback | the matrix lane's (D3) | b |
+| `lanes.toml` C0hb's declaration of the list (the matrix's selftest reads it) | the matrix lane's, with its selftest | b |
+
+When a, b and c are in, no Linux build reads the committed list, and one Windows build does.
+
+| image | a | b | c | RAM |
+|---|---|---|---|---|
+| nostd, pdef, api | the layout's alignment alone, read by the size verdict | 0 (no image is built by the matrix's tools) | 0 (the size gate's cases are a's) | 0 |
+| ship (Windows) | 0 | 0 | 0 | 0 |
+
+The steps land in the order b, the tracer's declaration, a, c: the matrix's tool builds its arms
+as the size gate builds their cases and its selftest holds a release case to the committed
+configuration, so a waits for b, and c deletes what b stops calling. c is the step that refuses a
+package build without the tracer, so the lanes that build a Linux package ask for it before c:
+C1st and C1sp name `valgrind` among the programs they need (`runci_plan.py` `LANE_COMMANDS`), so
+bx places them only on a machine that answers it, and the census names the hosted job that
+installs it for them (`capi-c-arms`, which installs it for C1cc already). It is a program a lane
+needs and not a tool of bx's store, as valgrind is for C1cc and `pico-opcount`: no plan reads its
+version (`plan_key` keys the library's bytes and the trace's words), since callgrind counts the
+guest's own instructions, and a pinned build would hold every tracer of the matrix to it as well. Step a is the one that can move an image, by the padding between `.text.run` and `.text`; its
+verdict is read before c starts, and a growth is paid in a, not carried. The packages of the Linux
+lanes cost a trace each (a short run of three transports under callgrind) and the build of the
+zenoh-pico reference the probe needs, once for each first link, which the store keeps.
 
 ## 8. A table's rows a page at a time
 
@@ -401,9 +480,9 @@ refused list or first page keeps only the metadata column it was given; the drop
 page taken and drops each row once; and each policy reads its tables by the layout its columns lie
 in (`a_tables_rows_are_found_by_its_columns_layout`).
 
-## 9. The release library: the open's frame, the relocated tables, the arena
+## 9. The library of `host-peer-ext-admin`: the open's frame, the relocated tables, the arena
 
-Sections 1 to 8 read the zenoh-pico preset (arm W). The release library is another build:
+Sections 1 to 8 read the zenoh-pico preset (arm W). That library is another build:
 `configs/profiles/host-peer-ext-admin.conf`, every door of wz's own on, tables taken at the open
 (`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`). A program measured over it, small messages, multi-threaded arm,
 read its resident set 4 to 9 percent above the reference library's, in three parts and not in the
@@ -448,7 +527,7 @@ the open does not write is not resident: what is resident is what the open and t
 parts those are is read by a run (`PERF_SMAPS=1`, `PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin`),
 not here.
 
-**The heap and the stack of a run.** The same program over the release library, one session: a heap
+**The heap and the stack of a run.** The same program over the `host-peer-ext-admin` library, one session: a heap
 peak of 1.45 MB against the reference's 0, and a main-thread stack peak of 25.7 KB against its 3 KB.
 The heap figure is `heap_peak.c`'s, the blocks of the C library's allocator, so none of it is the
 session's arena or the process pools: on a host both are the system's fresh pages
@@ -494,7 +573,7 @@ an enum over the set, an open extension point left a trait object; the app plane
 values rendered in one place, not pieces at each site. Each moves what a process never reads out of
 the written pages; none adds a heap.
 
-The relocations are the measure, not the pages of `.data.rel.ro` alone: the release library's
+The relocations are the measure, not the pages of `.data.rel.ro` alone: the `host-peer-ext-admin` library's
 `.rela.dyn` is 68,112 B (2,748 relative relocations of 24 B, no `DT_RELR`), which the loader reads
 whole in every process, beside the 50,528 B the relocations write, so a relocation costs about 32 B
 resident. Packing them (`-z pack-relative-relocs`) is a column of the package's platform table,
@@ -543,13 +622,13 @@ run's).
 
 | step | what | images (nostd, pdef, api) | read by |
 |---|---|---|---|
-| S1 | D1, the stage of stacked links | +0, +0, +0 | the release library's frames, `objdump -d` of its first link |
-| S1c | D5, the CRC table built where it rests | +0, +0, +0 | the release library's frames on the `zext/e2e` read |
-| S2 | D2, the generated name tables and the policy selector | | the release library's relocations, `readelf -r` of its first link |
+| S1 | D1, the stage of stacked links | +0, +0, +0 | the `host-peer-ext-admin` library's frames, `objdump -d` of its first link |
+| S1c | D5, the CRC table built where it rests | +0, +0, +0 | the `host-peer-ext-admin` library's frames on the `zext/e2e` read |
+| S2 | D2, the generated name tables and the policy selector | | the `host-peer-ext-admin` library's relocations, `readelf -r` of its first link |
 | S3 | D2, the closed sets of link drivers | | |
-| S4 | D4 | | `PERF_SMAPS=1` of the release library |
+| S4 | D4 | | `PERF_SMAPS=1` of the `host-peer-ext-admin` library |
 
-S1 read at `a298443eb5` (the release profile's first link, frames from each function's prologue,
+S1 read at `a298443eb5` (that profile's first link, frames from each function's prologue,
 the deepest chain of direct calls from `z_open` counted statically): `open_on_coop` 17,000 B to
 14,568, `stacked_links` 6,568 beside it and not on the deepest chain (its own deepest is 7,456 under
 the open's 17,472), so the deepest chain through the open 34,480 B to 32,048 (-2,432). What the

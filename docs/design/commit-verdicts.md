@@ -1,5 +1,7 @@
 # Every commit of main has a verdict of every lane
 
+Status: reference, 2026-12-22.
+
 Continuous integration, by its definition, judges every commit of the trunk: each commit carries a
 verdict of everything the project checks. This note says how the hosted runs of this repository
 reach that, what each part is, and how it sits on the workflows that were already there
@@ -122,8 +124,8 @@ outside its `if`), so a change run's pass and the night's are one key's. The aud
 night's alone. `lanes_gate.py` (CADENCE) holds each lane's cadence to the jobs that run it and the
 `!inputs.change` in their `if`.
 
-The night dispatcher (`night_dispatch.py`) serves one run at a time: an asked run first (a release
-candidate's, a culprit search's), then a change run owed at the head of main (`change_owed`: no run
+The night dispatcher (`night_dispatch.py`) serves one run at a time: an asked run first (a candidate
+commit's, a culprit search's), then a change run owed at the head of main (`change_owed`: no run
 of the workflow judged the head as it would), then a night that is due; a night that has been due
 `AGING_H` hours goes before the change runs, and every run yields to a push run in flight for at
 most `AGING_H`. A change run's wait counts from the oldest landing its workflow has not judged
@@ -168,8 +170,8 @@ run that gave it, and `inherited {run, commit, job}` when that run's plan reused
 key; the lists `lanes`, `jobs`, `reds`, `unjudged`, `culprit_of` (the first-red statuses the
 bisection set on this commit) and the verdict `green`, `red` or `partial`. Exit 0 answered, 4 the
 runs could not be read, 2 a usage error. `--check` holds the tree to owing every unit to some run.
-`read_commit` is the same answer for a caller that imports it; the package pin tool reads a
-commit's lanes through it. `--root DIR` names the clone read (by default the one the file is in):
+`read_commit` is the same answer for a caller that imports it; the DLL pin tool (`dll_lanes.py`)
+reads a commit's lanes through it. `--root DIR` names the clone read (by default the one the file is in):
 the code may run from a copy anywhere, its sibling modules imported from its own directory, and
 its records kept in the store of the clone it reads.
 

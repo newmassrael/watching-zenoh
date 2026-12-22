@@ -235,10 +235,20 @@ fuzz_target!(|data: &[u8]| {
         datagram_facts: 0,
         reserved: 0,
     };
+    // Every input waits for its transport's drop before it returns, so the next is given the
+    // storage again.
+    static STORAGE: zext_transport_storage_t = zext_transport_storage_t::new();
     let mut transport: Box<zext_owned_transport_t> = Box::new(unsafe { core::mem::zeroed() });
-    // SAFETY: `transport` is writable; `calls` is readable for the call.
+    // SAFETY: `transport` is writable; the storage is never freed; `calls` is readable for the
+    // call.
     assert_eq!(
-        unsafe { zext_transport_new(&mut *transport, &calls) },
+        unsafe {
+            zext_transport_new(
+                &mut *transport,
+                core::ptr::from_ref(&STORAGE).cast_mut(),
+                &calls,
+            )
+        },
         Z_OK,
         "transport_new"
     );

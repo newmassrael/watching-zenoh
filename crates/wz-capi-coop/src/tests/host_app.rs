@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
@@ -16,9 +16,10 @@ use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::program_storage::Loose;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -57,8 +58,10 @@ impl Side {
 /// once and joined by no other member, so what is sent on it goes nowhere.
 #[derive(Default)]
 struct Bridge {
-    listener: OnceLock<Weak<AppTransport>>,
-    dialler: OnceLock<Weak<AppTransport>>,
+    /// The listener's transport, while it stands: its port's drop empties this.
+    listener: Mutex<Option<Loose<AppTransport>>>,
+    /// The dialler's, as the listener's.
+    dialler: Mutex<Option<Loose<AppTransport>>>,
     port: Mutex<Option<LinkHandle>>,
     peers: Mutex<HashMap<(Side, LinkHandle), LinkHandle>>,
     /// Each group link a session joined, by the session's side.
@@ -77,12 +80,19 @@ type Watch = (Side, Box<dyn Fn() + Send>);
 
 impl Bridge {
     /// The transport of the session on `side`, while it lasts.
-    fn transport(&self, side: Side) -> Option<Arc<AppTransport>> {
-        let held = match side {
+    fn transport(&self, side: Side) -> Option<TransportHold> {
+        let held = self.slot(side).lock().unwrap();
+        // SAFETY: a side's slot names its transport while its storage stands (`End`'s drop
+        // empties it), and the slot's lock is held until the hold is made.
+        (*held).and_then(|loose| unsafe { loose.hold() })
+    }
+
+    /// Where the transport of the session on `side` is named.
+    fn slot(&self, side: Side) -> &Mutex<Option<Loose<AppTransport>>> {
+        match side {
             Side::Listener => &self.listener,
             Side::Dialler => &self.dialler,
-        };
-        held.get()?.upgrade()
+        }
     }
 
     /// The link on the other side that `link` of `side` carries its bytes to.
@@ -117,6 +127,18 @@ impl Bridge {
 
 /// The program as one session's transport sees it.
 struct End(Arc<Bridge>, Side);
+
+impl Drop for End {
+    fn drop(&mut self) {
+        // The transport is going: its side names none after this, though a test failed under a
+        // lock.
+        *self
+            .0
+            .slot(self.1)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
 
 impl AppPort for End {
     // The listener's port is up at once; a dial is the listener's accept, up at once too.
@@ -222,7 +244,7 @@ fn open_on(
     bridge: &Arc<Bridge>,
     side: Side,
     config: crate::tests::Stated,
-) -> (Stepped, Arc<AppTransport>) {
+) -> (Stepped, TransportHold) {
     let policy = crate::engine::resolve_policy(&config);
     open_on_under(bridge, side, config, policy)
 }
@@ -233,24 +255,17 @@ fn open_on_under(
     side: Side,
     config: crate::tests::Stated,
     policy: SessionPolicy,
-) -> (Stepped, Arc<AppTransport>) {
-    let transport = Arc::new(AppTransport::new(
-        AppLinkTable::new(),
-        Box::new(End(Arc::clone(bridge), side)),
-    ));
-    let held = match side {
-        Side::Listener => &bridge.listener,
-        Side::Dialler => &bridge.dialler,
-    };
-    assert!(
-        held.set(Arc::downgrade(&transport)).is_ok(),
-        "one session a side"
-    );
-    let links = app_links(SessionTransport::new(
-        Arc::clone(&transport),
-        &config.limits,
-    ))
-    .waited_by_owner();
+) -> (Stepped, TransportHold) {
+    let transport =
+        AppTransport::over_port(AppLinkTable::new(), End(Arc::clone(bridge), side), None);
+    let held = bridge
+        .slot(side)
+        .lock()
+        .unwrap()
+        .replace(TransportHold::loose(&transport));
+    assert!(held.is_none(), "one session a side");
+    let links =
+        app_links(SessionTransport::new(transport.clone(), &config.limits)).waited_by_owner();
     let engine = Session::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens over the program's transport");
     (Stepped::new(engine), transport)

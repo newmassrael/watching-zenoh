@@ -1,6 +1,8 @@
-# Package extension points: values and behaviour a package links into a wz build
+# Package extension points
 
-wz holds general mechanisms. A value or a behaviour whose only basis is one comparison target is
+Status: in progress, 2026-12-18.
+
+Values and behaviour a package links into a wz build. wz holds general mechanisms. A value or a behaviour whose only basis is one comparison target is
 made in the package that needs it, not in wz (owner, 2026-12-16; the basis rule is
 `docs/design/neutral-basis.md`). This note fixes how a package hands such a value or behaviour to
 a wz build:
@@ -88,7 +90,7 @@ records it, and `scripts/lib/package_face_gate.py` refuses a tree where it is a 
 excluded, inherits from the workspace, or is missing from the lock.
 
 **The lock holds the package to the face.** `Cargo.lock` records the slot with its dependencies:
-the face, and nothing else. A build with `--locked` (every release build is one) refuses a package
+the face, and nothing else. A build with `--locked` refuses a package
 crate whose name, version or dependencies differ, because the lock would have to change. A package
 crate can therefore reach no wz crate and no wz type.
 
@@ -147,7 +149,7 @@ example) answers the preset's.
 Each point is an item of `Package` with a default, a policy value `package` that selects it, and a
 wz caller that keeps the preset's behaviour where the session's value is not `package`. The items
 for points after the first are placed here so that the first major of the face holds them; their
-exact signatures are fixed by the step that moves each, before the face's first release (section 6).
+exact signatures are fixed by the step that moves each, while the first major is open (section 6).
 
 | Point | Policy, and the value that goes | `Package` item (default) | Face types it uses |
 |---|---|---|---|
@@ -188,10 +190,8 @@ Nothing, by two facts that already hold in this tree:
   Without `package` in the domain, every `if value == package` is a constant `false` and its
   branch, with the hook call, is gone.
 - The preset's result numbers stay `const` items, `code(ResultKind::X)`, an immediate wherever
-  one is used. On the preset API lane (branch `preset-api-b-1215` at 3674599b38) every `code(..)`
-  call is inside a `const` item of `crates/wz-capi-pico/src/result.rs`; none takes a kind at run
-  time. Read again at the lane's final tip, b92d646df4: all 66 calls are inside `const` items, and
-  none takes a kind at run time.
+  one is used: all 66 `code(..)` calls are inside `const` items of
+  `crates/wz-capi-pico/src/result.rs`, and none takes a kind at run time.
 
 A build that allows `package` for a policy pays for the session's choice of it (a byte at most) and
 for the package's code. For result numbers it pays a translation at each door that has a session:
@@ -213,8 +213,8 @@ into a register, `docs/abi/package-face/register.toml`; the numbers are generate
 | an item removed or renamed; its signature, type, meaning or default changed; a kind removed or its meaning changed; a new item without a default | `MAJOR` + 1 (and `REVISION` + 1) |
 | a documentation change that changes no meaning | none |
 
-Until a release has shipped a library linked against a major (the register's `released_majors`),
-that major's items may still change with a revision alone. That is how the points of section 4 get
+Until a major is closed (listed in the register's `released_majors`), its items may still change
+with a revision alone. That is how the points of section 4 get
 their exact signatures without spending majors.
 
 The face's enums and answer types are `#[non_exhaustive]`, so a package's `match` already has a
@@ -250,13 +250,13 @@ the same rule at `dlopen`.
 
 ## 8. Headers state the numbers through one generator
 
-A header that states a result number (`zext/errors.h`, and every shipped header that defines a
+A header that states a result number (`zext/errors.h`, and every public header that defines a
 code) is never written by hand. Its numbers are rendered from the table:
 
 - **The preset's headers** are rendered from wz's pico table. The prose of each code stays in the
   header's template; the generator writes the value.
 - **A package profile's numbers** are rendered by the same generator from the merged table (the
-  preset's table with the package's `RESULT_CODES`), in a header the package ships for programs
+  preset's table with the package's `RESULT_CODES`), in a header of the package for programs
   that open sessions under its profile. The package's build calls the generator; it is a host
   program of wz, built with the same `--config` patch, so it reads the same `Selected`.
 - **`wz_package.py`'s header check** holds one thing: each generated header equals the rendering

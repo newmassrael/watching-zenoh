@@ -1,11 +1,12 @@
 # Whether a flow is zenoh: a sequential test over state invariants
 
-Status: design note. It states what is built, what is decided and what is
-still open. It is not a specification and the atomic store does not parse it.
-It answers a consumer claim filed on 2026-10-26: move the per-flow zenoh
-verdict from a fixed rule to a sequential probability ratio test whose
-thresholds wz owns, so that a consumer draws the verdict and its basis
-instead of holding thresholds of its own.
+Status: in progress, 2026-12-11.
+
+What is built, what is decided and what is still open for the per-flow zenoh
+verdict: a sequential probability ratio test whose thresholds wz owns, in place
+of a fixed rule, so that a reader of the verdict draws the verdict and its basis
+instead of holding thresholds of its own. The reader's code and its calibration
+tests own the weights.
 
 ## 1. The question
 
@@ -21,7 +22,7 @@ another version did. Two defects follow from that rule, both measured:
   generated DNS flows).
 - **Everything else is `unproven`.** A zenoh session the capture joined after
   its handshake carries no Init, so it gets the word arbitrary bytes get, and
-  the consumer was left to separate the two with its own thresholds on
+  a reader was left to separate the two with its own thresholds on
   `unit_readings` (ten units, a share of 0.75). Generated structured protocols
   reach a share of 0.6 at ten units
   (`structured_datagrams_of_other_protocols_read_by_their_first_byte`).
@@ -594,8 +595,8 @@ release line, a link condition.
 
 `crates/wz-capture/src/zenoh_calibration_tests.rs` (in the build that opens lz4)
 holds three things. A flow's two sums are linear in its outcome counts, and the
-first test shows the shipped weights applied to the counts give back every
-flow's own sums, and the second that the fit it uses counts the shipped weights
+first test shows the current weights applied to the counts give back every
+flow's own sums, and the second that the fit it uses counts the current weights
 from the whole corpus; so the rest reads the library and not a look-alike. The
 third leaves one group out at a time, counts the weights again from the others
 and reads the left-out flows with them (40 groups: 18 null protocols, 22 zenoh
@@ -712,47 +713,47 @@ extrapolation honest (a failure rate per group, a Beta-binomial over units, so a
 flow's evidence saturates and the width of the prior follows the number of
 groups), the time order of a flow's evidence that the second layer needs (the
 reader reports a sum today, and the running maximum is the quantity Ville bounds),
-and the consumer's field for the model version and the level the evidence
-supports are each a step with its own entry, the last two with the consumer.
+and a field for the model version and the level the evidence supports are
+each a step with its own entry.
 
 ### 6.5 A candidate for the unit reading: a failure rate per group (2026-11-01)
 
-The shipped model gives every unit of a zenoh flow the same chance of failing,
+The current model gives every unit of a zenoh flow the same chance of failing,
 the bound the corpus allows, and adds the units up: `n` units weigh `n` times
 one unit, and a failure always costs the same. That is a model of one population
 of units. The corpus has 22 zenoh groups, and the units of a group share what
 makes them read well or badly.
 
 `crates/wz-capture/src/zenoh_hierarchy_tests.rs` held a candidate (until model 3
-shipped, section 6.8, which removed the report). Each group has its own failure rate, drawn from
+landed, section 6.8, which removed the report). Each group has its own failure rate, drawn from
 a Beta distribution whose mean has the Jeffreys prior and the posterior the 22
 groups give it, none of which failed a unit, and whose spread is a
 concentration `kappa`: a Beta-binomial over the units of a group. A flow of `n`
 units, `k` of which failed, weighs the log of its probability under that
-predictive against the shipped null side, so that only the zenoh side moves.
+predictive against the current null side, so that only the zenoh side moves.
 
 `kappa` is the number the corpus cannot give: with no group failing, how unlike
 each other the groups' rates are is not measured. The report therefore reads the
-corpus at several, and what it answers is how much of the shipped verdict rests
+corpus at several, and what it answers is how much of the current verdict rests
 on the choice.
 
-- **With the null side as the shipped one, the zenoh side does not move at any
+- **With the null side as the current one, the zenoh side does not move at any
   `kappa`**: 619 flows `yes` and 2
   `undecided` (the two of the 20% loss link), 0 `no`. No flow with no failed
   unit changed its word. At `kappa` = 10^6, where the groups are alike, the
-  candidate reads the corpus exactly as the shipped model does, and the weight
+  candidate reads the corpus exactly as the current model does, and the weight
   of a flow with no failure differs from it by under 0.1% (+38648 against +38680
   for 40 units).
-- **What moves is the `no` of the null flows.** Of 653 null flows the shipped
+- **What moves is the `no` of the null flows.** Of 653 null flows the current
   model reads 345 `no` and 308 `undecided`. The candidate reads 54 `no` at
   `kappa` = 16 and 5 at `kappa` = 1. DNS, NTP, CoAP, DHCP and the rest go back
-  to `undecided`: their units fail, and the shipped model prices a failing unit
+  to `undecided`: their units fail, and the current model prices a failing unit
   of a zenoh flow as a rare event, so a run of them is conclusive. A model that
   admits a zenoh group whose units fail most of the time does not call a flow
   not zenoh for that alone.
 - **The same holds for flows in which every unit failed**: 10 units read `no` at
   `kappa` >= 16 and `undecided` below; 40 units read `no` from `kappa` = 4; 2
-  units read `no` only at `kappa` = 10^6. The shipped model says `no` at 2.
+  units read `no` only at `kappa` = 10^6. The current model says `no` at 2.
 
 That the candidate loses `no` is partly its own doing, and the report shows how:
 at `kappa` = 1 a flow of 531 units that all failed weighs +51235 on the `no` sum,
@@ -781,15 +782,15 @@ are not members of this model.
   was +51235, so the null side's heavy tail does what the argument said. But it
   stays short of the threshold at `kappa` = 1, and reads `no` at `kappa` = 16 for
   10 units or more, as it did with the independent null. Of 653 null flows, 9
-  read `no` at `kappa` = 1 and 55 at `kappa` = 16 (345 shipped, and 5 and 54 with
+  read `no` at `kappa` = 1 and 55 at `kappa` = 16 (345 current, and 5 and 54 with
   the independent null). So the loss of `no` is the model's and not only the
   candidate's asymmetry: if zenoh groups can fail their units as the null's flows
   do, a run of failed units does not tell them apart. (`kappa` = 4 was read with
   the independent null only.)
 - **A zenoh flow reads `no`.** One flow of `zenoh-jitter-udp-20pub.pcap`, at every
-  `kappa` including 10^6, where the zenoh side is the shipped one. Its 2401 units
+  `kappa` including 10^6, where the zenoh side is the current one. Its 2401 units
   all read whole; of its SN steps 588 followed and 1756 broke (75%, against the
-  6% that `SN_BREAKS` assumes). The shipped model weighs its units +8513946 on the
+  6% that `SN_BREAKS` assumes). The current model weighs its units +8513946 on the
   `no` sum and its SN steps about -2364148, and the flow reads `yes` at +38597,
   18 bits over the threshold, as the difference of two numbers of millions. With
   the null heterogeneous the units weigh +7907 (about 8 bits): 2401 units that
@@ -797,7 +798,7 @@ are not members of this model.
   whole all at once or not at all, and the evidence saturates, as it should. The
   SN steps stay at their sum, and the flow reads `no`.
 
-That is the finding, and it is not a defect of the null side. The shipped model
+That is the finding, and it is not a defect of the null side. The current model
 sums two kinds of observation that are both strongly correlated within a flow, the
 units and the SN steps, and the first sum was large enough to carry the second.
 Making the first one honest exposes the second: an SN break rate that is a
@@ -805,10 +806,10 @@ constant, in a flow whose link breaks three steps in four. The break rate is a
 property of the link, as the units' failure rate is of the group, and it belongs
 in the model the same way (a mixture over the rate, so that a flow with many
 breaks is a flow of a bad link and not a flow of many independent breaks). The
-two are one step, and neither ships alone: the candidate with the units alone
+two are one step, and neither lands alone: the candidate with the units alone
 turns a real zenoh flow into a false `no` (section 6.6 takes the second half).
 
-What the measurements already say is where the shipped verdict stands. The 345
+What the measurements already say is where the current verdict stands. The 345
 null flows that read `no` rest on `kappa` being large: on the groups of zenoh
 being alike in how their units read. The corpus cannot say that, because no zenoh
 group has failed a unit; it is measured by zenoh groups that do (workloads and
@@ -820,20 +821,20 @@ link or a workload the corpus lacks would move.
 
 ### 6.6 The SN steps as a mixture over the link's break rate (2026-11-02)
 
-The shipped weights price every SN step alone: +7.907 bits for a step that
+The current weights price every SN step alone: +7.907 bits for a step that
 follows, -3.994 for one that breaks, which assumes the flow's link breaks one step
 in sixteen. The corpus has links that break none, 8%, 10%, 37.5% and, in one
 flow, 75% of them. That is a property of the link, and the steps of one flow share
-it. The candidate (`zenoh_hierarchy_tests.rs`, nothing shipped) gives each flow a
+it. The candidate (`zenoh_hierarchy_tests.rs`, nothing in the reader) gives each flow a
 break rate of its own, drawn from a Beta distribution whose mean and
 concentration are the ones that make the corpus's zenoh flows likeliest (a grid
 over both): mean 0.0044, concentration 2, which says most flows break nothing and
 the tail is heavy. A flow weighs the log of its steps' probability under that
-mixture against the null's, which is the shipped one (a step follows with chance
+mixture against the null's, which is the current one (a step follows with chance
 at most 2^-8, as a varint). Unlike the units' failure rate this one is measured,
 since the corpus holds links that break steps.
 
-| steps | shipped | mixture |
+| steps | current | mixture |
 |---|---|---|
 | 100 followed, 0 broke | 790700 | 799946 |
 | 100 followed, 6 broke | 766736 | 759855 |
@@ -843,7 +844,7 @@ since the corpus holds links that break steps.
 | 588 followed, 1756 broke | -2364148 | +2795271 |
 
 A break costs what the rate of its link says and not 4 bits: a flow of breaks
-alone is a flow of a bad link, which the shipped model prices as 29 independent
+alone is a flow of a bad link, which the current model prices as 29 independent
 rare events. A followed step still weighs about 8 bits, the null's chance of a
 varint equal to the last plus one, and that is what the 588 followed steps of the
 jitter flow are worth.
@@ -854,11 +855,11 @@ point), so the jitter flow is judged by a prior that has not seen it.
 
 - **The false `no` of section 6.5 is gone.** With the SN mixture and the
   candidate units, 619 zenoh flows read `yes`, 2 `undecided` (the two of the 20%
-  loss link, as shipped) and none `no`, at every `kappa` and with the null side
+  loss link, as built) and none `no`, at every `kappa` and with the null side
   heterogeneous too. The jitter flow reads `yes` again.
-- **With the shipped units the SN mixture moves no word**, in zenoh flows or null
+- **With the current units the SN mixture moves no word**, in zenoh flows or null
   ones: the null flows that read `no` rest on their units.
-- **The null `no` is as in 6.5**: 345 shipped, 7 at `kappa` = 1, 54 at 16, 345 at
+- **The null `no` is as in 6.5**: 345 current, 7 at `kappa` = 1, 54 at 16, 345 at
   10^6. No null flow reads `yes` under any variant.
 
 What this does not settle:
@@ -889,9 +890,9 @@ What this does not settle:
   constant, like the rest of the calibration), `sn_steps_weight` taking the
   mixture in place of the two constants it multiplies, the pinned examples that
   move with it, and the model number.
-- Together with the units of section 6.5 it changes what a consumer sees: null
-  flows that read `no` read `undecided`. The zenoh words do not change. The
-  zenoh-analyzer session reads that.
+- Together with the units of section 6.5 it changes what a reader of the verdict
+  sees: null flows that read `no` read `undecided`. The zenoh words do not
+  change.
 
 ### 6.7 The rule of model 3, and the decisions behind it (2026-11-02)
 
@@ -941,9 +942,9 @@ entry.
 
 **D3. Model 3 is the whole rule in one step.** Units, SN steps and the zenoh
 side of the other checks change together, on both sums. The SN mixture alone
-would move no word (section 6.6) and could ship sooner, but it is half a model:
+would move no word (section 6.6) and could land sooner, but it is half a model:
 the model is frozen once, before a validation corpus is read (D5), and two
-consumer-visible model numbers for one rule would put a frozen state between
+reader-visible model numbers for one rule would put a frozen state between
 them that nothing tests. The integer arithmetic rounds every term TOWARD the
 hypothesis its sum rejects (down for the `yes` sum, up for the `no` sum), so
 that the integer e-process is never above the real one; rounding to the
@@ -953,14 +954,13 @@ sum by half a millibit per term, and a flow has thousands of terms.
 **D4. The verdict latches at the first crossing, and the reader reports when.**
 Ville's inequality bounds the chance that the process EVER crosses, so the word
 of a flow is the first crossing and the moment of it, not the sum at the end;
-the reader also reports the model number. Both change the consumer, and the
-zenoh-analyzer session takes them with model 3. The shape agreed with it on
-2026-11-02:
+the reader also reports the model number. Both change the field documents,
+in the shape decided on 2026-11-02:
 
 - The model number goes in the `model` key `zenoh_evidence` already has, as 3.
   No second key says the same thing.
 - `zenoh_evidence` gains `crossed_at_packet`, the capture-global packet index (the
-  axis of a row's `packet`, which the consumer joins rows on; a time can repeat
+  axis of a row's `packet`, which a reader joins rows on; a time can repeat
   and cannot) of the first crossing, `null` while no threshold has been crossed
   and for nothing else; and `log2_lr_max_millibits`, `log2_lr_min_millibits`,
   `log2_lr_no_max_millibits`, `log2_lr_no_min_millibits`, the extremes of each
@@ -968,11 +968,10 @@ zenoh-analyzer session takes them with model 3. The shape agreed with it on
 - The side that crossed is not a key: the latched `zenoh` word is that side.
 - `log2_lr_millibits` and `log2_lr_no_millibits` stay the sums NOW, not at the
   crossing, so a latched `yes` can stand beside a sum below the threshold. That
-  is what the keys mean; how a consumer words it is the consumer's and moves
+  is what the keys mean; how a reader words it is the reader's and moves
   nothing here.
 - The keys move the `fields` and `session_table` documents one revision each
-  (48 and 6 today), numbered when model 3 ships, and the numbers are told to the
-  consumer then. Nothing in wz waits on the consumer's side of the change.
+  (48 and 6 then), numbered when model 3 landed.
 
 **D5. The model is frozen by a ledger entry before a validation corpus is
 read**, and the validation corpus is evaluated once (section 6.4, two corpora).
@@ -990,7 +989,7 @@ numerator, in wz, as the frame wz extends past the zenoh presets.
 
 **What the rule reads on the corpus**
 (`the_corpus_read_by_the_rule_of_model_three`, a report in floating point that
-was removed when model 3 shipped; section 6.8 has what the reader itself
+was removed when model 3 landed; section 6.8 has what the reader itself
 reads). Every flow's units, SN steps and the zenoh side of its other checks are
 replaced by the rule's; the checks are taken as independent within a zenoh
 group, the generous side for `no`. The region's two ends are the bounds already
@@ -1024,7 +1023,7 @@ them `undecided` until model 4 recognises them (D6).
 
 ### 6.8 How model 3 is computed, and what it reads (2026-11-02)
 
-Model 3 ships the rule of section 6.7: `model` reads 3, the field document
+Model 3 carries the rule of section 6.7: `model` reads 3, the field document
 moves to revision 49 and the session table to revision 7. Implementing it took
 two more decisions, recorded here with their reasons.
 
@@ -1121,7 +1120,7 @@ concentration of 2.
 
 ### 6.9 Model 4: a `no` from what the wire allows (2026-11-02)
 
-Model 4 ships: `model` reads 4, the field document moves to revision 50 and
+Model 4 lands: `model` reads 4, the field document moves to revision 50 and
 the session table to revision 8. It takes three decisions, under the owner's
 criterion of section 6.7, and corrects the reasoning of D6.
 
@@ -1227,7 +1226,7 @@ weighed and none is foreign. The parameters model 4 adds or moves:
 
 ### 6.10 Model 5: the derivation corrected, and two more derived checks (2026-11-03)
 
-Model 5 ships: `model` reads 5, the field document moves to revision 53 and
+Model 5 lands: `model` reads 5, the field document moves to revision 53 and
 the session table to revision 9. It corrects D11 and derives two more
 observations, under the owner's criterion of section 6.7.
 
@@ -1322,7 +1321,7 @@ parameters model 5 moves:
 
 ### 6.11 Model 6: a WebSocket message's front (2026-11-03)
 
-Model 6 ships: `model` reads 6, the field document moves to revision 54 and
+Model 6 lands: `model` reads 6, the field document moves to revision 54 and
 the session table to revision 10. It derives the observation section 6.10
 left for later.
 
@@ -1474,7 +1473,7 @@ until a new freeze, they are held as they were read.
 
 ### 6.14 Model 7: the measurement corrected under a frozen model (2026-11-14)
 
-Model 7 ships: `model` reads 7. Its rule is model 6's; what moves is the
+Model 7 lands: `model` reads 7. Its rule is model 6's; what moves is the
 priors the development corpus gives once the reader reads a batch as upstream
 does, in both halves of upstream's rule for a `Frame`'s records: they end at a
 transport id, and a record that does not decode fails the batch (below). It is
@@ -1547,7 +1546,7 @@ prior.
 **D16. A model whose measurement was wrong is superseded, not amended.** The
 freeze of section 6.12 registered model 6 "as the reader at this entry
 computes it", and its validation corpus was read once against that reader. The
-corrected reader is another reader, so the frozen object no longer ships:
+corrected reader is another reader, so the frozen object is no longer the reader:
 
 - Model 6's freeze and its report stand as what they were, a reading of model
   6 with the reader of that entry. Nothing refuted it, and nothing is

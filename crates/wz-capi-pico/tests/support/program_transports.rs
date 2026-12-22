@@ -25,7 +25,7 @@ use wz_host_sync::{Condvar, Mutex, MutexGuard};
 use wz_capi_pico::app_transport::{
     zext_internal_transport_check, zext_loaned_transport_t, zext_owned_transport_t,
     zext_transport_drop, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_t,
+    zext_transport_storage_t, zext_transport_t,
 };
 use wz_capi_pico::Z_OK;
 
@@ -87,7 +87,16 @@ impl ProgramTransports {
     ) -> *mut zext_owned_transport_t {
         let owned: *mut zext_owned_transport_t =
             Box::into_raw(Box::new(unsafe { std::mem::zeroed() }));
-        assert_eq!(unsafe { zext_transport_new(owned, calls) }, Z_OK);
+        assert_eq!(
+            unsafe {
+                zext_transport_new(
+                    owned,
+                    Box::leak(Box::new(zext_transport_storage_t::new())),
+                    calls,
+                )
+            },
+            Z_OK
+        );
         let mut slots = self.lock();
         assert_eq!(slots[index].owned, 0, "transport {index} is made once");
         slots[index].owned = owned as usize;

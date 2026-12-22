@@ -6,7 +6,7 @@
 //! given back once the message is handed or dropped, as zenoh-pico keeps `_dbuf_reliable` and
 //! `_dbuf_best_effort` for each peer (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 //! `static z_result_t _z_unicast_handle_fragment_inner(`). What an engine stages a link's
-//! fragments in where it names no reassembly Router (`docs/design/d1-10-pico-face-reassembly.md`):
+//! fragments in where it names no reassembly Router (`docs/design/face-fragment-rejoin.md`):
 //! no slot machine, no quota of chains, no deadline. A partial message waits for its next
 //! fragment, or for a fragment or a drop of its channel's gate that clears it. A group's members
 //! hold two such buffers each, in the member's row of the group's table ([`MemberRow`]), as

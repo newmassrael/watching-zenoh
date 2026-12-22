@@ -681,7 +681,7 @@ transport_tls = [
 # its identity turns it on. The files are the host's own calls
 # (`wz-host-file`, a declared node's maker's), the key and certificate rcgen's, and the read-back
 # the rustls identity the engine's TLS link presents (`wz-tls-rustls`'s material). Neither
-# names a runtime, so the door links none (docs/design/crate-layers.md).
+# names a runtime, so the door links none (docs/design/crate-layers-and-hooks.md).
 identity-make = ["transport_tls", "dep:wz-host-file", "dep:wz-tls-rustls", "dep:rcgen"]
 # `wz_capi_c_lifecycle_key` and `wz_capi_c_lifecycle_read` (`src/lifecycle.rs`): a node's lifecycle
 # verbs from a client. OFF by default: zenoh-c has no such doors, and they cost every build about

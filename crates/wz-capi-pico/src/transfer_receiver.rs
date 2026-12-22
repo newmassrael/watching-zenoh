@@ -1874,7 +1874,16 @@ mod tests {
         // SAFETY: as above; the time base is held by the receiver until its drop.
         unsafe {
             let mut time_base: zext_owned_time_base_t = core::mem::zeroed();
-            assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+            assert_eq!(
+                zext_time_base_new(
+                    &mut time_base,
+                    crate::prelude::Box::leak(crate::prelude::Box::new(
+                        crate::time_base::zext_time_base_storage_t::new()
+                    )),
+                    &calls
+                ),
+                Z_OK
+            );
             let mut judge = protection();
             let mut closure = closure_of(&told);
             let text = alloc::ffi::CString::new(SEGMENTS).expect("no NUL");

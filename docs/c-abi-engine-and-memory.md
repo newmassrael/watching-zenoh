@@ -1,6 +1,8 @@
-# The C ABI presets: one engine, no heap after open
+# One engine and no heap after open for the C ABI presets
 
-Status: decision record (owner, 2026-11-21: "cost not counted, the long-term correct structure, the
+Status: in progress, 2026-12-11.
+
+A decision record (owner, 2026-11-21: "cost not counted, the long-term correct structure, the
 textbook and final one"). It states the measured facts the decision rests on, the decision, what
 it costs, what was rejected and why, and the phases that carry it out, each with the gate and the
 ratchet that hold it. It is a design note, not a specification; the atomic store does not parse it.
@@ -80,9 +82,9 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   is allocated after the open; the resident set grows, up to the reservation, as the session uses
   its rows. On Linux, which overcommits by default, a first write may find no free memory where
   the reservation did not refuse; Windows charges the commit at the open, so there the open is the
-  whole guarantee (`docs/design/coop-open-memory.md`, section 5).
-- **E4. The host libraries are the MCU build plus an OS layer.** The Linux `.so` and the Windows
-  DLL become the same `no_std` build as the MCU images over an OS layer (`wz-runtime-posix`
+  whole guarantee (`docs/design/coop-zenoh-c-open-memory.md`, section 5).
+- **E4. The host libraries are the MCU build plus an OS layer.** The Linux and the Windows host
+  libraries become the same `no_std` build as the MCU images over an OS layer (`wz-runtime-posix`
   already covers Linux and Winsock), so `std` leaves the C libraries. pico's platform exports
   (`z_malloc`, `z_free`, the clocks, the mutexes) keep forwarding to the C library, as pico
   defines them; the library itself never calls them for its own memory.
@@ -96,7 +98,7 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   1. **Size:** every pico-ABI case held to WIN reads a D9 ratio at most 1.0, and the row is
      locked at WIN (`deploy/pico_host_ceiling.json`, `docs/upstream-parity.md` D9). The cases held
      to WIN are zenoh-pico's own preset feature bundle, like for like (D9 rule 10, owner
-     2026-11-28); the release DLL whole and `pico-default` are held by a ratchet that only
+     2026-11-28); the whole Windows library and `pico-default` are held by a ratchet that only
      refuses growth, and each door over the like-for-like library by a budget of its own.
   2. **Performance:** every cell of the host performance matrix reads WIN and its row is locked
      (`deploy/pico_perf_ceiling.json`, `scripts/host-bench/perf_matrix.py --gate`, D10).
@@ -106,14 +108,13 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   criterion (d), `no-allocation-in-operation` (D11, `docs/completeness-scoreboard.md`), is
   extended from the MCU images to the C ABI host libraries.
 
-- **E7. The releases, and the end state that closes them** (owner, 2026-11-21; the release form
-  decided again 2026-11-23). The release of 2026-12-01, the Windows DLLs with it, ships the
-  `no_std`, no-heap form: the cooperative engine without `std` over the OS layer (P4's form,
-  `os-windows` and `os-posix`), its memory taken at open from the limits (E3, P2). It is the one
-  form of the library a release carries. P1's form, the cooperative engine with `std` and the
-  heap, is not released: its build stays as the one the release form is compared and measured
-  against. Until P2 ends, what the release form still takes from the heap is the table of section
-  7 of `docs/c-abi-no-heap-pools.md`. The order of the work (owner, 2026-11-23): first the
+- **E7. The library's one form, and the end state that closes it** (owner, 2026-11-21; the form
+  decided again 2026-11-23). The library's one form is the `no_std`, no-heap form: the
+  cooperative engine without `std` over the OS layer (P4's form, `os-windows` and `os-posix`),
+  its memory taken at open from the limits (E3, P2). P1's form, the cooperative engine with
+  `std` and the heap, stays as the build the `no_std` form is compared and measured against.
+  Until P2 ends, what the `no_std` form still takes from the heap is the table of section 7 of
+  `docs/c-abi-no-heap-pools.md`. The order of the work (owner, 2026-11-23): first the
   `no_std`, no-heap form wins all three axes, size (D9), performance (D10) and the allocations
   after open (D12); then the `std` form and the other feature combinations are refactored to win
   in turn, one at a time. The end state is gated, each gate locked once met: D9, every pico-ABI
@@ -174,9 +175,9 @@ What is lost, stated:
 - **tokio everywhere.** A runtime the MCU cannot carry and pico's single-threaded arm cannot
   honour (pico's contract has the work done inside `zp_read`); it keeps the heap and the threads
   the safety rule forbids, and its size is the measured 5.10 of the client.
-- **A heap-backed C ABI with a second, no-heap form.** Two forms of one ABI are two products to
+- **A heap-backed C ABI with a second, no-heap form.** Two forms of one ABI are two libraries to
   test and two sets of failure behaviour (one ends the process, one returns a code), and the
-  heap form is the one that would be shipped by default and the no-heap one the one that rots.
+  heap form is the one that would be built by default and the no-heap one the one that rots.
   The decision is one form. The Rust API preset is not a C ABI and keeps its heap.
 - **A `std` host library.** `std` brings its panic machinery and backtrace symbolizer
   (estimated 150,000 to 350,000 bytes per case, `docs/size/readings/host-size-debt.md` on its branch,
@@ -193,7 +194,7 @@ source and the `footprint_attribution.py` scope that turns it into a measurement
 
 | what | bytes | basis | removed by |
 |------|------:|-------|-----------|
-| unwind tables, landing pads, `catch_unwind` at every door | about 187,000 | estimate: the 18.2 percent the tokio client measured (`pico-client` 1,989,401 to `pico-client-small` 1,627,962, 361,439 bytes) applied to the cooperative client | P4 (a `no_std` library cannot unwind), or earlier by a `panic = "abort"` shipped profile once the no-panic gate holds (decision Q5) |
+| unwind tables, landing pads, `catch_unwind` at every door | about 187,000 | estimate: the 18.2 percent the tokio client measured (`pico-client` 1,989,401 to `pico-client-small` 1,627,962, 361,439 bytes) applied to the cooperative client | P4 (a `no_std` library cannot unwind), or earlier by a `panic = "abort"` library profile once the no-panic gate holds (decision Q5) |
 | `std`'s panic hook and backtrace symbolizer (`backtrace_rs`, `gimli`, `addr2line`, `miniz_oxide`, `rustc_demangle`) | 150,000 to 350,000 | estimate (`docs/size/readings/host-size-debt.md` Q5); `panic = "abort"` alone keeps it | P4 |
 | the allocator's growth paths and the collections (`RawVec` growth, B-trees, `hashbrown`, deques, the drop glue of boxed trait objects, text built with `format!`) | not estimated | no reading; scope `alloc::\|hashbrown\|btree\|as core::fmt::(Debug\|Display)` before and after | P2 |
 | `log` call sites (21 in `wz-session-core`) | small | estimate (`docs/size/readings/host-size-debt.md` Q4) | a static level for the C libraries (open question) |
@@ -233,9 +234,9 @@ before and after); P4 changes no path a message takes. The end state is every ro
 ## 6. Migration
 
 Each phase has a gate that judges it and a ratchet that keeps what it took. A ratchet's row only
-moves toward its target, and a reading under it is committed as the tighter row. The release of
-2026-12-01 ships P4's `no_std` form, allocating nothing after open as far as P2 has come (E7, owner
-2026-11-23); P1's `std` package is not released. The gates of E7 close the end state.
+moves toward its target, and a reading under it is committed as the tighter row. P4's `no_std`
+form is the library's one form, allocating nothing after open as far as P2 has come (E7, owner
+2026-11-23); P1's `std` build is what it is compared against. The gates of E7 close the end state.
 
 - **P1. The package on the cooperative engine (`std`).** The pico library (the Linux `.so`, the
   Windows DLL of `scripts/lib/pico_windows_package.py`) is built on the cooperative engine for
@@ -243,8 +244,8 @@ moves toward its target, and a reading under it is committed as the tighter row.
   `engine-coop` where it names `engine-tokio` today, and a capability only the tokio engine has
   is out of the package until P3 brings it. Gate: the package's case in
   `capability_cost_gate.py` and its D9 row; zenoh-pico's API tests (Layer Z) and Layer C1co on
-  the package build. Ratchet: the case's D9 row. Its `std` package is not released (owner,
-  2026-11-23, E7): a release ships P4's form, and the `std` build of this phase is the one that
+  the package build. Ratchet: the case's D9 row. Its `std` build is not the library's form (owner,
+  2026-11-23, E7): the library is P4's form, and the `std` build of this phase is the one that
   form is compared and measured against (`pico_windows_package.py --stdlib std`, the `std` rows
   of the Platform lane's `package-windows`).
 - **P2. The no-heap ratchet.** Allocations after open are counted per operation family by a
@@ -281,14 +282,14 @@ moves toward its target, and a reading under it is committed as the tighter row.
   pico crate per host: `os-posix` on a POSIX host, `os-windows` on Windows (the MSVC targets:
   Winsock waited on with `WSAPoll`, the Win32 slim reader/writer lock, condition variable and
   threads, the performance counter, the system's random number generator, and the process heap
-  as the allocator until P2 ends). It is the form a release ships (owner, 2026-11-23, E7): the
-  Windows package is built in it unless told another (`pico_windows_package.py --stdlib nostd`,
+  as the allocator until P2 ends). It is the library's one form (owner, 2026-11-23, E7): the
+  Windows library is built in it unless told another (`pico_windows_package.py --stdlib nostd`,
   one library, as the additional library of the split form has no form without `std`), and the
   Platform lane's `package-windows` gates its rows, builds the `std` form beside it to compare
   against and prints the size of the size gate's client in both forms there, the one host that
-  can read a Windows DLL. The C examples of the package run against the `os-posix` build on the
-  Linux row of the lane's `capi-examples` and against the `os-windows` one on its Windows row. A
-  release carries no Linux package; the target-build contract's entry (`scripts/lib/wz_package.py`,
+  can read a Windows DLL. The C examples run against the `os-posix` build on the
+  Linux row of the lane's `capi-examples` and against the `os-windows` one on its Windows row. The
+  target-build contract's entry (`scripts/lib/wz_package.py`,
   platform `linux-x86_64-glibc`) still builds the crate's default (`std`) or a profile's list,
   and has no `no_std` form yet.
 - **P5. The tokio engine path of the C libraries is deleted.** Preconditions: P3 at 0, and every
@@ -346,13 +347,13 @@ The questions this record left open, decided. Each keeps its number, so a refere
   dropped and counted. Reason: this is what a message's congestion control already states in
   zenoh (`block` holds the sender, `drop` drops), so the lane keeps that meaning rather than
   adding a third one.
-- **Q5. `panic = "abort"` comes with a no-panic gate.** The shipped profile switches to abort
-  only once a gate proves the shipped C library's panic paths absent: a link-time check that no
+- **Q5. `panic = "abort"` comes with a no-panic gate.** The library profile switches to abort
+  only once a gate proves the C library's panic paths absent: a link-time check that no
   panic entry is reachable from the exported doors. Until then the library unwinds and the
   doors' `catch_unwind` (`ffi::guarded`) stays. Reason: with abort, a panic that reaches a door
   ends the process where it returns an error code today; the gate makes "no door panics" a
   measured property before the unwinding share of section 5 is taken. The gate is
-  `scripts/lib/no_panic_gate.py` (Layer C1cs): it reads the call graph of each shipped library
+  `scripts/lib/no_panic_gate.py` (Layer C1cs): it reads the call graph of each C library
   (the zenoh-c ABI's `capic-default` and the pico ABI's `pico-client`, rows of
   `deploy/no_panic_reach.json`) from every door to the panic entries, counts a call it cannot
   resolve (a `dyn` method, a C callback) as reaching one, and holds the doors that reach a panic,
@@ -373,7 +374,7 @@ The questions this record left open, decided. Each keeps its number, so a refere
 
 ## 8. No door panics: what the gate reads and which track removes it
 
-Decision Q5 is read per library: each shipped library aborts once its own row of
+Decision Q5 is read per library: each C library aborts once its own row of
 `deploy/no_panic_reach.json` reads no door reaching a panic, so one library does not wait on
 another. The profile is already the library's own: the pico ABI's library is built with
 `capi-nostd` (or `capi-small`), which aborts and carries no unwind tables

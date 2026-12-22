@@ -52,8 +52,8 @@ row that reads at or under zenoh-pico then is closed with no code.
 | step | rows | over zenoh-pico at `f4a5cf0e13`, api / client / peer | what is known of them |
 |---|---|---:|---|
 | left-doors | the doors area | 45,588 / 13,797 / 17,068 | the largest area with no step; the edge steps DR1 to DR4, DS1, SW1 and SW2 landed after the reading |
-| left-read | the read turn, the inbound records and the transport | 54,204 / 14,301 / 27,957 | no body is there twice (`docs/design/receive-one-reader.md` 8.9): at `6e81be7263` the api image holds `Session::look` 9,083 B, `SessionState::look` 7,329, `session_turn` 6,161 and `pump` 4,693, and the client's 1,258 and 1,979 of the two looks; read by line, with their targets and the steps LR-1 to LR-5, in `docs/design/d6-one-lock.md` 14 |
-| left-platform | the locks, the waits, the tasks and the admin space | 2,782 / 641 / 707 | each side lock has a reader outside the session's lock (`docs/design/d6-one-lock.md` 13); irb-R1 landed after the reading |
+| left-read | the read turn, the inbound records and the transport | 54,204 / 14,301 / 27,957 | no body is there twice (`docs/design/receive-one-reader.md` 8.9): at `6e81be7263` the api image holds `Session::look` 9,083 B, `SessionState::look` 7,329, `session_turn` 6,161 and `pump` 4,693, and the client's 1,258 and 1,979 of the two looks; read by line, with their targets and the steps LR-1 to LR-5, in `docs/design/one-lock.md` 14 |
+| left-platform | the locks, the waits, the tasks and the admin space | 2,782 / 641 / 707 | each side lock has a reader outside the session's lock (`docs/design/one-lock.md` 13); irb-R1 landed after the reading |
 | left-advanced | the advanced planes of the session, driver and transport | 7,626 / 0 / 0 | AV2 and AV3 landed after the reading |
 | left-matching | write filters and matching listeners | 2,252 / 1,202 / 1,159 | one told writer (S2-1 to S2-4) landed after the reading |
 | left-lease | keep-alives, leases and the session's dues | 2,457 / 676 / 795 | one writer of a link's due (S1R-9) landed after the reading |

@@ -4,7 +4,8 @@ section = "6.2"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "one-owner-1218"
+owner = "link-pick-1221"
+# Taken into LC-4 (docs/design/put-link-choice.md section 9): one put body, one owner.
 # Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
 # (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
 # the owner's one body. The spike of note 6.3 measures the new body before the next step.

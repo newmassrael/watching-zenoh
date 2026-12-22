@@ -763,8 +763,8 @@ pub struct TxQueueSizeOutOfRange {
 }
 
 impl TxQueueConf {
-    /// Upstream's queue sizes and waits, with the two policies the queue carries
-    /// (`tx-no-progress-deadline`, `tx-expiry-keeps-session`) as `policy` holds them: the queue a
+    /// Upstream's queue sizes and waits, with the three policies the queue carries
+    /// (`tx-no-progress-deadline`, `tx-expiry-keeps-session`, `droppable`) as `policy` holds them: the queue a
     /// creator builds beside the snapshots it hands the session in [`SessionInitParams::policy`]
     /// and [`SessionInitParams::limits`], whose `TX_NO_PROGRESS_WINDOW_US` is the window.
     pub const fn of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
@@ -776,13 +776,14 @@ impl TxQueueConf {
         }
     }
 
-    /// Upstream's queue sizes and waits, with the two policies the queue carries at upstream's
-    /// behaviour: no window but the total wait, and an expiry that closes the session.
+    /// Upstream's queue sizes and waits, with the three policies the queue carries at upstream's
+    /// behaviour: no window but the total wait, an expiry that closes the session, and a
+    /// best-effort message dropped for want of room as one whose congestion control is drop.
     ///
     /// This is the queue a zenoh configuration's `transport/link/tx/queue` section describes
     /// before any session holds it, and the queue of a push that is never made to wait. A
     /// session's queue is built with [`Self::of_snapshot`] from the snapshots it is handed,
-    /// which is where the two policies and the window are decided.
+    /// which is where the policies and the window are decided.
     pub const fn upstream() -> Self {
         Self {
             sizes: [crate::link::TxQueueShape::DEFAULT_SIZE; crate::qos::Priority::NUM],
@@ -829,10 +830,11 @@ impl TxQueueConf {
     /// pico writes on its own thread, where here a second thread writes, and a lane of four
     /// frames of 1 KiB made the two wait for each other after every four.
     ///
-    /// The two policies the queue carries, `tx-fragment-credit`, which decides whether its chains
-    /// end as zenoh's do, `tx-held-wait`, which decides what a held conduit costs, and
-    /// `query-replies-with-final`, which decides whether replies wait for their `Final`, are
-    /// taken from `policy`, and the queue size and the window of
+    /// The policies the queue carries, `tx-fragment-credit`, which decides whether its chains
+    /// end as zenoh's do, `tx-held-wait`, which decides what a held conduit costs,
+    /// `query-replies-with-final`, which decides whether replies wait for their `Final`, and
+    /// `droppable`, which decides what may be dropped for want of room, are taken from
+    /// `policy`, and the queue size and the window of
     /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
     /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
@@ -1680,18 +1682,27 @@ mod no_progress_tests {
         }
     }
 
-    /// Upstream's queue is the queue of a snapshot whose two queue policies are upstream's
+    /// Upstream's queue is the queue of a snapshot whose three queue policies are upstream's
     /// behaviour, whatever the build states for them: the policies are the snapshot's alone, and
-    /// every other number is the same in both.
+    /// every other number is the same in both. Where the build's domain of `droppable` holds
+    /// zenoh's value, upstream's queue drops a best-effort message as zenoh does. Turned red by a
+    /// queue policy of the snapshot left out of the comparison, or an upstream queue that drops
+    /// as pico does.
     #[test]
     fn upstreams_queue_holds_upstreams_behaviour_and_the_queues_own_numbers() {
+        use crate::policy::Droppable;
+        use crate::policy_binding::PolicyValue;
         let upstream = TxQueueConf::upstream();
         assert_eq!(upstream.no_progress_us, None);
         assert!(!upstream.expiry_keeps_session);
+        if Droppable::DOMAIN.contains(Droppable::BestEffortOrDrop) {
+            assert_eq!(upstream.droppable.get(), Droppable::BestEffortOrDrop);
+        }
         assert_eq!(
             TxQueueConf {
                 no_progress_us: zenoh_queue().no_progress_us,
                 expiry_keeps_session: zenoh_queue().expiry_keeps_session,
+                droppable: zenoh_queue().droppable,
                 ..upstream
             },
             zenoh_queue()

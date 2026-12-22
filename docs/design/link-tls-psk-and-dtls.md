@@ -1,5 +1,7 @@
 # Pre-shared keys on `tls/` and a `dtls/` link
 
+Status: reference, 2026-12-18.
+
 Two link extensions of wz past its presets, each a switch that is off by default
 (`deploy/wz-config.toml`): a `tls/` endpoint whose two ends prove one pre-shared key in place of
 certificates (`link-tls-psk`, TLS 1.3's external key, RFC 8446), and a datagram link sealed by

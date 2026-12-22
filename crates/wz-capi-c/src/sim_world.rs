@@ -31,9 +31,10 @@ use crate::app_transport::{
     wz_capi_c_link_t, wz_capi_c_loaned_transport_t, wz_capi_c_owned_transport_t,
     wz_capi_c_transport_accepted, wz_capi_c_transport_drop, wz_capi_c_transport_event,
     wz_capi_c_transport_loan, wz_capi_c_transport_move, wz_capi_c_transport_new,
-    wz_capi_c_transport_received, wz_capi_c_transport_t, WZ_CAPI_C_LINK_CLOSED,
-    WZ_CAPI_C_LINK_EVENT_CLOSED, WZ_CAPI_C_LINK_EVENT_WRITABLE, WZ_CAPI_C_LINK_OK,
-    WZ_CAPI_C_LINK_STREAM_DIAL, WZ_CAPI_C_LINK_STREAM_LISTEN, WZ_CAPI_C_LINK_WOULD_BLOCK,
+    wz_capi_c_transport_received, wz_capi_c_transport_storage_t, wz_capi_c_transport_t,
+    WZ_CAPI_C_LINK_CLOSED, WZ_CAPI_C_LINK_EVENT_CLOSED, WZ_CAPI_C_LINK_EVENT_WRITABLE,
+    WZ_CAPI_C_LINK_OK, WZ_CAPI_C_LINK_STREAM_DIAL, WZ_CAPI_C_LINK_STREAM_LISTEN,
+    WZ_CAPI_C_LINK_WOULD_BLOCK,
 };
 use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use crate::drive_mode::{wz_capi_c_config_drive, WZ_CAPI_C_DRIVE_APPLICATION};
@@ -224,8 +225,14 @@ impl World {
         let owned = Box::into_raw(Box::new(wz_capi_c_owned_transport_t {
             handle: core::ptr::null_mut(),
         }));
-        // SAFETY: a place of the world's own, and the calls, which the transport copies.
-        assert_eq!(unsafe { wz_capi_c_transport_new(owned, &calls) }, Z_OK);
+        // The world's transports stand until the process ends: their storages are let be.
+        let storage = Box::leak(Box::new(wz_capi_c_transport_storage_t::new()));
+        // SAFETY: a place of the world's own, a storage nothing else is given, and the calls,
+        // which the transport copies.
+        assert_eq!(
+            unsafe { wz_capi_c_transport_new(owned, storage, &calls) },
+            Z_OK
+        );
         state.transports.push(owned as usize);
         (index, owned)
     }

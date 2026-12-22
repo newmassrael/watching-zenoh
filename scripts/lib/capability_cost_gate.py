@@ -406,11 +406,15 @@ def nostd_form(image: str, *configs: str) -> Mapping[str, object]:
 
 def release_form(image: str) -> Mapping[str, object]:
     """How the gate builds the library a release ships without `std` on Linux for `image`, as
-    `Case` fields: `nostd_form` with the relocations packed, the unwind tables discarded and the
-    run's code laid out (the files above), and the names such a library leaves undefined and needs
-    (pico-client-coop-nostd's note says why)."""
+    `Case` fields: `nostd_form` with the relocations packed and the unwind tables discarded (the
+    files above), and the names such a library leaves undefined and needs (pico-client-coop-nostd's
+    note says why). The gate measures the first link: the release lays it out again by a plan of
+    its own build (docs/design/rss-parity.md section 7.6), which moves where functions lie and not
+    what they are, so the form's layout is left out here and a case is laid out only by the plan
+    `case_build` is given."""
     return types.MappingProxyType({
-        **nostd_form(image, *(f".cargo/{name}.toml" for name in capi_library_build.RELEASE_FORM)),
+        **nostd_form(image, *(f".cargo/{name}.toml" for name in capi_library_build.RELEASE_FORM
+                              if name != capi_library_build.RUN_TEXT)),
         "forbid_undefined": (r"^rust_eh_personality$", r"^_Unwind_Resume(@|$)"),
         "require_needed": (r"^libc\.so",),
     })
@@ -481,7 +485,7 @@ CLOCK = r"uhlc|NodeClock"
 # since 3d47ed315): the limit is not the plane, so its names are not read as it.
 ADVANCED = r"(?<!max_)advanced_publisher|(?<!Max)AdvancedPublisher"
 # Each upstream's own arms of the advanced rules (`wz-ext-pubsub`'s `AdvancedContract`, D-S9-1 of
-# docs/design/s9-advanced-on-primitives.md): the `@adv` key's reader and a history get's age text
+# docs/design/advanced-bytes-by-part.md): the `@adv` key's reader and a history get's age text
 # of each. A door turns on the contract it hands, so an image of the zenoh-pico door alone links
 # zenoh-pico's arms and none of zenoh's, and the zenoh-c door's the reverse; each is the other's
 # control.
@@ -550,7 +554,7 @@ DTLS_LINK = r"^wz_tls_cookies_new$"
 # links no counting body.
 POOL_COUNTS = v0_method("wz_capi_pico::process_pool::Pools", "counted")
 # The cooperative engine's settle of the links' Interests after a declaration (`interest-answer`,
-# docs/c-abi-migration/feature-parity.md FP-M1a), which docs/design/d4-declarations-once.md D4.5
+# docs/c-abi-migration/feature-parity.md FP-M1a), which docs/design/declarations-sent-once.md D4.5
 # took out of the source: a link's Interest is answered in its own arm, from the tables, and what a
 # kept one asks for is told with each declaration, so no build links a settle.
 LINK_INTEREST_ANSWER = v0_body("wz_capi_coop::engine", "settle_links")
@@ -566,12 +570,12 @@ KEPT_INTEREST_RECONCILE = v0_body("wz_capi_coop::engine::registry", "reconcile_f
 # read beside it reads nothing, so none of it is linked.
 CONCURRENT_READS = v0_method("wz_capi_coop::engine::Session", "lead_read|step_lent")
 # The cursor a replay of the cooperative engine counted its place in the declarations by
-# (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the writer of what each face
+# (`declaration-sync-pacing`, docs/design/declarations-sent-once.md 8.4): the writer of what each face
 # is owed tells a replay's turns, and the tables keep what each face was told, so no place is
 # counted.
 PACED_TRANSFER = r"wz_session_core::replay_cursor::"
 # The reassembly Router a face's fragments rejoin in (`reassembly-router`,
-# docs/design/d1-10-pico-face-reassembly.md): its module, its slots' SCE machine, its lend to a
+# docs/design/face-fragment-rejoin.md): its module, its slots' SCE machine, its lend to a
 # link's receive and the one ingest body behind both receives. Off, as in the zenoh-pico preset, a
 # link's fragments and a group member's rejoin in buffers of their own
 # (`wz_session_core::face_rejoin`), one for each reliability, as zenoh-pico's peer entries hold
@@ -1746,8 +1750,7 @@ CASES: tuple[Case, ...] = (
                   PICO_ADV_ARMS),
          ledger=True,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
-              "files, the run-text layout among them, and the names it leaves undefined and "
-              "needs) with the features of the library pico_windows_package.py --size-features "
+              "files and the names it leaves undefined and needs) with the features of the library pico_windows_package.py --size-features "
               "builds first, so the two lanes build one feature set, each on its own platform. No "
               "budget and no ceiling row until the first reading: --measure prints both"),
     # The twin above with the `south-on-interest` value of `key-declaration-demand` carried
@@ -3078,12 +3081,9 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
     dependency again (the size ledger's `--per-feature` steps). The library is the one that ships:
     the compiler reads the ship rule's argument file last (`ship`, `case_ship_rule` when not
     given), and the plan carries that rule read back (`names`), for a reader of its line tables.
-    With `run_text_list` the library's run is laid out by that list in the place of the committed one: the case's
-    first link (`first_link`) in the same environment, so no dependency is compiled again, and the list handed to
-    the library's own compile alone by `cargo rustc` (`capi_library_build.laid_out_args`); a list that lists
-    nothing, and a case that lays no run out, are refused (ValueError)."""
-    if run_text_list is not None:
-        case = first_link(case)
+    With `run_text_list` the library's run is laid out by that list: the case's own build, its first link, in the
+    same environment, so no dependency is compiled again, and the list handed to the library's own compile alone by
+    `cargo rustc` (`capi_library_build.laid_out_args`); a list that lists nothing is refused (ValueError)."""
     stated = case_limits(case) if limits is None else dict(limits)
     target = case_target(case) if target_dir is None else target_dir
     laid: tuple[str, ...] = ()
@@ -4705,7 +4705,7 @@ def cmd_selftest() -> int:
            plain.ship == selftest_ship
            and plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[-1] == f"@{selftest_ship.args}"
            and not any("@" in arg for arg in plain.link_args))
-    # A case laid out by a list of its own run: its first link, and that list's link of the same compilation.
+    # A case laid out by a list of its own run: the case is its first link, and that list's link is of its compilation.
     linux_cfg = {"unix", 'target_family="unix"', 'target_os="linux"', 'panic="abort"'}
     released = Case("t", "wz-capi-pico", "libt.so", "a", 1, **NOSTD_RELEASE_FORM)
     with tempfile.TemporaryDirectory() as tmp:
@@ -4725,22 +4725,21 @@ def cmd_selftest() -> int:
                 return True
             return False
 
-        whole, first, laid = linked(released), linked(first_link(released)), linked(released, own)
+        first, laid = linked(released), linked(released, own)
         script = laid.cmd[-1].rsplit("-T,", 1)[-1]
-        committed = [arg for arg in whole.link_args if arg.endswith("link/run-text.ld")]
-        expect("a case's first link leaves the committed list out, and the link by a list of its own is that "
-               "link's build, its environment the same so no dependency is compiled again, with the list kept by "
-               "its content and handed to the library's own compile alone",
-               str(CRATES / RUN_TEXT_CONFIG) in whole.cmd and str(CRATES / RUN_TEXT_CONFIG) not in first.cmd
-               and len(committed) == 1 and committed[0] not in first.link_args
-               and laid.env == first.env and laid.lib == first.lib == whole.lib
+        expect("a release case is its first link, no list laying it out, and the link by a list of its own is "
+               "that link's build, its environment the same so no dependency is compiled again, with the list kept "
+               "by its content and handed to the library's own compile alone",
+               str(CRATES / RUN_TEXT_CONFIG) not in first.cmd
+               and not any(arg.startswith("-Wl,-T,") and arg.endswith(".ld") and "run-text" in arg
+                           for arg in first.link_args)
+               and laid.env == first.env and laid.lib == first.lib
                and laid.cmd[:2] == ("cargo", "rustc") and laid.cmd[2:-4] == first.cmd[2:]
                and laid.cmd[-4:-1] == ("--lib", "--", "-C")
                and pathlib.Path(script).read_text(encoding="utf-8") == own.read_text(encoding="utf-8")
-               and f"-Wl,-T,{script}" in laid.link_args and committed[0] not in laid.link_args)
-        expect("a list that lists nothing, and a case that lays no run out by a list, are refused",
-               refused_link(released, empty) and refused_link(first_link(released), own)
-               and refused_link(released, pathlib.Path(tmp) / "none.ld"))
+               and f"-Wl,-T,{script}" in laid.link_args)
+        expect("a list that lists nothing, and no list, are refused",
+               refused_link(released, empty) and refused_link(released, pathlib.Path(tmp) / "none.ld"))
     unshipped = CaseBuild(plain.cmd, {**plain.env, build_normalization.ENCODED_RUSTFLAGS: "\x1f".join(
         plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[:-1])}, plain.lib, plain.link_args,
         plain.ship, plain.names)
@@ -4879,9 +4878,10 @@ def cmd_selftest() -> int:
            and discards_unwind_tables(bare_build.link_args)
            and PACKED_RELOCS_LINK in bare_build.link_args
            and not any(k.endswith("_LINKER") for k in bare_build.env))
-    expect("the pico client without std is laid out by the run-text script, and its reference is not",
-           RUN_TEXT_CONFIG in by_case["pico-client-coop-nostd"].cargo_configs
-           and RUN_TEXT_LINK in bare_build.link_args
+    expect("the pico client without std is measured as its first link, no run-text script laying it out, "
+           "as its reference is not",
+           RUN_TEXT_CONFIG not in by_case["pico-client-coop-nostd"].cargo_configs
+           and RUN_TEXT_LINK not in bare_build.link_args
            and not any(RUN_TEXT_SCRIPT in arg for arg in reference_build(bare_build.link_args)[0])
            and discards_unwind_tables(reference_build(bare_build.link_args)[0]))
     win_build = built(by_case["pico-client-coop-nostd"],

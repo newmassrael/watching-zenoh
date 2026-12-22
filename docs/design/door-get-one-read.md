@@ -1,6 +1,8 @@
-# The get door, one read of what it is moved (replacement ONE-query, the door's step 1)
+# One read of a get's moved values at the door
 
-The get doors of the pico C ABI (`z_get`, `z_get_with_parameters_substr`, `z_querier_get`,
+Status: in progress, 2026-12-19.
+
+Step 1 of replacement ONE-query. The get doors of the pico C ABI (`z_get`, `z_get_with_parameters_substr`, `z_querier_get`,
 `z_querier_get_with_parameters_substr`, `z_liveliness_get` and the wz twins) are rows of one
 body, `order_get` (`crates/wz-capi-pico/src/get.rs`), which writes the get once where the engine
 reads it. That body is the largest of the third axis of `docs/size/steps/one-owner.md` (3.6, the

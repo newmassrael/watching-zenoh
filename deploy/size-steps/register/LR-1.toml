@@ -1,5 +1,5 @@
 title = "a find, a handle's step and a hold's let-go one body each, called where no message passes"
-design = "docs/design/d6-one-lock.md"
+design = "docs/design/one-lock.md"
 section = "14.4"
 status = "branch"
 branch = "size-lr-1214"

@@ -1,20 +1,23 @@
-# Behaviour capabilities as policies: carried by the build, turned on by the session
+# Behaviour capabilities as session policies
 
-Status: design, 2026-12-03. Branch `behaviour-policy-1203`, based on int-dll-1202 25b04a93f7.
-Line numbers below are of that commit.
+Status: reference, 2026-12-22.
+
+How a capability that changes behaviour is carried by the build and turned on by a session policy.
+The rows are the `[[policy]]` entries of `deploy/wz-config.toml` that name a `capability`; the line
+numbers of that file below are of `25b04a93f7`.
 
 ## 1. What is asked
 
-The owner ruled on 2026-12-03 for the Windows C library: the release DLL is built with every
+The owner ruled on 2026-12-03 for the Windows C library: its full-capability build carries every
 capability, its behaviour is upstream's by default, and a behaviour that is wz's own acts only
 when the session's document or policy turns it on. A target whose size matters (an MCU image)
 keeps choosing by the build, as today.
 
-Today a capability that changes behaviour changes it as soon as it is compiled: the release
-library (`configs/profiles/host-peer-ext.conf`) turns on 24 wz-own behaviours that the
-zenoh-pico preset leaves off, and a build that adds `local-subscriber` or
-`multicast-declarations` delivers and declares differently whether or not the program asked.
-This lane gives each such capability a policy: the capability carries the code, the policy turns
+Before this design a capability that changed behaviour changed it as soon as it was compiled: the
+profile `configs/profiles/host-peer-ext.conf` turned on 24 wz-own behaviours that the
+zenoh-pico preset leaves off, and a build that added `local-subscriber` or
+`multicast-declarations` delivered and declared differently whether or not the program asked.
+The design gives each such capability a policy: the capability carries the code, the policy turns
 it on, and the policy's default is upstream's.
 
 ## 2. Doors and behaviours
@@ -36,8 +39,8 @@ raweth-transport (an endpoint scheme), advanced, clock-source, event-ring, super
 resource-snapshot, pool-monitor, session-memory, declarations-synced-event,
 remote-declaration-watch, connectivity, link-event-cause, link-facts, admin-space
 (`zp_start_admin_space`, and `auto_start_admin_space` defaults off), session-step, config-drive,
-redeclare, testing-doors and transmit-hold (wz's test hooks, `zext_testing.h`: in no release,
-owner 2026-12-03), open-declared, get-to-peer,
+redeclare, testing-doors and transmit-hold (wz's test hooks, `zext_testing.h`: in no profile but
+the tests', owner 2026-12-03), open-declared, get-to-peer,
 get-options, callbacks-refused, locality-check, encoding-parts, publication-options,
 publisher-settings, tls-mbedtls (an endpoint scheme), e2e-sender, e2e-receiver, e2e-sender-demux,
 instance-key, segment-sender, e2e-supervision, replay-cache, message-catalog, message-payload,
@@ -66,19 +69,19 @@ each acts through the zenoh configuration key upstream reads with upstream's def
 | multicast-locator-keys | deploy/wz-config.toml:2280 | zenoh-pico's group link reads `iface` and `join` alone | `#ttl=`, `#bind=`, `#dscp=` on a group endpoint |
 | config-limits | deploy/wz-config.toml:2204 | zenoh-pico holds an unknown numbered key unread | `ZEXT_CONFIG_LIMITS_KEY` |
 
-A program written for zenoh-pico states none of these, so the release library may carry them
-with no policy. The refusal that the capability's absence gives is the build-time form of the
+A program written for zenoh-pico states none of these, so the full-capability profile may carry
+them with no policy. The refusal that the capability's absence gives is the build-time form of the
 same rule.
 
 ### 2.4 Build-time (5, and the option fields of two)
 
-| Capability | Declared | Why a session cannot choose it | Release profile |
+| Capability | Declared | Why a session cannot choose it | Full-capability profile |
 |---|---|---|---|
 | multi-thread | deploy/wz-config.toml:1406 | the header arm: task doors and struct sizes differ between the arms | zenoh-pico's default, on |
 | unstable-api | deploy/wz-config.toml:1311 | option fields (`reliability`, `source_info`, `cancellation_token`) in structs the program allocates | on, as today (Q2) |
 | link-peer | deploy/wz-config.toml:1485 | the views of a message keep room for the peer, so object sizes differ | upstream's sizes, off (Q2) |
 | local-subscriber, local-queryable (their option fields) | deploy/wz-config.toml:1379, deploy/wz-config.toml:1389 | `allowed_origin` / `allowed_destination` in the option structs, each behind its build switch (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`) | Q2; the delivery itself is a behaviour (section 3) |
-| face-send-places | deploy/wz-config.toml:2370 | the single-threaded library's send locks: one per face or the session's alone (`crates/wz-capi-coop/build.rs` cfg `wz_face_places`); the multi-threaded library keeps a place per face either way | none in the multi-threaded release arm; the single-threaded arm follows upstream (off) |
+| face-send-places | deploy/wz-config.toml:2370 | the single-threaded library's send locks: one per face or the session's alone (`crates/wz-capi-coop/build.rs` cfg `wz_face_places`); the multi-threaded library keeps a place per face either way | none in the multi-threaded arm; the single-threaded arm follows upstream (off) |
 | gossip (pico ABI) | deploy/wz-config.toml:1275 | the cooperative engine has no gossip plane; the pico ABI runs it on the tokio engine alone (`default_off_abis = ["pico"]`) | absent, as upstream |
 
 ## 3. The behaviour capabilities
@@ -205,34 +208,33 @@ A policy has one `default`. Every new policy here is read only by the cooperativ
 pico ABI, so its default is zenoh-pico's. handshake-cookie is the exception: the session core reads
 it for both ABIs, its default `stateless` is zenoh's, and zenoh-pico's acceptor is `fixed` with an
 empty cookie. It states `pico_default = "fixed"` (Q1): `configs/zenoh-pico_defconfig` chooses
-it, so every preset over zenoh-pico, the release library's among them, accepts as zenoh-pico does,
+it, so every preset over zenoh-pico, `host-peer-ext-admin` among them, accepts as zenoh-pico does,
 and zenoh-pico's own statement names `fixed` as its upstream. A cargo-only build of the pico ABI
 still defaults to `stateless`, and the `standard` profile states `stateless`: a document that
 names `standard` on a pico build moves the acceptor to zenoh's.
 
-### 4.4 The release library
+### 4.4 The full-capability profile
 
-The release library (`configs/profiles/host-peer-ext-admin.conf` and its single-threaded arm
-`host-peer-ext-admin-st.conf`) carries every behaviour capability whose policy chooses it at the
-open (owner, 2026-12-03: the release DLL carries every capability, and the session's document or
-policies turn each behaviour on); it states no behaviour policy, so each stays at its default, the
+The profile `host-peer-ext-admin` (`configs/profiles/host-peer-ext-admin.conf` and its
+single-threaded arm `host-peer-ext-admin-st.conf`) carries every behaviour capability whose policy
+chooses it at the open (the owner's ruling of section 1); it states no behaviour policy, so each stays at its default, the
 behaviour of zenoh-pico's session, and a session opens as zenoh-pico's. `accept-cookie` is carried
 under `handshake-cookie = fixed`, zenoh-pico's acceptor, and `concurrent-reads` in the
-multi-threaded arm alone, which it implies. Because the release library has `config-policy` and
+multi-threaded arm alone, which it implies. Because the profile has `config-policy` and
 `config-document`, rule 3 does not turn them on. It leaves out `face-send-places`, a choice of the
 build; and `local-subscriber`, `local-queryable` and `multicast-declarations`, which
-map switches of zenoh-pico's the package's `config.h` states (`docs/release-proof-pico-windows.md`
+map switches of zenoh-pico's that the generated `config.h` states (`docs/release-proof-pico-windows.md`
 section 9.1 gives each reason).
 
 A new profile `extended` states every policy of section 3 on and every other policy as
 `standard` does, so a document turns on wz's behaviours with one line (`zext/profile`). The
 `standard` profile states each new policy `off`.
 
-`scripts/lib/pico_windows_package.py` holds each behaviour the release library carries apart over
+`scripts/lib/pico_windows_package.py` holds each behaviour that profile carries apart over
 its twin by a ratchet row of each width (`RELEASE_BEHAVIOURS`, `deploy/pico_host_ceiling.json`),
 unfilled until its first reading on Windows: a behaviour has no size budget, its rows only refuse
 growth. A capability that acts only where a config or an endpoint the program writes asks for it is
-a door of the release instead (`RELEASE_DOORS`), held to a budget.
+a door instead (`RELEASE_DOORS`), held to a budget.
 
 ### 4.5 MCU images
 
@@ -273,19 +275,6 @@ these capabilities, so its scout holds each off.
 - ext-body-rules: the window judges a Hello's chain by C33's rules only when on, as the engine's
   sessions judge their transport chains.
 
-## 5. Order of the work
-
-1. This design.
-2. The declaration: the 24 `[[policy]]` rows with `capability`, the `extended` profile, the two
-   existing profiles stated, the generator's handling of `capability` (4.1 rules 2 and 3) and its
-   selftest, and the generated files (`policy_generated.rs`, `Kconfig.policies`,
-   `wz-config.schema.json`, `items_generated.rs`, `statement_vectors.json`). The generator is not
-   this lane's to run (brief, 2026-12-03): the declaration commit is written here and the generated
-   files are the coordinator's step.
-3. One commit per capability, in this order: local-subscriber, local-queryable,
-   multicast-declarations, scout-group-socket, scout-rx-verdicts, then section 3's table top down.
-4. The release profile and its ratchet (4.4), after the last.
-
 ## 6. Questions for the coordinator
 
 - **Q1.** handshake-cookie's default for the pico ABI. Recommended: a policy row may state
@@ -293,7 +282,7 @@ these capabilities, so its scout holds each off.
   `configs/zenoh-pico_defconfig` and the pico crate's build defaults, and the `standard` profile
   states each ABI's own. The alternative, a separate `accept-cookie` policy, would state the same
   behaviour twice.
-- **Q2.** The layouts of 2.4 in the release library. Recommended: the release header keeps
+- **Q2.** The layouts of 2.4 in the full-capability profile. Recommended: its header keeps
   zenoh-pico's default layout (no `allowed_origin` / `allowed_destination`, no link peer), so a
   program built against zenoh-pico's default headers links it unchanged, and the local delivery
   policies act with the default locality. That splits each local capability into its delivery

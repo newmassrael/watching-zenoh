@@ -1,4 +1,6 @@
-# The read's wait names its rows: no set of owned faces beside it
+# The read's wait names its rows
+
+Status: design, 2026-12-17.
 
 The read task's wait is made from the faces' entries; what it finds ready is a list of those
 entries. Today wz keeps, beside the wait, a list of the faces each entry belongs to (`KeptWaits`):

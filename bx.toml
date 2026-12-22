@@ -1205,7 +1205,7 @@ alone_starve_cycles = 4
 [commands.ap-fanout-callgrind]
 run = "O=$PWD/target/fanout-cg/$(date -u +%Y%m%dT%H%M%SZ) && mkdir -p $O && cd crates && for n in 0 400; do WZ_CONGESTED_N=$n CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"valgrind --tool=callgrind --callgrind-out-file=$O/congested-$n.out\" cargo test --release -p wz-runtime-tokio --features routing-router-hat --test router_congested_fanout_cost congested_fan_out_cost && WZ_HOT_N=$n CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"valgrind --tool=callgrind --callgrind-out-file=$O/hot-$n.out\" cargo test --release -p wz-runtime-tokio --features routing-router-hat --test router_hot_path_cost hot_path_allocation_budget || exit 1; done && for f in congested-0 congested-400 hot-0 hot-400; do echo \"=== fanout-cg $f\" && callgrind_annotate --threshold=100 $O/$f.out || exit 1; done"
 
-# The Rust API preset's throughput on the cooperative engine (docs/design/api-thr-on-coop.md, section 6).
+# The Rust API preset's throughput on the cooperative engine (docs/design/api-throughput-on-coop.md, section 6).
 # The programs come from `ap_matrix.py build`, which judges nothing; the profiled run that follows reads a
 # subset of the cells and so ends with the gate's NOT-MEASURED and a non-zero status.
 # apithr-a1: where each arm's CPU goes in api/thr/p2p/8, by program, library and function, the programs
@@ -2200,7 +2200,7 @@ driver = "python3 scripts/lib/red_lanes.py --merge %O %A %B --marker-size=%L"
 
 # THE SIZE LEDGER'S JOB CEILINGS ARE MERGED KEY BY KEY. The postsubmit sheriff lands each case's
 # ceilings lowered to the API twin's reading, and a repay raises one by a size trailer
-# (docs/design/twin-reading-per-landing.md); a case's ceilings are one line of
+# (docs/design/api-twin-reading-per-landing.md); a case's ceilings are one line of
 # deploy/size_ledger.json, so an item and the sheriff's landing meet there as a text conflict
 # though they moved different keys. scripts/lib/size_ledger_gate.py --merge merges the rest of the
 # file as git's text merge and each ceiling by itself: a key one side changed takes that side, a

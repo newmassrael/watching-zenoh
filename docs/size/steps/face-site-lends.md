@@ -91,7 +91,7 @@ pico-client-coop-nostd +0, pico-default -672, pico-api-coop-nostd -1,088. RAM is
 ## 5. The five commits before it
 
 The batch a session advertises in one body and the claim of a link's buffers in one body are the
-parts of LR-4 and LR-5 that landed before LR-1 (`docs/design/d6-one-lock.md` 14.4), with three
+parts of LR-4 and LR-5 that landed before LR-1 (`docs/design/one-lock.md` 14.4), with three
 commits that are no step. The five were read in one verdict, against `daa3f9916c`:
 pico-client-coop-nostd -560, pico-default -1,180, pico-api-coop-nostd -1,884, RAM unchanged in
 each. How much of it is either body's is not known.

@@ -1,8 +1,9 @@
-# The API twin at zenoh-pico's bytes: one body per job, a ceiling per job, a reading per landing
+# Job ceilings for the API twin
 
-Status: design, 2026-12-06, on `origin/main` `0efe6839fb`. Size lane, for the case
-`pico-api-coop-nostd` (the twin). Nothing here was built by this note. Every byte figure is one of
-three things:
+Status: in progress, 2026-12-14.
+
+The plan that brings the case `pico-api-coop-nostd` (the twin) to zenoh-pico's bytes: a ceiling per
+job, one body per job and kind, and a reading per landing. Every byte figure is one of three things:
 
 - the main session's `size_ledger_gate.py --explain pico-api-coop-nostd` run of `0efe6839fb` (bx,
   2026-12-06; "reading O");
@@ -68,17 +69,17 @@ How the ceilings are used:
 
 - The slack in keyexpr and connectivity (6,868 B) pays for machines and other. No other job has
   slack, so each job must meet its own ceiling.
-- Inside the session job, the clusters `l3-parity.md` section 1 measured are the sub-ceilings. Each
+- Inside the session job, the clusters `session-layer-unpriced-clusters.md` section 1 measured are the sub-ceilings. Each
   is zenoh-pico's body list for that cluster:
   - the record hand: 1,819;
   - the delivery pass: 8,310;
   - entity declare and undeclare: 9,483;
   - the put's routing: 758.
   
-  For the jobs `api-jobs-parity.md` section 1 split by name: open and close 10,804; query and reply
-  23,635 (spread over session, codec and doors).
+  For the jobs a split of both libraries by body name gives (2026-11-30, `08a844299f`): open and
+  close 10,804; query and reply 23,635 (spread over session, codec and doors).
 - These sub-ceilings are whole-body readings. The ledger's job is line-owned. The two differ by a few
-  percent (`edge-parity-2.md` section 0 measured 0.8 % to 5.3 %). The ledger's job figure is the one
+  percent (`edge-doors-scouting-links-advanced.md` section 0 measured 0.8 % to 5.3 %). The ledger's job figure is the one
   graded.
 - The doors ceiling holds zenoh-pico's `admin_space.c` because the twin carries its admin space
   (`bc20fead8b`, 2026-12-03), as zenoh-pico's preset does. The 280,287 B bar was read before that.
@@ -102,8 +103,7 @@ reading O (12 % of it in areas other than sessions). Its bodies are the job bodi
 
 - `CoopEngine::declare_row`, `undeclare_row`, `put_on_faces`, `get_on`, the delivery closure,
   `SessionDrive::close`, `drive_link`, `open_links`;
-- 1 to 10 in the twin's body table of 2026-12-04 (`api-jobs-parity.md` section 2 named this cause on
-  2026-11-30).
+- 1 to 10 in the twin's body table of 2026-12-04.
 
 **T2. At most one body per (job, kind). No body per holder. Each body is small because it calls the
 shared steps out of line.**
@@ -111,7 +111,7 @@ shared steps out of line.**
 zenoh-pico does not write one body per job: it writes one per job and kind.
 
 - Registration: `_z_register_subscriber` (`src/net/primitives.c:210`) and `_z_register_queryable`
-  (`:320`), each about 680 B (`l3-parity.md` section 1).
+  (`:320`), each about 680 B (`session-layer-unpriced-clusters.md` section 1).
 - Triggering: `_z_trigger_subscriptions_impl` (`src/session/subscription.c:266`) and
   `_z_trigger_queryables` (`src/session/queryable.c:232`).
 
@@ -222,10 +222,10 @@ by section 5's rule. "Est." is this note's estimate unless a note is cited. A st
 
 | step | change | deletes | est. B (twin) | waits on | lane |
 |---|---|---|---:|---|---|
-| A1 | one declare and one undeclare in the core, the kind as `KindFacts` | `CoopEngine::declare_row`, `undeclare_row`, `SessionEngine::declare_entity`, `undeclare_retracted` per kind | -13,614 to -15,564 (`l3-parity.md` 8) | U1 S2 (closed), entity-machine E1 | L3P E1, E2 |
-| A2 | the record hand and the delivery pass: one owed list handed out once | `CoopEngine::deliver`'s closure, `hand_lent`, `DirectSink`'s record and event bodies, `call_queryables`'s closures | -31,449 to -35,439 (`l3-parity.md` 8; H1 and H2 built, to be read again at O) | U1 S1g (closed) | L3P D1, D2, D3a, D3b |
-| A3 | the put decided once, one leg per face row | `put_on_faces`, `decide_put`, `put_on_links`, `decide_alone` | -4,600 to -5,400 (`l3-parity.md` 8) | U1 K4 | L3P P2 |
-| A4 | the get one row with its legs, one reply admit | `get_on`, `get_door`'s session half, the four holders of a get | -13,500 to -21,500 (`u456-advanced-group-kinds.md` 4, U6-1 to U6-3b, U6-2b) | U1 K2, U2 A1 | open, 2026-12-14: U6-1 to U6-5, U6-2b and U6-3b are done (`u456-advanced-group-kinds.md` 4.1) and zenoh-pico's bytes are not reached. At `88889e5ef4` `hold_leg` is gone, the row is begun once and the groups are counted where they are written (`docs/size/steps/get-one-life.md` 9): a get's issue in the API image is `get_on` 7,991, the walk of faces it shares with a put 410 and the door's `get_family` 3,570 and `session_source` 614, against zenoh-pico's 5,011 for the same job; `get_on` is 2,580 B over its own target of 5,600 in the DLL image |
+| A1 | one declare and one undeclare in the core, the kind as `KindFacts` | `CoopEngine::declare_row`, `undeclare_row`, `SessionEngine::declare_entity`, `undeclare_retracted` per kind | -13,614 to -15,564 (`session-layer-unpriced-clusters.md` 8) | U1 S2 (closed), entity-machine E1 | L3P E1, E2 |
+| A2 | the record hand and the delivery pass: one owed list handed out once | `CoopEngine::deliver`'s closure, `hand_lent`, `DirectSink`'s record and event bodies, `call_queryables`'s closures | -31,449 to -35,439 (`session-layer-unpriced-clusters.md` 8; H1 and H2 built, to be read again at O) | U1 S1g (closed) | L3P D1, D2, D3a, D3b |
+| A3 | the put decided once, one leg per face row | `put_on_faces`, `decide_put`, `put_on_links`, `decide_alone` | -4,600 to -5,400 (`session-layer-unpriced-clusters.md` 8) | U1 K4 | L3P P2 |
+| A4 | the get one row with its legs, one reply admit | `get_on`, `get_door`'s session half, the four holders of a get | -13,500 to -21,500 (`advanced-group-kinds.md` 4, U6-1 to U6-3b, U6-2b) | U1 K2, U2 A1 | open, 2026-12-14: U6-1 to U6-5, U6-2b and U6-3b are done (`advanced-group-kinds.md` 4.1) and zenoh-pico's bytes are not reached. At `88889e5ef4` `hold_leg` is gone, the row is begun once and the groups are counted where they are written (`docs/size/steps/get-one-life.md` 9): a get's issue in the API image is `get_on` 7,991, the walk of faces it shares with a put 410 and the door's `get_family` 3,570 and `session_source` 614, against zenoh-pico's 5,011 for the same job; `get_on` is 2,580 B over its own target of 5,600 in the DLL image |
 | A5 | the open a const region plan; the close a Close per face under the one lock | `lend_session`, `assemble`, `Registry::init_at`, `engine::plan`, `SessionDrive::close` | -13,000 to -19,000 (U1 R1 -10,000 to -14,000, S3c -3,000 to -5,000) | U1 K3 | U1 R1, S3 |
 | A6 | the tell and the replay over the face rows: one walk tells a face or a group what the tables hold | `wz_capi_coop::engine::replay` 7,228, `told` 3,557, `registry` 3,671, `faces_added`, `pinned` (reading O) | -10,000 to -14,000 | A1, S-D D1 | open, 2026-12-14: every face is told by the one `tell_owed` (4,576 B), and `told_of` and `Told::delta` are 0 B (read at `31b7dd7981`), but zenoh-pico's bytes are not reached: at `aa274fe69f` the session job's bodies that tell, filter and answer Interests are 17,670 B against zenoh-pico's 11,668 for the same job, 6,002 B left; the group's own tell that is left is 376 B, about what its arm in the faces' walk would cost |
 | A7 | `CoopEngine`, `Core`, `CoreLock` and the port's `SessionEngine` as types; the advanced host bound to the core | the type layer, D3-8 | -5,000 to -8,000 (U1 S3a/b -3,000 to -5,000, P2 -2,000 to -3,000) | A1 to A6 | U1 S3, P2 |
@@ -248,8 +248,8 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| C1 | `wz_host_sync`'s lock and unlock one out-of-line body each; a door and a job take the session's lock once, at entry | 284 + 271 + 271 copies of lock, unlock and the guard's drop, 16,821 B with `with` and `with_called` (reading A) | 0 to -2,700 (section 3.7: the takes are calls already; -8,000 to -12,000 was reading A's) | none; read Ir on the perf matrix first (`base-driver.md` 2 keeps 2,586 B of in-line lock at the doors for Ir) | O1 (`o1-one-owner.md`, the owner's ruling of 2026-12-07: one owner, not the lock once) |
-| C2 | `runtime_cell` (3,680 B in sessions, reading O) one word form per build, not a cell per concurrency inlined at each read | its copies | -1,500 to -2,500 | C1 | O1 (`o1-one-owner.md` O4) |
+| C1 | `wz_host_sync`'s lock and unlock one out-of-line body each; a door and a job take the session's lock once, at entry | 284 + 271 + 271 copies of lock, unlock and the guard's drop, 16,821 B with `with` and `with_called` (reading A) | 0 to -2,700 (section 3.7: the takes are calls already; -8,000 to -12,000 was reading A's) | none; read Ir on the perf matrix first (`base-driver.md` 2 keeps 2,586 B of in-line lock at the doors for Ir) | O1 (`one-owner-per-value.md`, the owner's ruling of 2026-12-07: one owner, not the lock once) |
+| C2 | `runtime_cell` (3,680 B in sessions, reading O) one word form per build, not a cell per concurrency inlined at each read | its copies | -1,500 to -2,500 | C1 | O1 (`one-owner-per-value.md` O4) |
 | C3 | the counting rule: zenoh-pico's lock is `pthread_mutex_lock` in the C library, outside the image, as its allocator was before `size-boundary-and-job-ratchets.md` 2 | none | 0 B; moves 2,000 to 4,000 B of the system job's ceiling if the owner counts it as he counted the allocator | owner | owner's ruling |
 
 #### 3.3.1 The system job read by line (2026-12-14)
@@ -257,7 +257,7 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 Read on main `bfa2e5beed` from the explain of `pico-api-coop-nostd` (the job table, the owners'
 tables and `--lines` of the bodies that hold the most of the job); nothing was built for it. The
 job is 14,917 B against zenoh-pico's 4,399. O1's steps are folded in this preset and O5 and D6-L1
-were closed with no code (`o1-one-owner.md` 10.1, `d6-one-lock.md` 13), so no step stood for
+were closed with no code (`one-owner-per-value.md` 10.1, `one-lock.md` 13), so no step stood for
 what is left.
 
 | owner | B | bodies | what its bytes are, by line |
@@ -284,9 +284,9 @@ reads under its lock is a plain read in its caller's job; wz's `runtime_cell` re
 that lies in other jobs, and the job's ceiling compares the two libraries' counting rules there.
 
 What shrinks those bytes is not in this job: the number of holds (a take and a release a hold:
-`docs/design/one-message-paths.md` R2, one take a run of one stream's messages; `d6-one-lock.md`
+`docs/design/one-message-paths.md` R2, one take a run of one stream's messages; `one-lock.md`
 14.4's LR-6), and the number of cells a thread reads outside the session's lock, which
-`d6-one-lock.md` 13 found each has a reader for.
+`one-lock.md` 13 found each has a reader for.
 
 | step | change | deletes | est. B (image) | waits on |
 |---|---|---|---:|---|
@@ -346,7 +346,7 @@ read task's thread set (156) and the host's waits and clocks beside zenoh-pico's
 | D1 | U5-4: the group's open an arm of the open from a plan | `open_group`, `fill_unspecified` (its share), the group's own interface walk | -3,000 to -5,500 (`u456` 4) | U3 TL3, group-face G5 | U5 |
 | D2 | U5-6: the group's step the walk every face row is stepped by | `GroupStep`, `GroupPlace::step`, `MulticastDispatcher::session_duties` | -5,500 to -8,500 (`u456` 4) | U1 S1 (closed), G6 | U5 |
 | D3 | U5-7: the group's machines on the table engine | the table-engine instances | -200 to -400 | SCE ADR 0168 stage 1, TR6 | U5 |
-| D4 | the transport common: one value of sequence numbers, lease, buffers and batching for a link and for a group, a closed tag over it; the group's transmit (`group_send`, `multicast_tx`) the link's transmit with the group's addressing | the group's own transmit and lease, `engine::group`'s placement (`Core::join_group`) | -12,000 to -18,000 | D1, D2 (D4 does not wait on TR6, `d4a-one-send-place.md` 1) | the D4 lane: D4a to D4d in `d4a-one-send-place.md` 1 |
+| D4 | the transport common: one value of sequence numbers, lease, buffers and batching for a link and for a group, a closed tag over it; the group's transmit (`group_send`, `multicast_tx`) the link's transmit with the group's addressing | the group's own transmit and lease, `engine::group`'s placement (`Core::join_group`) | -12,000 to -18,000 | D1, D2 (D4 does not wait on TR6, `one-send-place.md` 1) | the D4 lane: D4a to D4d in `one-send-place.md` 1 |
 | D5 | the group's members the transport's peers (zenoh-pico `transport.h:243`), their reassembly the peer's | `multicast_dispatch`'s member table, `multicast_member_scope`, `multicast_peer_lost`, the departed rows and `HeldIds` (MP11) | -4,000 to -6,000 | D4 | **unowned** |
 
 Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 against 10,601.
@@ -368,7 +368,7 @@ estimate, not set against MP11 alone. Order: D4a, D4c, D4d, then D5.
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1120-1127`) |
+| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1126-1132`) |
 | E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | closed, 2026-12-13: the cooperative engine links no loop of `driver_loop` or `session_drive` (`run_session` 0 B, read at `31b7dd7981`); what is left of an executor is 89 B of empty rows |
 
 Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `driver_loop`, `session_drive`, `faces`): no two bodies of the tasks job do one job. `TransportState::open_group`'s 1,392 B are `state.rs` lines inlined into the group's open, a multicast job's work the line rule files under tasks.
@@ -402,7 +402,7 @@ here is an estimate from the line table, not a reading.
 | SP2 | one writer per leg in `write_plan`'s one loop (try or wait) | `write_leg_now`, `write_leg_waiting`, `write_pass`, `any_at_turn` | -400 to -800 | sp-1206 |
 | SP3 | a Final refused during the walk marked in place and put back by one pass | the side list of `MAX_PENDING_FINALS` and its overflow branch | -300 to -500 | sp-1206 |
 | H3 | a get's end handed out by the get row in one body (U6-4) | `hand_ended_gets`'s closure, `fan_ended`, `retire_gets_by` (of 7,735 B) | -3,000 to -4,500 | the same lane, after SP |
-| H5 | the matching listener one more kind in A1's one declare and undeclare (`h5-matching-listener-row.md`) | `undeclare_listener`, `publish_verdicts`, `unwatch` (of 4,462 B) | -2,000 to -2,700 | the same lane |
+| H5 | the matching listener one more kind in A1's one declare and undeclare (`matching-listener-entity-row.md`) | `undeclare_listener`, `publish_verdicts`, `unwatch` (of 4,462 B) | -2,000 to -2,700 | the same lane |
 | H6 | `remove_row` and `walk_column` in A1's list | (of 2,601 B) | about -1,000 | the same lane |
 | H7 | `z_open`, the engine's drop and its zid in A5 and A7 | (of 3,972 B) | -1,500 to -2,500 | U1 |
 | R1 | `wz_session_core::face` and `face_table` one store (`d8-rust-residue.md` D8.3) | `face`'s own place walk (6,503 B beside 3,714 B at position 145) | -1,500 to -3,500 | the plan's lane, after H6 |
@@ -495,7 +495,7 @@ The ranges are this note's and the cited notes' estimates; none is a reading.
 | A4 | U6-1 to U6-3b, U6-2b; U2 G1's session half | none |
 | A5, A7 | U1 R1, S3, P2 (= U4-12) | S3 judged by bytes, not by types: `CoopEngine`'s bodies gone, not its name |
 | A6, C1, C2, D5, E1, E2, G1 | none | new steps; E2 is closed (section 3), each other one needs a lane |
-| D4 | `d4a-one-send-place.md` D4a to D4d | its step list and owner |
+| D4 | `one-send-place.md` D4a to D4d | its step list and owner |
 | B3 | `u3-closed-link-set.md` TL1 | a structure step with about 0 B; it is not a reason to take a lane for size |
 | B1 | `u1-table-core.md` T1 to T4 | none |
 | D1, D2, D3 | U5-4, U5-6, U5-7 | none |
@@ -527,71 +527,14 @@ From 2026-11-30 to 2026-12-05 the twin's C1cs read FAIL on sessions and on 13 jo
 continued (reading A's log), and steps priced as savings netted +48 KB. Rule 1 started 2026-12-06 for
 the total (the main session's landing criterion). This note extends it to every job.
 
-### 5.3 Open: where +34.7 KB came from
+### 5.3 Where +34.7 KB came from
 
-The interval `def2719abe` to `0efe6839fb` is being read on the first-parent chain: seven points first,
-then the intervals over 3 KB bisected. Each result is recorded here with the commit range it names, so
-that each growth is classed as:
-
-- (a) a structural step that a later step takes back;
-- (b) accidental, fixed at its owner;
-- (m) a move between jobs.
-
-Readings (bytes as section 1 counts them; positions count back from `0efe6839fb` on its first-parent
-chain; the module rows are the explain's largest 30 modules of each area, so a module renamed reads as
-a pair):
-
-| position, commit | total | change |
-|---|---:|---:|
-| 525 `def2719abe` | 582,686 | |
-| 450 `7a514058da` | 568,575 | -14,111 |
-| 375 `1d89a8e9cf` | 597,995 | +29,420 |
-| 300 `8542e61baa` | 598,346 | +351 |
-| 250 `9d43228b47` | 585,450 | -12,896 |
-| 200 `33769dde3a` | 605,535 | +20,085 |
-| 145 `fac5e66f2f` | 624,623 | +19,088 |
-| 130 `5250a0aefa`, 143 | 624,623 | 0 |
-| 95 `f9506de29b` | 629,676 | +5,053 |
-| 59 `ecad8ad83b` | 630,729 | +1,053 |
-| 30 `7b80cb8818` | 624,679 | -6,050 |
-| 0 `0efe6839fb` | 617,380 | -7,299 |
-
-Positions 300 to 200 lie on the receive lane (`d1-receive-1202`), 173 to 181 on the region lane and
-145 to 172 on `int-batch-1204`: a lane's point lacks the main work it merges later, and several of
-its mid-lane commits do not build the twin (165, 178, 179, 394, 412, 431). The intervals read:
-
-- 450 to 375, +29,420, (a): the u4-1201 lane's face table and the advanced subscriber's machine as a
-  column of its row (`006a5e9458`, positions 394 to 420). `face_table` +11,130 (new),
-  `engine::group` +6,077, `advanced_subscriber::state` +4,009, `engine` +3,454,
-  `engine::registry` +2,847, `slot_map` +2,061; `multicast_dispatch` -6,224, `lodge` -2,457,
-  `face_plane` -2,296. 375 to 300 took back `face_table` -5,811 and added `engine` +3,714,
-  `engine::direct` +2,113.
-- 300 to 200, +7,189 net, (m) and (b): the receive lane's own steps (`engine::plan` +3,429,
-  `35dd3ffc5d`; `once_rows` +2,672, `64663b2bfd`; `multicast_dispatch` +4,440;
-  `link_region` +3,052, `bcff4ea1ba`), then main's work arriving at its merges (doors +26,423:
-  `admin_space` +8,365, `capi_pico::session` +3,795, `advanced_subscriber::state` +3,443,
-  `pico_time_range` +2,473). The admin space is the contract's: `bc20fead8b` made the twin's
-  profile `host-peer-admin` (the owner's delegated ruling of 2026-12-03), and zenoh-pico's reference
-  moved with it, 281,808 to 302,040 (its `src/api/admin_space.c` 13,091 B against wz's 6,169 B).
-- 200 to 145, +19,088: codec +9,786 at the SCE pointer move `9a7fdf3507` (`1121462803` to
-  `b0b4161823`; `sce_forge_runtime::table::layout` +4,027, new), and the session's
-  `slot_map` +6,587, `session_tables` +3,775, `group_send` +3,153 (`bfb7399099`, new),
-  `face_rejoin` +2,268 (`c968e89ef0`, new); `reassembly_dispatch` -3,909. At the interval's
-  merges (192 `92e15f8f70` 610,451; 184 `32c836d01b` 621,664; 182 `39bb5296b9` 623,063;
-  160 `9640988222` 624,999; 152 and 149 625,842; 173 does not build):
-  - 200 to 192, +4,916: `engine::direct` +1,636, `row_callback` +1,514, `engine::deliveries` +1,494.
-  - 192 to 184, +11,213, (a): the merge at 184 brings the D5 view lane's tables, each lent its rows by
-    one view (`002c82aa54`, `76c4638e75`, `db2eb46481`, `110b6feac9`): `slot_map` +5,848,
-    `session_tables` +3,214, `multicast_rx` +1,828.
-  - 184 to 182, +1,399, (m): `face_rejoin` +2,273 and `endpoint` +1,645 against
-    `reassembly_dispatch` -3,908 and `capi_pico::endpoint` -1,731.
-  - 182 to 160, +1,936: codec +9,919 (the SCE pointer move at 178 and `table::layout` +4,027) and
-    `group_send` +3,153, against driver -3,493, doors -2,759 and transport -1,804.
-  - 160 to 145, -376.
-- 145 to 95, +5,053: `session_actions` +2,271, `transport_tx` +1,676, `stream_link` +1,440,
-  `engine` +2,609; `face` -2,858, `admin_space` -2,237.
-- 95 to 0, -12,296: `engine` -5,202, `multicast_dispatch` -3,075, `session_tables` -3,025,
-  `slot_map` -3,008, doors -5,092.
+The interval `def2719abe` to `0efe6839fb` was read on its first-parent chain, seven points and then
+the intervals over 3 KB bisected, each growth classed as (a) a structural step a later step takes
+back, (b) accidental, fixed at its owner, or (m) a move between jobs. The largest were the u4-1201
+lane's face table (+29,420, (a)), the receive lane's steps with main's admin space arriving at its
+merges (+7,189 net, (m) and (b)), and the SCE pointer move `9a7fdf3507` with the D5 view lane's
+tables (+19,088). The per-interval figures are in the history of this file.
 
 What the design takes from it:
 
@@ -608,7 +551,7 @@ What the design takes from it:
 
 - That the twin reaches 1.0x: section 3.8's ranges are estimates, from line tables and the cited
   notes, and only their favourable end is under it.
-- That the cited notes' ranges hold: `l3-parity.md`'s were read at 167,726 B of session job, before
+- That the cited notes' ranges hold: `session-layer-unpriced-clusters.md`'s were read at 167,726 B of session job, before
   the +30,568 B since.
 - Any reading of `.text`, `.rodata`, `.data` or `.bss` separately, or of the stripped file's
   allocated sections (the owner's shared-library ruler of 2026-12-02): reading O is function bytes.

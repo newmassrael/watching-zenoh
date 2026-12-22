@@ -1,5 +1,7 @@
 # Link paths: one settings model for listeners, links, nodes and groups of links
 
+Status: reference, 2026-12-14.
+
 `zext_config_set_link_settings` states what one endpoint's link is opened with apart from the
 session's (`docs/design/zext-link-settings.md`, `docs/design/link-settings-pace.md`). This note
 extends that one statement into the model every per-link setting of the configuration is read

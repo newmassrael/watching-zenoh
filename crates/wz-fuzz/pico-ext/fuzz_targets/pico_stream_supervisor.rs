@@ -50,7 +50,7 @@ use wz_capi_pico::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::stream_supervision::*;
 use wz_capi_pico::time_base::{
     zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-    zext_time_base_new, zext_time_base_t,
+    zext_time_base_new, zext_time_base_storage_t, zext_time_base_t,
 };
 use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{stated, Reader};
@@ -162,9 +162,19 @@ fuzz_target!(|data: &[u8]| {
         now_ns: Some(read_ns),
         drop: None,
     };
+    // Every input lets go of its time base before it returns, so the next is given the storage
+    // again.
+    static STORAGE: zext_time_base_storage_t = zext_time_base_storage_t::new();
     let mut time_base: zext_owned_time_base_t = unsafe { core::mem::zeroed() };
-    // SAFETY: a local owned time base the door fills, over a clock that outlives it.
-    let made = unsafe { zext_time_base_new(&mut time_base, &calls) };
+    // SAFETY: a local owned time base the door fills, over a clock that outlives it, in a storage
+    // never freed.
+    let made = unsafe {
+        zext_time_base_new(
+            &mut time_base,
+            core::ptr::from_ref(&STORAGE).cast_mut(),
+            &calls,
+        )
+    };
     assert_eq!(made, Z_OK, "time_base_new");
     let mut owned: zext_owned_stream_supervisor_t = unsafe { core::mem::zeroed() };
     // SAFETY: the storage and the clock outlive the supervisor, which is dropped below; the

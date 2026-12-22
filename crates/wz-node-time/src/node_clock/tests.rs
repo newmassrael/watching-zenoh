@@ -84,6 +84,32 @@ fn the_clock_reads_the_bound_of_the_snapshot_it_is_taken_from() {
     }
 }
 
+/// A node over the process's registry, the clock a session opens, holds its source and its standing
+/// in the clock itself and takes nothing of the heap. Turned red by a source or a standing put
+/// behind a pointer of the node's own (`NodeEpoch::own`, `StandingHome::Own`).
+#[cfg(feature = "clock-source")]
+#[test]
+fn a_node_over_the_registry_builds_its_clock_without_the_heap() {
+    let before = crate::test_heap::allocations();
+    let node = PlacedNodeHlc::for_node_configured_by(
+        &[0x0d],
+        WhatAmI::Router,
+        TimestampingEnabled::default(),
+        &SessionPolicy::defaults(),
+        NodeClockLimits::BUILD,
+        Some(RuntimeLimits::BUILD.clock_max_forward_step_ms()),
+    );
+    assert_eq!(
+        crate::test_heap::allocations(),
+        before,
+        "the clock took memory"
+    );
+    assert!(
+        node.view().max_delta_word().is_some(),
+        "the clock was built"
+    );
+}
+
 /// A bound the node's configuration states is held to the build's domain of its runtime limit:
 /// the build's own value and any value the domain allows are the clock's bound, and one it does not
 /// allow builds no clock and says why. Turned red by a stated bound the clock ignores, or one it
@@ -408,7 +434,7 @@ fn clock_id(zid: &[u8]) -> wz_session_core::sample::TimestampZid {
 fn frozen_node(zid: &[u8]) -> NodeHlc {
     let clock = alloc::sync::Arc::new(build_clock(
         clock_id(zid),
-        FrozenEpoch,
+        NodeEpoch::own(FrozenEpoch),
         own_standing(),
         build_bound(),
     ));
@@ -678,7 +704,7 @@ fn a_node_with_no_clock_has_no_standing_to_report() {
 fn a_node_whose_source_cannot_say_the_time_stamps_nothing() {
     let clock = alloc::sync::Arc::new(build_clock(
         clock_id(&[0x01]),
-        UnsetEpoch,
+        NodeEpoch::own(UnsetEpoch),
         own_standing(),
         build_bound(),
     ));

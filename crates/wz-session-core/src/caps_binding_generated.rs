@@ -744,6 +744,18 @@ pub const MAX_TIMERS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::MOST_RECEIVE_OWNERS`] is bound.
+pub const MOST_RECEIVE_OWNERS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_TICKERS`] is bound.
 pub const MAX_TICKERS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
