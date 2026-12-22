@@ -2341,9 +2341,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The legs of a prepared put (`Self::put_prepared`) where each face's leg is sent apart: each
     /// face of `reached` with its own send place held, dropped once its wait is spent as the
-    /// take's put is (`Self::put_on_faces`), by the take's own passes (`Self::legs_unheld`). A
-    /// put whose take reached one face is sent that face's leg with no set walked
-    /// (`Self::leg_unheld_at`).
+    /// take's put is (`Self::put_on_faces`), by the take's own passes (`Self::legs_unheld`), whose
+    /// walk of a set of one face is one turn.
     #[cfg(wz_face_places)]
     #[inline(always)]
     pub(in crate::engine) fn send_prepared(
@@ -2353,11 +2352,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
     ) -> Result<usize, FanoutError> {
         let wait = SendWait::of(droppable);
-        let sent = match reached.only() {
-            Some(at) => self.leg_unheld_at(Leg::Kept(leg), reached, at, &wait),
-            None => self.legs_unheld(Leg::Kept(leg), reached, &wait),
-        };
-        wait.answer(sent)
+        wait.answer(self.legs_unheld(Leg::Kept(leg), reached, &wait))
     }
 
     /// `put`'s legs sent as its plan prepared them (`HeldPuts::read`) where every face shares
@@ -3145,7 +3140,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the put reaches was sent (`SendWait::answer`). A sender that waits for no room
     /// (`Self::waits_for_no_room`), a callback's put on the session's reader among them, is
     /// refused the put by a face that had no room (`FanoutError::NoRoom`).
+    // Out of line: the one frame of a put's passes, its first pass inlined in it.
     #[cfg(wz_face_places)]
+    #[inline(never)]
     pub(in crate::engine) fn legs_unheld(
         &self,
         leg: Leg<'_, '_>,
@@ -3207,41 +3204,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             false
         };
         Ok(whole)
-    }
-
-    /// [`Self::legs_unheld`] of a put whose take reached the one face at place `at`
-    /// ([`DroppedOn::only`]): its first pass, judged as every first pass is
-    /// (`Self::judged_whole_first`), is that face's leg, sent as a pass sends each
-    /// (`Self::leg_at_place`) with no set walked, and a face with no room for it is waited for as
-    /// every pass's is (`Self::legs_until_room`).
-    #[cfg(wz_face_places)]
-    #[inline(always)]
-    fn leg_unheld_at(
-        &self,
-        leg: Leg<'_, '_>,
-        reached: &DroppedOn,
-        at: usize,
-        wait: &SendWait,
-    ) -> Result<usize, FanoutError> {
-        let legs = UnheldLegs {
-            leg,
-            reached,
-            wait,
-            sender: self.chain_sender(),
-            droppable: wait.droppable(),
-        };
-        let whole = match self.judged_whole_first(legs) {
-            Ok(whole) => whole,
-            Err(answer) => return answer,
-        };
-        let mut no_room = DroppedOn::none(reached.as_of());
-        let first = self.leg_at_place(legs.droppable, whole, reached, at, &mut |tx| {
-            self.leg_on_link(legs, FaceSend::Probe, None, tx, &mut no_room)
-        });
-        if no_room.is_empty() {
-            return first;
-        }
-        self.legs_until_room(legs, first, no_room)
     }
 
     /// The passes of a put's legs after its first (`Self::legs_unheld`), which came to `first`
@@ -3323,11 +3285,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// first, the faces with no room put in `no_room`, a first pass judged `whole` where so: what
     /// the last leg that failed came to, of this pass or of those before it (`outcome`), else
     /// `Ok(0)`.
-    // Out of line: every pass of a put's legs, the first and those that wait for room, is this one
-    // body, the walk of the faces and the send of each face's leg inlined in it
-    // (`Self::walk_face_legs`), so no leg is sent through a closure called by pointer.
+    // Every pass of a put's legs, the first and those that wait for room, is this one body, the
+    // walk of the faces and the send of each face's leg inlined in it (`Self::walk_face_legs`),
+    // so no leg is sent through a closure called by pointer. Inlined in the put's call
+    // (`Self::legs_unheld`), whose first pass is most puts' only one, and in the wait's passes
+    // (`Self::legs_until_room`), which are cold.
     #[cfg(wz_face_places)]
-    #[inline(never)]
+    #[inline(always)]
     fn unheld_pass(
         &self,
         legs: UnheldLegs<'_, '_>,

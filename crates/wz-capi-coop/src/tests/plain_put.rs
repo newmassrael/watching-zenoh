@@ -972,23 +972,25 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
     });
 }
 
-/// A bare put its plan sends to the one face its take reached takes that face's place once and
-/// walks no set of faces (`Session::leg_unheld_at`), and still reaches the router. CONTROL: each
-/// put after the first is sent from the plan. Turned red by a kept put of one face sent through a
-/// walk of its set (`Session::walk_face_legs`), or by one that takes its face's place twice.
+/// A bare put its plan sends to the one face its take reached reads one row and takes that face's
+/// place once, its walk of the set (`Session::walk_face_legs`) and its judgement on every face
+/// (`Session::held_past_first`, the policy's default) one turn, and still reaches the router.
+/// CONTROL: each put after the first is sent from the plan. Turned red by a walk or a judgement
+/// that reads every row of the session's table rather than the set's bits, or by a put that takes
+/// its face's place twice.
 #[cfg(all(wz_prepared_puts, wz_face_places))]
 #[test]
-fn a_kept_put_to_one_face_takes_its_place_once_and_walks_no_set() {
+fn a_kept_put_to_one_face_reads_one_row_and_takes_its_place_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let tried = || engine.takes.place_tries.load(Ordering::SeqCst);
-        let walked = || engine.takes.face_walks.load(Ordering::SeqCst);
+        let rows = || engine.takes.rows_walked.load(Ordering::SeqCst);
         assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
 
-        let (ready, tries, walks) = (prepared(&engine), tried(), walked());
+        let (ready, tries, read) = (prepared(&engine), tried(), rows());
         for _ in 0..3 {
             assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
@@ -998,7 +1000,7 @@ fn a_kept_put_to_one_face_takes_its_place_once_and_walks_no_set() {
             "CONTROL: each put is sent from the plan"
         );
         assert_eq!(tried() - tries, 3, "each takes its one face's place once");
-        assert_eq!(walked(), walks, "and walks no set of faces");
+        assert_eq!(rows() - read, 3, "and reads its one row once");
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 4
         });

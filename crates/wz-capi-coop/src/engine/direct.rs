@@ -170,6 +170,43 @@ struct PlaceWalk {
     behind: BehindWaiters,
 }
 
+/// The places a set of faces names, lowest first (`Session::set_places`): the word being taken
+/// and the place its lowest bit stands for, the words left, and where a set of every face ends.
+#[cfg(wz_face_writes)]
+struct SetPlaces<'s> {
+    words: core::slice::Iter<'s, u64>,
+    word: u64,
+    base: usize,
+    next: usize,
+    every_to: usize,
+}
+
+#[cfg(wz_face_writes)]
+impl Iterator for SetPlaces<'_> {
+    type Item = usize;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<usize> {
+        loop {
+            if self.word != 0 {
+                let at = self.base.wrapping_add(self.word.trailing_zeros() as usize);
+                self.word &= self.word.wrapping_sub(1);
+                return Some(at);
+            }
+            self.word = match self.words.next() {
+                Some(word) => *word,
+                None => match self.every_to.saturating_sub(self.next) {
+                    0 => return None,
+                    left if left < 64 => !u64::MAX.wrapping_shl(left as u32),
+                    _ => u64::MAX,
+                },
+            };
+            self.base = self.next;
+            self.next = self.next.wrapping_add(64);
+        }
+    }
+}
+
 pub(super) use row_site::PlaceKey;
 pub(super) use row_site::RowSite;
 
@@ -16216,16 +16253,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&DroppedOn>,
         leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<usize, FanoutError> {
-        #[cfg(test)]
-        self.takes.face_walks.fetch_add(1, Ordering::Relaxed);
         let mut walk = self.place_walk(droppable, whole);
         // The faces are walked by the bits of the set the pass is for, those a pass after the first
-        // offers the leg again to or else those the take found up, a word copied once and its bits
-        // taken lowest first, and no other row is read, as zenoh-pico's put reads its one
-        // transport and walks no table. A set that stands for every face names no place by its
-        // bits: it has no words to walk, and its places are the masks past them, every row the
-        // walk reaches up to the last made; a set of words reads no mask, and its end ends the walk.
-        let walked = again.unwrap_or(reached);
+        // offers the leg again to or else those the take found up (`Self::set_places`), and no
+        // other row is read, as zenoh-pico's put reads its one transport and walks no table: a set
+        // of one face is one turn of the walk.
+        for at in self.set_places(again.unwrap_or(reached)) {
+            if let Some(ended) = self.send_on_place(&mut walk, at, reached, again, leg) {
+                return ended;
+            }
+        }
+        self.walk_ends(&walk)
+    }
+
+    /// The places `walked` names, lowest first: a word of its bits copied once and its bits taken
+    /// lowest first, its end the end of the walk. A set that stands for every face names no place
+    /// by its bits: it has no words to walk, and its places are the masks past them, every row the
+    /// walk reaches up to the last made. The one walk of a set of faces, a pass's
+    /// (`Self::walk_face_legs`) and its judgement's on every face (`Self::held_past_first`).
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn set_places<'s>(&self, walked: &'s DroppedOn) -> SetPlaces<'s> {
         let (words, every_to): (&[u64], usize) = if walked.is_every() {
             let to = self
                 .direct
@@ -16236,47 +16284,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             (walked.held(), 0)
         };
-        let mut words = words.iter();
-        let mut next = 0usize;
-        loop {
-            let mut word = match words.next() {
-                Some(word) => *word,
-                None => match every_to.saturating_sub(next) {
-                    0 => break,
-                    left if left < 64 => !u64::MAX.wrapping_shl(left as u32),
-                    _ => u64::MAX,
-                },
-            };
-            let base = next;
-            next = next.wrapping_add(64);
-            while word != 0 {
-                let at = base.wrapping_add(word.trailing_zeros() as usize);
-                word &= word.wrapping_sub(1);
-                if let Some(ended) = self.send_on_place(&mut walk, at, reached, again, leg) {
-                    return ended;
-                }
-            }
+        SetPlaces {
+            words: words.iter(),
+            word: 0,
+            base: 0,
+            next: 0,
+            every_to,
         }
-        self.walk_ends(&walk)
-    }
-
-    /// [`Self::walk_face_legs`] of a first pass whose set names the one place `at`
-    /// ([`DroppedOn::only`]): the face's leg sent as the walk sends each, with no set read.
-    #[cfg(all(wz_face_places, feature = "push"))]
-    #[inline(always)]
-    pub(super) fn leg_at_place(
-        &self,
-        droppable: bool,
-        whole: bool,
-        reached: &DroppedOn,
-        at: usize,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
-    ) -> Result<usize, FanoutError> {
-        let mut walk = self.place_walk(droppable, whole);
-        if let Some(ended) = self.send_on_place(&mut walk, at, reached, None, leg) {
-            return ended;
-        }
-        self.walk_ends(&walk)
     }
 
     /// What a walk of a publish's faces' legs keeps from one face to the next
@@ -16315,6 +16329,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<Result<usize, FanoutError>> {
         // Read in the walk, not through the store's one out-of-line read of a row: the walk reads
         // one row a face it sends to.
+        #[cfg(test)]
+        self.takes.rows_walked.fetch_add(1, Ordering::Relaxed);
         let face = self.direct.store().get(at)?;
         // The place is one of the set walked, so the take's set names it unless a pass before
         // chose it: what is left to ask of the face is when it took its link.
@@ -16385,23 +16401,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// found up, past the first, judged by a try of its send place, as a droppable leg's first pass
     /// tries it (`Self::on_face_legs`), and nothing sent on any. The first is judged last, by the
     /// try its own leg is sent under (`Self::walk_face_legs`), so a publish to one face takes that
-    /// face's place once, and a set of one face ([`DroppedOn::only`]) has none past it to read.
-    /// `Some` of whether the caller is told where it is dropped, on every face, counted once;
-    /// `None` where every face past the first takes it.
+    /// face's place once. The faces are those the set's bits name (`Self::set_places`), so a set
+    /// of one face is judged by none past it. `Some` of whether the caller is told where it is
+    /// dropped, on every face, counted once; `None` where every face past the first takes it.
     #[cfg(all(wz_face_places, wz_drops_whole))]
     pub(super) fn held_past_first(&self, reached: &DroppedOn) -> Option<bool> {
         let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
         let mut told = None;
-        let walked = if behind.judges_whole(&self.rooms) || reached.only().is_some() {
-            None
-        } else {
-            Some(self.direct.walked_at())
-        };
+        let walked = (!behind.judges_whole(&self.rooms)).then(|| self.set_places(reached));
         let mut first = true;
-        for (at, face) in walked.into_iter().flatten() {
+        for at in walked.into_iter().flatten() {
+            let Some(face) = self.direct.store().get(at) else {
+                continue;
+            };
             if !face.reached_by(reached, at) || core::mem::take(&mut first) {
                 continue;
             }
+            #[cfg(test)]
+            self.takes.rows_walked.fetch_add(1, Ordering::Relaxed);
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             while let Lend::Held = face.site.try_lend(|_| ()) {
