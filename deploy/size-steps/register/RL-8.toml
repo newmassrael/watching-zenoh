@@ -1,7 +1,9 @@
 title = "a trait with one implementor in a build called as that type"
 design = "docs/size/steps/reloc-free.md"
 section = "3.6"
-status = "not-started"
+status = "branch"
+branch = "rl8-1222"
+change = "Iff99845f1224924bdc9b6fccd212ae2e6446151d"
 families = ["payload", "rest"]
 cases = ["*"]
 owner = "one-owner"
