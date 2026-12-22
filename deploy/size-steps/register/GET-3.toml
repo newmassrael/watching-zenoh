@@ -8,4 +8,6 @@ families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
 # Step 1 of 3 of GET (GET-1 withdrawn, GET-4 and GET-2 after): Layout::vle is the put's as well, so the put is judged with it.
+# Measured at bb7b19ca15a against 4727cc1049c: nostd +32, pdef +32, api +32, ship +16 bytes of text
+# (Layout::vle +25), RAM 0; its instructions on the get and the put are the measuring session's.
 deletes = ["Layout::vle's out-of-line call for a one-byte value"]
