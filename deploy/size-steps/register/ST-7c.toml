@@ -10,9 +10,10 @@ owner = "stack-paths-1221"
 # Step 3 of 4 of ST-7, its first part ahead of ST-7b: the eleven steps of the folded ST-4c
 # (the plan laid out in place, the clock and its parts made before the input, the links' parts
 # and their secure channel written where the open keeps them), taken by their changes.
-# On st-4c they made assemble_at 3,328 to 2,416 and place_session 3,936 to 3,712; with ST-7a
-# s1 is estimated 7,900. Their images at a4ddb13c79 were api +64, ship +208, paid at ST-7's
-# completion.
+# Measured at ae5470b83c over 2224ad142f: s1 10,072 to 7,880 (-2,192), place_session 3,728
+# (-208), assemble_at 2,416 (-912), endpoint_extent off the chain, no 215 B copy; s2 11,720
+# unchanged. 1,256 B remain to 6,624. Their images at a4ddb13c79 were api +64, ship +208,
+# paid at ST-7's completion.
 deletes = [
     "the plan's copy out of the lend",
     "the links' parts as a value of the assembly's frame",
