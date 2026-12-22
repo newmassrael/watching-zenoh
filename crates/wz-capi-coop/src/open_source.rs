@@ -678,21 +678,20 @@ mod tests {
     /// red by a reading copied over a text made in the row, or a text left out of its row.
     #[test]
     fn a_row_s_text_is_written_in_the_row_as_it_is_read() {
-        use super::{row_text_into, LocatorText};
-        let mut row = LocatorText::new();
-        assert!(row_text_into("tcp/10.0.0.1:7447#iface=lo", &mut row));
-        assert_eq!(row.as_str(), "tcp/10.0.0.1:7447#iface=lo");
+        use super::{row_text, row_text_into, LocatorText};
+        let mut endpoints = alloc::vec!["tcp/10.0.0.1:7447", "tcp/10.0.0.1:7447#iface=lo"];
+        // A text the reading makes, of a `tls/` endpoint's material taken out.
+        if cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls")) {
+            endpoints.push("tls/10.0.0.1:7447#enable_mtls=1;garbage");
+        }
+        for endpoint in endpoints {
+            let mut row = LocatorText::new();
+            assert!(row_text_into(endpoint, &mut row));
+            let read = row_text(endpoint, &mut LocatorText::new()).map(String::from);
+            assert_eq!(Some(String::from(row.as_str())), read, "{endpoint}");
+        }
         let long = format!("tcp/{}:7447", "h".repeat(MAX_LOCATOR_LEN));
         assert!(!row_text_into(&long, &mut LocatorText::new()));
-        #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
-        {
-            let mut row = LocatorText::new();
-            assert!(row_text_into(
-                "tls/10.0.0.1:7447#enable_mtls=1;garbage",
-                &mut row
-            ));
-            assert_eq!(row.as_str(), "tls/10.0.0.1:7447#garbage", "made in the row");
-        }
     }
 
     /// The texts to listen on are handed out as the open writes them into their rows: in their
