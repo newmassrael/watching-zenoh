@@ -1,0 +1,23 @@
+title = "the library's static state in the context its first object lays, one word a fact the process keeps"
+design = "docs/size/steps/bss.md"
+section = "6"
+status = "not-started"
+families = ["platform", "heap", "open-close"]
+cases = []
+owner = "bss-1222"
+# The cell: .bss of the pico C ABI's shared library, d9's twin at 9224477a524, 1,944 B against the
+# comparison target's 8, and its anonymous tail one page over (note 1). BSS-1 (-8), BSS-2 (-8) and
+# BSS-3 (-88 and one word) are this row's; the owner pool and the instruments' heads are RL-6's
+# and the log facade RL-8's (note 5), whose .bss on the twin this row records as they land.
+# The estimate is the five verdict images', which link no TLS library and no pool: BSS-1's text.
+estimate = [-64, 0]
+deletes = [
+    "link_cells::HELD_PAST_COUNT",
+    "link_cells::held_past_count",
+    "c_number::C_LOCALE",
+    "c_number::c_locale's make at the first number read",
+    "MBEDTLS_MEMORY_BUFFER_ALLOC_C of the host's configuration",
+    "MBEDTLS_MEMORY_DEBUG of the host's configuration",
+    "memory_buffer_alloc's heap and body in the link",
+    "wz_tls_start's mbedtls_memory_buffer_alloc_init",
+]
