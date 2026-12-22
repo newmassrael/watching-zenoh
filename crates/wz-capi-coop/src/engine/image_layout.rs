@@ -422,3 +422,17 @@ fn print_the_parts_of_a_sessions_image() {
         ],
     );
 }
+
+/// The prepared puts lie at the engine's end, so no field the open writes lies on the pages they
+/// span: only the engine's padding follows them. Turned red by a field declared after them.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn the_prepared_puts_lie_last_in_the_engine() {
+    let end = offset_of!(Engine, prepared) + size_of::<PreparedPuts>();
+    assert!(
+        size_of::<Engine>() - end < core::mem::align_of::<Engine>(),
+        "the engine's {} bytes end {} bytes past its prepared puts",
+        size_of::<Engine>(),
+        size_of::<Engine>() - end,
+    );
+}

@@ -291,7 +291,7 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
             .expect("the host has the memory"),
     ));
     // SAFETY: the arena holds the one table, made at its start, once.
-    let laid = unsafe { arena.laid() };
+    let laid = unsafe { arena.laid(held) };
     FinalHolds::over(laid.table(wz_session_core::bounded::At::START, rows))
 }
 

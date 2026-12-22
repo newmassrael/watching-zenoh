@@ -77,7 +77,7 @@ impl wz_capi_c_owned_time_base_t {
 ///
 /// # Safety
 /// `this_` is null or a loan of a live owned time base.
-unsafe fn hold_of(
+pub(crate) unsafe fn hold_of(
     this_: *const wz_capi_c_loaned_time_base_t,
 ) -> Option<ManuallyDrop<TimeBaseHold>> {
     if this_.is_null() {

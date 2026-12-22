@@ -51,7 +51,7 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
         // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
         let tables = plan
             .transport()
-            .links_from(&unsafe { session.laid() })
+            .links_from(&unsafe { session.laid(plan.head_bytes()) })
             .tables;
         let (rx, tx) = tables.claim().expect("the link's buffers");
         let peer = SimUdpSocket::bind(STAND_IN_AT).expect("the peer's address is free");
