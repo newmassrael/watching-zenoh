@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The SCE pin moves to a174a0c116, whose RunWalk hands a run's walk SCE's two-word OnBytes: wz drops its own copy of the same callable, so a walk of a byte run passes no &mut dyn FnMut and its vtable and shim go; all four images shrink.
+'''
+changes = '''
+- vendor/sce: a174a0c116 (16 first-parent commits from dc6069b8; the migration guide's section is a174a0c116's).
+- wz-session-core byte_run re-exports sce_forge_runtime's OnBytes; the thin_fn_mut! OnBytes is deleted and its nine callers moved; Run::each hands its first slice by f.call and the rest walker f itself.
+- RunWalk implementations (Run, the tests' Pieces) and wz-session-mcu's latest test moved to the new signature; deploy/zephyr-admin-loopback's payload.each fixed (it used the old signature).
+- deploy/stack_call_contracts.json: run-each-laid and write-walked-each anchors follow SCE's new code.
+- regen-codegen on the new pin: no generated file changes.
+'''
+verification = '''
+- size-verdict against the merge base:
+  nostd flash base 180487 head 180383 delta -104 (text -64 rodata +0 data.rel.ro -40 data +0)
+  pdef flash base 360615 head 360407 delta -208 (text -128 rodata +0 data.rel.ro -80 data +0)
+  api flash base 437408 head 437184 delta -224 (text -144 rodata +0 data.rel.ro -80 data +0)
+  ship flash base 538518 head 538326 delta -192 (text -112 rodata -80 data.rel.ro +0 data +0)
+- wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: pass.
+- Named tests: byte_run and thin_call ran=15; wz-session-mcu latest ran=12, admin_open_query ran=5, admin_reply_fits ran=4; wz-admin admin_reply_fits ran=3: pass. clippy -D warnings rc 0 in the touched crates' forms; static gates 14 and wz-verify 4 rc 0.
+'''
+carry = '''
+- deploy/zephyr-admin-loopback was not compiled here (no Zephyr toolchain on this host); its lane runs it.
+'''
