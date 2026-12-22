@@ -9936,6 +9936,21 @@
       "carry_forward_bullets": [
         "AO-pools is being walked (6 to 1 release pages); AO-rx-stack waits for the release receive-thread chain."
       ]
+    },
+    "Round 6823": {
+      "decision_summary": "Land the get's measuring rules and its structural design without the diets. The stage rules let a run of the package's get be read by stage against zenoh-pico; the note designs GET as one door per kind writing the engine's row once. GET-1, GET-3 and GET-4 are withdrawn: diets that grew an image or are deleted by GET-S1 and DEC.",
+      "changes_bullets": [
+        "scripts/host-bench/op_stages.py and op_stages.tsv name the get's stages and the peer's unread bodies; scripts/pico-compare.sh carries the rules. docs/size/steps/get.md holds the design (sections 10 to 10.2.2) with targets below zenoh-pico per cell in register GET.toml. GET-1/3/4 rows are withdrawn and their pending records removed; GET-2 is withdrawn to DEC."
+      ],
+      "verification_bullets": [
+        "op_stages.py --selftest 107/107 pass; size_register_gate --check rc 0; nda-scan clean; forms: no Rust source changed; bash -n on pico-compare.sh rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GET-S1 (one door per kind, one engine call) is being walked; GET-X folds l3-W2 and RD-1-P2; GET-T waits for LC-7a."
+      ]
     }
   },
   "inventory_entries": {
