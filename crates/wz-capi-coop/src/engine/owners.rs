@@ -1125,14 +1125,20 @@ impl OwnerPool {
     /// leave it to that and else to [`super::READ_TEAM`] (`Self::width`): owners made already
     /// past a narrower width are given no face more. A width past the pool's places
     /// (`Self::most`: the build's before the first start, the ones it laid after) is refused and
-    /// the width named before is kept.
+    /// the width named before is kept. A width that changes is told to the owners running: one
+    /// holding no face waits until it is told, and once wider it watches the turns of the others
+    /// again.
     pub(crate) fn name(&self, owners: Option<NonZeroUsize>) -> Result<(), super::ReadTeamRefused> {
         let named = owners.map_or(0, NonZeroUsize::get);
         let most = self.most();
         if named > most {
             return Err(super::ReadTeamRefused { named, most });
         }
-        self.named.store(named, Ordering::Relaxed);
+        if self.named.swap(named, Ordering::Relaxed) != named {
+            for member in (0..self.places().len()).filter(|&member| self.alive(member)) {
+                self.tell(member);
+            }
+        }
         Ok(())
     }
 
@@ -2393,8 +2399,9 @@ mod tests {
     }
 
     /// A pool of zero bytes is a pool no one used: none laid, so no lock and no place, and its
-    /// runtime variable read by its first configuration, once. So the process's pool, whose initial
-    /// value is that, lies in `.bss`. CONTROL: the first start lays it, empty. Turned red by a
+    /// runtime variable read by its first configuration, once, before the first start lays it as
+    /// wide as the variable named. So the process's pool, whose initial value is that, lies in
+    /// `.bss`. CONTROL: the first start lays it, empty. Turned red by a
     /// pool or a reading of the variable that zero bytes do not hold as not yet made.
     #[test]
     fn a_pool_of_zero_bytes_is_one_no_one_used() {
@@ -2404,11 +2411,6 @@ mod tests {
         let pool: &'static OwnerPool = Box::leak(Box::new(zero));
         assert!(pool.lock().is_none(), "no pool laid");
         assert!(pool.places().is_empty(), "no place");
-        {
-            let state = pool.lay().lock();
-            assert!(state.slots.iter().all(|slot| slot.thread.is_none()));
-            assert!(state.head.is_none(), "CONTROL: laid empty");
-        }
         let reads = AtomicUsize::new(0);
         for _ in 0..2 {
             let read = pool.configure(|| {
@@ -2419,6 +2421,14 @@ mod tests {
         }
         assert_eq!(reads.load(Ordering::SeqCst), 1, "the variable is read once");
         assert_eq!(pool.configured.load(Ordering::Relaxed), MOST_OWNERS);
+        let state = pool.lay().lock();
+        assert!(state.slots.iter().all(|slot| slot.thread.is_none()));
+        assert!(state.head.is_none(), "CONTROL: laid empty");
+        assert_eq!(
+            pool.places().len(),
+            MOST_OWNERS,
+            "as wide as the variable named"
+        );
     }
 
     /// An owner's count of turns and of changes to its share is a word of 32 bits: each is read
@@ -3150,13 +3160,13 @@ mod tests {
             "CONTROL: one thread turns both"
         );
         let first = stuck.threads();
-        // Two wide again: the second owner, idle since the start, takes faces.
-        pool.name(NonZeroUsize::new(2)).expect("within the places");
         stuck.block_at.store(0, Ordering::SeqCst);
         stuck.block.store(true, Ordering::SeqCst);
         until("the callback blocks", || {
             stuck.in_turn.load(Ordering::SeqCst) == 0
         });
+        // Two wide again: the second owner, idle since the start, is told and watches the turn.
+        pool.name(NonZeroUsize::new(2)).expect("within the places");
         until("the other session turned on another thread", || {
             other.threads().len() > 1
         });
@@ -3443,10 +3453,13 @@ mod tests {
         assert!(stuck.give(pool, 0, RUN));
         assert!(other.give(pool, 0, RUN));
         until("both turned", || other.passes.load(Ordering::SeqCst) > 0);
-        // Two wide again: the second owner, idle since the start, takes faces.
-        pool.name(NonZeroUsize::new(2)).expect("within the places");
         stuck.block_at.store(0, Ordering::SeqCst);
         stuck.block.store(true, Ordering::SeqCst);
+        until("the callback blocks", || {
+            stuck.in_turn.load(Ordering::SeqCst) == 0
+        });
+        // Two wide again: the second owner, idle since the start, is told and watches the turn.
+        pool.name(NonZeroUsize::new(2)).expect("within the places");
         until("the other face moved", || {
             other.owners.owner_of(0).is_some_and(|owner| owner != 0)
         });
@@ -3590,7 +3603,8 @@ mod tests {
 
     /// Where a driver turns the pool's owners, the start makes as many as the width and hands each
     /// to it, no thread of the pool's, and they turn the faces given after; a stop takes the faces
-    /// back from the driven owners as from threads; unnamed, the pool is as wide as its most. A
+    /// back from the driven owners as from threads; unnamed, the pool is as wide as its places (the
+    /// build's before the start, the ones the start laid after). A
     /// second driver is refused and the first kept. CONTROL: no owner before the start. Turned
     /// red by an owner made as a thread where a driver is installed, an owner made and never
     /// handed over, a driven owner whose turns never step its faces, or a driven pool as narrow
@@ -3605,6 +3619,14 @@ mod tests {
             "a second driver is refused"
         );
         assert_eq!(pool.owners_now(), 0, "CONTROL: no start, no owner");
+        pool.name(None).expect("no width named is past the places");
+        assert_eq!(
+            pool.width(),
+            MOST_OWNERS,
+            "unnamed before the start, an owner a face up to the build's places"
+        );
+        pool.name(NonZeroUsize::new(2))
+            .expect("the build holds that many owners");
         let fakes = [Fake::new(), Fake::new(), Fake::new()];
         assert!(fakes[0].open(pool));
         assert_eq!(
@@ -3639,7 +3661,11 @@ mod tests {
             assert_eq!(fake.owners.owner_of(0), None, "the stop took the face back");
         }
         pool.name(None).expect("no width named is past the places");
-        assert_eq!(pool.width(), MOST_OWNERS, "unnamed, an owner a face");
+        assert_eq!(
+            pool.width(),
+            2,
+            "unnamed after the start, the places it laid"
+        );
     }
 
     /// An owner its driver drops before it ended, as an executor that went drops its tasks, frees
@@ -4088,6 +4114,9 @@ mod tests {
             pool.refuse_threads(true);
             let sets: [&'static ModelSet; 2] =
                 [Box::leak(Box::default()), Box::leak(Box::default())];
+            // A session's start counted, as `OwnerPool::open_owners` counts it, so an owner holding
+            // no face does not end at its first turn.
+            pool.lay().lock().opened = 1;
             for (member, set) in sets.iter().enumerate() {
                 let set: Box<dyn ReadySet> = Box::new(*set);
                 pool.lay().places[member]
