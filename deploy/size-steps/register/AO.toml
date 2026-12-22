@@ -1,0 +1,13 @@
+title = "a face a listener takes after the open allocates nothing: the pipeline's blocks are rows of the arena"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "5"
+status = "not-started"
+families = ["heap"]
+cases = ["*"]
+owner = "ao-1222"
+# 0 B in the four images, which compile no link-pipeline (section 6); A4 waits on the owner's
+# answer on the table policy's on-use form.
+# A5 to A7 (section 8): the anonymous memory of the session's block and the process pools,
+# measured by d9's split of R4 at each step; A5 adds probes alone.
+estimate = [-400, 200]
+deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "link_cells::OnHeap", "link_storage::HeapBuffers", "tlsf control NONE writes at the open", "tlsf last word of the end block", "engine zero fields written at the open", "application rows column order"]
