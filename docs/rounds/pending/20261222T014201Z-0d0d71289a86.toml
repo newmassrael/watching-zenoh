@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+NH-ext-chain, complete: a handshake's extension chain is read where it lies. The extension readers (auth, multilink and the rest) take the chain's entries as borrowed bytes; the owned copies they were handed are deleted.
+'''
+changes = '''
+crates/wz-session-core: ExtChainRead and ReadChain hand entries where they lie; the auth and multilink entries are walked in place; an auth method takes its bytes where they lie (A5).
+Deleted: ExtChainRead::held, ReadChain::held, HeldChain::held, drive::owned_chain, AuthDispatch::demux's Vec<ExtEntryOwned>, ext_chain::decode_ext_chain, AuthSubExt::from_body.
+docs/size/steps/handshake-chain-in-place.md filed as a register document; register row NH-ext-chain completed.
+'''
+verification = '''
+wz-session-core --all-features --lib 6070 passed; wz-auth --all-features 32 passed; wz-capi-coop --all-features --lib no new failure against the known list; forms; size-verdict nostd/pdef/api/ship; size_register --unfiled 0; merge gate 0m.
+'''
+carry = '''
+AO step A2 starts on this landing.
+'''
