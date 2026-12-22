@@ -4,6 +4,9 @@ section = "3.6"
 status = "branch"
 branch = "rl8-1222"
 change = "Iff99845f1224924bdc9b6fccd212ae2e6446151d"
+# Step 1 (QueryFace, GroupPush) at b7fb45b964 against the merge base 5c9b22662b, RL-2 and RL-9
+# in it; its own: nostd +0, pdef -330, api -234, ship -324; RAM +0 in every image.
+measured = ["nostd=+0", "pdef=-330", "api=-234", "ship=-324"]
 families = ["payload", "rest"]
 cases = ["*"]
 owner = "one-owner"
