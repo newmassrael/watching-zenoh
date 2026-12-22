@@ -12254,18 +12254,19 @@ mod unicast_transport {
     }
 
     /// A Request of a link's `Frame` whose sink hands Requests apart is lent once the walk of its
-    /// frame has returned, and the walk goes on after it. The sink is told the end of the walk's
-    /// records (`EventSink::end_records`) before each Request is handed and again after it, so no
-    /// walk of the frame is open while the Request's hand runs: of a Frame of a Push, a Request and
-    /// a Push, the three are handed in wire order, the Request whole; two Requests in a row are
-    /// each lent so, in order; a Request last in its Frame is followed by the datagram's next
-    /// Frame, admitted and walked. A datagram the link keeps whose sink leaves Requests
-    /// (`EventSink::leaves_request`) stops before the Request and lends it on the step that takes
-    /// it; one the link lets go of is lent whatever the sink leaves. The CONTROL is a sink that
-    /// hands none apart, handed the three within one walk. Turned red by a walk that hands a
-    /// Request itself (no end before it), by a lend that reads past its Request or loses what
-    /// follows it, by a walk that does not go on after the lent Request, or by a Request lent
-    /// that its sink left in a kept datagram.
+    /// frame has returned, and the walk goes on after it. The walk's stop before a Request does not
+    /// end the frame's records: they end (`EventSink::end_records`) once the Request is lent, as
+    /// after a walk, so the Request ends a run of Pushes before it as a record of its frame does.
+    /// Of a Frame of a Push, a Request and a Push, the three are handed in wire order, the Request
+    /// whole and ended apart; two Requests in a row are each lent so, in order; a Request last in
+    /// its Frame is followed by the datagram's next Frame, admitted and walked. A datagram the link
+    /// keeps whose sink leaves Requests (`EventSink::leaves_request`) ends its records before the
+    /// Request and lends it on the step that takes it; one the link lets go of is lent whatever
+    /// the sink leaves. The CONTROL is a sink that hands none apart, handed the three within one
+    /// walk. Turned red by a walk that hands a Request itself (no end right after it), by a walk
+    /// that ends its records at the stop before a Request, by a lend that reads past its Request
+    /// or loses what follows it, by a walk that does not go on after the lent Request, or by a
+    /// Request lent that its sink left in a kept datagram.
     #[cfg(all(
         feature = "rx-in-place",
         feature = "alloc",
@@ -12376,7 +12377,6 @@ mod unicast_transport {
                 [(
                     alloc::vec![
                         Record(RecordKind::Push),
-                        End,
                         Record(RecordKind::Request),
                         End,
                         Record(RecordKind::Push),
@@ -12392,9 +12392,7 @@ mod unicast_transport {
             lends(&two, true, &[(true, false)]),
             [(
                 alloc::vec![
-                    End,
                     Record(RecordKind::Request),
-                    End,
                     End,
                     Record(RecordKind::Request),
                     End
@@ -12408,7 +12406,6 @@ mod unicast_transport {
             lends(&last, true, &[(true, false)]),
             [(
                 alloc::vec![
-                    End,
                     Record(RecordKind::Request),
                     End,
                     Record(RecordKind::Push),
@@ -12429,7 +12426,6 @@ mod unicast_transport {
                 ),
                 (
                     alloc::vec![
-                        End,
                         Record(RecordKind::Request),
                         End,
                         Record(RecordKind::Push),
@@ -12446,7 +12442,6 @@ mod unicast_transport {
             [(
                 alloc::vec![
                     Record(RecordKind::Push),
-                    End,
                     Record(RecordKind::Request),
                     End,
                     Record(RecordKind::Push),

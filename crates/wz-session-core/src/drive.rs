@@ -1657,25 +1657,34 @@ where
 
     // A Request a link keeps the datagram of waits where it lies while the host takes no record
     // now, or leaves it (`EventSink::leaves_request`); one a link lets go of is lent whatever the
-    // host says: once the link's lend returns, its bytes are nowhere to be lent from.
+    // host says: once the link's lend returns, its bytes are nowhere to be lent from. Only the walk
+    // of a `Frame` stops before a Request to hand it apart; a stop of any other walk was ended
+    // where it stopped.
     #[inline(always)]
     fn lend_request(&mut self, unit: &[u8], record_at: usize, on_event: &mut F) -> Option<usize> {
         #[cfg(all(feature = "codec-request", feature = "rx-request"))]
         {
-            let request = unit
-                .get(record_at)
-                .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_REQUEST);
-            let now = !self.kept || (on_event.takes_another() && !on_event.leaves_request());
-            (request && now).then(|| {
-                lend_left_request(
-                    unit,
-                    record_at,
-                    self.frame,
-                    self.read_for,
-                    &mut *self.engine,
-                    on_event,
-                )
-            })
+            use wz_codecs::wire_const::{N_MID_REQUEST, T_MID_FRAME};
+            let mid = |at: usize| unit.get(at).map(|header| header & 0x1F);
+            let apart = on_event.hands_requests_apart()
+                && mid(0) == Some(T_MID_FRAME)
+                && mid(record_at) == Some(N_MID_REQUEST);
+            if !apart {
+                return None;
+            }
+            if self.kept && !(on_event.takes_another() && !on_event.leaves_request()) {
+                // The frame's records end before the Request its datagram is kept at.
+                on_event.end_records();
+                return None;
+            }
+            Some(lend_left_request(
+                unit,
+                record_at,
+                self.frame,
+                self.read_for,
+                &mut *self.engine,
+                on_event,
+            ))
         }
         #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
         {
@@ -1715,6 +1724,7 @@ fn lend_left_request<
     let rules = read_for.actions.chain_rules();
     // The walk read the head and admitted it, so it reads the same here.
     let Ok((head, _)) = crate::inbound::frame_head_in_place(rules, unit) else {
+        on_event.end_records();
         return unit.len();
     };
     let priority = head.priority();

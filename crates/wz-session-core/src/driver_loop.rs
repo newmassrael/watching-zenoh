@@ -1782,15 +1782,17 @@ pub trait EventSink {
     /// Whether a Request of a link's `Frame` is handed apart from the walk of that frame: the walk
     /// stops before it unread and returns, and the receive lends that one record by itself
     /// (`drive::lend_left_request`), then walks on after it. What the Request's hand calls then
-    /// runs on none of the record walk's frames. Asked once a walk. Defaults to `false`: the walk
-    /// hands a Request as it hands any record.
+    /// runs on none of the record walk's frames. Asked once a walk, and of each stop of a link's
+    /// walk. Defaults to `false`: the walk hands a Request as it hands any record.
     fn hands_requests_apart(&self) -> bool {
         false
     }
 
     /// The records of the frame just walked have been handed, all of them or as many as the host
     /// took: a host that put off what follows each record of a run does it now. Called once a
-    /// frame, after its last record and before what the frame's walk answers is acted on. Defaults
+    /// walk of a frame's records, after its last record and before what the walk answers is acted
+    /// on. A walk that stops before a Request handed apart ([`Self::hands_requests_apart`]) is
+    /// not over there: its records end once that Request is lent, or left where it lies. Defaults
     /// to nothing.
     fn end_records(&mut self) {}
 
@@ -2382,6 +2384,8 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     asks: bool,
     /// Whether a record was handed, or left.
     dispatched: bool,
+    /// Whether the walk stopped before a Request for its caller to lend apart.
+    left_apart: bool,
     _knows: core::marker::PhantomData<K>,
 }
 
@@ -2452,9 +2456,10 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     // whole by a later walk. A host with no room for another ends the walk before it, and a frame's
     // last record asks it nothing.
     fn takes(&mut self, follows: bool, request: bool) -> bool {
-        // Left for the walk's caller, which lends it once this walk has returned.
+        // Left for the walk's caller, which lends it once this walk has returned and ends the
+        // frame's records after it.
         if request && self.apart {
-            self.dispatched = true;
+            self.left_apart = true;
             return false;
         }
         if !(self.lends && self.may_stop) {
@@ -2732,6 +2737,7 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         reaches,
         asks,
         dispatched: false,
+        left_apart: false,
         _knows: core::marker::PhantomData,
     };
     let walked = crate::network_message::walk_each_record(
@@ -2743,15 +2749,19 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         admit,
     );
-    let dispatched = records.dispatched;
+    let (dispatched, left_apart) = (records.dispatched, records.left_apart);
     // Nothing was handed, so nothing is owed and no frame is told.
     if !walk.lends {
         return walked;
     }
-    // What the host put off for the records it was handed is owed whatever the walk answers.
-    on_event.end_records();
+    // What the host put off for the records it was handed is owed whatever the walk answers; a
+    // frame stopped before a Request handed apart goes on with that Request, after which its
+    // records end.
+    if !left_apart {
+        on_event.end_records();
+    }
     let walked = walked?;
-    if !dispatched {
+    if !dispatched && !left_apart {
         tell_empty_frame(
             &walk.place,
             #[cfg(feature = "alloc")]
@@ -2878,6 +2888,7 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
         reaches,
         asks: false,
         dispatched: false,
+        left_apart: false,
         _knows: core::marker::PhantomData,
     };
     let lent = crate::network_message::lend_one_request(
