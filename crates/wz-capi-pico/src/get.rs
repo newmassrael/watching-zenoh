@@ -1611,11 +1611,11 @@ pub(crate) unsafe fn get_on_session(
     let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
     // Named by the order until the session is read, which names the key's wire form.
     let literal = WireKey::literal();
-    let wire;
     let mut order =
         wz_capi_port::GetOrder::plain("", &literal, wz_capi_port::GetOf::Query(QueryAsk::PLAIN));
     let wz_capi_port::GetOf::Query(query) = &mut order.of else {
-        unreachable!("the order was written a query")
+        // Never taken: the order was written a query on the line above, which the compiler reads.
+        return crate::result::Z_ERR_GENERIC;
     };
     // What the get states of its query, written where the order holds it: a NULL options
     // pointer's defaults until its options say otherwise, refused once the closure is adopted.
@@ -1631,7 +1631,7 @@ pub(crate) unsafe fn get_on_session(
     // SAFETY: the caller's.
     let asked = or_answer!(unsafe { on.asked() });
     // SAFETY: the caller's: a live loan.
-    wire = unsafe { wire_key_of(&*on.keyexpr, EngineHold::as_ref(asked.engine)) };
+    let wire = unsafe { wire_key_of(&*on.keyexpr, EngineHold::as_ref(asked.engine)) };
     write_query(query, parameters);
     moved.lend(query, None);
     // An engine that cannot honour a set asks no link and the get answers
@@ -1713,7 +1713,8 @@ pub(crate) unsafe fn get_on_querier(
         )
     };
     let wz_capi_port::GetOf::Query(query) = &mut order.of else {
-        unreachable!("the order was written a query")
+        // Never taken: the order was written a query on the line above, which the compiler reads.
+        return crate::result::Z_ERR_GENERIC;
     };
     state_defaults(query);
     querier.ask_into(&engine, query);
