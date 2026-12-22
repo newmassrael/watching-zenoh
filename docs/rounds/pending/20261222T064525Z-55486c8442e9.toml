@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A node holds its port only for the handshakes of links taken off it: a dial of its own, an open's extra endpoint or a gossip dial, no longer stops it accepting, so two nodes that dial each other no longer wait on each other's queued first message until the connect timeout.
+'''
+changes = '''
+- wz-session-core LinkRole: Taken is a link taken off a port; Attached is a face dialled once beside the open (attach_face, a gossip dial_named) that owes no open; counts_as_handshake counts only Taken in its handshake.
+- wz-capi-coop: dial_named makes Attached faces; handshakes_full's check reads Taken; endpoint_up treats Taken and Attached alike.
+- zenoh-pico's accept task stops only during the handshake of a link it accepted, and its own dials run on the open's thread, so they never stop it accepting.
+'''
+verification = '''
+- The hosted pico-dll-windows red reproduced on Windows x64 with the host-peer-all profile: z_test_peer_unicast FAIL (its subscriber counted too few messages); the same profile without gossip PASS; with this fix PASS.
+- Unit: a_census_counts_each_handshake_of_a_link_taken_off_a_port_while_it_runs; sim: two_nodes_of_one_handshake_each_that_dial_each_other_come_up_before_the_dials_deadline, red without the fix (faces up (0, 0) after 5 s), green with it.
+- wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 13 compile.
+- size-verdict: nostd, pdef, api +0; ship +48 text; RAM +0.
+'''
+carry = '''
+- The open waits for gossip-dialled faces only up to scouting.delay, as upstream's orchestrator does: the next item.
+'''
