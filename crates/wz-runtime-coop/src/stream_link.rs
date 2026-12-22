@@ -2810,7 +2810,23 @@ mod tx_half {
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
             let was = self.word.fetch_or(HELD, Ordering::Acquire);
             // Made only where the take won: a hold made and dropped here would let go of another's.
-            (was & HELD == 0).then(|| TxHold { half: self })
+            (was & HELD == 0).then(|| TxHold {
+                half: self,
+                owed: was & OWED,
+                moved: core::cell::Cell::new(false),
+            })
+        }
+
+        /// What the ring owes its stream now, as a hold that changed it lets go ([`OWED`] or none).
+        /// Out of line: every let-go of a hold that moved the ring reads it here, one body for all.
+        #[cfg(feature = "keeps-rest")]
+        #[inline(never)]
+        fn owed_now(&self) -> u8 {
+            if self.region.owes() && !self.region.parked() {
+                OWED
+            } else {
+                0
+            }
         }
 
         /// Whether the ring owed its stream a record as the last hold of the half let go, read
@@ -2899,6 +2915,13 @@ mod tx_half {
     /// A hold of a link's [`TxHalf`], the one way to its ring. Let go of as it drops.
     pub(super) struct TxHold<'a, C: CellFlag> {
         half: &'a TxHalf<C>,
+        /// What the half's word said the ring owed as this hold took it ([`OWED`] or none).
+        #[cfg(feature = "keeps-rest")]
+        owed: u8,
+        /// Whether a step under this hold may have changed what the ring owes
+        /// ([`TxHold::ring_moves`]): only then does the let-go read the ring again.
+        #[cfg(feature = "keeps-rest")]
+        moved: core::cell::Cell<bool>,
         #[cfg(all(
             debug_assertions,
             feature = "std",
@@ -2909,8 +2932,16 @@ mod tx_half {
     }
 
     impl<C: CellFlag> TxHold<'_, C> {
-        /// The link's ring.
+        /// The link's ring, for a step that reads it or lends of it: neither changes what it owes.
         pub(super) fn region(&self) -> &TxRegion<C> {
+            &self.half.region
+        }
+
+        /// The link's ring, for a step that may change what it owes its stream (a publish, a
+        /// write, an abort, a park, a discard): the hold's let-go reads the ring again for it.
+        pub(super) fn ring_moves(&self) -> &TxRegion<C> {
+            #[cfg(feature = "keeps-rest")]
+            self.moved.set(true);
             &self.half.region
         }
 
@@ -2934,11 +2965,10 @@ mod tx_half {
         fn drop(&mut self) {
             #[cfg(feature = "keeps-rest")]
             {
-                let ring = &self.half.region;
-                let owed = if ring.owes() && !ring.parked() {
-                    OWED
+                let owed = if self.moved.get() {
+                    self.half.owed_now()
                 } else {
-                    0
+                    self.owed
                 };
                 self.half.word.store(owed, Ordering::Release);
             }
@@ -4062,7 +4092,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if !self.stream_socket().end_posted_write() {
             return;
         }
-        tx.region().discard();
+        tx.ring_moves().discard();
     }
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
@@ -4361,7 +4391,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             drop(tx);
             return self.hand_over(slot, start, len, reliability, priority);
         }
-        let ring = tx.region();
+        let ring = tx.ring_moves();
         let parked = ring.park(
             slot,
             start,
@@ -4444,7 +4474,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(not(feature = "quic"))]
         let _ = reliability;
         let tx = self.tx.hold();
-        let ring = tx.region();
+        let ring = tx.ring_moves();
         if self.unwritable() {
             ring.abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
@@ -4507,7 +4537,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
         let tx = self.tx.hold();
-        tx.region().abort(slot);
+        tx.ring_moves().abort(slot);
         // A datagram link's ring holds no write of its socket's to lead.
         if self.datagram().is_some() {
             return;
@@ -4861,7 +4891,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
             self.tx
                 .hold()
-                .region()
+                .ring_moves()
                 .shape(&shape, Some(shape.batch_bytes));
             return;
         }
@@ -4884,7 +4914,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             } else {
                 frame
             };
-            self.tx.hold().region().shape(&shape, frame);
+            self.tx.hold().ring_moves().shape(&shape, frame);
         }
     }
 
@@ -4988,10 +5018,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn send_apart(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
         let tx = self.tx.hold();
         if self.unwritable() {
-            tx.region().abort(slot);
+            tx.ring_moves().abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
-        match tx.region().send_now(slot, start, len, |frame| {
+        match tx.ring_moves().send_now(slot, start, len, |frame| {
             self.stream_socket().send_apart(frame)
         }) {
             Some(Ok(true)) => LinkSendOutcome::Sent,
@@ -8782,9 +8812,11 @@ mod tests {
 
     /// What a holder of the send half leaves owed is recorded as it lets go, and a teller reads it
     /// with no hold of the half: the rest of a frame the stream took part of is owed once its send
-    /// let go, and owed no more once a service wrote it and let go. Turned red by a let-go that
-    /// records nothing of the ring (`TxHold`'s drop), whose teller then answers what the hold
-    /// before it found.
+    /// let go, owed still past a hold that changed nothing, and owed no more once a service wrote
+    /// it and let go. Turned red by a let-go that records nothing of the ring (`TxHold`'s drop),
+    /// whose teller then answers what the hold before it found, by one that forgets what the hold
+    /// found as it took the half (`TxHold::owed`), or by a write that reads the ring by
+    /// `TxHold::region` and so leaves the let-go to answer what was owed before it.
     #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_teller_reads_what_the_last_holder_of_the_send_half_left_owed() {
@@ -8799,6 +8831,12 @@ mod tests {
             link.owes_write_if_free(),
             Some(true),
             "the rest is owed as the send let go"
+        );
+        drop(link.tx.hold());
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(true),
+            "a hold that changed nothing leaves what the one before it found"
         );
         link.pipe().takes.set(None);
         link.service();
