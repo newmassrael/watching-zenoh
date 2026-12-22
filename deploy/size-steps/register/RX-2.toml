@@ -1,0 +1,12 @@
+title = "a link whose last read filled its room reads again before it waits"
+design = "docs/size/steps/rx-path.md"
+section = "4.2"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-1222"
+after = ["RX"]
+# Judged on the receiving thread's waits a receive (poll and recvfrom a message, rx-path.md
+# section 4.1c) and kernel cycles a message; the mark it keeps adds no field.
+estimate = [-32, 16]
+deletes = []

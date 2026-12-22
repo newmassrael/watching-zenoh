@@ -2673,20 +2673,32 @@ enum Behind {
     /// Not read, or read as what no receive goes on from: a length past the buffer, or the peer's
     /// end inside the framing.
     Unread,
-    /// The part of a unit, or nothing.
-    Part,
+    /// The part of a unit, or nothing; `more` as for `Whole`.
+    Part { more: bool },
     /// A whole batch, an empty one included: the next receive hands it over with no read.
-    Whole,
+    /// `more`: the last read of the stream filled the room it was given, so the stack may hold
+    /// more, which the next read takes with no wait (a socket's readiness read off its last read,
+    /// as an edge-triggered wait is consumed); a read short of its room, or one that found
+    /// nothing, says the stack held no more.
+    Whole { more: bool },
 }
 
 impl Behind {
     /// What a receive leaves behind its spent bytes when `last` is the front it read last, or
     /// `None` when it leaves the front to be read again.
-    fn after(last: Option<Front>) -> Self {
+    fn after(last: Option<Front>, more: bool) -> Self {
         match last {
-            Some(Front::Batch { .. } | Front::Skip(_)) => Self::Whole,
-            Some(Front::Partial { .. }) => Self::Part,
+            Some(Front::Batch { .. } | Front::Skip(_)) => Self::Whole { more },
+            Some(Front::Partial { .. }) => Self::Part { more },
             Some(Front::TooLong | Front::Closed | Front::Refused) | None => Self::Unread,
+        }
+    }
+
+    /// Whether the last read of the stream filled its room (`Self::Whole`'s `more`).
+    fn more(self) -> bool {
+        match self {
+            Self::Whole { more } | Self::Part { more } => more,
+            Self::Unread => false,
         }
     }
 }
@@ -3371,11 +3383,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Whether the next receive takes input without a wait for the stream: a whole batch in the
-    /// buffer, which needs no read, or a buffer the last read filled to its end, behind which the
-    /// stream may hold the rest of what its peer sent (the next fragment of a message longer than
-    /// a batch), which the next receive reads at once. A read that finds nothing there leaves the
-    /// buffer short of its end, so a wait follows it; a pooled buffer spent to its end is given
-    /// back empty, and its link waits.
+    /// buffer, which needs no read, or a stack the last read left more in: that read filled the
+    /// room it was given, so the stream may hold the rest of what its peer sent, which the next
+    /// receive reads at once, whether or not the buffer still holds a part of it (a pooled buffer
+    /// spent to its end goes back to its pool, and the next receive takes one again). A read short
+    /// of its room, or one that finds nothing, says the stack held no more, so a wait follows it.
     fn input_held(&self) -> bool {
         if self.datagram().is_some() {
             return self.datagram_held();
@@ -3387,9 +3399,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return true;
         }
         let held = match self.rx.behind.get() {
-            Behind::Whole => true,
+            Behind::Whole { .. } => true,
             Behind::Unread => false,
-            Behind::Part => self.rx.held.get() == self.rx.len.get(),
+            Behind::Part { more } => more,
         };
         held || self.stream_holds_unread()
     }
@@ -3531,6 +3543,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let pooled = holders.is_some();
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
+        // Whether the stack may hold more than the buffer took, as the last read left it
+        // (`Behind`), until this receive's own read says.
+        let mut more = self.rx.behind.get().more();
         // A link whose end awaits the answer to its opening request reads it first, where its
         // frames will lie; nothing is handed over until it upgraded the connection.
         #[cfg(feature = "ws")]
@@ -3658,6 +3673,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         start = 0;
                     }
                     let room = self.room_end(bytes, held, need, pooled);
+                    let asked = room.saturating_sub(held);
                     match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
                             // With the room the read was asked for: a read of no room reads no
@@ -3674,6 +3690,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         // A read fills at most the room after `held`.
                         Ok(Some(n)) => {
                             held = held.wrapping_add(n);
+                            more = n == asked;
                             #[cfg(feature = "handshake-sieve")]
                             if self.reading_through() {
                                 unit = self.read_through(
@@ -3689,6 +3706,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         // failed. A stream that failed a write has handed over all it holds, and
                         // the link ends for its first failure, as it does for a failed read.
                         read => {
+                            more = false;
                             if let Err(e) = read {
                                 self.error.set(e);
                             }
@@ -3720,7 +3738,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         self.rx.spent.set(start);
         self.rx.held.set(held);
-        self.rx.behind.set(Behind::after(last));
+        self.rx.behind.set(Behind::after(last, more));
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.keep_pool(&mut buf);
         self.rx.asked.get() != Asked::Lend
@@ -6978,6 +6996,47 @@ mod tests {
         assert_eq!(pool.in_use(), 0, "the last share gives the buffer back");
     }
 
+    /// A pooled link whose read filled its buffer with whole batches gives the buffer back once
+    /// they are handed over, and still holds input: the read filled the room it was given, so the
+    /// stack may hold more, and the next receive reads it with no wait, as a socket's readiness is
+    /// read off its last read. A read short of its room says the stack held no more. CONTROL: a
+    /// stack that held exactly the buffer's room is found empty by that next read, which leaves
+    /// nothing held, so the link waits. Turned red by a pooled buffer spent to its end answered as
+    /// no input (the link waits, and the wait finds the stack ready at once), or by a short read
+    /// answered as input.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_pooled_buffer_spent_to_its_end_behind_a_filled_read_holds_input() {
+        let full = batch(&[1; POOL_BUFFER_BYTES - 2]);
+        assert_eq!(full.len(), POOL_BUFFER_BYTES, "one batch fills the buffer");
+
+        let buffers = pool(2);
+        let link = pooled(buffers);
+        queue(&link, &full);
+        queue(&link, &batch(b"two"));
+        assert_eq!(received(&link), Some(full[2..].to_vec()));
+        assert_eq!(buffers.in_use(), 0, "the buffer spent to its end went back");
+        assert!(
+            link.holds_input(),
+            "the read filled its room: more may follow"
+        );
+        let reads = link.pipe().reads.get();
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+        assert_eq!(link.pipe().reads.get(), reads + 1, "read with no wait");
+        assert!(!link.holds_input(), "a read short of its room: no more");
+
+        let control = pooled(pool(2));
+        queue(&control, &full);
+        assert_eq!(received(&control), Some(full[2..].to_vec()));
+        assert!(control.holds_input());
+        assert_eq!(
+            received(&control),
+            None,
+            "CONTROL: the stack held nothing more"
+        );
+        assert!(!control.holds_input(), "CONTROL: so the link waits");
+    }
+
     /// Over a pool of one buffer, a link whose only buffer a payload keeps cannot leave it: it
     /// reads nothing, leaves the kept bytes as they lie and holds no input, so it waits for a
     /// buffer even where its part fills the buffer to its end; once the share goes it reads the
@@ -8252,8 +8311,9 @@ mod tests {
 
     /// A receive that ends on a whole unit leaves it whole for the next, one that ends on the part
     /// of one leaves a part, and one that ends on any other front, or on none, leaves the front to
-    /// be read again. Turned red by a unit passed over left as unread, or a length past the buffer
-    /// left as a whole batch.
+    /// be read again; whether the stack may hold more is kept with a whole unit and a part, and
+    /// with neither else. Turned red by a unit passed over left as unread, a length past the buffer
+    /// left as a whole batch, or the stack's `more` dropped from what is left.
     #[test]
     fn a_receive_leaves_what_the_front_it_read_last_says() {
         let batch = Front::Batch {
@@ -8261,16 +8321,21 @@ mod tests {
             len: 3,
             used: 5,
         };
-        assert_eq!(Behind::after(Some(batch)), Behind::Whole);
-        assert_eq!(Behind::after(Some(Front::Skip(2))), Behind::Whole);
-        assert_eq!(
-            Behind::after(Some(Front::Partial { need: 9 })),
-            Behind::Part
-        );
-        assert_eq!(Behind::after(Some(Front::TooLong)), Behind::Unread);
-        assert_eq!(Behind::after(Some(Front::Closed)), Behind::Unread);
-        assert_eq!(Behind::after(Some(Front::Refused)), Behind::Unread);
-        assert_eq!(Behind::after(None), Behind::Unread);
+        for more in [false, true] {
+            assert_eq!(Behind::after(Some(batch), more), Behind::Whole { more });
+            assert_eq!(
+                Behind::after(Some(Front::Skip(2)), more),
+                Behind::Whole { more }
+            );
+            assert_eq!(
+                Behind::after(Some(Front::Partial { need: 9 }), more),
+                Behind::Part { more }
+            );
+            assert_eq!(Behind::after(Some(Front::TooLong), more), Behind::Unread);
+            assert_eq!(Behind::after(Some(Front::Closed), more), Behind::Unread);
+            assert_eq!(Behind::after(Some(Front::Refused), more), Behind::Unread);
+            assert_eq!(Behind::after(None, more), Behind::Unread);
+        }
     }
 
     #[test]
