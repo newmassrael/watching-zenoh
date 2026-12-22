@@ -2714,7 +2714,7 @@ impl<P: Storage> EndpointTexts<P> {
 
     /// Write the text `make` makes into the next row of `role`, where the row lies: `make` is
     /// handed the row empty, and its refusal gives the row back. Neither this frame nor its caller
-    /// holds a text of a row's bytes, so a text the open makes (`row_text`) is made in its row.
+    /// holds a text of a row's bytes, so a text the open makes (`row_text_into`) is made in its row.
     #[inline(never)]
     pub fn write_made(
         &mut self,
