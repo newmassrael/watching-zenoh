@@ -351,7 +351,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "group")]
     let group_table = held.group_table(
         crate::arena::group_rows(texts.groups.len()),
-        group::read_joins(
+        group::JoinsToRead::of(
             texts.groups,
             #[cfg(feature = "link-settings")]
             statements,
@@ -483,7 +483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_table(
         &mut self,
         rows: usize,
-        joins: impl Iterator<Item = group::ReadJoin>,
+        joins: group::JoinsToRead<'_>,
         member_keys: group::MemberKeys,
     ) -> Result<group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
         group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(

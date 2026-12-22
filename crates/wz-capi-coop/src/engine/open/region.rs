@@ -534,7 +534,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "group")]
     let group_table = group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::over(
         group_rows,
-        group::read_joins(
+        group::JoinsToRead::of(
             texts.groups,
             #[cfg(feature = "link-settings")]
             statements,
