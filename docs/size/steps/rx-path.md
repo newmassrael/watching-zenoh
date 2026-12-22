@@ -1,0 +1,239 @@
+# RX: the wait of a received message's read, against the reference's and zenoh-pico's
+
+Status: step 0, design, 2026-12-22. Kind: structural replacement `RX`, step 0 of 2 (this note; no
+code). Lane: `rx-1222`. Register row: `deploy/size-steps/register/RX.toml`.
+
+The receive cell of the multi-threaded pico C library was read on the measuring lane's reading of
+2026-12-22: callgrind of the receiving thread with every inline chain resolved, the machine's own
+counters, `strace -c` and `perf record` beside it. In user space wz spends fewer instructions a
+message than the reference build. What it loses is kernel time, and the one difference the
+reading names there is the wait: wz waits in `poll` once every two receives, the reference in
+`epoll_wait` once every 32. This note reads the two waits line by line, names the structure that
+takes the wait off the path of a link that keeps sending, the bodies it deletes, and the hypotheses
+the rest of the kernel's share is to be verified by.
+
+Figures: R is read off the code, M the measuring lane's reading, E an estimate. Lines of wz are of
+`4d18f105836`; zenoh-pico is cited by an anchor in its file at the pinned version (1.10.2).
+
+## 1. What was measured
+
+| | |
+|---|---|
+| library | the multi-threaded pico C library of the release package's profile, core `48e09d74af`, its features those of `host-peer-ext-admin` (with `push-runs` and `concurrent-reads`), on Linux x86-64 |
+| reference | the package's reference build (multi-threaded, batching on, `-O3`) |
+| shape | one subscriber listening on TCP over loopback, one publisher, reliable and blocking, a batch of 2,048 B; payload 8 B (145.0 Pushes a frame) and 64 B (29.0 a frame) |
+
+### 1.1 Per message (M)
+
+| | wz 8 B | reference 8 B | wz 64 B | reference 64 B |
+|---|---:|---:|---:|---:|
+| callgrind Ir, the receiving thread | 150.2 | 568.1 | 223.1 | 595.6 |
+| of it: socket read and wait | 5.3 | 2.1 | 26.2 | 10.2 |
+| of it: batch taken apart | 3.6 | 2.9 | 18.0 | 14.3 |
+| of it: the drive (pump, row turn) | 4.7 | 0 | 23.6 | 0 |
+| instructions, user (counters) | 467.9 | 1,544.3 | 797.3 | 1,344.3 |
+| instructions, kernel | 242.9 | 241.1 | 1,406.0 | 591.9 |
+| cycles, user | 323.4 | 686.9 | 594.4 | 626.0 |
+| cycles, kernel | 196.9 | 212.4 | **1,340.0** | **550.4** |
+| L1i misses | 5.50 | 8.34 | 31.41 | 15.32 |
+| `recvfrom` (strace) | 0.0069 | 0.0069 | 0.0353 | 0.0345 |
+| `poll` | 0.0038 | 0 | **0.0176** | 0 |
+| `epoll_wait` | 0 | 0.0002 | 0 | **0.0011** |
+| `epoll_ctl`, `read` | 0 | 0.0001, 0.0001 | 0 | 0.0005, 0.0005 |
+
+Both sides receive once a frame. `perf record` of the receiving thread at 64 B shows on wz's side
+alone the wait's kernel path (`do_sys_poll` 1.2 %, `sock_poll` 1.3 %, `tcp_poll` 1.3 %, with
+`fdget` and `fput`), and on both the ACK the receiver sends through the host's netfilter
+(`nft_do_chain` 4.0 % on wz's side).
+
+### 1.2 What the reading says
+
+- The loss is the wait's, not the instructions'. Per message wz's user space wins at both sizes;
+  the 64 B cycles of the receiving thread are 1.64 times the reference's, and the difference is the
+  kernel's (1,340 against 550), user space level (594 against 626).
+- wz goes back to its wait after every frame. A receive whose next frame is already queued saves the
+  `poll`, one whose next frame is not yet queued pays it: at 64 B half the frames pay it. The
+  reference reads its socket on before it waits and waits once in 32 receives.
+- The frame's own layers (read, batch, drive) are 67.8 Ir a message at 64 B, 1,966 a frame, against
+  the reference's 24.5 and 711: the pass that brings each frame (section 3) is paid once a frame.
+- The image the size verdict calls `ship` is the Windows DLL of `host-peer-admin`. Its wait is the
+  session's completion port, not `poll` (section 3.3); this reading is of Linux. What the step
+  changes is the path between two receives, which both platforms share.
+
+## 2. zenoh-pico's read and its wait, line by line
+
+A peer's read task, one turn (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_fut_fn_result_t _zp_unicast_read_task_fn(void *ztu_arg, _z_executor_t *executor) {`).
+
+| # | line | what it costs a turn (R) |
+|---|---|---|
+| P0 | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `if (ztu->_common._state == _Z_TRANSPORT_STATE_CLOSED) {` | two loads: the transport's state and the session's mode |
+| P1 | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `bool has_peers = !_z_transport_peer_unicast_slist_is_empty(ztu->_peers);` | one load |
+| P2 | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t read_res = _z_unicast_wait_peer_event(ztu);` | the iterator of the peers built on the stack, then the wait below |
+| P2a | `vendor/zenoh-pico/src/system/unix/network.c` @ `FD_ZERO(&read_fds);` | the set cleared: 128 B written |
+| P2b | `vendor/zenoh-pico/src/system/unix/network.c` @ `_z_socket_wait_iter_set_ready(iter, false);` | every peer walked, its mark cleared, its socket put in the set (`FD_SET`), the largest descriptor kept |
+| P2c | `vendor/zenoh-pico/src/system/unix/network.c` @ `int result = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);` | one `select`: the kernel walks the set, polls each socket and, when none is ready, sleeps |
+| P2d | `vendor/zenoh-pico/src/system/unix/network.c` @ `bool is_ready = FD_ISSET(sock->_fd, &read_fds);` | every peer walked again, its mark set (`peer->_pending = ready;`) |
+| P3 | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_transport_peer_mutex_lock(&ztu->_common);` | the transport's peer mutex for the walk of the peers |
+| P4 | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `if (curr_peer->_pending) {` | each marked peer read once: `_z_unicast_peer_read`, one `recv` into the transport's buffer, the stream's length read |
+| P5 | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `if (_z_unicast_process_messages(ztu, curr_peer, to_read) != _Z_RES_OK) {` | the batch handled; then `_z_unicast_handle_remaining_data` and `} while (message_to_process);`: every whole batch that receive left, with no wait and no receive between |
+| P6 | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_zbuf_reset(&ztu->_common._zbuf);` | the buffer reset, the mutex let go |
+| P7 | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `return _z_fut_fn_result_continue();` | the turn ends; the executor runs the task again at once, and the next turn waits (P2) |
+
+zenoh-pico's own read waits once a receive: every turn is one `select` and one `recv` a marked
+peer, and it reads the socket on only for what one receive already brought (P5). On this cell
+zenoh-pico is therefore not the bar; the reference build is, and it is structure (a) of section
+4: a socket read on until it would block before the next wait (`epoll_wait` once in 32
+receives, `epoll_ctl` only as links come and go).
+
+## 3. wz's read and its wait, body by body
+
+The read thread loops `Session::pump` (`crates/wz-capi-coop/src/engine/direct.rs` @ `fn pump(`).
+Ir is the measured form's, 64 B, self, a message (M), and a frame (x 29.0).
+
+### 3.1 The wait (once a pass)
+
+| # | body | where | what | Ir a message | a frame | reference / zenoh-pico |
+|---|---|---|---|---:|---:|---|
+| W1 | `Session::pump` | direct.rs @ `fn pump(` | the loop of a wait and a turn, the seat held | 8.05 | 233 | the executor's turn / P0, P7 |
+| W2 | `Session::pump_wait`, `Session::seat_wait` | direct.rs @ `fn seat_wait(` | the clock read; every face's due word read (`due_word::wait_value`), its entry kept beside the faces (`keep_beside_faces`, `put_face_entries`, `crates/wz-runtime-coop/src/faces/wait.rs`), the earliest due (`earliest_us`) | 13.77 (15.0 with calls) | 399 (435) | none / P2a, P2b |
+| W3 | `wait_rows`, `AppWaits::wait_ready`, `PosixWaits::wait_ready` | `crates/wz-runtime-coop/src/faces/wait.rs` @ `pub fn wait_rows(`, `crates/wz-runtime-posix/src/net.rs` @ `fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {` | the look of no time first; then the wait over the entries | 1.76 (5.7) | 51 (165) | P2 |
+| W4 | `poll_on`, `poll` | net.rs @ `fn poll_on<'s>(` | a `pollfd` written for each entry on the stack, one `poll`, the wakes found ready drained | 2.95 (3.9) | 86 (113) | P2c |
+| W5 | `front_the_ready`, `mark_found`, `pass_reading` | `crates/wz-runtime-posix/src/lib.rs` @ `pub(crate) fn front_the_ready(`, direct.rs | the entries found ready moved to the front, the faces found put in the pass's set | in W3 | | P2d |
+
+### 3.2 The turn that takes a frame (once a pass)
+
+| # | body | where | Ir a message | a frame | reference / zenoh-pico |
+|---|---|---|---:|---:|---|
+| T1 | `turn_rows`, `walk_rows`, `row_turn` (`step_due`, `step_owed`, `walk`, the look's test), `tell_facts`, `arm_pump` | direct.rs @ `fn row_turn(` | 11.38 | 330 | P3, P4's walk of the peers |
+| T2 | `walk_read`, `FaceRead::walk_beside`, `through_rx`, `walk_rx`, `run_rx` | `crates/wz-session-core/src/face_read/walk.rs` @ `fn run_rx<` | 4.14 + 5.3 | 120 + 154 | P4 |
+| T3 | `PumpRx::take_held`, `take_input_now`, `take_or_lose`, `take_input` and its `OnUnit` | `crates/wz-runtime-coop/src/session_drive.rs` @ `fn take_input<` | 6.72 | 195 | P4 |
+| T4 | `StreamFlow::receive` (`front_of`, `read_room`, the stream's `try_read`, `recv`) | `crates/wz-runtime-coop/src/stream_link.rs` @ `fn receive(&self, mut f: OnUnit<'_>) -> bool {` | 8.09 + 2.2 | 235 + 64 | P4's `recv`, P5 |
+| T5 | `InputTurn::datagram` to `walk_records_in_place`, and `DirectSink::walk_lent`'s part a frame | `crates/wz-session-core/src/drive.rs`, direct.rs @ `fn walk_lent(` | 5.35 + 12.6 (E: the slope of its self over the two sizes) | 155 + 365 | P5 |
+| | **read, batch and drive, the frame's layers of section 1.1** | | **67.8** | **1,966** | reference **711** |
+
+Why a pass takes one frame of a link that keeps sending (R):
+
+- `StreamFlow::receive` reads the socket only for a batch it lacks a part of (`Front::Partial`); a
+  buffer that ends where a batch ends returns with no read (stream_link.rs @
+  `// Short of what the front needs, it would answer as it did: the stream is read`).
+- `run_rx` goes on past a unit only while the link's buffer holds a whole one
+  (walk.rs @ `while took && settled && !left && rx.holds_whole_unit() && hand.reads_on() {`), by a
+  rule written for fairness (`crates/wz-runtime-coop/src/session_drive.rs` @
+  `fn holds_whole_unit(&self) -> bool {`: a read goes on to the next face rather than reading one
+  peer's stream for as long as that peer sends).
+- So on a link whose sender cuts a batch per write, every frame ends its walk, the pass ends, and
+  the next pass waits (W1 to W5) and turns (T1 to T3) before the next receive (T4).
+
+### 3.3 The waits a host already registers once
+
+- Linux and macOS: a kernel set registered once (`crates/wz-runtime-posix/src/net/ready.rs`,
+  `epoll` and `kqueue`, level-triggered) exists for the read team's owners (`wz_owners`,
+  `concurrent-reads`), not for the seat: the seat's wait is W2 to W5 in every form.
+- Windows (the `ship` image): `WindowsWaits::wait_ready`
+  (`crates/wz-runtime-posix/src/windows/mod.rs` @ `fn wait_ready(`) dequeues the session's completion
+  port, which holds each socket's posted read (`posted-reads`); a socket is registered with the port
+  once. There the wait is no `poll`, but it is still one wait and one pass a frame.
+
+## 4. The structure, and the cells
+
+The two textbook forms of a wait that costs nothing on a link that keeps sending:
+
+- (a) a ready socket is read until it would block, and only then is the reader's set waited on;
+- (b) the set is registered with the kernel once (edge-triggered `epoll`), so a wait names no
+  socket anew.
+
+(b) without (a) still waits once a frame, cheaper; (a) takes the wait itself off a busy link's path
+on every platform, the completion port's included, and leaves (b) the waits of a quiet link. RX is
+(a) first, and (b) only where step 1's reading still shows the wait.
+
+### 4.1 RX step 1: a walk reads its stream until it would block, to one buffer
+
+The receive's loop (`StreamFlow::receive`) lends every whole batch the buffer holds and, where
+none is left and the walk has taken less than one buffer's room since it began, reads the socket
+once more without waiting; it ends at a read that brings no whole batch (the socket would block, or
+the rest of a batch is still on its way). `run_rx`'s loop over units and the link's `ReadOn`
+request fold into that one loop: whether a walk goes on is decided by one body, the receive, which
+alone knows what the stream holds.
+
+- Fairness, as `holds_whole_unit` was written for: a walk takes at most one buffer's room of
+  bytes, what one receive into an empty buffer would take, then the next face's turn follows.
+- No clock between two receives of a walk (`receive-step.md` D1): a due that comes meanwhile is the
+  next walk's, which the link's due word makes owed at once; a buffer is read in microseconds
+  against a lease of seconds.
+- A buffer a sample still shares (`wz_links_lent`) is read only in room no sample holds; the
+  compaction rule (`Front::Partial`) is unchanged.
+- On the completion port, the posted read that completed is taken by the walk and the next is posted
+  and taken in the same walk where it completes at once; the port's wait is reached only where it
+  does not. Read body by body at the step's code reading.
+
+Deletes (R; each confirmed at the step's code reading and named in its commit):
+`StreamFlow::holds_whole_unit` and `StreamFlow::read_on` (`crates/wz-runtime-coop/src/stream_link.rs`
+@ `pub(crate) fn holds_whole_unit(&self) -> bool {`), the trait's `SessionDatagramLink::holds_whole_unit`
+and `SessionDatagramLink::read_on` with their forwards (`crates/wz-runtime-coop/src/session_drive.rs`
+@ `fn holds_whole_unit(&self) -> bool {`, `crates/wz-runtime-coop/src/link_body.rs`,
+`crates/wz-runtime-coop/src/ip_link.rs`), `Asked::ReadOn`, and `run_rx`'s second loop over units.
+A datagram link holds one datagram a receive: its walk ends at it, decided by the same receive.
+`EventSink::runs_on` stays: a sink stops a run for its own reasons (a close, a lend kept).
+
+Target, at 64 B with a sender at full rate: a wait at most once in 32 receives (the reference's
+ratio), W1 to W5 and T1 to T3 once a walk, not once a frame:
+(233 + 435 + 165 + 113 + 330 + 274 + 195) / 32 = 54 Ir a frame in place of 1,745 (E), the frame's
+layers about 275 Ir a frame against the reference's 711; kernel cycles a message at or under the
+reference's 550 (counters), if hypothesis H1 and H2 of section 5 hold.
+
+### 4.2 RX step 2, only on step 1's reading: the seat's wait over the kernel's set
+
+Where step 1's reading still shows `poll` on a busy link (a link of many short batches between two
+senders, say), the seat waits on the set the read team's owners already wait on
+(`net/ready.rs`), registered as a link is attached and let go as it goes, and the seat's per-wait
+gathering of the links' entries goes on hosts that make a set: one wait body for the seat and the
+owners, not two. Deletes, named on that reading: the seat's link entries put anew each wait
+(`put_face_entries` for links, `poll_on` for links where a set is made). Windows is (b) already.
+Not a step until step 1 is measured.
+
+### 4.3 Not this note's
+
+The read of a Push in the `ship` form (no `push-runs`: `hand_lent_push_held`, `lend_push`,
+`SessionTables::pin`, `call_pinned`, `rx-per-message.md` W8 to W15) was not on the measured path
+and is not a cell here; the measuring lane reads that form apart.
+
+## 5. Hypotheses to verify: the rest of the kernel's 1,340
+
+The kernel's share at 64 B was not divided: the host gives no tracefs, so no `syscalls:*` event
+counts the calls outside strace. Each hypothesis names its reading, none of which needs tracefs.
+
+| # | hypothesis | what it predicts | how it is read |
+|---|---|---|---|
+| H1 | the `poll` call itself (`do_sys_poll`, `sock_poll`, `tcp_poll`, `fdget`/`fput`) | its share falls with the waits a message, about 0.0176 to under 0.0011 | `perf record` of the receiving thread before and after step 1: the share of the `poll` path's symbols |
+| H2 | the reader asleep and woken once a wait: a wait that finds nothing queued sleeps, and the sender's next write wakes it (`psi_group_change`, the scheduler's switch) | voluntary context switches a message fall with the waits | `perf stat -e context-switches,cpu-migrations` per thread (software events), or the thread's `voluntary_ctxt_switches` in `/proc` before and after a run |
+| H3 | the ACKs: a reader that drains the socket at once leaves the window open, so the stack sends a window update or a quick ACK more often, each through the host's netfilter (`nft_do_chain`) | segments sent by the receiver a message above the reference's; falls when the reader drains in larger takes | `nstat -az` deltas over a run: `TcpOutSegs`, `TcpExtDelayedACKs`, `TcpExtTCPPureAcks`, `TcpExtTCPHPAcks`, a message |
+| H4 | the size of a receive: wz asks the room to its buffer's end, the reference its window; a smaller take costs a call and a copy setup more a byte | bytes a `recvfrom` | `strace -e trace=recvfrom -o` of a short run, the returned sizes; equal counts a message (1.1) already say level |
+| H5 | the instruction cache: the pass around a frame runs through more bodies than a message does (L1i misses 31.4 against 15.3 at 64 B) | L1i misses a message fall with the passes a frame | `perf stat -e L1-icache-load-misses:u` per thread before and after step 1 |
+
+H1, H2 and H5 move with step 1; H3 and H4 are the host's stack and the receive's size, which step 1
+does not change, and are measured before and after it so that what is left is named.
+
+## 6. Bytes
+
+Step 1 folds two loops into the receive's and deletes a method of every receive the walk reads; it
+adds a read of the socket to the receive's loop where every form already reads for a partial
+batch. E: -200 to +150 B an image. Each step is measured on the four images (nostd, pdef, api,
+ship) by the coordinating session and its figure written in the register row; at the replacement's
+end every image is at or under its base and no RAM is added (no field, no buffer).
+
+## 7. Before code
+
+- The owners of the bodies step 1 touches are asked first: `run_rx` is `receive-step.md`'s (lane
+  `decl`), the stream's receive `stream-read.md`'s, the pass PC-4's (`pass-cost.md` 3.4).
+- The reading of step 1 is the same shape as section 1 at 8 B and 64 B, with `strace -c`, the
+  counters of H2 and H5 and the `nstat` deltas of H3, before and after.
+
+## 8. Risks
+
+- A walk that reads on holds the seat for one buffer more on a busy link: a face behind it waits for
+  one buffer's work, the bound a larger single receive has.
+- A sender that writes a batch at a time slower than the reader drains still leaves the reader
+  waiting once a batch: (a) saves the wait only while something is queued. That case is H2's: the
+  wait is then idle time, not lost work.
+- The release form's repeat (`push-runs`) judges a frame's Pushes per frame: a walk of many frames
+  keeps its stretch per frame, as now.

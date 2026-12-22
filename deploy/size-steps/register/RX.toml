@@ -1,0 +1,11 @@
+title = "a link's walk reads its stream until it would block, to one buffer, before the reader waits again"
+design = "docs/size/steps/rx-path.md"
+section = "4.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-1222"
+# Judged on the receiving thread's waits a receive and kernel cycles a message (rx-path.md
+# sections 1 and 5), its bytes recorded per step; step 2 (4.2) is named only on step 1's reading.
+estimate = [-200, 150]
+deletes = ["StreamFlow::holds_whole_unit", "StreamFlow::read_on", "SessionDatagramLink::holds_whole_unit", "SessionDatagramLink::read_on"]
