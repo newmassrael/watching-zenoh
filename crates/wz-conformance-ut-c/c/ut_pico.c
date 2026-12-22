@@ -53,38 +53,13 @@ typedef struct {
     ut_session *session;
 } ut_keyexpr;
 
-/* What a callback of a subscriber or a queryable reports under: owned by its closure. */
+/* What a callback of a subscriber, a queryable or a get reports under: owned by its closure. */
 typedef struct {
     wzut_observer *observer;
     uint64_t handle;
 } ut_reporter;
 
-/* A get's state: held by its reply closure and by the upper tester, freed by the last of the two to
- * let it go. The closure's end may come before z_get returns; the upper tester indicates it only
- * after the get's confirm, since it drains what was observed on its own thread. */
-typedef struct {
-    wzut_observer *observer;
-    uint64_t handle;
-    int holders;
-#if Z_FEATURE_MULTI_THREAD == 1
-    z_owned_mutex_t lock;
-#endif
-} ut_get;
-
-static void get_let_go(ut_get *get) {
-#if Z_FEATURE_MULTI_THREAD == 1
-    z_mutex_lock(z_loan_mut(get->lock));
-    int left = --get->holders;
-    z_mutex_unlock(z_loan_mut(get->lock));
-    if (left == 0) {
-        z_drop(z_move(get->lock));
-        free(get);
-    }
-#else
-    if (--get->holders == 0) free(get);
-#endif
-}
-
+#if Z_FEATURE_SUBSCRIPTION == 1 || Z_FEATURE_QUERYABLE == 1 || Z_FEATURE_QUERY == 1
 static wzut_bytes no_bytes(void) {
     wzut_bytes none = {NULL, 0};
     return none;
@@ -94,10 +69,13 @@ static wzut_bytes view_of(const z_loaned_string_t *s) {
     wzut_bytes bytes = {(const uint8_t *)z_string_data(s), z_string_len(s)};
     return bytes;
 }
+#endif
 
+#if Z_FEATURE_PUBLICATION == 1 || Z_FEATURE_QUERYABLE == 1 || Z_FEATURE_QUERY == 1
 static z_result_t copy_payload(z_owned_bytes_t *out, wzut_bytes bytes) {
     return z_bytes_copy_from_buf(out, bytes.data, bytes.len);
 }
+#endif
 
 /* ------------------------------------------------------------------ session */
 
@@ -580,8 +558,17 @@ static int query_end(void *context, void *entity, wzut_detail *detail) {
 /* ---------------------------------------------------------------------- get */
 
 #if Z_FEATURE_QUERY == 1
+/* zenoh-pico's z_get takes the closure whatever it answers and drops it exactly once: at the get's
+ * end, or before it returns when the get reached nobody or failed (src/net/primitives.c, _z_query:
+ * every return after the closure is taken runs its dropper, itself or through the pending query's
+ * clear; the one that does not needs NULL parameters of a length, which z_get never passes).
+ * wz's pico ABI holds the same (wz-capi-pico, src/get.rs, its tests of a get's closure). So the
+ * drop is the one place a get's state is freed, and the upper tester's entity of a get is this
+ * token, which it hands back to release and nothing reads. */
+static char get_token;
+
 static void on_reply(z_loaned_reply_t *reply, void *context) {
-    ut_get *get = context;
+    ut_reporter *get = context;
     if (z_reply_is_ok(reply)) {
         const z_loaned_sample_t *sample = z_reply_ok(reply);
         z_view_string_t key;
@@ -608,11 +595,11 @@ static void on_reply(z_loaned_reply_t *reply, void *context) {
     }
 }
 
-/* A get's closure is dropped once its last reply came: its end. */
+/* The closure's drop: the get's end, and the end of its state. */
 static void on_reply_end(void *context) {
-    ut_get *get = context;
+    ut_reporter *get = context;
     wzut_observe_reply_end(get->observer, get->handle);
-    get_let_go(get);
+    free(get);
 }
 
 static int get(void *context, void *entity, wzut_observer *observer, uint64_t handle,
@@ -650,7 +637,7 @@ static int get(void *context, void *entity, wzut_observer *observer, uint64_t ha
         }
         options.payload = z_move(payload);
     }
-    ut_get *made = malloc(sizeof *made);
+    ut_reporter *made = malloc(sizeof *made);
     if (made == NULL) {
         if (request->payload.data != NULL) z_drop(z_move(payload));
         free(key_text);
@@ -658,23 +645,15 @@ static int get(void *context, void *entity, wzut_observer *observer, uint64_t ha
     }
     made->observer = observer;
     made->handle = handle;
-    made->holders = 2;
-#if Z_FEATURE_MULTI_THREAD == 1
-    z_mutex_init(&made->lock);
-#endif
     z_owned_closure_reply_t callback;
     z_closure(&callback, on_reply, on_reply_end, made);
     z_result_t code = z_get(z_loan(session->session), z_loan(key), mark == NULL ? "" : mark + 1,
                             z_move(callback), &options);
     free(key_text);
-    if (code < 0) {
-        /* No entity is made, so the upper tester's hold is let go. A get refused has dropped its
-         * closure, which reported an end no handle names and let go of its own hold; a library
-         * that kept the closure keeps the state alive for it, since it may still end. */
-        get_let_go(made);
-        return say(detail, UT_FAILED, "z_get", code);
-    }
-    *out = made;
+    /* The closure is the library's now, and freed by its drop: a failed get has run it already,
+     * so made is not read after the call. */
+    if (code < 0) return say(detail, UT_FAILED, "z_get", code);
+    *out = &get_token;
     return UT_OK;
 }
 #endif
@@ -752,11 +731,9 @@ static void release(void *context, uint8_t kind, void *entity) {
             query_end(context, entity, &ignored);
             break;
 #endif
-#if Z_FEATURE_QUERY == 1
         case WZUT_GET:
-            get_let_go(entity);
+            /* The token of a get: its state is its closure's, which the library drops. */
             break;
-#endif
 #if Z_FEATURE_LIVELINESS == 1
         case WZUT_TOKEN:
             if (token_undeclare(context, entity, &ignored) != UT_OK) {

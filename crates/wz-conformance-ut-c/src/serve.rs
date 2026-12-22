@@ -175,6 +175,7 @@ mod tests {
     use wz_conformance_ut::tmp::tmp_lower_message::TmpLowerMessage;
     use wz_conformance_ut::tmp::tmp_msg_command::TmpMsgCommandPayload;
     use wz_conformance_ut::tmp::tmp_msg_hello::TmpMsgHelloPayload;
+    use wz_conformance_ut::tmp::tmp_req_get::TmpReqGetPayload;
     use wz_conformance_ut::tmp::tmp_req_session_close::TmpReqSessionClosePayload;
     use wz_conformance_ut::tmp::tmp_req_session_open::TmpReqSessionOpenPayload;
     use wz_conformance_ut::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
@@ -185,10 +186,13 @@ mod tests {
 
     use super::*;
 
-    /// Sessions only, each the handle it was given; what is released is recorded.
-    #[derive(Default)]
+    /// Sessions and gets, each the handle it was given; what is released is recorded. A get ends
+    /// within its call, as one that reached nobody or failed does: its closure's drop reports the
+    /// end before the get answers, and `get_fails` makes it answer failed after.
     struct Sessions {
         released: Vec<u64>,
+        observer: Arc<Observer<u64>>,
+        get_fails: bool,
     }
 
     impl Adapter for Sessions {
@@ -219,6 +223,19 @@ mod tests {
             _request: &TmpReqSessionOpenPayload<Heap>,
             handle: u64,
         ) -> Result<u64, Failure> {
+            Ok(handle)
+        }
+
+        fn get(
+            &mut self,
+            _session: &mut u64,
+            _request: &TmpReqGetPayload<Heap>,
+            handle: u64,
+        ) -> Result<u64, Failure> {
+            assert!(self.observer.observe(Observation::ReplyEnd { get: handle }));
+            if self.get_fails {
+                return Err(Failure::with_detail(TmpResult::Failed, "z_get"));
+            }
             Ok(handle)
         }
     }
@@ -309,11 +326,32 @@ mod tests {
         })
     }
 
+    fn get(session: u64) -> TmpRequest<Heap> {
+        TmpRequest::GET(TmpReqGetPayload {
+            session,
+            selector: text("a/b"),
+            target: None,
+            consolidation: None,
+            query_timeout: None,
+            payload: None,
+        })
+    }
+
+    type Run = (Vec<TmpUpperMessage<Heap>>, io::Result<()>, Vec<u64>);
+
+    fn run(steps: Vec<Step>) -> Run {
+        run_with(steps, false)
+    }
+
     /// Runs `steps` and answers what was written, message by message, with how the run ended
-    /// and what the adapter released.
-    fn run(steps: Vec<Step>) -> (Vec<TmpUpperMessage<Heap>>, io::Result<()>, Vec<u64>) {
-        let observer = Observer::new(8);
-        let mut executor = Executor::new(Sessions::default());
+    /// and what the adapter released, each get failing when `get_fails`.
+    fn run_with(steps: Vec<Step>, get_fails: bool) -> Run {
+        let observer = Arc::new(Observer::new(8));
+        let mut executor = Executor::new(Sessions {
+            released: Vec::new(),
+            observer: Arc::clone(&observer),
+            get_fails,
+        });
         let mut script = Script {
             steps: steps.into(),
             observer: &observer,
@@ -419,5 +457,28 @@ mod tests {
         assert!(ended.is_ok());
         assert_eq!(messages.len(), 1);
         assert_eq!(released, [77]);
+    }
+
+    #[test]
+    fn a_get_that_ends_within_its_call_is_confirmed_and_then_ended_once() {
+        let (messages, ended, released) =
+            run(vec![hello(), command(1, open()), command(2, get(1))]);
+        assert!(ended.is_ok());
+        assert_eq!(messages.len(), 4);
+        let made = messages[2].as_confirm().expect("a confirm");
+        assert_eq!((made.result, made.handle), (TmpResult::Ok, Some(2)));
+        let end = messages[3].as_indication().expect("an indication");
+        assert_eq!(end.report.as_reply_end().map(|end| end.get), Some(2));
+        assert_eq!(released, [2, 1]);
+    }
+
+    #[test]
+    fn a_failed_get_whose_closure_ended_is_indicated_and_released_by_nothing() {
+        let (messages, ended, released) =
+            run_with(vec![hello(), command(1, open()), command(2, get(1))], true);
+        assert!(ended.is_ok());
+        assert_eq!(messages.len(), 3);
+        assert_eq!(confirm_of(&messages[2]), (2, TmpResult::Failed));
+        assert_eq!(released, [1]);
     }
 }
