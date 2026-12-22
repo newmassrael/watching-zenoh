@@ -7701,8 +7701,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// the variable's count and else to two, whatever the host's CPUs. The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
 /// session's; owners made already past a narrower count are given no face more, and a wider count
-/// makes its owners at the next start of a session's read. A count past the owners the build
-/// holds (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`) is refused and the count named before is kept.
+/// makes its owners at the next start of a session's read. The first start that gives faces to
+/// the owners lays the pool for the count then, kept for the process, as upstream's runtime pool
+/// is made at its first use; so a count past the owners the build holds
+/// (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`), or past the places laid once a start laid them, is
+/// refused (`ReadTeamRefused::most`) and the count named before is kept.
 /// A build whose read has no owners names nothing and refuses nothing.
 #[cfg(feature = "read-team")]
 pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) -> Result<(), ReadTeamRefused> {
@@ -7724,7 +7727,7 @@ pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) -> Result<(), Rea
 pub struct ReadTeamRefused {
     /// The count named.
     pub named: usize,
-    /// The most owners the build holds.
+    /// The most owners the build holds, or the places the first start laid once it laid them.
     pub most: usize,
 }
 
