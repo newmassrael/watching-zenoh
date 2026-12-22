@@ -18,6 +18,11 @@ owner = "ao-1222"
 # The tokens' pool reserves 3.2 MB of the region's 9,859,072 B of addresses (4 sessions x 10,008
 # tokens x 80 B) and writes none of it: the reference product reserves no region ahead, so wz's
 # reservation of addresses is the larger, its resident cost 0 pages.
+# Measured at 70007d6ba5 over ab5793386f (size-verdict): nostd +584, pdef +600, api +2,024,
+# ship +1,912; RAM +0 in all four. Grown: process_pool::give_back +280 to +315 (a place found by
+# its class, then given in it), Tlsf::take_holding +87 (the cut from the tail), and in api and ship
+# Tlsf::new inlined where it was called (-430 as a body; CacheMemory::make_in +459,
+# RecordQueue::admit +406, declare_subscriber_state +359), its area no longer laid in it.
 estimate = [-128, 128]
 deletes = ["Tlsf::new over one span", "the free block Tlsf::new laid over the whole area", "the one marks array after every pool's slots and Pools::marks", "ChunkTable::give_place's out callback", "the classes laid in the order of their numbers alone", "the config's field order the compiler chose"]
 after = ["AO"]

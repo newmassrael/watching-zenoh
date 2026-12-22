@@ -582,7 +582,69 @@ session reads zenoh-pico listening.
 | row | cell | release pages now | after |
 |-----|------|------------------:|------:|
 | `AO-rx-stack` | the receive thread's stack at a link's placing | 3 | 2 |
-| `AO-head` | the image head: the state region in a stated order, the keys' blocks past it | 4 | 2 |
+| `AO-head` | the image head: the keys' blocks lent past the rows (section 8.12) | 4 | 2 |
 | `AO-block-rows` | the rows the open writes beside the state (pages 537, 545, 546, 560) | 4 | 2, 1 a face more |
 | `AO-link-page` | a link's transmit slot and receive buffer, after `AO-block-rows` | 2 | 1 |
 | `AO-pools` | the process pools: the context, the arena's control and the configs together | 6 | 1 (measured) |
+
+
+### 8.12 The image head in two pages: the keys' blocks past the rows (`AO-head`)
+
+**What the head writes now.** The session's image is the one block the open takes
+(`crates/wz-capi-coop/src/image.rs`, module documentation): its count, the state, the engine's
+place, the rows the build sizes, then the arena of what the open sizes. The state is a
+`StateRegion` (`crates/wz-capi-coop/src/region.rs` @ `pub struct StateRegion`): the registry,
+the places of the state's own values, and the key arena `keys: KeyArena<{ caps::KEY_ARENA_BYTES }>`,
+which holds its state and its blocks inline (`crates/wz-session-core/src/key_arena.rs` @
+`pub struct KeyArena`, `repr(C, align(16))`). In the release build, pico form, the state is
+15,552 B, 12,064 of them the key arena (its 80 B state and 11,984 B of blocks), laid first by the
+compiler for its alignment; the open writes bytes 0 to 83 (the key arena's state) and 12,224 to
+19,032 (the registry, the places and the heads of the rows after the state): pages 0, 2, 3 and 4.
+The 11,984 B of blocks are written only as keys are made, and they stand between the two.
+
+**Three layouts, the pages each writes at the open:**
+
+| layout | order in the image | pages written |
+|--------|--------------------|--------------:|
+| now (compiler's order) | key state, key blocks, registry and places, engine, rows | 0, 2, 3, 4 |
+| `repr(C)` alone, keys last | registry and places, key state, key blocks, engine, rows | 0, 3, 4 |
+| the step: blocks lent past the rows | registry, places and key state, engine, rows, ..., key blocks | 0, 1 |
+
+A stated field order alone leaves the blocks between the state and the rows the open writes, so it
+takes one page, not two. The step takes the blocks out of the state: the state keeps the key
+space's state (80 B) with the registry, about 3.6 KB, and the heads the open writes in the rows
+after it follow at once, about 7 KB in all, two pages.
+
+**The two references.** zenoh-pico takes its session as one heap block at `z_open`
+(`vendor/zenoh-pico/src/api/api.c` @ `z_malloc(sizeof(_z_session_t))`) and each key's text as a
+block of its own when the key is made (`_z_string_copy`, `vendor/zenoh-pico/src/session/resource.c`
+@ `_z_get_keyexpr_from_wireexpr_inner`, which allocates in `_z_slice_init`,
+`vendor/zenoh-pico/src/collections/slice.c` @ `z_malloc(capacity)`): no byte of key text lies
+among the session's fields, and a key's bytes are written in the heap's pages as it is made. The
+reference product takes no heap block in a run and keeps its session in `.bss`
+(`docs/design/rss-parity.md` section 9.1); where in that session its key text lies is not read
+here, and the cell compared is its written pages. The step lays wz's keys as zenoh-pico's lie: apart
+from the fields the open writes, their pages written as keys are made.
+
+**What "lent from the image" is.** The key blocks become the last row of the arena's plan, after
+every row the open writes, and the open lends them to the session's key space with the body the
+arena already has for it, `Arena::lend_keys` (`crates/wz-session-core/src/bounded.rs` @
+`pub fn lend_keys`): the span's state first, then its blocks, the `KeySpace` the tables make
+their keys with. The arena is the tail of the image, so the span is bytes of the one block the open
+took. The row is sized by the config's `KEY_ARENA_BYTES` (`SessionLimits::key_arena_bytes`), where
+the inline field is the build's bound whatever the config states.
+
+**The ruling of 2026-12-19** (one engine; every byte reserved at the open, sized by counts; on a
+host one grant of the system at the open, on an MCU a static region): the image is that grant or
+that region, and its plan, the key row with it, is laid at the open; a key made after the open takes
+a block of the lent span through the key space's own lists, as it does in the inline field today,
+and no call reaches an allocator. The step moves where the blocks lie in the one block, not when or
+from where they are taken, so it holds to the ruling as the field does.
+
+**What it deletes:** the `keys` field of `StateRegion` and its opening in `StateRegion::place`
+(`KeyArena::space_at` over the field); the key row as a constant of the block's build rows
+(`held_memory.rs` @ `build_rows`), which becomes a row of the arena's plan. `KeyArena` itself
+stays while the slot profile's observer and the tests that lay one hold it, and goes with the slot
+profile (the ruling's stage 4). Bytes: the same key bytes, moved; no row more, so RAM does not grow.
+Tests: a layout test that the key space's blocks lie past the last row the open writes, and
+`region_pages` in the release build, the head 4 pages to 2, listener and dialler.
