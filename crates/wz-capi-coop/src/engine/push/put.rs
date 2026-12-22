@@ -5221,8 +5221,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::publish_filtered`].
-    #[inline(never)]
+    /// The session's [`SessionApi::publish_filtered`]: the put named and handed to the one body
+    /// every put goes through (`Self::put_on_links`), in its caller's frame.
+    #[inline(always)]
     pub fn publish_filtered(
         &self,
         filter: FilterId,
