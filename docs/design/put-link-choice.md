@@ -403,3 +403,47 @@ function, some 105 over the seven), compares and branches, and spills.
 Together -440 to -780 against -674 (8 B) and -541 (64 B): the low end does not reach the
 reference, so each step is measured (Ir a put, both sizes, and the four images) before the next
 is cut, and the estimate of the steps after it is restated from what it measured.
+
+### 12.2 The layers above the send, and what each judges
+
+A kept put at 6c2 passes eight frames above its send body, where the reference passes three
+(its put door, its publisher's put row and its send of a plain put)
+and spends 165 Ir above its send against wz's ~883 (door 308 at lc5c, `put_on_links` ~150 at
+bd94d430850, the walk 425 at 6c2). Each judgement below is marked by when its answer can change:
+**put** (it must be read by each put), **plan** (it changes only under the session's lock, so the
+take that keeps a plan can read it once and the plan stands for it, as the head already does),
+**open** (fixed for the session's life or the door's type).
+
+| frame | Ir (self, side) | judges | when |
+|---|---:|---|---|
+| `z_publisher_put` | 14 | NULL options (6f: the body is chosen by type) | open |
+| `write_family_of` | 147, side 56 | the options' parts, attachment, levels (constants for NULL); the source's kind and its links and retry admitted (`DoorLinks::NONE`, `DoorRetry::NONE` for this door) | open |
+| | | the payload taken (`take_moved_bytes` 30), its drop (12) | put |
+| | | the publisher's handle and its session held for the call (`retain_live` 14) | put |
+| | | options made or not (`Del`, retry, statements, `carry`) | open for this door |
+| `publish_stated` | 65, side 13 | the session's life (`life_refusal`: closed, not started) | plan: a close or a start moves every plan |
+| | | the publisher's word says more than its facts (`says_more`) | plan |
+| `Session::publish_filtered` | 13 | none: builds `PutOn` | (frame only) |
+| `put_on_links` | ~148 | a router speaks for the session | open |
+| | | droppable (`drops_put`: the put's congestion control and the session's) | plan |
+| | | the session joins groups, the put is bare, the filter's row | open / plan |
+| | | the plan stands (`prepared_lock`, `prepared.read`), its leg and `reached` copied out | put (the read) |
+| `legs_unheld` | ~89 | the sender's name (`chain_sender`), `held-publish-drop = every-face` (`drops_whole`) | open (policy), put (sender) |
+| | | every face judged before any where whole (`held_past_first`) | put, only where more than one face |
+| `unheld_pass` (walk, `face_leg`, `on`) | ~336 | the set's words walked, each face's row, up when read (twice), behind a waiter (`BehindWaiters`) | put |
+| | | the face's place tried or held (`leg_place_of` 32, its drop 70) | put: the reference's lock |
+| | | the put's mark on the row (`PutOnRow`), a chain owed before it (`passes_over_owing`, `kept_before`), the sender named on the link (`set_chain_sender`) | put |
+| `KeptLeg::send_as` | 84 | the leg's answer read into `LegFate` | put |
+
+What can be read once: the door's type (6f), the session's life and the publisher's word (the plan
+stands only while they do: a close, a start and a settings change already take the session's lock),
+droppable and the `drops_whole` policy, the router and the groups (the plan is kept only where
+neither is), and the walk of a plan that reached one face (its place kept in the plan, so the put
+reads one row and no set). What stays per put: the payload, the handle's hold of its session, the
+plan's read, the face's place and its drop, and the send.
+
+So the order: **6e** first, a kept put as one body from the door's plan read to its face's send:
+`publish_stated`, `Session::publish_filtered`, `put_on_links` and `legs_unheld` leave the kept
+put's path (they stay the body of a put with no plan), the plan holds what is marked plan and open
+above, and a plan of one face holds its place. Then **6d**, the send below `send_as` (`put_by`,
+`dispatch_network_message_in`), with d9's lines of it.
