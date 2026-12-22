@@ -58,6 +58,11 @@ owner = "link-pick-1221"
 #   UnheldLegs lent, one copy; a set's walk takes its first word at its start. Tests
 #   set_places_walk (three); face form `plain_put:: put set_places_walk` 122 passed, group form
 #   149 and one timing failure that passed alone; clippy default and face form rc 0. Ir: pending.
+# 7c-1 (746a8cd2884): a pass's no-room set lent to each face's send (FaceLeg::send's P), so the
+#   leg keeps no rows (fact_owner_gate). Face form 122 passed, group form 155; clippy rc 0.
+# 7c-2 (6912586d835): one numbers type, PlaceSn (section 12.6); TxNumbers, its three impls,
+#   as_numbers and ConduitTxSn deleted; a link conduit's numbers 24 B to 12 B where Sn is 32 bits.
+#   Ir: pending.
 #   The send layers d9 read by line (get-lines3, Ir an op, compared stack in wz words): the put
 #   line's send 118 (wz dispatch_network_message_in 150 + push_within 115), append 65 (wz
 #   LinksLent 73 + TxRegion::lend 30 + tx_slot_send 120), encode+socket 53 (wz the write_face

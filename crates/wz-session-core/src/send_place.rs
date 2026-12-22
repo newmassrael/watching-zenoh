@@ -47,7 +47,7 @@ use crate::qos::Priority;
 use crate::runtime_cell::WordCell;
 #[cfg(wz_data_send)]
 use crate::send_wire_error::SendWireError;
-use crate::sn::{MulticastTxConduits, Sn, TxNumbers};
+use crate::sn::{MulticastTxConduits, PlaceSn, Sn, GROUP_SN_CONDUITS};
 use crate::transport_tx::GroupTxLimits;
 #[cfg(wz_data_send)]
 use crate::transport_tx::Outbound;
@@ -661,18 +661,18 @@ impl FrameHead {
 }
 
 /// A transport's send place, its batch written where its lender `L` lends the bytes and its
-/// frames numbered from `N`: every conduit's numbers for a place that sends on them all (a
-/// group's), one conduit's for a place that sends on one.
+/// frames numbered from the counts of the `C` conduits it sends on: a group's every conduit the
+/// group carries ([`GROUP_SN_CONDUITS`]), a link's its one.
 ///
 /// What it does with its batch is one body, whatever lends the bytes, numbers the frames and
 /// carries the datagrams: each call reaches its lender and its wire through one adapter. A build
 /// with a link's place and a group's compiles that body once for both, over the adapter and the
-/// numbers as `dyn` types; a build with one place compiles it for that place alone.
+/// numbers as one type; a build with one place compiles it for that place alone.
 #[derive(Debug)]
-pub struct SendPlace<L, N = MulticastTxConduits> {
+pub struct SendPlace<L, const C: usize = GROUP_SN_CONDUITS> {
     lend: L,
     /// The next number of each conduit and channel the place sends on.
-    sns: N,
+    sns: PlaceSn<[[Sn; 2]; C]>,
     state: PlaceState,
 }
 
@@ -1009,18 +1009,6 @@ fn as_body<T>(io: &mut T) -> &mut T {
     io
 }
 
-/// `sns` as the place's body takes them: as [`as_body`] takes its adapter.
-#[cfg(all(wz_place_one_body, wz_data_send))]
-fn as_numbers<'a, S: TxNumbers + 'a>(sns: &'a mut S) -> &'a mut (dyn TxNumbers + 'a) {
-    sns
-}
-
-/// `sns` as the place's body takes them: as [`as_body`] takes its adapter.
-#[cfg(all(not(wz_place_one_body), wz_data_send))]
-fn as_numbers<S>(sns: &mut S) -> &mut S {
-    sns
-}
-
 /// The lender and the wire of one call of a [`SendPlace`].
 struct IoOf<'a, L, W: ?Sized> {
     lend: &'a mut L,
@@ -1175,15 +1163,20 @@ impl<L: BatchBytes> SendPlace<L> {
     /// than the frame budget of it), every conduit numbered from 0. A datagram the socket refuses
     /// is kept where `keeps_refused` says so, and waited on otherwise.
     pub fn new(lend: L, limits: GroupTxLimits, keeps_refused: bool) -> Self {
-        let sns = MulticastTxConduits::new(limits.sn_mask);
+        let sns = PlaceSn::new(0, limits.sn_mask);
         Self::numbered(lend, sns, limits, keeps_refused)
     }
 }
 
-impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
+impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     /// The place framed by `limits` whose frames take their numbers from `sns`, its batch
     /// written where `lend` lends, a refused datagram kept where `keeps_refused` says so.
-    pub fn numbered(lend: L, sns: N, limits: GroupTxLimits, keeps_refused: bool) -> Self {
+    pub fn numbered(
+        lend: L,
+        sns: PlaceSn<[[Sn; 2]; C]>,
+        limits: GroupTxLimits,
+        keeps_refused: bool,
+    ) -> Self {
         #[cfg(not(wz_place_keeps))]
         let _ = keeps_refused;
         Self {
@@ -1253,13 +1246,13 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     }
 
     /// The numbers its frames take.
-    pub fn numbers(&self) -> &N {
+    pub fn numbers(&self) -> &PlaceSn<[[Sn; 2]; C]> {
         &self.sns
     }
 
     /// The numbers its frames take, to start them again or take one for a frame written
     /// elsewhere.
-    pub fn numbers_mut(&mut self) -> &mut N {
+    pub fn numbers_mut(&mut self) -> &mut PlaceSn<[[Sn; 2]; C]> {
         &mut self.sns
     }
 
@@ -1722,7 +1715,7 @@ impl PlaceState {
 }
 
 #[cfg(wz_data_send)]
-impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
+impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     /// Write `body`, a network message of `message`'s lane, into the batch, and send the batch
     /// unless the window holds it, its room waited for as the sender's `tx_queue` says.
     ///
@@ -1773,7 +1766,11 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     {
         let Self { lend, sns, state } = self;
         let mut io = IoOf { lend, wire };
-        let (io, sns) = (as_body(&mut io), as_numbers(sns));
+        let io = as_body(&mut io);
+        // Where the build carries priorities a link's place numbers one conduit and a group's
+        // each priority's: both are taken as the counts' one unsized form, so the body is one.
+        #[cfg(all(wz_place_one_body, feature = "transport-qos"))]
+        let sns: &mut PlaceSn = sns;
         if W::KEEPS_CHAINS {
             state.push_within::<true, _, _>(io, sns, message, body, ride, deadline)
         } else {
@@ -1881,10 +1878,14 @@ impl PlaceState {
     /// that keeps none has senders that hold no promise of room and never come back, so neither
     /// is asked about.
     #[cfg_attr(wz_place_one_body, inline(never))]
-    fn push_within<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn push_within<
+        const KEEPS: bool,
+        I: Io + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
         &mut self,
         io: &mut I,
-        sns: &mut S,
+        sns: &mut PlaceSn<S>,
         message: PlaceMessage,
         body: WireWriter<'_>,
         ride: PlaceRide,
@@ -2027,10 +2028,10 @@ impl PlaceState {
     /// where the lender settled it; where it sends the frame through a claim instead, whether the
     /// link already answered that it has the frame's room.
     #[cfg(wz_whole_frames)]
-    fn push_whole<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn push_whole<I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
         &mut self,
         io: &mut I,
-        sns: &mut S,
+        sns: &mut PlaceSn<S>,
         lane: Lane,
         body: WireWriter<'_>,
         deadline: &mut PushDeadline,
@@ -2403,10 +2404,10 @@ impl PlaceState {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     ))]
-    fn chain<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn chain<const KEEPS: bool, I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
         &mut self,
         io: &mut I,
-        sns: &mut S,
+        sns: &mut PlaceSn<S>,
         lane: Lane,
         deadline: PushDeadline,
         body: WireWriter<'_>,
@@ -2441,10 +2442,10 @@ impl PlaceState {
     /// a sender that comes back with the cut message after it goes on from where it was cut.
     /// `None` where no chain is kept, or once the message has cut it.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-    fn resume_chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn resume_chain<I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
         &mut self,
         io: &mut I,
-        sns: &mut S,
+        sns: &mut PlaceSn<S>,
         lane: Lane,
         ride: PlaceRide,
         deadline: &mut PushDeadline,
@@ -2494,10 +2495,14 @@ impl PlaceState {
         any(feature = "transport-tx-lend", feature = "alloc")
     ))]
     #[cfg_attr(wz_place_one_body, inline(never))]
-    fn chain_from<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn chain_from<
+        const KEEPS: bool,
+        I: Io + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
         &mut self,
         io: &mut I,
-        sns: &mut S,
+        sns: &mut PlaceSn<S>,
         lane: Lane,
         mut deadline: PushDeadline,
         body: WireWriter<'_>,
@@ -2702,10 +2707,10 @@ impl PlaceState {
     // alone, which stays out of line itself, and the loss it is told is read nowhere.
     #[cfg_attr(feature = "link-loss-detail", inline(never))]
     #[cfg_attr(not(feature = "link-loss-detail"), inline(always))]
-    fn cut_chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn cut_chain<I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
         &mut self,
         io: &mut I,
-        sns: &mut S,
+        sns: &mut PlaceSn<S>,
         lane: Lane,
         sn: Sn,
         lost: bool,
@@ -2753,10 +2758,10 @@ impl PlaceState {
     ))]
     // Out of line in a build whose cut is inlined at each of its places (`Self::cut_chain`).
     #[cfg_attr(not(feature = "link-loss-detail"), inline(never))]
-    fn owe_stop<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn owe_stop<I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
         &mut self,
         io: &mut I,
-        sns: &mut S,
+        sns: &mut PlaceSn<S>,
         lane: Lane,
         sn: Sn,
     ) {
@@ -2822,10 +2827,10 @@ impl PlaceState {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     )))]
-    fn chain<const KEEPS: bool, I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    fn chain<const KEEPS: bool, I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
         &mut self,
         io: &mut I,
-        sns: &mut S,
+        sns: &mut PlaceSn<S>,
         lane: Lane,
         deadline: PushDeadline,
         body: WireWriter<'_>,
@@ -2891,14 +2896,14 @@ pub fn conduit_of(per_priority: bool, priority: Priority) -> Priority {
 /// at a time: a word of the runtime's kind (`W`, an atomic where the senders are threads) marks
 /// the sender inside, and a second that comes while it is held, another thread or the same task
 /// from inside the first's wait, is answered so and does not reach the place.
-pub struct SendCell<W, B, N = MulticastTxConduits> {
+pub struct SendCell<W, B, const C: usize = GROUP_SN_CONDUITS> {
     busy: W,
-    place: UnsafeCell<SendPlace<B, N>>,
+    place: UnsafeCell<SendPlace<B, C>>,
 }
 
-impl<W: WordCell, B, N> SendCell<W, B, N> {
+impl<W: WordCell, B, const C: usize> SendCell<W, B, C> {
     /// `place`, with no sender inside.
-    pub fn new(place: SendPlace<B, N>) -> Self {
+    pub fn new(place: SendPlace<B, C>) -> Self {
         Self {
             busy: W::new(0),
             place: UnsafeCell::new(place),
@@ -2907,7 +2912,7 @@ impl<W: WordCell, B, N> SendCell<W, B, N> {
 
     /// Run `f` on the place where no other sender is inside it now: `None`, and `f` not run,
     /// where one is.
-    pub fn try_with<U>(&self, f: impl FnOnce(&mut SendPlace<B, N>) -> U) -> Option<U> {
+    pub fn try_with<U>(&self, f: impl FnOnce(&mut SendPlace<B, C>) -> U) -> Option<U> {
         self.busy
             .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
             .ok()?;
@@ -2937,7 +2942,7 @@ impl<W: WordCell> Drop for Leave<'_, W> {
 // word's compare-and-exchange, an atomic one where the word is shared between threads (`W: Sync`),
 // and whose acquire and release order each holder's writes before the next holder's reads. The
 // place itself moves between threads that way, so it is `Send`.
-unsafe impl<W: WordCell + Sync, B: Send, N: Send> Sync for SendCell<W, B, N> {}
+unsafe impl<W: WordCell + Sync, B: Send, const C: usize> Sync for SendCell<W, B, C> {}
 
 #[cfg(all(test, feature = "alloc", wz_data_send))]
 mod tests {
@@ -2958,7 +2963,7 @@ mod tests {
     use crate::qos::Priority;
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::TxQueueConf;
-    use crate::sn::{mask_from_res, MulticastTxConduits, TxNumbers, TxSn};
+    use crate::sn::{mask_from_res, ConduitSn, MulticastTxConduits};
     use crate::transport_tx::GroupTxLimits;
     use crate::tx_buf::{Layout, WireWriter};
     use crate::tx_deadline::PushDeadline;
@@ -3131,8 +3136,8 @@ mod tests {
         crate::tx_buf::kept_body(bytes)
     }
 
-    fn push(
-        place: &mut SendPlace<impl BatchLend<Socket>, impl TxNumbers>,
+    fn push<const C: usize>(
+        place: &mut SendPlace<impl BatchLend<Socket>, C>,
         socket: &Socket,
         message: PlaceMessage,
         bytes: &'static [u8],
@@ -3141,8 +3146,8 @@ mod tests {
     }
 
     /// `bytes` pushed within the wait its message's class has in `tx_queue`.
-    fn push_within(
-        place: &mut SendPlace<impl BatchLend<Socket>, impl TxNumbers>,
+    fn push_within<const C: usize>(
+        place: &mut SendPlace<impl BatchLend<Socket>, C>,
         socket: &Socket,
         message: PlaceMessage,
         bytes: &'static [u8],
@@ -3278,7 +3283,7 @@ mod tests {
         let mut places = (
             SendPlace::numbered(
                 OwnBatch::new(vec![0; 256]),
-                TxSn::new(mask_from_res(0x02)),
+                ConduitSn::new(0, mask_from_res(0x02)),
                 limits(64),
                 false,
             ),
