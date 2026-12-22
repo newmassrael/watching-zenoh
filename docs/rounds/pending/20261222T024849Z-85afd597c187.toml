@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The link-sets test of a set publisher reads its key's declared id from the session's key declarations, since a row on a set lends its key as text alone (id 0) by design, so wz-capi-coop's tests under all features no longer fail on it.
+'''
+changes = '''
+- wz-capi-coop tests::link_sets: declared_id finds a key's declaration id in engine.keyexpr_declarations(); the set's loan is asserted to carry id 0 (text only); the control asserts the key outside a set has a nonzero id.
+'''
+verification = '''
+- bx cargo test -p wz-capi-coop --features link-sets --lib a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone: ran=1 pass.
+- clippy -p wz-capi-coop --features link-sets --all-targets -D warnings: rc 0; wz-verify gates --check rc 0.
+- Attribution: red since 3900f163005 (Declare every entity by the engine's one door), which read the row's key loan; that loan is text-only on a set since 5431ab61800.
+'''
+carry = '''
+- tests::atomic_tx::an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face is under diagnosis (introduced by 0ddad2e0b68).
+'''
