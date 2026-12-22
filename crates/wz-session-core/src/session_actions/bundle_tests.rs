@@ -12790,7 +12790,9 @@ mod group_tx_tests {
     /// the gate stays open for the next message, which leaves on the number after it, and the
     /// message is its sender's to count, not one the link lost. Turned red by a send that answers
     /// the socket's refusal for room as pushed, or by a place that counts the answered message
-    /// lost as well.
+    /// lost as well. Only a build that sends to groups (`session-multicast`) holds what a route is
+    /// to a group (`RouteGroup`), and so a give-up of a frame its socket let go.
+    #[cfg(feature = "session-multicast")]
     #[test]
     fn a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number() {
         let (group, socket) = group();
