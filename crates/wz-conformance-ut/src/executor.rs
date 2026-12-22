@@ -437,7 +437,9 @@ impl<A: Adapter> Executor<A> {
     }
 
     /// The indication of what the adapter observed, stamped `at_ns`; none before a hello was
-    /// accepted, and none for a query no handle is left for, whose entity is released.
+    /// accepted, and none of an entity whose handle is no longer held, since a callback can run
+    /// after its subscriber, queryable or get ended. A query that is not indicated, for that or
+    /// because no handle is left for it, is released.
     pub fn observed(&mut self, at_ns: u64, observation: Observation<A::Entity>) -> Option<Upper> {
         if !self.open {
             if let Observation::Query { query, .. } = observation {
@@ -446,23 +448,38 @@ impl<A: Adapter> Executor<A> {
             return None;
         }
         let report = match observation {
-            Observation::Sample(sample) => TmpReport::SAMPLE(sample),
+            Observation::Sample(sample) => {
+                if !self.alive(sample.subscriber, EntityKind::Subscriber) {
+                    return None;
+                }
+                TmpReport::SAMPLE(sample)
+            }
             Observation::Query {
                 queryable,
                 query,
                 selector,
                 payload,
-            } => TmpReport::QUERY(TmpIndQueryPayload {
-                queryable,
-                query: self.give(EntityKind::Query, query)?,
-                selector,
-                payload,
-            }),
-            Observation::Reply(reply) => TmpReport::REPLY(reply),
-            Observation::ReplyEnd { get } => {
-                if let Ok(entity) = take(&mut self.entities, get, EntityKind::Get) {
-                    self.adapter.release(entity);
+            } => {
+                if !self.alive(queryable, EntityKind::Queryable) {
+                    self.adapter.release(query);
+                    return None;
                 }
+                TmpReport::QUERY(TmpIndQueryPayload {
+                    queryable,
+                    query: self.give(EntityKind::Query, query)?,
+                    selector,
+                    payload,
+                })
+            }
+            Observation::Reply(reply) => {
+                if !self.alive(reply.get, EntityKind::Get) {
+                    return None;
+                }
+                TmpReport::REPLY(reply)
+            }
+            Observation::ReplyEnd { get } => {
+                let entity = take(&mut self.entities, get, EntityKind::Get).ok()?;
+                self.adapter.release(entity);
                 TmpReport::REPLYEND(TmpIndReplyEndPayload { get })
             }
         };
@@ -470,6 +487,11 @@ impl<A: Adapter> Executor<A> {
             at_ns,
             report,
         }))
+    }
+
+    /// Whether `handle` holds an entity of `kind`.
+    fn alive(&self, handle: u64, kind: EntityKind) -> bool {
+        matches!(self.entities.get(handle), Some((found, _)) if *found == kind)
     }
 
     fn hello(&mut self, hello: &TmpMsgHelloPayload<Heap>) -> TmpMsgHelloReplyPayload<Heap> {
@@ -802,6 +824,7 @@ mod tests {
     use alloc::vec;
 
     use super::*;
+    use crate::tmp::tmp_ind_sample_sample_kind::TmpIndSampleSampleKind;
     use crate::tmp::tmp_msg_command::TmpMsgCommandPayload;
     use crate::tmp::tmp_msg_reset::TmpMsgResetPayload;
     use crate::tmp::tmp_msg_run_procedure::TmpMsgRunProcedurePayload;
@@ -813,6 +836,8 @@ mod tests {
     enum Made {
         Session(u64),
         Publisher(u64),
+        Subscriber(u64),
+        Queryable(u64),
         Query(u64),
         Get(u64),
     }
@@ -892,6 +917,28 @@ mod tests {
             Ok(())
         }
 
+        fn subscriber_declare(
+            &mut self,
+            session: &mut Made,
+            _request: &TmpReqSubscriberDeclarePayload<Heap>,
+            handle: u64,
+        ) -> Result<Made, Failure> {
+            assert!(matches!(session, Made::Session(_)));
+            self.calls.push("subscriber");
+            Ok(Made::Subscriber(handle))
+        }
+
+        fn queryable_declare(
+            &mut self,
+            session: &mut Made,
+            _request: &TmpReqQueryableDeclarePayload<Heap>,
+            handle: u64,
+        ) -> Result<Made, Failure> {
+            assert!(matches!(session, Made::Session(_)));
+            self.calls.push("queryable");
+            Ok(Made::Queryable(handle))
+        }
+
         fn query_reply(
             &mut self,
             query: &mut Made,
@@ -944,6 +991,35 @@ mod tests {
             express: None,
             reliability: None,
         })
+    }
+
+    fn subscriber(session: u64) -> TmpRequest<Heap> {
+        TmpRequest::SUBSCRIBERDECLARE(TmpReqSubscriberDeclarePayload {
+            session,
+            keyexpr: SceString::from_text("a/b").unwrap(),
+            locality: None,
+        })
+    }
+
+    fn queryable(session: u64) -> TmpRequest<Heap> {
+        TmpRequest::QUERYABLEDECLARE(TmpReqQueryableDeclarePayload {
+            session,
+            keyexpr: SceString::from_text("a/b").unwrap(),
+            complete: None,
+        })
+    }
+
+    fn sample(subscriber: u64) -> TmpIndSamplePayload<Heap> {
+        TmpIndSamplePayload {
+            subscriber,
+            sample_kind: TmpIndSampleSampleKind::Put,
+            keyexpr: SceString::from_text("a/b").unwrap(),
+            payload: Bytes::from_slice(b"x").unwrap(),
+            encoding: None,
+            attachment: None,
+            sample_timestamp: None,
+            priority: None,
+        }
     }
 
     fn put(publisher: u64) -> TmpRequest<Heap> {
@@ -1214,8 +1290,12 @@ mod tests {
     #[test]
     fn a_query_is_indicated_under_a_handle_a_reply_names() {
         let mut executor = with_publisher();
+        assert_eq!(
+            confirm(executor.receive(&command(3, queryable(1)))).handle,
+            Some(3)
+        );
         let query = Observation::Query {
-            queryable: 7,
+            queryable: 3,
             query: Made::Query(0),
             selector: text("a/b"),
             payload: None,
@@ -1228,18 +1308,73 @@ mod tests {
         let TmpReport::QUERY(query) = indication.report else {
             panic!("not a query");
         };
-        assert_eq!((query.queryable, query.query), (7, 3));
+        assert_eq!((query.queryable, query.query), (3, 4));
         let answer = TmpRequest::QUERYREPLY(TmpReqQueryReplyPayload {
-            query: 3,
+            query: 4,
             keyexpr: None,
             payload: Bytes::new(),
             is_error: None,
         });
         assert_eq!(
-            confirm(executor.receive(&command(3, answer))).result,
+            confirm(executor.receive(&command(4, answer))).result,
             TmpResult::Ok
         );
-        assert_eq!(executor.adapter().calls, ["open", "publisher", "reply"]);
+        assert_eq!(
+            executor.adapter().calls,
+            ["open", "publisher", "queryable", "reply"]
+        );
+    }
+
+    #[test]
+    fn a_sample_of_a_subscriber_alive_is_indicated() {
+        let mut executor = with_publisher();
+        assert_eq!(
+            confirm(executor.receive(&command(3, subscriber(1)))).handle,
+            Some(3)
+        );
+        let indicated = executor.observed(7, Observation::Sample(sample(3)));
+        assert!(matches!(
+            indicated,
+            Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+                at_ns: 7,
+                report: TmpReport::SAMPLE(TmpIndSamplePayload { subscriber: 3, .. }),
+            }))
+        ));
+        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 4 });
+        assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
+        assert!(executor
+            .observed(8, Observation::Sample(sample(3)))
+            .is_none());
+    }
+
+    #[test]
+    fn nothing_is_indicated_of_an_entity_that_is_not_alive() {
+        let mut executor = with_publisher();
+        assert!(executor
+            .observed(1, Observation::Sample(sample(2)))
+            .is_none());
+        assert!(executor
+            .observed(1, Observation::Sample(sample(9)))
+            .is_none());
+        let query = Observation::Query {
+            queryable: 2,
+            query: Made::Query(0),
+            selector: text("a/b"),
+            payload: None,
+        };
+        assert!(executor.observed(1, query).is_none());
+        let reply = TmpIndReplyPayload {
+            get: 9,
+            keyexpr: None,
+            payload: Bytes::new(),
+            is_error: false,
+        };
+        assert!(executor.observed(1, Observation::Reply(reply)).is_none());
+        assert!(executor
+            .observed(1, Observation::ReplyEnd { get: 9 })
+            .is_none());
+        assert_eq!(executor.adapter().released, [Made::Query(0)]);
+        assert_eq!(executor.adapter().calls, ["open", "publisher"]);
     }
 
     #[test]
@@ -1275,6 +1410,10 @@ mod tests {
                 ..
             }))
         ));
+        assert_eq!(executor.adapter().released, [Made::Get(3)]);
+        assert!(executor
+            .observed(6, Observation::ReplyEnd { get: 3 })
+            .is_none());
         assert_eq!(executor.adapter().released, [Made::Get(3)]);
     }
 
