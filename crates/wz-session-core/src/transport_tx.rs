@@ -2791,12 +2791,33 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 
     /// One message pushed on its conduit, from the take of the conduit's lock to the end of its
-    /// write: the one body a link's dispatch and a group's send both end in, as zenoh-pico's sends
-    /// of either kind end in one (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). The lock is taken as `take` says,
-    /// in one call whether it waits or tries ([`TxConduits::take_conduit`]), so the write below is
-    /// compiled once, in this body; its deadline is `emit`'s, where a wait for room behind a holder
-    /// is compiled (`tx-held-wait`), what that wait left of it.
+    /// write ([`Self::push_once`]), taken as `take` says: a take that waits and finds the lock
+    /// held waits for it here, in the caller's frame, and pushes again. So the one body makes no
+    /// call before its write, and no value of it lives across a wait for the lock.
+    #[cfg(wz_data_send)]
+    #[inline(always)]
+    pub(crate) fn push(
+        &self,
+        take: ConduitTake,
+        on: PushOn,
+        emit: FrameEmit,
+        body: &dyn crate::tx_buf::WireWrite,
+    ) -> Pushed {
+        loop {
+            match self.push_once(take, on, emit, body) {
+                Some(pushed) => return pushed,
+                None => self.tx.conduits.wait_for_conduit(on.priority),
+            }
+        }
+    }
+
+    /// One take of a message's conduit, from a try of its lock to the end of its write: the one
+    /// body a link's dispatch and a group's send both end in ([`Self::push`]), as zenoh-pico's
+    /// sends of either kind end in one (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). The lock is only tried, so the
+    /// write below is compiled once, in this body, and `None` where the take waits and the lock is
+    /// held, for the caller to wait for it; the deadline is `emit`'s, where a wait for room behind
+    /// a holder is compiled (`tx-held-wait`), what that wait left of it.
     ///
     /// A sender holds its conduit's lock across its wait for room, up to `wait_before_close` for a
     /// blocking message, so a droppable one that waited for the lock would wait out a blocking
@@ -2826,13 +2847,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     // the place's write is compiled into it once.
     #[cfg(wz_data_send)]
     #[inline(never)]
-    pub(crate) fn push(
+    pub(crate) fn push_once(
         &self,
         take: ConduitTake,
         on: PushOn,
         emit: FrameEmit,
         body: &dyn crate::tx_buf::WireWrite,
-    ) -> Pushed {
+    ) -> Option<Pushed> {
         use crate::send_place::{PlaceMessage, PlaceRide};
         #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
         let left = core::cell::Cell::new(emit.deadline);
@@ -2939,20 +2960,24 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         };
         let mut write = Some(write);
         loop {
-            let taken = conduits.take_conduit(on.priority, wait, |batch| {
-                write.take().map(|write| write(batch))
-            });
+            let taken = conduits
+                .try_with_conduit(on.priority, |batch| write.take().map(|write| write(batch)));
             match taken {
-                Some(Some(pushed)) => return pushed,
+                Some(Some(pushed)) => return Some(pushed),
                 // The write runs in the one call that takes the lock.
                 Some(None) => {
-                    return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested))
+                    return Some(Pushed::Written(Ok(
+                        crate::tx_deadline::PushOutcome::Congested,
+                    )))
                 }
                 None => {}
             }
+            if wait {
+                return None;
+            }
             // A probe waits for nothing: a held lane has no room for it.
             let Some(held_drop) = held_drop else {
-                return Pushed::NotTaken;
+                return Some(Pushed::NotTaken);
             };
             #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
             let _ = held_drop;
@@ -2965,12 +2990,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 match room {
                     crate::link::LinkRoom::Free => {}
                     crate::link::LinkRoom::Congested => {
-                        return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested));
+                        return Some(Pushed::Written(Ok(
+                            crate::tx_deadline::PushOutcome::Congested,
+                        )));
                     }
                     crate::link::LinkRoom::Gone => {
-                        return Pushed::Written(Err(
+                        return Some(Pushed::Written(Err(
                             self.writer_gone(emit.class.reliability(), on.priority)
-                        ));
+                        )));
                     }
                 }
                 spin_loop();
@@ -2980,7 +3007,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 self.tx.conduits.sender_flag(on.priority),
                 core::sync::atomic::Ordering::Relaxed,
             ) {
-                return Pushed::NotTaken;
+                return Some(Pushed::NotTaken);
             }
             spin_loop();
         }
@@ -4532,30 +4559,6 @@ fn try_conduit<R: SessionRuntime, U>(
     }
 }
 
-/// [`hold_conduit`] where `wait`, [`try_conduit`] otherwise, with `f` run in one place: a send's
-/// take (`TxRoute::push`), which chooses at run time whether it waits, has its write compiled
-/// once where the conduit's own lock is taken and tried through one guard.
-#[cfg(wz_data_send)]
-#[inline(always)]
-fn take_conduit<R: SessionRuntime, U>(
-    conduit: &HeldConduit<R>,
-    wait: bool,
-    f: impl FnOnce(&mut BatchTx) -> U,
-) -> Option<U> {
-    #[cfg(feature = "tx-conduit-lock")]
-    {
-        R::take_own_lock(conduit, wait, f)
-    }
-    #[cfg(not(feature = "tx-conduit-lock"))]
-    {
-        if wait {
-            Some(R::with_mutex_mut(conduit, f))
-        } else {
-            R::try_with_mutex_mut(conduit, f)
-        }
-    }
-}
-
 /// The entry of `rows`, one per conduit, that `priority` rides: its own under `transport-qos`,
 /// where the wire priority is the conduit, and the single one otherwise.
 fn conduit_row<T>(rows: &[T; TX_CONDUITS], priority: Priority) -> &T {
@@ -4688,17 +4691,14 @@ impl<R: SessionRuntime> TxConduits<R> {
         try_conduit::<R, _>(Self::conduit_of(&self.conduits, priority), f)
     }
 
-    /// [`Self::with_conduit`] where `wait`, [`Self::try_with_conduit`] otherwise, with `f` run in
-    /// one place ([`take_conduit`]): a send's take of its conduit (`TxRoute::push`).
+    /// Wait until no holder has the conduit `priority` rides, and let it go at once: the wait of a
+    /// push whose take waits ([`TxRoute::push`]), made in its caller's frame and out of line, so
+    /// the push's body makes no call before its write.
     #[cfg(wz_data_send)]
-    #[inline(always)]
-    pub(crate) fn take_conduit<U>(
-        &self,
-        priority: Priority,
-        wait: bool,
-        f: impl FnOnce(&mut BatchTx) -> U,
-    ) -> Option<U> {
-        take_conduit::<R, _>(Self::conduit_of(&self.conduits, priority), wait, f)
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn wait_for_conduit(&self, priority: Priority) {
+        self.with_conduit(priority, |_| ());
     }
 
     /// The conduit `priority` rides. With `transport-qos` this is zenoh's

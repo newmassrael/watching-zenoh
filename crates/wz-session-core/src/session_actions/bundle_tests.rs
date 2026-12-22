@@ -13687,6 +13687,57 @@ mod conduit_sender_mark {
         )
     }
 
+    /// A take that waits and finds the conduit's lock held writes nothing and is handed back to
+    /// its caller to wait (`TxRoute::push_once` answers `None`), and the push made once the
+    /// holder let go writes. Turned red by a waiting take that gives up as a try does, or one that
+    /// waits inside the push's body.
+    #[test]
+    fn a_take_that_waits_behind_a_holder_is_left_to_its_caller_to_wait() {
+        let (actions, _link) = bundle();
+        actions.enter_established();
+        let route = actions.route();
+        let ran = core::cell::Cell::new(false);
+        let probe = |out: &mut crate::tx_buf::Layout<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+            ran.set(true);
+            out.bytes(&[0xAA, 0xBB]);
+            Ok(())
+        };
+        let on = PushOn {
+            priority: Priority::DEFAULT,
+            held: false,
+            reserved: false,
+            #[cfg(not(feature = "transport-qos"))]
+            express: false,
+            #[cfg(feature = "link-loss-detail")]
+            control: false,
+            #[cfg(feature = "transport-lowlatency")]
+            lean: false,
+        };
+        let emit = FrameEmit {
+            class: FrameClass::Reliable,
+            deadline: PushDeadline::new(false, &params().tx_queue),
+            worst_case_payload: 2,
+        };
+        let held = route.tx.conduits.with_conduit(Priority::DEFAULT, |_| {
+            route
+                .push_once(ConduitTake::Wait, on, emit, &probe)
+                .is_none()
+        });
+        assert!(
+            held,
+            "a waiting take of a held conduit is left to its caller"
+        );
+        assert!(!ran.get(), "and writes nothing");
+        assert!(
+            matches!(
+                route.push(ConduitTake::Wait, on, emit, &probe),
+                Pushed::Written(Ok(_))
+            ),
+            "the push made once the holder let go writes"
+        );
+        assert!(ran.get(), "CONTROL: its body ran");
+    }
+
     /// Where a try of the conduit can fail, a sender marks the conduit for as long as it writes
     /// and lets the mark go as it returns. Turned red by a write that marks nothing on a session's
     /// own route, or a mark left behind.
