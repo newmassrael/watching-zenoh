@@ -14,6 +14,8 @@
   <sce:import kind="test-case" src="cases/tp_init_2.scxml" as="TpInit2"/>
   <sce:import kind="test-case" src="cases/tp_init_3.scxml" as="TpInit3"/>
   <sce:import kind="test-case" src="cases/tp_open_1.scxml" as="TpOpen1"/>
+  <sce:import kind="test-case" src="cases/tp_ext_1.scxml" as="TpExt1"/>
+  <sce:import kind="test-case" src="cases/tp_ext_2.scxml" as="TpExt2"/>
   <sce:module-parameter id="T_VERSION" type="uint8" value="9"/>
   <sce:module-parameter id="T_FSN_RES" type="uint8" value="8"/>
   <sce:module-parameter id="T_RID_RES" type="uint8" value="8"/>
@@ -43,4 +45,6 @@
   <sce:execute test-case="TpInit2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpInit3" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpOpen1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpExt1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpExt2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
 </scxml>
