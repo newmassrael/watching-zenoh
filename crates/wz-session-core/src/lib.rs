@@ -1501,8 +1501,8 @@ pub mod driver_loop;
 // Layer C1bz measures.)
 pub mod multicast_peer_lost;
 
-// Inbound transport-frame decode SSOT (`parse_inbound` + `InboundFrame`
-// + `decode_ext_chain`) and the FSM-event projection
+// Inbound transport-frame decode SSOT (`parse_inbound` + `InboundFrame`)
+// and the FSM-event projection
 // (`inbound_to_fsm_event`). Hoisted from `wz-runtime-tokio::session_glue`
 // so both runtime profiles (tokio AP + lwIP MCU) decode through one
 // source — the MCU `#![no_std]` profile cannot depend on the tokio crate.

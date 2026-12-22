@@ -8,13 +8,14 @@
 //! None of it says how a test is executed; that is the abstract test suite's, in the SCE test
 //! profile. What is held here is that each part names only what exists: a purpose names
 //! requirements, a configuration and primitives that exist; a selection names support items of
-//! the PICS; a primitive's parameters and the protocol's fields have one key each; and the
-//! protocol has the messages its rules speak of.
+//! the PICS; a primitive's parameters and the protocol's fields have one name each, a name the
+//! protocol's codec documents can spell; and the protocol has the messages its rules speak of.
 
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
+use crate::names::is_feature_name;
 use crate::selection::{is_item_id, Selection};
 use crate::{AnswerKind, Suite, FORMAT_VERSION};
 
@@ -23,6 +24,12 @@ pub const CONFIGURATIONS_FORMAT: &str = "wz-conformance-configurations";
 pub const PURPOSES_FORMAT: &str = "wz-conformance-purposes";
 pub const ASP_FORMAT: &str = "wz-conformance-asp";
 pub const TMP_FORMAT: &str = "wz-conformance-tmp";
+
+/// The version of the primitives' and the protocol's formats this module reads. Their second
+/// version names a parameter and a field and keys neither: the protocol's records are keyed by
+/// name.
+pub const ASP_FORMAT_VERSION: u32 = 2;
+pub const TMP_FORMAT_VERSION: u32 = 2;
 
 /// The committed configurations, `conformance/suite/configurations.toml`.
 pub const CONFIGURATIONS: &str = include_str!("../../../conformance/suite/configurations.toml");
@@ -165,7 +172,6 @@ pub enum ParameterType {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameter {
-    pub key: u64,
     pub name: String,
     #[serde(rename = "type")]
     pub kind: ParameterType,
@@ -205,7 +211,7 @@ pub enum Side {
     Upper,
 }
 
-/// The type of a protocol message's field, as a CBOR data item.
+/// The type of a protocol message's field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldType {
@@ -214,16 +220,22 @@ pub enum FieldType {
     Bool,
     Text,
     Bytes,
-    Map,
-    /// A map from a primitive's parameter keys to their values.
-    Params,
+    /// One of the protocol's results, by its code.
+    Result,
+    /// The PICS answers: one optional field per item of the proforma.
+    Pics,
+    /// One request primitive with its parameters.
+    Request,
+    /// One indication primitive with its parameters.
+    Indication,
+    /// One compound procedure with its parameters.
+    Procedure,
 }
 
 /// A field of a protocol message.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
-    pub key: u64,
     pub name: String,
     #[serde(rename = "type")]
     pub kind: FieldType,
@@ -260,6 +272,17 @@ pub struct Procedure {
     pub parameters: Vec<Parameter>,
 }
 
+/// The bounds of the protocol's values: of a text, a key expression and a byte string, in bytes,
+/// and of a whole message's encoding, which a stream frame's length is read against.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub text: u64,
+    pub keyexpr: u64,
+    pub bytes: u64,
+    pub message: u64,
+}
+
 /// The test management protocol.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -269,6 +292,7 @@ pub struct TmpFile {
     pub version: u64,
     pub encoding: String,
     pub stream_length_prefix: String,
+    pub limits: Limits,
     #[serde(rename = "message")]
     pub messages: Vec<Message>,
     #[serde(rename = "result")]
@@ -320,10 +344,26 @@ impl Structure {
     }
 }
 
-fn format_check(out: &mut Vec<String>, at: &str, format: &str, version: u32, want: &str) {
-    if format != want || version != FORMAT_VERSION {
+fn format_check(
+    out: &mut Vec<String>,
+    at: &str,
+    (format, version): (&str, u32),
+    (want, want_version): (&str, u32),
+) {
+    if format != want || version != want_version {
         out.push(format!(
-            "{at}: format {format} version {version}, not {want} version {FORMAT_VERSION}"
+            "{at}: format {format} version {version}, not {want} version {want_version}"
+        ));
+    }
+}
+
+/// A name of the protocol (a message, a field, a parameter, an enum parameter's value, a
+/// procedure, a result) is lower-case words joined by hyphens, so that its spelling in the codec
+/// documents, each hyphen an underscore, is an identifier and no two names share it.
+fn name_check(out: &mut Vec<String>, at: &str, what: &str, name: &str) {
+    if !is_feature_name(name) {
+        out.push(format!(
+            "{at}: {what} {name:?} is not lower-case words joined by hyphens"
         ));
     }
 }
@@ -363,17 +403,21 @@ fn nonempty(out: &mut Vec<String>, at: &str, field: &str, text: &str) {
 }
 
 fn parameters_check(out: &mut Vec<String>, at: &str, parameters: &[Parameter]) {
-    let mut keys = BTreeSet::new();
     let mut names = BTreeSet::new();
     for p in parameters {
-        if p.key == 0 {
-            out.push(format!("{at}: parameter {} has key 0", p.name));
-        }
-        if !keys.insert(p.key) {
-            out.push(format!("{at}: parameter key {} is used twice", p.key));
-        }
+        name_check(out, at, "parameter", &p.name);
         if !names.insert(p.name.as_str()) {
             out.push(format!("{at}: parameter {} is named twice", p.name));
+        }
+        let mut values = BTreeSet::new();
+        for v in &p.values {
+            name_check(out, at, "value", v);
+            if !values.insert(v.as_str()) {
+                out.push(format!(
+                    "{at}: parameter {} has the value {v} twice",
+                    p.name
+                ));
+            }
         }
         match (p.kind == ParameterType::Enum, p.values.is_empty()) {
             (true, true) => out.push(format!("{at}: enum parameter {} has no values", p.name)),
@@ -393,9 +437,8 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
     format_check(
         &mut out,
         "configurations.toml",
-        &configurations.format,
-        configurations.format_version,
-        CONFIGURATIONS_FORMAT,
+        (&configurations.format, configurations.format_version),
+        (CONFIGURATIONS_FORMAT, FORMAT_VERSION),
     );
     let mut seen = BTreeSet::new();
     for c in &configurations.configurations {
@@ -431,9 +474,8 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
     format_check(
         &mut out,
         "asp.toml",
-        &asp.format,
-        asp.format_version,
-        ASP_FORMAT,
+        (&asp.format, asp.format_version),
+        (ASP_FORMAT, ASP_FORMAT_VERSION),
     );
     let mut seen = BTreeSet::new();
     let mut codes = BTreeSet::new();
@@ -457,9 +499,8 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
         format_check(
             &mut out,
             name,
-            &file.format,
-            file.format_version,
-            PURPOSES_FORMAT,
+            (&file.format, file.format_version),
+            (PURPOSES_FORMAT, FORMAT_VERSION),
         );
         for tp in &file.purposes {
             let at = format!("{name}: {}", tp.id);
@@ -496,9 +537,8 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
     format_check(
         &mut out,
         "tmp.toml",
-        &tmp.format,
-        tmp.format_version,
-        TMP_FORMAT,
+        (&tmp.format, tmp.format_version),
+        (TMP_FORMAT, TMP_FORMAT_VERSION),
     );
     if tmp.encoding != "cbor" {
         out.push(format!("tmp.toml: encoding is {}, not cbor", tmp.encoding));
@@ -513,19 +553,18 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
     let mut kinds = BTreeSet::new();
     for m in &tmp.messages {
         let at = format!("tmp.toml: message {}", m.name);
+        name_check(&mut out, &at, "the message", &m.name);
         if !names.insert(m.name.as_str()) {
             out.push(format!("{at}: is named twice"));
         }
         if m.kind == 0 || !kinds.insert(m.kind) {
             out.push(format!("{at}: kind {} is zero or used twice", m.kind));
         }
-        let mut keys = BTreeSet::new();
+        let mut fields = BTreeSet::new();
         for f in &m.fields {
-            if f.key == 0 || !keys.insert(f.key) {
-                out.push(format!(
-                    "{at}: field {} has key {}, zero (the kind's) or used twice",
-                    f.name, f.key
-                ));
+            name_check(&mut out, &at, "field", &f.name);
+            if !fields.insert(f.name.as_str()) {
+                out.push(format!("{at}: field {} is named twice", f.name));
             }
         }
     }
@@ -537,7 +576,12 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
         }
     }
     let mut result_codes = BTreeSet::new();
+    let mut result_names = BTreeSet::new();
     for r in &tmp.results {
+        name_check(&mut out, "tmp.toml", "result", &r.name);
+        if !result_names.insert(r.name.as_str()) {
+            out.push(format!("tmp.toml: result {} is named twice", r.name));
+        }
         if !result_codes.insert(r.code) {
             out.push(format!("tmp.toml: result code {} is used twice", r.code));
         }
@@ -546,8 +590,13 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
         out.push("tmp.toml: result 0 is not ok".to_string());
     }
     let mut procedure_codes = BTreeSet::new();
+    let mut procedure_names = BTreeSet::new();
     for p in &tmp.procedures {
         let at = format!("tmp.toml: procedure {}", p.name);
+        name_check(&mut out, &at, "the procedure", &p.name);
+        if !procedure_names.insert(p.name.as_str()) {
+            out.push(format!("{at}: is named twice"));
+        }
         if p.code == 0 || !procedure_codes.insert(p.code) {
             out.push(format!("{at}: code {} is zero or used twice", p.code));
         }
@@ -676,21 +725,33 @@ mod tests {
     }
 
     #[test]
-    fn a_primitive_has_one_code_and_one_key_per_parameter() {
+    fn a_primitive_has_one_code_and_one_name_per_parameter() {
         let a = edit(ASP, "code = 2\n", "code = 1\n");
         refused(
             &violations(CONFIGURATIONS, transport(), &a, TMP),
             "code 1 is zero or used twice",
         );
 
+        let a = edit(ASP, "{ name = \"listen-on\"", "{ name = \"connect-to\"");
+        refused(
+            &violations(CONFIGURATIONS, transport(), &a, TMP),
+            "parameter connect-to is named twice",
+        );
+
+        let a = edit(ASP, "{ name = \"listen-on\"", "{ name = \"listen_on\"");
+        refused(
+            &violations(CONFIGURATIONS, transport(), &a, TMP),
+            "parameter \"listen_on\" is not lower-case words joined by hyphens",
+        );
+
         let a = edit(
             ASP,
-            "{ key = 3, name = \"listen\"",
-            "{ key = 2, name = \"listen\"",
+            "values = [\"drop\", \"block\"]",
+            "values = [\"drop\", \"drop\"]",
         );
         refused(
             &violations(CONFIGURATIONS, transport(), &a, TMP),
-            "parameter key 2 is used twice",
+            "parameter congestion has the value drop twice",
         );
 
         let a = edit(
@@ -700,13 +761,13 @@ mod tests {
         );
         refused(
             &violations(CONFIGURATIONS, transport(), &a, TMP),
-            "enum parameter mode has no values",
+            "enum parameter session-mode has no values",
         );
 
         let a = edit(
             ASP,
-            "{ key = 2, name = \"connect\", type = \"text\"",
-            "{ key = 2, name = \"connect\", type = \"text\", values = [\"x\"]",
+            "{ name = \"connect-to\", type = \"text\"",
+            "{ name = \"connect-to\", type = \"text\", values = [\"x\"]",
         );
         refused(
             &violations(CONFIGURATIONS, transport(), &a, TMP),
@@ -736,12 +797,30 @@ mod tests {
 
         let t = edit(
             TMP,
-            "{ key = 2, name = \"suite\"",
-            "{ key = 0, name = \"suite\"",
+            "{ name = \"suite\", type = \"text\" }",
+            "{ name = \"tmp-version\", type = \"text\" }",
         );
         refused(
             &violations(CONFIGURATIONS, transport(), ASP, &t),
-            "zero (the kind's) or used twice",
+            "message hello: field tmp-version is named twice",
+        );
+
+        let t = edit(TMP, "name = \"run-procedure\"", "name = \"Run\"");
+        refused(
+            &violations(CONFIGURATIONS, transport(), ASP, &t),
+            "the message \"Run\" is not lower-case words joined by hyphens",
+        );
+
+        let t = edit(TMP, "name = \"failed\"", "name = \"unsupported\"");
+        refused(
+            &violations(CONFIGURATIONS, transport(), ASP, &t),
+            "result unsupported is named twice",
+        );
+
+        let t = edit(TMP, "format_version = 2", "format_version = 1");
+        refused(
+            &violations(CONFIGURATIONS, transport(), ASP, &t),
+            "not wz-conformance-tmp version 2",
         );
 
         let t = edit(TMP, "code = 0\nname = \"ok\"", "code = 0\nname = \"fine\"");

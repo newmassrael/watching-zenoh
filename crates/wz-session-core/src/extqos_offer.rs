@@ -78,10 +78,9 @@
 //! configuration, so a pair of offers that upstream would refuse on those
 //! grounds still reads as QoS here, and such a session never opens.
 
-use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
-
 use crate::accept_state::QosAcceptState;
-use crate::ext_header::{establishment_ext_id as est_ext, ext_eid, EXT_ENC_Z64};
+use crate::ext_header::{establishment_ext_id as est_ext, EXT_ENC_Z64};
+use crate::ext_view::ExtEntryView;
 use crate::qos::Priority;
 use crate::reliability::Reliability;
 
@@ -173,24 +172,21 @@ pub fn state_from_link_body(value: u64) -> Result<QosAcceptState, QosOfferError>
 /// `commons/zenoh-codec/src/transport/init.rs` @ `ext_qos_link = Some(q);`
 ///
 /// An entry at the id with a different identity (a mandatory flag, a ZBuf
-/// body) is neither form and is not read.
-pub fn state_from_exts(extensions: &[ExtEntryOwned]) -> Result<QosAcceptState, QosOfferError> {
-    let unit = extensions
-        .iter()
-        .any(|e| ext_eid(e.header) == QOS_UNIT_HEADER);
-    let link = extensions
-        .iter()
-        .rev()
-        .find(|e| ext_eid(e.header) == QOS_LINK_HEADER);
-    match (unit, link) {
+/// body) is neither form and is not read. Both forms are found in one walk of
+/// the entries the chain yields, held or where its message lies.
+pub fn state_from_exts<E: ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+) -> Result<QosAcceptState, QosOfferError> {
+    let [unit, link] =
+        crate::ext_view::last_of_each_in(extensions, [QOS_UNIT_HEADER, QOS_LINK_HEADER]);
+    match (unit.is_some(), link) {
         (true, Some(_)) => Err(QosOfferError::BothForms),
         (true, None) => Ok(QosAcceptState::BARE),
-        (false, Some(entry)) => match &entry.body {
-            ExtEntryOwnedVariant::CodecZenohExtZint(z) => state_from_link_body(z.value),
-            // The header says z64 but the decoded body is not a zint: a
-            // malformed entry, not an offer.
-            _ => Err(QosOfferError::InvalidValue),
-        },
+        // A header that says z64 over a body that is not a zint is a malformed
+        // entry, not an offer.
+        (false, Some(entry)) => entry
+            .zint()
+            .map_or(Err(QosOfferError::InvalidValue), state_from_link_body),
         (false, None) => Ok(QosAcceptState::NoQos),
     }
 }
@@ -201,13 +197,14 @@ pub fn state_from_exts(extensions: &[ExtEntryOwned]) -> Result<QosAcceptState, Q
 /// merging the peer's offer into its own and for an observer folding both
 /// Inits of a handshake it watches. A chain upstream would refuse offers
 /// nothing.
-pub fn offers_qos(extensions: &[ExtEntryOwned]) -> bool {
+pub fn offers_qos<E: ExtEntryView>(extensions: impl IntoIterator<Item = E>) -> bool {
     state_from_exts(extensions).is_ok_and(|state| state.negotiated())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
     use wz_codecs::ext_unit::ExtUnit;
     use wz_codecs::ext_zint::ExtZint;
 
@@ -314,7 +311,7 @@ mod tests {
     #[test]
     fn a_chain_offers_qos_when_upstream_reads_it_as_qos() {
         let tagged = 0b010 | (1 << 3) | (4 << 11);
-        assert!(!offers_qos(&[]), "neither form");
+        assert!(!offers_qos::<&ExtEntryOwned>(&[]), "neither form");
         assert!(offers_qos(&[unit()]), "the unit form");
         assert!(offers_qos(&[link(tagged)]), "a QoSLink carrying a band");
         assert!(
@@ -344,7 +341,10 @@ mod tests {
             priorities: band(Priority::RealTime, Priority::DataHigh),
             reliability: None,
         };
-        assert_eq!(state_from_exts(&[]), Ok(QosAcceptState::NoQos));
+        assert_eq!(
+            state_from_exts::<&ExtEntryOwned>(&[]),
+            Ok(QosAcceptState::NoQos)
+        );
         assert_eq!(state_from_exts(&[unit()]), Ok(QosAcceptState::BARE));
         assert_eq!(state_from_exts(&[link(tagged)]), Ok(with_band));
         assert_eq!(

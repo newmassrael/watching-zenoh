@@ -682,7 +682,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// Whether the step's walk goes on past the datagram it read last ([`StepReads`]'s
-    /// `FaceRx::holds_whole_unit`): as [`Self::holds_input`] for reads of what the socket holds,
+    /// `FaceRx::takes_on`): as [`Self::holds_input`] for reads of what the socket holds,
     /// and, for a run that waits, past the bound of the reads after a wait, to its next wait.
     pub fn holds_whole_unit(&self) -> bool {
         let walk = &self.walk;
@@ -1350,7 +1350,8 @@ where
         self.step.holds_input()
     }
 
-    fn holds_whole_unit(&self) -> bool {
+    // Bounded by the step's own reads (`input.most`), not by the walk's run.
+    fn takes_on(&self, _run: usize) -> bool {
         self.step.holds_whole_unit()
     }
 
@@ -1940,7 +1941,7 @@ mod tests {
     /// wait keeps its lease from there at a later step that judges the leases. Turned red by reads
     /// that go on unstamped (`StepReads::take_run` leaving the walk's reading), that stay at their
     /// bound (`read` not reset), by a wait asked for its whole time again, by a run that ends at
-    /// its first datagram (`StepReads::holds_whole_unit` as `holds_input`), or by a socket whose
+    /// its first datagram (`StepReads::takes_on` as `holds_input`), or by a socket whose
     /// wait is not the link's (`GroupLink::await_input`).
     #[cfg(feature = "session-unicast")]
     #[test]
