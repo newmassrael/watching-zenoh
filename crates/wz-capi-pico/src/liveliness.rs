@@ -795,8 +795,13 @@ mod tests {
             wz_capi_port::SessionApi::acquire_keyexpr(EngineHold::as_ref(&engine), "demo/tok/*")
                 .expect("room for a hold");
         // SAFETY: the declaration's row stands while the token's record holds it, which it does
-        // until the token is dropped below, after the last read of the count.
-        let count = unsafe { held.head() }.expect("its row").count();
+        // until the token is dropped below, after the last read of the count, past the program's
+        // release of its own hold.
+        let count = unsafe {
+            wz_session_core::session_tables::KeyexprFacts::count_at(
+                held.row_address().expect("its row"),
+            )
+        };
         assert_eq!(
             count.holds(),
             2,
