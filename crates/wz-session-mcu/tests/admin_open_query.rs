@@ -191,7 +191,7 @@ impl Written {
         );
         let start = self.bytes.len();
         self.bytes.extend_from_slice(key);
-        body.each(wz_session_core::thin_call::OnBytes::new(&mut |slice| {
+        body.each(wz_session_core::byte_run::OnBytes::new(&mut |slice| {
             self.bytes.extend_from_slice(slice)
         }));
         self.replies.push((start, key.len(), body.len(), err));

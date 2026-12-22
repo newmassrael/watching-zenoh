@@ -182,7 +182,7 @@ impl<'w> Layout<'w> {
     ))]
     pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::RunRef<'_>) {
         self.vle(len_of(run.len()));
-        run.each(crate::thin_call::OnBytes::new(&mut |slice| {
+        run.each(crate::byte_run::OnBytes::new(&mut |slice| {
             self.bytes(slice)
         }));
     }

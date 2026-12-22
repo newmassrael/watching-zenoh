@@ -36,6 +36,7 @@ use wz_runtime_coop::ip_stack::{IpStack, IpTlsAcceptor};
 use wz_runtime_coop::session_drive::{pump_task_cell_bytes, NoAccept, SlotStack};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::{ClockSource, CoopLocalSet};
+use wz_session_core::byte_run::OnBytes;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::entropy::EntropySource;
@@ -485,11 +486,11 @@ impl ReplySink for AskSink {
         let payload = reply.payload;
         // A run may lie in several slices: each fills the cells the one before it left.
         let mut cells = answer.text.iter();
-        payload.each(&mut |slice| {
+        payload.each(OnBytes::new(&mut |slice: &[u8]| {
             for (byte, cell) in slice.iter().zip(cells.by_ref()) {
                 cell.set(*byte);
             }
-        });
+        }));
         answer.len.set(payload.len().min(REPLY_BYTES));
     }
 

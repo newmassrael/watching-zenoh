@@ -16,6 +16,10 @@
 /// What hands the bytes of a run past its first slice ([`Rest::walked`]).
 pub use sce_forge_runtime::table::RunWalk;
 
+/// What a run hands each of its slices to, in order ([`Run::each`], [`RunWalk::each`]): a closure
+/// borrowed as two words, its address and the one function that calls it.
+pub use sce_forge_runtime::table::OnBytes;
+
 /// The words a put's run holds its rest in: one, as it can lie past its first slice in every
 /// build, across the pieces of a payload a program writes or appends, which only the memory bounds.
 pub const PUT_REST: usize = 1;
@@ -116,10 +120,14 @@ impl<'a, const R: usize> Run<'a, R> {
         self.len() == 0
     }
 
-    /// Hand each slice of the run to `f`, in order.
+    /// Hand each slice of the run to `f`, in order: the rest's walker is handed `f` itself, as
+    /// the last thing the run does with it.
     #[inline]
-    pub fn each(&self, mut f: crate::thin_call::OnBytes<'_>) {
-        self.slices(|slice| f.call(slice));
+    pub fn each(&self, mut f: OnBytes<'_>) {
+        f.call(self.first);
+        if let Some(rest) = self.rest() {
+            rest.walk.each(f);
+        }
     }
 
     /// Hand each slice of the run to `f`, in order: its first slice by a call of `f` itself,
@@ -128,7 +136,7 @@ impl<'a, const R: usize> Run<'a, R> {
     fn slices(&self, mut f: impl FnMut(&[u8])) {
         f(self.first);
         if let Some(rest) = self.rest() {
-            rest.walk.each(&mut f);
+            rest.walk.each(OnBytes::new(&mut f));
         }
     }
 
@@ -215,8 +223,8 @@ impl<const R: usize> sce_forge_runtime::table::RunWalk for Run<'_, R> {
         Run::len(self)
     }
 
-    fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.slices(f);
+    fn each(&self, f: OnBytes<'_>) {
+        Run::each(self, f);
     }
 }
 
@@ -303,8 +311,8 @@ impl RunWalk for Pieces<'_> {
         self.0.iter().map(|piece| piece.len()).sum()
     }
 
-    fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.0.iter().for_each(|piece| f(piece));
+    fn each(&self, mut f: OnBytes<'_>) {
+        self.0.iter().for_each(|piece| f.call(piece));
     }
 }
 
@@ -335,9 +343,7 @@ mod tests {
     /// The slices of `run`, in order.
     fn slices_of(run: RunRef<'_>) -> std::vec::Vec<std::vec::Vec<u8>> {
         let mut slices = std::vec::Vec::new();
-        run.each(crate::thin_call::OnBytes::new(&mut |slice| {
-            slices.push(slice.to_vec())
-        }));
+        run.each(OnBytes::new(&mut |slice| slices.push(slice.to_vec())));
         slices
     }
 

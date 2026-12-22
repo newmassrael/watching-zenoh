@@ -19,8 +19,8 @@
 ///
 /// ```ignore
 /// wz_session_core::thin_fn_mut! {
-///     /// What a link hands its received bytes to.
-///     pub struct OnBytes: FnMut(bytes: &[u8]) -> bool;
+///     /// What a link hands its received bytes to, and whether to go on.
+///     pub struct OnReceived: FnMut(bytes: &[u8]) -> bool;
 /// }
 /// ```
 ///
@@ -215,11 +215,6 @@ macro_rules! thin_fn {
             }
         }
     };
-}
-
-crate::thin_fn_mut! {
-    /// What a reader hands each slice of bytes to, in order.
-    pub struct OnBytes: FnMut(bytes: &[u8]);
 }
 
 crate::thin_fn_mut! {

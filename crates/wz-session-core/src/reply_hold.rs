@@ -422,7 +422,7 @@ impl<P: Storage> HeldReply<P> {
     #[inline(never)]
     fn keep(bytes: &mut HoldRow<P::Scratch>, run: &ReplyRun<'_>) -> Result<(), HoldRefused> {
         let mut kept = true;
-        run.each(crate::thin_call::OnBytes::new(&mut |slice| {
+        run.each(crate::byte_run::OnBytes::new(&mut |slice| {
             kept = kept && bytes.extend_from_slice(slice).is_ok()
         }));
         kept.then_some(()).ok_or(HoldRefused::TooLarge)
@@ -1068,7 +1068,7 @@ mod tests {
             let mut bytes = Vec::with_capacity(reply.payload.len());
             reply
                 .payload
-                .each(crate::thin_call::OnBytes::new(&mut |slice| {
+                .each(crate::byte_run::OnBytes::new(&mut |slice| {
                     bytes.extend_from_slice(slice)
                 }));
             forwarded.push(bytes)
@@ -1407,7 +1407,7 @@ mod tests {
                 let mut bytes = Vec::new();
                 reply
                     .payload
-                    .each(crate::thin_call::OnBytes::new(&mut |slice| {
+                    .each(crate::byte_run::OnBytes::new(&mut |slice| {
                         bytes.extend_from_slice(slice)
                     }));
                 held.push(bytes);
@@ -1707,7 +1707,7 @@ mod tests {
                 let mut bytes = Vec::new();
                 reply
                     .payload
-                    .each(crate::thin_call::OnBytes::new(&mut |slice| {
+                    .each(crate::byte_run::OnBytes::new(&mut |slice| {
                         bytes.extend_from_slice(slice)
                     }));
                 kept.push(bytes);
