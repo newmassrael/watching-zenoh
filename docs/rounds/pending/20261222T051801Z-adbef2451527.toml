@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement AO steps A6 and A7 land: an arena's records are laid in slots with their links beside the cells, a table's record is written by one body out of line, and the payload arena's control is written whole once; the open writes fewer pages and the four images move by what the AO row records.
+'''
+changes = '''
+- wz-arena: records in a head and cells in a body, each record's slot held to it in the build; a plan's sums in 32 bits; the tables' links reported in a row of their own.
+- wz-bounded: a table's record is written in one body out of line.
+- wz-heap: the payload arena's control is written whole; zero control words and the end tag are not written apart.
+- capi-pico test: the bytes an open writes, read page by page.
+- docs/size/steps rss-C1 and AO rows: each step's pages and four images; A6 to A9 set from the pico form's open pages.
+- Deleted bodies: the per-record inline write paths of the table and the arena's separate record and link layout.
+'''
+verification = '''
+- size-verdict against the merge base: nostd +256, pdef -128, api +192, ship +224 flash; RAM +0 in all four (a structural step's change, recorded in the AO row).
+- wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 30 compile.
+'''
+carry = '''
+- A8 is chosen from the AO target table the lane writes next (pages of the two references read page by page).
+'''
