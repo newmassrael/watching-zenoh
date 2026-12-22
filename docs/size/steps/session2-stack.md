@@ -205,8 +205,28 @@ in `row_turn`).
   next share (section 9); the reply's 4,152 B is LC-7's (`Session::send_on_place`) and the decode's
   frames are DEC's; whatever they take comes off this chain too, measured in their rows.
 
-Images: S2Q-1 reads +1,456 B of `.text` in the multi-threaded form **M** (the symbols that grew are
-asked, Q6); it adds the lend of one Request (`lend_left_request`, `lend_request` and a
+Images: S2Q-1 reads +1,456 B of `.text` in the multi-threaded form **M**, +1,426 of it in named
+bodies (the measuring session's symbol diff, Q6):
+
+| body | B | why |
+|---|---:|---|
+| `Session::row_turn` | -2,393 | `hand_kept` left it |
+| `Session::hand_kept_of` | +2,316 | `hand_kept` out of line: the store's walk, a kept Request read again by its own reader (`lend_kept_request`, the 672 B view), its hand and the answers owed after it |
+| the walk's body over `KnowsRepeats` | -1,539 | `keep_request` left it |
+| `DirectSink::keep_request` | +1,432 | out of line: the Request's key resolved into its room (`KeyexprBuf`), the Request written to the store, the Final of one refused |
+| a closure (2,009 to 2,702) and a new body of 528 B | +1,221 | their names are cut in the reading; read as the lend of one Request (`lend_left_request` and the reader of a Request it inlines), to be named at S2Q-1b's reading |
+| `frame_head_in_place`, `unit_walk::read_head` | +390, -383 | the frame's head read once by one body, at the walk and at the lend |
+| `walk_lent`, a rejoined chain's closure, two others | +225, +165, -8 | the walk's stop before a Request |
+
+`hand_kept_of` and `keep_request` do not split one job: the second writes a Request into the
+store while the link owes answers, the first reads the store once it owes none; moved out of line
+they cost 184 B less than where they were. What grew is the lend's own reader of a Request beside
+the two that stay: the walk's Request arm and the store's (`lend_kept_request`). S2Q-1b reads the
+store's Requests by the lend's body, which takes `lend_kept_request`'s reader out of
+`hand_kept_of`; S2Q-1c deletes the walk's Request arm in every build. They are what pays the
+1,456 B back.
+
+S2Q-1 adds the lend of one Request (`lend_left_request`, `lend_request` and a
 `lend_view` of the Request's reader for the lend's records); the walk's Request arm stays for the
 group's walk, a rejoined chain and the lean path until S2Q-1b and S2Q-1c. Read at the step's build.
 RAM: 0; nothing is added to a row or to the session's image. Instructions: a Request followed by
@@ -267,7 +287,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 |---|---|---|---|
 | S2Q-0 | withdrawn: the walk's place is read in every build of the engine (section 3.1) | | |
 | S2Q-1 | a link's Request handed apart: the walk of a link's `Frame` stops before each Request and returns; the walk of the datagram lends it by `lend_left_request` in the link's lend and goes on | the Request's hand under the walk of a link's `Frame` (`walk_lent` and the run of Pushes' hand under the callback); `hand_kept` and `lend_kept_request`'s view inlined in `row_turn`; `keep_request`'s key room in `lend_view`'s frame | query 11,800 to 9,800 **M**; s2 to 10,312 |
-| S2Q-1b | a rejoined chain's Request handed apart by the same body, and the store's lend read by it | the walk's Request arm under a rejoined chain | about 0 |
+| S2Q-1b | a rejoined chain's Request handed apart by the same body, and the store's Requests read by it | the walk's Request arm under a rejoined chain; `lend_kept_request`, the store's own reader of a Request | images down |
 | S2Q-1c | a group's Request handed apart: `multicast_rx`'s reader of `walk_units` lends by the same body | the walk's Request arm (`DirectSink::record` handing a Request from a walk) in every build | images down |
 | S2Q-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
@@ -287,7 +307,7 @@ leaves as it is made, as zenoh-pico's does. The send's layers are LC-7's; S2 wri
 ## 6. What the replacement deletes
 
 - the hand of a Request under the walk of a link's `Frame`, with `walk_lent`'s frame under the
-  callback (S2Q-1); under a rejoined chain (S2Q-1b); under a group's walk, and with it the walk's
+  callback (S2Q-1); under a rejoined chain, with `lend_kept_request`'s reader of a kept Request (S2Q-1b); under a group's walk, and with it the walk's
   Request arm in every build (S2Q-1c);
 - `hand_kept` inlined in `Session::walk` with `lend_kept_request`'s view in `row_turn`'s frame (S2Q-1);
 - `keep_request`'s key room (`KeyexprBuf`) in `lend_view`'s frame (S2Q-1);
@@ -338,8 +358,7 @@ green.
 - **Q4** (measuring session): S2Q-1's tip read in the scene: answered, section 4 and 4.1.
 - **Q5** (measuring session): `SessionState::look`'s frame read value by value, as section 2 reads
   the query's, so S2Q-4's estimate is one reading.
-- **Q6** (measuring session): the symbols whose bytes moved in S2Q-1's `.text` (+1,456 B), each
-  paired with the step that takes it back.
+- **Q6** (measuring session): the symbols whose bytes moved in S2Q-1's `.text`: answered, section 4.
 
 ## 9. The next share: the link's lend under the callback
 
