@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A queryable declaration: the entity id and the wire expression (B-DECL-4).
+  The queryable info extension (id 0x1, a 64-bit integer) is read by its encoding; its bits are the
+  verdict's.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="decl_queryable">
+  <sce:import src="wire_expr.scxml" kind="codec" as="wire_expr">
+    <sce:flag-bind input="named" source="header.N"/>
+  </sce:import>
+  <sce:import src="ext_entry.scxml" kind="codec" as="ext_entry"/>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="mid" bit="0" width="5" fixed="0x04"/>
+      <sce:flag name="N" bit="5"/>
+      <sce:flag name="M" bit="6"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:field id="entity_id" sce:type="uint32" sce:byte="1" sce:bit-size="vle"/>
+    <sce:embed id="key" type="wire_expr" sce:byte="2"/>
+    <sce:tlv-chain id="extensions" type="ext_entry" sce:byte="3" max-depth="ext_max=16"
+                   terminate-on="entry-flag" entry-flag-name="Z" sce:present-if="header.Z"/>
+  </datamodel>
+</scxml>

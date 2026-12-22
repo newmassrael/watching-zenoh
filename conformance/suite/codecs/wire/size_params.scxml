@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The resolutions byte and the batch size of an Init or a Join that sets S (B-INIT-1, B-INIT-2,
+  B-JOIN-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="size_params">
+  <datamodel>
+    <sce:flags id="resolution" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="fsn" bit="0" width="2"/>
+      <sce:flag name="rid" bit="2" width="2"/>
+      <sce:flag name="reserved" bit="4" width="4"/>
+    </sce:flags>
+    <sce:field id="batch_size" sce:type="uint16" sce:byte="1" sce:bit-size="16"/>
+  </datamodel>
+</scxml>

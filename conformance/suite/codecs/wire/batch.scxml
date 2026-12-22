@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch: transport messages back to back to its end (B-BATCH-2, B-BATCH-3). It is a datagram's
+  whole content, and a stream batch's after its length.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" sce:encode-may-fail="true" name="batch">
+  <sce:import src="transport_message.scxml" kind="codec" as="transport_message"/>
+  <datamodel>
+    <sce:repeat id="messages" type="transport_message" sce:byte="0" until-eof="true"
+                max-count="batch_messages_max=16"/>
+  </datamodel>
+</scxml>

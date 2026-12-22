@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch on a link that does not keep message boundaries: its length in two bytes, little-endian,
+  then the batch (B-BATCH-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" sce:encode-may-fail="true" name="stream_batch">
+  <sce:import src="batch.scxml" kind="codec" as="batch"/>
+  <datamodel>
+    <sce:field id="length" sce:type="uint16" sce:byte="0" sce:bit-size="16"/>
+    <sce:embed id="batch" type="batch" sce:byte="2" sce:length-from="length"/>
+  </datamodel>
+</scxml>

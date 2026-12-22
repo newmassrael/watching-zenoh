@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The body of an undeclaration's wire expression extension (B-DECL-5).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="ext_wire_expr">
+  <sce:import src="wire_expr_ext_body.scxml" kind="codec" as="wire_expr_ext_body"/>
+  <datamodel>
+    <sce:field id="length" sce:type="uint32" sce:byte="0" sce:bit-size="vle"/>
+    <sce:embed id="wire_expr" type="wire_expr_ext_body" sce:byte="1" sce:length-from="length"/>
+  </datamodel>
+</scxml>
