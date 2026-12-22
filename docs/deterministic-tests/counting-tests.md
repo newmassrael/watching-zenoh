@@ -117,6 +117,23 @@ schedule of the threads a test starts, up to its bound. What the counting tests 
 4. **A trip ends at rest.** A trip is: the put on the test's thread, then the world turned with its
    clock still until the answer is heard and every turned party waits with nothing ready. The
    counts read then are the work the message caused, nothing else.
+5. **What a second thread did inside a read, done by the read's own thread.** Three of
+   `listen_host`'s counts acted on a read from a second thread while it waited or walked; on the
+   world each act is a hook the read's thread runs at that point, with no open waited for and no
+   rest needed:
+   - A connection arriving during a quiet read: a dial begun inside the read's wait at rest. The
+     world's dialling stand-ins (`Sim::tcp_stand_in_dialling`) need the simulation, which a hook
+     cannot hold; `Sim::dialler` hands the hook what a dial needs (the network, the clock, the
+     seed), the dial connects at once and the world's turns run it, so the wait finds the port
+     ready as a host's would.
+   - Reads of input held already: such a read makes no wait, so the world does not rest while
+     they go on and no hook at rest could end them. They count themselves down
+     (`Takes::input_held_for`, set while the session is not read): the read waits again by itself
+     after them, and the rest that wait comes to reads what they counted.
+   - A datagram sorted behind a walk: the walk held after a quiet face's turn spun on a flag
+     another thread cleared. The hold is now the test's hook, run on the reading thread at that
+     point (`engine::hold_walk_with`), so what it sends lies on the socket before the walk goes
+     on; the spin is deleted with the host's tests that cleared it.
 
 ## 4. The rule
 
@@ -170,4 +187,31 @@ move lowers its row, and the table ends empty.
    `STALL` and `until`, which `listen_host` takes from it now; the gate holds the ratchet
    (`CLOCK_TABLE`, `HARNESS`) with its own selftest cases, and the table's first rows are every
    lib test module's count at this step.
-6. The other modules of section 2, the ones with the most counting tests first.
+6. The other modules of section 2, the ones with the most counting tests first. Under way:
+   `group`'s eight that need no thread of the host moved onto the group world's turns (`Turns`),
+   the queryable a member answers by and the get it is asked declared as they are; `tests.rs`'s
+   ten moved, eight to a world module of their own (`tests::work_counts`, the read's clock
+   readings among them: counted right after the declarations came, as a read after the world
+   rested finds its wait's entries kept and takes nothing for them), the frame of Interests to
+   `tests::peer_interests`, and the stepped client's round trip into its world twin in
+   `tests::step`, which takes its asserts of the router's identity. Read and left on the host,
+   their subject the host's: a thread that holds a group's or a face's place while a read runs
+   (`group`'s beacon, join, declaration and Final held behind the place; `tests.rs`'s four
+   Interests read while a place is held), a step's thread a publish waits behind, the read task's
+   wait on a real socket, a team the system gives too few threads, a read task's stop at its
+   deadline. Counted by the match but counting no work: the matching listeners of a filter, the
+   places an open lends from its arena. `listen_host`'s counts of a quiet read moved to a world
+   module of their own (`tests::quiet_read`), the read task's read made on the test's thread with
+   each put or get made inside one of its waits at rest: the faces' turns over a run of puts from
+   one and from two clients and over a run of gets, the waits past a look over a run on a `tcp/`
+   and a `udp/` port, the readings of the faces' dues, and the look a step owes a link that ends.
+   The harness's read as a task (`Sim::read_task_at_each_rest`) is built wherever the read is,
+   the one-lock form among them. Two of `tests.rs`'s Interests moved to `tests::peer_interests`:
+   a FUTURE Interest answered by a later declaration, read with the world turning the peer alone,
+   and a link that answers no Interest, its absence read once the world rested. On the harness of
+   3.5, `listen_host`'s last counts of a quiet read moved to `tests::quiet_read`: a connection
+   arriving during a quiet read on a `tcp/` and on a `udp/` port, the reads of input held
+   already, and a datagram sorted behind a walk and behind a claimed step. Read and left on
+   the host: a chain staged in a face's Router
+   beside the read, which reaches the face's slot from a second thread, and the tests whose subject
+   is the team's threads, the owners, a lead and its followers, or a place held while a read runs.

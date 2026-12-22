@@ -32,14 +32,14 @@ crates/wz-capi-coop/src/engine/push/rows_moved.rs::host_tests	1
 crates/wz-capi-coop/src/host_group.rs::tests	2
 crates/wz-capi-coop/src/quic/tests.rs	3
 crates/wz-capi-coop/src/scout/tests.rs	3
-crates/wz-capi-coop/src/tests.rs	44
+crates/wz-capi-coop/src/tests.rs	33
 crates/wz-capi-coop/src/tests/access_rules_host.rs	3
 crates/wz-capi-coop/src/tests/arena_host.rs	5
 crates/wz-capi-coop/src/tests/congestion.rs	12
 crates/wz-capi-coop/src/tests/dial_set.rs	2
 crates/wz-capi-coop/src/tests/direct_receive_host.rs	2
 crates/wz-capi-coop/src/tests/driven_host.rs	9
-crates/wz-capi-coop/src/tests/group.rs	33
+crates/wz-capi-coop/src/tests/group.rs	32
 crates/wz-capi-coop/src/tests/group_congested.rs	8
 crates/wz-capi-coop/src/tests/host_app.rs	23
 crates/wz-capi-coop/src/tests/host_dtls.rs	3

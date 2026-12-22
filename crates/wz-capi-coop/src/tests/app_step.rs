@@ -70,11 +70,19 @@ impl Net {
     }
 
     /// Take `writes` more writes of `session`'s, and none past them, as a full socket takes none.
+    #[cfg(any(
+        all(feature = "query", wz_owes_answers),
+        all(feature = "reassembly-router", not(feature = "grow-with-peers"))
+    ))]
     fn take_only(&self, session: usize, writes: usize) {
         self.writes_left.lock().unwrap().insert(session, writes);
     }
 
     /// Take every write of `session`'s again, and say so of each of its links.
+    #[cfg(any(
+        all(feature = "query", wz_owes_answers),
+        all(feature = "reassembly-router", not(feature = "grow-with-peers"))
+    ))]
     fn take_again(&self, session: usize) {
         self.writes_left.lock().unwrap().remove(&session);
         let links: Vec<LinkHandle> = self
