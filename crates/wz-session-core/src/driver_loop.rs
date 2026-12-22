@@ -1770,10 +1770,21 @@ pub trait EventSink {
 
     /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
     /// a datagram the link keeps ([`crate::drive::LentDatagram::kept`]): of each Request the walk
-    /// comes to, before it is read, counted or admitted; and before the last fragment of a message is taken, whatever the message is, its kind being known only once it is rejoined.
-    /// The walk of one left stops before it, so a host that leaves one says so of
+    /// comes to, before it is read, counted or admitted, and of one the walk stopped before to hand
+    /// it apart ([`Self::hands_requests_apart`]), before it is lent; and before the last fragment
+    /// of a message is taken, whatever the message is, its kind being known only once it is
+    /// rejoined. The walk of one left stops before it, so a host that leaves one says so of
     /// [`Self::reads_on`] too, or the same Request is read again at once. Defaults to `false`.
     fn leaves_request(&mut self) -> bool {
+        false
+    }
+
+    /// Whether a Request of a link's `Frame` is handed apart from the walk of that frame: the walk
+    /// stops before it unread and returns, and the receive lends that one record by itself
+    /// (`drive::lend_left_request`), then walks on after it. What the Request's hand calls then
+    /// runs on none of the record walk's frames. Asked once a walk. Defaults to `false`: the walk
+    /// hands a Request as it hands any record.
+    fn hands_requests_apart(&self) -> bool {
         false
     }
 
@@ -2360,6 +2371,9 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     may_stop: bool,
     /// Whether the walk lends its records ([`LentWalk::lends`]).
     lends: bool,
+    /// Whether the walk stops before each Request, for its caller to lend apart
+    /// ([`LentWalk::apart`], [`EventSink::hands_requests_apart`]).
+    apart: bool,
     /// Whether a record is asked of something the sink's lock guards before it is handed: an
     /// ingress ([`LentWalk::admit`]) or the sending member's aliases.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -2438,6 +2452,11 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     // whole by a later walk. A host with no room for another ends the walk before it, and a frame's
     // last record asks it nothing.
     fn takes(&mut self, follows: bool, request: bool) -> bool {
+        // Left for the walk's caller, which lends it once this walk has returned.
+        if request && self.apart {
+            self.dispatched = true;
+            return false;
+        }
         if !(self.lends && self.may_stop) {
             return true;
         }
@@ -2702,11 +2721,13 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         feature = "storage-profile"
     ))]
     let reaches = reaches || walk.place.aliases.is_some();
+    let apart = walk.apart && walk.lends && on_event.hands_requests_apart();
     let mut records = LentRecords::<F, K> {
         on_event: &mut *on_event,
         place: &walk.place,
         may_stop: walk.may_stop,
         lends: walk.lends,
+        apart,
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         reaches,
         asks,
@@ -2817,6 +2838,60 @@ pub fn walk_lent_repeats<F: RepeatSink>(
     walk_lent_into::<F, KnowsRepeats>(walk, on_event)
 }
 
+/// Lend the Request at the front of `walk`'s payload, which a walk of its `Frame` stopped before
+/// to hand it apart ([`EventSink::hands_requests_apart`]), to `on_event` as that walk lends a
+/// record: read and judged by the one read of a Request, counted, offered to the session's
+/// namespace, and handed; then the frame's records are ended ([`EventSink::end_records`]), as
+/// after any walk of them. How many bytes of the payload the Request was; an error where it does
+/// not decode, as the walk's own.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "storage-profile",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
+pub(crate) fn lend_request<F: EventSink + ?Sized>(
+    walk: LentWalk<'_>,
+    on_event: &mut F,
+) -> Result<usize, crate::parse_error::InboundParseError> {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    let admit = walk.admit.filter(|admit| !admit.keeps_all());
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    let reaches = admit.is_some();
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    let reaches = reaches || walk.place.aliases.is_some();
+    let mut records = LentRecords::<F, KnowsNone> {
+        on_event: &mut *on_event,
+        place: &walk.place,
+        may_stop: false,
+        lends: true,
+        apart: false,
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        reaches,
+        asks: false,
+        dispatched: false,
+        _knows: core::marker::PhantomData,
+    };
+    let lent = crate::network_message::lend_one_request(
+        walk.rules,
+        walk.payload,
+        &mut records,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        walk.counted,
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        admit,
+    );
+    on_event.end_records();
+    lent
+}
+
 /// What a walk of a payload lent where it lies is handed ([`EventSink::walk_lent`]): the payload
 /// and the record buffer the walk passes around, the carrying frame's reliability, SN and
 /// priority, whether the walk may stop before a record the sink takes no further (a receive that
@@ -2847,6 +2922,10 @@ pub struct LentWalk<'a> {
     /// What the carrying frame says of each record, and whose it is.
     pub(crate) place: RecordPlace<'a, 'a>,
     pub(crate) may_stop: bool,
+    /// Whether the walk's caller lends a Request apart where the sink hands them so
+    /// ([`EventSink::hands_requests_apart`]): the walk then stops before each, unread. Only a
+    /// link's walk of a `Frame` it lends the datagram of is set so ([`Self::with_requests_apart`]).
+    pub(crate) apart: bool,
     /// Whether the walk lends its records: one that does not reads each only to step over it,
     /// tells nothing and answers how far the records went ([`Self::unlent`]).
     pub(crate) lends: bool,
@@ -2898,6 +2977,7 @@ impl<'a> LentWalk<'a> {
             payload,
             place: RecordPlace::of_frame(reliable, sn, priority),
             may_stop,
+            apart: false,
             lends: true,
             #[cfg(feature = "alloc")]
             has_ext: false,
@@ -2959,6 +3039,14 @@ impl<'a> LentWalk<'a> {
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     pub(crate) fn with_ext(mut self, has_ext: bool) -> Self {
         self.has_ext = has_ext;
+        self
+    }
+
+    /// The same walk stopping before each Request for its caller to lend apart, where the sink
+    /// hands them so ([`EventSink::hands_requests_apart`]).
+    #[cfg(feature = "session-unicast")]
+    pub(crate) fn with_requests_apart(mut self) -> Self {
+        self.apart = true;
         self
     }
 

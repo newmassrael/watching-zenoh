@@ -1020,7 +1020,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Request dispatched now: one the link owes nothing before, one whose key does not
     /// resolve, which its dispatch answers as it comes, and one of a session that keeps none, whose
     /// walk left it where it lay if it was to wait (`Self::leaves_request`).
+    // Out of line: the key's room lies in this frame alone, not in the frame of every Request's
+    // hand.
     #[cfg(wz_owes_answers)]
+    #[inline(never)]
     fn keep_request(
         &mut self,
         mut held: LiveCore<'a, L, C, Abi>,
@@ -2545,6 +2548,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owes_answers)]
     fn leaves_request(&mut self) -> bool {
         self.owes_unkept()
+    }
+
+    /// A link's Request is lent once the walk of its frame has returned
+    /// (`wz_session_core::drive`), so what its queryables and subscribers are called with runs on
+    /// none of the walk's frames. A group's walk lends none apart: it hands its members' Requests
+    /// as it reads them.
+    #[cfg(any(feature = "queryable", feature = "push"))]
+    fn hands_requests_apart(&self) -> bool {
+        true
     }
 
     // A group's frame ends as a link's does: a member's answer was written as its record was
@@ -13539,6 +13551,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(walked)
     }
 
+    /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
+    /// its own, its read slot held as `slot`.
+    // Out of line: the view each kept Request is read into lies in this frame, apart from the
+    // turn's, which every record of the link's input is handed under.
+    #[cfg(wz_owes_answers)]
+    #[inline(never)]
+    fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
+        if let RowRecords::Link(records) = slot.beside_mut() {
+            DirectSink::link(
+                self,
+                face,
+                records,
+                #[cfg(feature = "query")]
+                0,
+                #[cfg(feature = "threads")]
+                None,
+            )
+            .hand_kept();
+        }
+    }
+
     /// The hand of a walk of the link's row whose records beside its receive are `records`
     /// (`Self::walk_read`), holding `held`, the session's lock the walk is made under where it
     /// holds one. `None` where the row holds no link's records: a group's hand is made with its
@@ -13679,19 +13712,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
         if !owes && debts.keeps_requests() {
-            if let RowRecords::Link(records) = slot.beside_mut() {
-                DirectSink::link(
-                    self,
-                    #[cfg(wz_owes_answers)]
-                    face,
-                    records,
-                    #[cfg(feature = "query")]
-                    0,
-                    #[cfg(feature = "threads")]
-                    None,
-                )
-                .hand_kept();
-            }
+            self.hand_kept_of(face, slot);
         }
         // Taken before the link is read, so what is sorted for it from here on is told anew. A face
         // its router does not read keeps it for the step that does.

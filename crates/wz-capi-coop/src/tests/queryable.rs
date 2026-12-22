@@ -454,6 +454,71 @@ fn a_query_between_pushes_is_answered_then_finalled_once() {
     });
 }
 
+/// A frame of a query, a Push and a query is handed in its order, each query lent apart from the
+/// walk of the frame once that walk has returned (`wz_session_core::drive`): the first query's
+/// callback, then the subscriber's, then the second query's; each query's reply and then its
+/// Final reach the router, the first query's before the second's. Turned red by a lend that hands
+/// a query after the Push behind it, or loses the Push or the second query, or by a Final that
+/// overtakes its reply.
+#[cfg(all(feature = "push", feature = "std"))]
+#[test]
+fn a_push_between_two_queries_of_one_frame_keeps_the_frames_order() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let order: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let seen = order.clone();
+        declare(&engine, "demo/around/**", move |engine, query, row| {
+            seen.lock().unwrap().push("query");
+            reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+        });
+        let seen = order.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/pushed",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(
+                        move |_: &wz_session_core::sink::SampleRef<'_>| {
+                            seen.lock().unwrap().push("sample");
+                        },
+                    ),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.steps_until(&engine, 0, "the router to see both declarations", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        router.send(Command::PushBetweenQueries(
+            21,
+            "demo/around/a",
+            "demo/pushed",
+        ));
+        sim.steps_until(&engine, 0, "both queries answered and the sample", || {
+            order.lock().unwrap().len() >= 3 && router.seen(|s| s.answers.len()) >= 4
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            *order.lock().unwrap(),
+            ["query", "sample", "query"],
+            "the frame's records in its order"
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["reply", "final"].repeat(2),
+            "each query's Final follows its reply"
+        );
+        assert_eq!(
+            router.seen(|s| s.answer_ids.clone()),
+            [21, 21, 22, 22],
+            "the first query's answers before the second's"
+        );
+    });
+}
+
 /// A query the callback keeps holds its Final until the C program lets go of it, and a reply made
 /// in between goes out before the Final. The CONTROL is the wait: with the query kept, no Final
 /// reaches the router however long the session is stepped.
