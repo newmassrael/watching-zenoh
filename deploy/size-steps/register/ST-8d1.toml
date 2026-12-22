@@ -16,6 +16,9 @@ owner = "stack-paths-1221"
 estimate = [-500, -320]
 deletes = [
     "with_endpoint_config's place of a reading of every key (LinkConfigRead) and its call of read_link_config_in",
+    "the LinkWords struct, now PickedWords of every key the build reads (a type alias)",
+    "LinkWords::get's lookup by the table's slot, now the one get by rank among the kept keys",
+    "read_link_config_in's TABLE-by-words loop of rows and refusals, now PickedWords::rows",
 ]
-adds = ["PickedWords", "read_link_words", "LinkKeys::count", "WordsAt"]
+adds = ["PickedWords", "PickedWords::rows", "read_link_words", "LinkKeys::count", "LinkKeys::rank", "LinkKeys::BUILT", "WordsAt"]
 after = ["ST-8b4"]
