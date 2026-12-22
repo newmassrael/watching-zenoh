@@ -364,7 +364,7 @@ from the put to the link (418), its frame append (202), the publisher's put row 
 lock calls (160); the rest is in what those call (the encode of the payload, the socket write),
 which wz calls too. Above its send body it passes three frames (165 Ir).
 
-**zenoh-pico**, `z_publisher_put` read line by line (its Ir in the same form is d9's to measure):
+**zenoh-pico**, `z_publisher_put` read line by line (its Ir is measured in a form of its own, below):
 
 | body | lines | what it judges | locks |
 |---|---|---|---|
@@ -376,6 +376,23 @@ which wz calls too. Above its send body it passes three frames (165 Ir).
 
 Five bodies, some twenty judgement sites, two locks and the session's count. No plan: each put
 reads its publisher's facts where they lie and encodes the message whole.
+
+pico's put is measured (d9) in its own form, not the compared stack's: the host-peer-admin
+package against zenoh-pico 1.10.2, core `f1fd4603227`, TCP, 8 B, Ir by opcount. Its numbers sit
+in this table alone and are not set in one column with the compared stack's 1,323:
+
+| a put, 8 B | pico | wz | wz / pico |
+|---|---:|---:|---:|
+| whole | 2,227.0 | 1,924.9 | 0.86 |
+| net of the paced loop | 2,071.7 | 1,769.9 | 0.85 |
+
+wz wins this form. pico's weight is in what wz does not do on a put: allocation (`malloc` and
+`free`, 99), its locks (144) and its encode layer (the `wbuf` and five encodes). wz's self Ir
+is spread over layers of one size: `push_within` 92, `dispatch_network_message_in` 81,
+`write_family` 77, `put_on_links` 71, `TxRoute::push` 57, `write_lane` 44, `send_as` 38,
+`publish_stated` 38. That is the compared stack's shape, a send body and its locks, so the
+body each wz layer is set against below is the compared stack's; pico's column names the body
+that does the same work, not a target.
 
 **wz against both**, layer by layer, for a publisher's kept put with NULL options (Ir self, 8 B, at
 lc6c2 `d2601f5a95f`; the bodies are those of 12.2):
