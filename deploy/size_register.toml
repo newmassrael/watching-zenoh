@@ -902,6 +902,10 @@ path = "docs/size/steps/rx-path.md"
 about = "Replacement RX: the wait of a received message's read against the reference's and zenoh-pico's, and its steps"
 
 [[document]]
+path = "docs/size/steps/tx-sys.md"
+about = "Replacement TX-sys: the sending thread's kernel calls a message against the reference's and zenoh-pico's"
+
+[[document]]
 path = "docs/size/steps/look-by-events.md"
 about = "The look told by its events: the read's part P2, one body tells a face's life (RD-1-P2)"
 

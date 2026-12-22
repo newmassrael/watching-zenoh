@@ -1,0 +1,10 @@
+title = "the sending thread's kernel calls a message, against the reference's and zenoh-pico's"
+design = "docs/size/steps/tx-sys.md"
+section = "6"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-1222"
+# No step is chosen before the reading of tx-sys.md section 5; the user-space put path is LC's.
+estimate = [-200, 100]
+deletes = []
