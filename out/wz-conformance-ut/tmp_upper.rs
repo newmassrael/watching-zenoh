@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 793029ffa4f46bfee92037728a8d896d88bd90b4af14302aeb337c6b4f22ab14
+// source-hash: 24cb77e14bf5353f620243bfade5521a2eeefb6d7c0fbe09ddd4fcc4cadc0432
 // source: tmp_upper.scxml
 // SCE-MAP: tmp_upper.scxml:11 :: _forge_body
 
@@ -31,15 +31,17 @@ use super::tmp_ind_sample_sample_kind;
 use super::tmp_ind_query;
 use super::tmp_ind_reply;
 use super::tmp_ind_reply_end;
+use super::tmp_msg_observations_lost;
 
 /// Read one value of the union `tmp_upper_message` from `c`: a map of exactly one entry,
 /// judged for its count before its key is read, keyed by a case's variant
 /// name, whose value is the case's record or a map of no field it declares.
 fn decode_union_tmp_upper_message(c: &mut SceCursor<'_>) -> Result<tmp_upper_message::TmpUpperMessage::<::sce_forge_runtime::portable::Inline>, CodecError> {
-    match cbor::read_variant(c, &["hello_reply", "confirm", "indication"])? {
+    match cbor::read_variant(c, &["hello_reply", "confirm", "indication", "observations_lost"])? {
         0 => Ok(tmp_upper_message::TmpUpperMessage::HelloReply(decode_record_tmp_msg_hello_reply(c)?)),
         1 => Ok(tmp_upper_message::TmpUpperMessage::Confirm(decode_record_tmp_msg_confirm(c)?)),
         2 => Ok(tmp_upper_message::TmpUpperMessage::Indication(decode_record_tmp_msg_indication(c)?)),
+        3 => Ok(tmp_upper_message::TmpUpperMessage::ObservationsLost(decode_record_tmp_msg_observations_lost(c)?)),
         _ => Err(CodecError::CborUnknownVariant),
     }
 }
@@ -60,6 +62,10 @@ fn encode_union_tmp_upper_message<S: SceSink + ?Sized>(w: &mut S, value: &tmp_up
             cbor::write_variant(w, "indication")?;
             encode_record_tmp_msg_indication(w, record)
         }
+        tmp_upper_message::TmpUpperMessage::ObservationsLost(record) => {
+            cbor::write_variant(w, "observations_lost")?;
+            encode_record_tmp_msg_observations_lost(w, record)
+        }
     }
 }
 
@@ -69,6 +75,7 @@ fn check_union_tmp_upper_message(value: &tmp_upper_message::TmpUpperMessage::<::
         tmp_upper_message::TmpUpperMessage::HelloReply(_) => Ok(()),
         tmp_upper_message::TmpUpperMessage::Confirm(record) => check_record_tmp_msg_confirm(record),
         tmp_upper_message::TmpUpperMessage::Indication(record) => check_record_tmp_msg_indication(record),
+        tmp_upper_message::TmpUpperMessage::ObservationsLost(_) => Ok(()),
     }
 }
 
@@ -1117,6 +1124,52 @@ fn encode_record_tmp_ind_reply_end<S: SceSink + ?Sized>(w: &mut S, record: &tmp_
     cbor::write_map_head(w, 1)?;
     cbor::write_text(w, "get")?;
     cbor::write_uint(w, record.get)?;
+    Ok(())
+}
+
+/// Read one record of the event schema `tmp_msg_observations_lost` from `c`, into the payload
+/// type the schema's own unit declares: one CBOR map of its present fields,
+/// each under its id as text (docs/adr/0101, section 2.1). Its keys in any
+/// order, a key the schema does not declare skipped whole, a key given twice
+/// and a field that is not optional missing refused, and a value of no field's
+/// type refused.
+fn decode_record_tmp_msg_observations_lost(c: &mut SceCursor<'_>) -> Result<tmp_msg_observations_lost::TmpMsgObservationsLostPayload, CodecError> {
+    let count = cbor::read_map_len(c)?;
+    let mut held_at_ns: Option<u64> = None;
+    let mut held_count: Option<u64> = None;
+    for _ in 0..count {
+        match cbor::read_text(c, None)? {
+            "at_ns" => {
+                // A key given twice is not one map entry.
+                if held_at_ns.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_at_ns = Some(cbor::read_uint(c)?);
+            }
+            "count" => {
+                // A key given twice is not one map entry.
+                if held_count.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_count = Some(cbor::read_uint(c)?);
+            }
+            _ => cbor::skip(c)?,
+        }
+    }
+    Ok(tmp_msg_observations_lost::TmpMsgObservationsLostPayload {
+        at_ns: held_at_ns.ok_or(CodecError::CborRequiredKeyMissing)?,
+        count: held_count.ok_or(CodecError::CborRequiredKeyMissing)?,
+    })
+}
+
+/// Write one record of `tmp_msg_observations_lost` as one map of its present fields, the keys
+/// in the order RFC 8949 §4.2.1 sorts their encodings: a shorter key first.
+fn encode_record_tmp_msg_observations_lost<S: SceSink + ?Sized>(w: &mut S, record: &tmp_msg_observations_lost::TmpMsgObservationsLostPayload) -> Result<(), S::Error> {
+    cbor::write_map_head(w, 2)?;
+    cbor::write_text(w, "at_ns")?;
+    cbor::write_uint(w, record.at_ns)?;
+    cbor::write_text(w, "count")?;
+    cbor::write_uint(w, record.count)?;
     Ok(())
 }
 

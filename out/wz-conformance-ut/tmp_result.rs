@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: c55363a442db54b776aeaed77bbca4bb93df91a2eb397d0a8b3500e96e730046
+// source-hash: 8a18a989de0e68fa511b7b606115e0f4eb3620ca8ad0bfd550fcf430d6255b54
 // source: tmp_result.scxml
 // SCE-MAP: tmp_result.scxml:11 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xc55363a442db54b7;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x8a18a989de0e68fa;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -26,6 +26,7 @@ pub enum TmpResult {
     TmpVersion = 7,
     StatementMismatch = 8,
     Sequence = 9,
+    Malformed = 10,
 }
 
 #[allow(dead_code)]
@@ -49,6 +50,7 @@ impl TmpResult {
             7 => Some(Self::TmpVersion),
             8 => Some(Self::StatementMismatch),
             9 => Some(Self::Sequence),
+            10 => Some(Self::Malformed),
             _ => None,
         }
     }
@@ -66,6 +68,7 @@ impl TmpResult {
             Self::TmpVersion => "tmp_version",
             Self::StatementMismatch => "statement_mismatch",
             Self::Sequence => "sequence",
+            Self::Malformed => "malformed",
         }
     }
 }
