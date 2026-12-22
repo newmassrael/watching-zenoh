@@ -555,11 +555,17 @@ twin's figures of section 8.6):
 | AO's target: stack + block + pools | 32 (8 + 20 + 4) | 40 (12 + 24 + 4) | 36 (8 + 24 + 4) | 44 (12 + 28 + 4) |
 | under the reference's cells by | 4 | 12 | -4 | 8 |
 | with ping's two tables on one page (`AO-block-rows`) | | | 32, 0 | |
+| with a link's transmit slot and receive buffer on one page (`AO-link-page`) | 28, 8 | 36, 16 | 28, 4 | 40, 12 |
 
 The block's target is the cells of section 8.9: the state 2 pages, the link's buffers 2 at the open
 and 1 a face more, a page of each table used (pub 1, sub 1, ping 2, pong 2); the pools keep their
 one page, the context's, since the region is mapped apart from the block. Ping is over its cell by
-4 until `AO-block-rows` lays its two tables on one page, and then equal to it, not under. zenoh-pico's
+4 until `AO-block-rows` lays its two tables on one page, and then equal to it; the target is under
+in every cell, so `AO-link-page` takes one page more of every role's block: a link's receive buffer
+(2,048 B) and transmit slot (2,048 B) lie apart now (the second session's buffer from page 549's
+byte 2,352, its slot from page 550's byte 320) and write a page each at the open, as zenoh-pico
+writes a page of each of its two buffers; laid as one room, the slot at a page's front and the
+buffer after it, a message under 2 KiB each way writes both fronts on that page. zenoh-pico's
 heap and executor stack of a TCP round trip are 28 + 8 = 36 KiB (`docs/design/rss-parity.md`
 section 1): AO's cells are under it for pub, equal for sub. The rest of the process's gap is the stack lane's (`ST-*`) and the reloc-free
 lane's (`RL-*`): RELRO 12, `.bss` 4, a 4 KiB mapping, the main thread's stack.
@@ -578,4 +584,5 @@ session reads zenoh-pico listening.
 | `AO-rx-stack` | the receive thread's stack at a link's placing | 3 | 2 |
 | `AO-head` | the image head: the state region in a stated order, the keys' blocks past it | 4 | 2 |
 | `AO-block-rows` | the rows the open writes beside the state (pages 537, 545, 546, 560) | 4 | 2, 1 a face more |
+| `AO-link-page` | a link's transmit slot and receive buffer, after `AO-block-rows` | 2 | 1 |
 | `AO-pools` | the process pools: the context, the arena's control and the configs together | 6 | 1 (measured) |

@@ -17,9 +17,9 @@ owner = "ao-1222"
 # (-20 each), so 116, 136, 128, 156. They go to 32, 40, 36, 44 (stack 8, 12, 8, 12; block 20,
 # 24, 24, 28; pools 4), against the reference's same cells (36, 52, 32, 52, the most they may
 # hold with the reference's total): under by 4, 12, 8 for pub, sub, pong, and ping over by 4,
-# which AO-block-rows takes by laying ping's two tables on one page: ping 32, equal to the
-# reference's cell, not under it. Under for ping needs one page more, which no step of AO names
-# yet. Against zenoh-pico's heap and executor stack of a TCP round trip (28 + 8 = 36,
+# which AO-block-rows takes by laying ping's two tables on one page (ping 32, equal), and
+# AO-link-page one page more by writing a link's transmit slot and receive buffer on one page:
+# ping 28, under the reference's 32 by 4 (pub 28, sub 36, pong 40 by the same step). Against zenoh-pico's heap and executor stack of a TCP round trip (28 + 8 = 36,
 # docs/design/rss-parity.md 1): under for pub, equal for sub. The rest of the gap is the stack
 # lane's (ST-*) and the reloc-free lane's (RL-*): RELRO 12, .bss 4, a 4 KiB mapping and the
 # main thread's stack, +24 to +32 a role.
