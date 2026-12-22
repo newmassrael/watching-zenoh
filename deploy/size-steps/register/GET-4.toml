@@ -1,0 +1,10 @@
+title = "a get's door judges only what zenoh-pico's door judges"
+design = "docs/size/steps/get.md"
+section = "6.1"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+# Judged on the entry (opcount, host-peer-admin, tcp, 8 B): 537 against zenoh-pico's 258. Waits on
+# the per-line count of order_get, which names what each deletion below is worth.
+deletes = ["session::open_session_handle's closed read", "the key's second NULL read in wire_key_of", "write_defaults' two library calls for a struct of a few words"]

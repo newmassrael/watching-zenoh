@@ -353,7 +353,8 @@ What the replacement deletes, by step (bodies named as `file` @ the item):
 
 | step | deletes |
 |---|---|
-| GET-1 | `get::state_defaults` (`get.rs` line 1202), the defaults' second write: the defaults are `get::DEFAULT_QUERY`, the constant the door and a querier's declaration start from. Read and kept: `stated_by` stays out of line, as the querier's declaration reads it too; `EngineHold::into_let_go`'s clone stays, as it keeps the session's place standing for a close made from inside the reply closure's drop (`reply_callback`) |
+| GET-1 | withdrawn by its measurement (section 6.1); `state_defaults` stays |
+| GET-4 | `session::open_session_handle`'s closed read (the engine's `issue_order` answers it); the key's second NULL read (`keyexpr_str` and `wire_key_of` read once); `write_defaults`' two library calls for a struct of a few words; all three after the per-line count |
 | GET-2 | `reply::decode_responder_ext_body` (`reply.rs` line 509) and its call from `reply/in_place.rs`, once the slot keeps the responder's body (SCE R3); `ChainAdmission::show` on the lent reads, once the document states the target's range (SR16 of `codec-parity.md`) |
 | GET-3 | the out-of-line call of `encode_zint_out` from `Layout::vle` for a value under 128 (a one-byte VLE written in place); judged on the put as well |
 
@@ -361,6 +362,65 @@ Nothing is added beside an existing body: each step rewrites the body it names a
 path in the same commit (owner ruling 2026-12-19). The executor's and the read's work are rows of
 their own lanes (`l3-W2`, `RD-1-P2`, `stream-read`, `unit-receive`), named here with their target and
 not designed twice.
+
+## 6.1 The door, line by line against zenoh-pico's
+
+GET-1 as first written (the defaults as the query's starting value) was measured and withdrawn: a
+get 11,317.3 to 11,312.3 Ir (-5.0), the entry 537 to 531, for api +112 and ship +80 bytes, the
+144 bytes of the defaults' image (`deploy/size-steps/register/GET-1.toml`). The entry's gap is not
+in the defaults' writes. What the entry counts, n=1200 past n=400, `host-peer-admin` (the build
+has `liveliness-get` and `unstable-api`, and none of `get-options`, `switch-doors`, `link-report`):
+
+| | zenoh-pico | Ir | wz | Ir |
+|---|---|---:|---|---:|
+| the program's defaults | `z_get_options_default`, eleven stores | 21 | `option_defaults::write_defaults`: the image copied and the rest zeroed, each a call | 71 |
+| the length | `z_get`, `strlen` | 43 | `z_get`, `abi::c_str_len` out of line | 37 + 17 |
+| the door | `z_get_with_parameters_substr` | 90 | `get::order_get` (179 of it on `get.rs` lines, 119 inlined from other files) | 298 |
+| the options' enums | read raw, in the 90 above | | `get::stated_by` | 46 |
+| the session | not read at the door | 0 | `session::open_session_handle` | 17 |
+| the AUTO and `_anyke` reads | `_z_strstr`, `_z_bstrstr`, `_z_parameters_has_anyke` (in `_z_query`) | 80 | `write_query`, inlined in `order_get` | in 298 |
+| the rest | | 24 | | 45 |
+| entry | | 258 | | 537 |
+
+`order_get` (`crates/wz-capi-pico/src/get.rs`), line by line, against
+`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_get_with_parameters_substr(` and the head of
+`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_query(`:
+
+| line | wz | zenoh-pico | pico has it | read |
+|---:|---|---|---|---|
+| 1486 | `MovedAt::NONE`, five words | `z_get_options_t opt;` | yes | |
+| 1489-1490 | `QueryAsk::PLAIN`, then `state_defaults` | `z_get_options_default(&opt)` for NULL options only | the writes for NULL options only | measured: -5 Ir for the one write (GET-1 withdrawn) |
+| 1497-1501 | the door's arm read, `moved_at`, `state_query!` -> `stated_by` | `opt = *options;` | the copy; not the judgment | the judgment is the owner's ruling of 2026-12-21 (a value outside an enum is refused at the door): kept |
+| 1517-1530 | `take_moved_bytes` x2, `take_moved_encoding`, `source_info_hint_of`, `take_moved_cancellation_token` | `_z_bytes_from_moved` x2, `_z_encoding_from_moved` in the call's arguments, the token read from `opt` | yes | |
+| 1538 | `adopted`: closure NULL, adopt, a payload or attachment with no room | `closure = callback->_this._val; z_internal_closure_reply_null` | the adopt; not the NULL check (pico dereferences) nor the no-room check (pico has no join) | kept: NULL refused by contract, no-room is wz's chain join |
+| 1539 | `options_read` answered | none | no | the ruling above |
+| 1549, 1553 | `from` matched a second time, `tokens` | none: three bodies | no | one body for three doors; the second match is a few Ir |
+| 1572-1574 | `addressed`, `fallback`, `admitted_links` | none | no | constants of `OnSession::of` in this build: folded |
+| 1576 | `open_session_handle`: handle NULL, **session closed** | `_z_query` reads it once, under its lock (`_z_session_mutex_lock_if_open`) | **once, not at the door** | the engine's `issue_order` reads the session's life first (closed or closing) and answers `Declined::Closed`, which `refusal_code` gives `_Z_ERR_SESSION_CLOSED` at `Door::Get`: the door's read is a second judgment |
+| 1578-1580 | `keyexpr_str`: key NULL, view's start and length | none at the door; `_z_keyexpr_copy` in `_z_query` | the read, later | |
+| 1584 | `wire_key_of` -> `wire_key_on` -> `declared_of`: key NULL **again**, the declaration's slot | `_z_keyexpr_copy` | the read once | the key's NULL is judged twice, in two calls out of line |
+| 1588 | `engine.clone()`, `into_let_go` | none | **no** | kept: the session's place stands for a close made from inside the closure's drop |
+| 1612-1613 | `reply_callback` (`PicoReply::c`), the token's `TokenRef` | the pending query's fields (`_callback`, `_dropper`, `_arg`) | yes | |
+| 1630 | `write_query`: parameters, `_anyke`, AUTO on `_time=`, `deadline_told` | the same in `_z_query` | yes, but `deadline_told` | |
+| 1632-1650 | `owner`, `lend_value` (encoding, its fallback, the value, the source info, the attachment), `links`, `link_rule` | the call's arguments | yes, but the fallback (a querier's encoding) | |
+| 1660-1664 | `TARGETED` | none | no | a `const` false in this build: no code |
+| 1673-1685 | `GetOrder`, `issue_get`, `refusal_code` | `_z_query(...)`, its return | yes | |
+| 1686 | the drops of the payload, attachment, encoding and token | `z_bytes_drop` x2, `z_encoding_drop`, `z_cancellation_token_drop` | yes | |
+
+What zenoh-pico's door does not judge or write, and what it costs where the run names it:
+
+1. the session's closed read at the door (`open_session_handle`, 17 Ir with its call), judged again
+   by `issue_order`;
+2. the key's NULL judged twice, in `keyexpr_str` and `declared_of`, two calls out of line;
+3. the defaults' write through the one body of every options default (`write_defaults`, 71 against
+   21): two calls into the C library (`ptr::copy_nonoverlapping` of the image, `ptr::write_bytes`
+   of the struct past it) where zenoh-pico makes eleven stores;
+4. `from` matched twice and `deadline_told` written: a few Ir, not worth a body of their own.
+
+The run does not split `order_get`'s 298 by line, and the rows above account for less than half
+of it by reading: its 119 Ir inlined from other files, and how much of the 298 is `memcpy` handed
+to it by `@caller`, are what the per-line count of the next run names (section 9). The step that
+deletes 1 to 3 is GET-4 (section 7); its figures are judged by that count, not by reading.
 
 ## 7. Steps and their order
 
@@ -373,7 +433,8 @@ side at most 10,550 and the answering side at most 8,878, no old body beside a n
 |---:|---|---|---|---|---|
 | 0 | this note, the register rows, the twelve rules of `op_stages.tsv` | | the second run reads 186.5 unclassified | `get-1222` | |
 | 0 | GET-0: the second run's twelve given a stage; the peer's rules (`get-peer`) and `op_stages.py read --role peer`, called by `pico-compare.sh` | | the next run gives the answering side by stages, and the asking side at most 95.5 unclassified | `get-1222` | |
-| 1 | GET-1, the door's one write | entry | entry at most 258 | `get-1222` | |
+| 1 | GET-1, the defaults as the query's starting value: withdrawn, -5.0 Ir for api +112 and ship +80 bytes | entry | | `get-1222` | |
+| 1 | GET-4, the door's judgments zenoh-pico's door does not make (section 6.1) | entry | entry at most 258 | `get-1222` | the per-line count of `order_get` |
 | 2 | GET-3, the one-byte VLE in place | request (asking), the reply's write (answering) | the put not grown; the answering side's `encode_zint_out` and `Layout::vle` under 410 | `get-1222` | |
 | 3 | SCE R1 and R2 (`query-decode.md` section 5): the known entry with no body codec judged without the search; the bodiless view read in place | decode | decode at most 1,434 | SCE, raised by the coordinator | SCE's answer |
 | 4 | GET-2, the second reads deleted | decode, reply | the responder read once | `get-1222` | R3 (or the field form of `query-decode.md` QD-1) |
@@ -400,6 +461,10 @@ The VLE read is new here: the run counts 417 Ir of it on the asking side against
 part of the walk's cost, for SCE to read with R1.
 
 ## 9. What is not known
+
+- `order_get`'s 298 Ir by line: the run gives it by function and file only; GET-4 waits on a count
+  by line (callgrind_annotate of the asking side's window, n=1200 past n=400, on `get.rs` and the
+  files inlined into `order_get`).
 
 - The 34.5 Ir of functions under 8 Ir each the second run left unclassified and unnamed, and the stages
   the 61 Ir of GET-0's `@caller` bodies go to: the next run.
