@@ -253,6 +253,19 @@ fn add_union(
     tag_what: String,
     cases: Vec<Case>,
 ) -> Result<(), String> {
+    // SCE's record view writes the tag beside the case's fields, so a field under the tag's key
+    // would be written twice in one object (SCE ADR 0092, item 1.1).
+    for c in &cases {
+        let Some(record) = &c.record else { continue };
+        if let Some(Def::Record { fields }) = model.defs.get(record) {
+            if fields.iter().any(|f| f.id == TAG_KEY) {
+                return Err(format!(
+                    "the union {stem}, case {}: the record {record} declares the field {TAG_KEY}, the key the union's tag is written under",
+                    c.variant
+                ));
+            }
+        }
+    }
     let tag = format!("{stem}_kind");
     let variants = cases
         .iter()
@@ -277,6 +290,10 @@ fn field_type(structure: &Structure, kind: FieldType) -> Ty {
         FieldType::Procedure => Ty::Union(COMPOUND.to_string()),
     }
 }
+
+/// The key a union's tag is written under in SCE's record view, the one every union of SCE's own
+/// documents uses; no case's record may declare a field of this name.
+const TAG_KEY: &str = "kind";
 
 const RESULT: &str = "tmp_result";
 const PICS: &str = "tmp_pics";
@@ -563,7 +580,7 @@ fn render(model: &Model, stem: &str, what: &str) -> String {
                     .collect(),
             );
             s += &format!(
-                "  <datamodel>\n    <data id=\"kind\" sce:type=\"enum:{}\">\n",
+                "  <datamodel>\n    <data id=\"{TAG_KEY}\" sce:type=\"enum:{}\">\n",
                 alias(tag)
             );
             for c in cases {
@@ -802,6 +819,18 @@ mod tests {
         assert_eq!(
             reserved_written(&edited(&asp, TMP), &reserved),
             vec!["timeout".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_case_whose_record_declares_the_tag_key_is_refused() {
+        let asp = edit(ASP, "{ name = \"sample-kind\"", "{ name = \"kind\"");
+        let suite = Suite::committed().unwrap();
+        let err = documents(&suite, &edited(&asp, TMP)).unwrap_err();
+        assert_eq!(
+            err,
+            "the union tmp_report, case SAMPLE: the record tmp_ind_sample declares the field \
+             kind, the key the union's tag is written under"
         );
     }
 
