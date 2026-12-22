@@ -368,12 +368,12 @@ mod tests {
         }
         .encode_to_vec()
         .expect("encode");
-        let name = b"session_close";
+        let name = b"SESSION_CLOSE";
         let at = encoded
             .windows(name.len())
             .position(|window| window == name)
             .expect("the case is named");
-        encoded[at] = b't';
+        encoded[at] = b'T';
         let (messages, ended, released) = run(vec![
             hello(),
             command(1, open()),
