@@ -89,39 +89,69 @@ impl OpenEndpoints<'static> {
 }
 
 impl OpenEndpoints<'_> {
-    /// Judge every text before the open takes anything: each to dial and then each to listen on
-    /// has a row of `rows`, the rows the plan counts for each role (dials, listens), and states
-    /// nothing its reader refuses; or answer the refusal of the first that does not, by the role
-    /// it is written as and its row of the list. What [`Self::write_into`] writes afterwards is
-    /// refused nothing but memory an allocator had no room for.
-    pub(crate) fn admit(
-        &self,
-        rows: (usize, usize),
-        #[cfg(feature = "link-settings")] batch: u16,
-    ) -> Result<(), OpenError> {
+    /// Judge every text, each to dial and then each to listen on, as its row will hold it: the
+    /// first whose row would be longer than a row, or which states a value its reader refuses,
+    /// by its role and its row of its role's list. The open judges them as a stage of their own,
+    /// before its session's image is taken and before the frame that takes it, so no reading of a
+    /// text lies under the open's lend; the lend answers what was found where the rows are counted
+    /// ([`Self::admit`]).
+    pub fn judge(&self, #[cfg(feature = "link-settings")] batch: u16) -> JudgedTexts {
+        let mut first = None;
         self.walk(&mut |role, row, endpoint| {
-            admit_text(
-                role,
-                row,
+            first = text_refusal(
                 endpoint,
                 #[cfg(feature = "link-settings")]
                 batch,
-            )?;
-            let (limit, asked, room) = match role {
-                EndpointRole::Dial => (ArenaLimit::MaxStaticConnect, self.dial.len(), rows.0),
-                EndpointRole::Listen => (ArenaLimit::MaxAdminLocators, self.listen.len(), rows.1),
+            )
+            .map(|why| (role, row, why));
+            first.is_none()
+        });
+        JudgedTexts(first)
+    }
+
+    /// Admit every text before the open takes anything, against `rows`, the rows the plan counts
+    /// for each role (dials, listens), and what judging them found (`judged`, [`Self::judge`]):
+    /// the first refusal in the order the open writes the texts, a text refused before the first
+    /// row past its role's rows and that row's text judged before the row is counted. What
+    /// [`Self::write_into`] writes afterwards is refused nothing but memory an allocator had no
+    /// room for.
+    pub(crate) fn admit(&self, rows: (usize, usize), judged: JudgedTexts) -> Result<(), OpenError> {
+        // Where a text stands in the order the open writes them: every dial before any listen.
+        let order = |role: EndpointRole, row: usize| (role == EndpointRole::Listen, row);
+        let text = judged
+            .0
+            .map(|(role, row, why)| (order(role, row), refused(role, row, why)));
+        let past = [
+            (
+                EndpointRole::Dial,
+                self.dial.len(),
+                rows.0,
+                ArenaLimit::MaxStaticConnect,
+            ),
+            (
+                EndpointRole::Listen,
+                self.listen.len(),
+                rows.1,
+                ArenaLimit::MaxAdminLocators,
+            ),
+        ]
+        .into_iter()
+        .find(|(_, asked, room, _)| asked > room)
+        .map(|(role, asked, room, limit)| {
+            let why = UnlentRows::OverCeiling {
+                value: asked,
+                ceiling: room,
             };
-            if row >= room {
-                return Err(OpenError::Arena(ArenaRefused::Limit {
-                    limit,
-                    why: UnlentRows::OverCeiling {
-                        value: asked,
-                        ceiling: room,
-                    },
-                }));
-            }
-            Ok(())
-        })
+            (
+                order(role, room),
+                OpenError::Arena(ArenaRefused::Limit { limit, why }),
+            )
+        });
+        match (text, past) {
+            (Some((at, why)), Some((past_at, _))) if at <= past_at => Err(why),
+            (_, Some((_, over))) | (Some((_, over)), None) => Err(over),
+            (None, None) => Ok(()),
+        }
     }
 
     /// Read each text the open admitted ([`Self::admit`]) and write it into `rows`, the rows the
@@ -132,41 +162,31 @@ impl OpenEndpoints<'_> {
         &self,
         rows: &mut EndpointTexts<crate::StatePolicy>,
     ) -> Result<(), Unwritten> {
-        #[cfg(not(wz_on_use))]
-        {
-            let walked = self.walk(&mut |role, _, endpoint| {
-                let Ok(()) = write_text(rows, role, endpoint);
-                Ok(())
-            });
-            debug_assert!(
-                walked.is_ok(),
-                "a write of admitted texts is refused nothing"
-            );
-            Ok(())
-        }
-        #[cfg(wz_on_use)]
-        self.walk(&mut |role, _, endpoint| write_text(rows, role, endpoint))
+        let mut written = Ok(());
+        self.walk(&mut |role, _, endpoint| {
+            written = write_text(rows, role, endpoint);
+            written.is_ok()
+        });
+        written
     }
 
     /// Hand `visit` each text, every one to dial and then every one to listen on, with its role
-    /// and its row of its role's list, until `visit` answers a refusal, which this answers. The
-    /// one walk of the two roles' lists that the open's admission and its write each make: out of line and generic over
-    /// nothing, the one body of every ABI and every engine the open is made over.
+    /// and its row of its role's list, until `visit` answers that the walk ends there. The one
+    /// walk of the two roles' lists that the open's judgement and its write each make: out of line
+    /// and generic over nothing, the one body of every ABI and every engine the open is made over.
     #[inline(never)]
-    fn walk(
-        &self,
-        visit: &mut dyn FnMut(EndpointRole, usize, &str) -> Result<(), OpenError>,
-    ) -> Result<(), OpenError> {
+    fn walk(&self, visit: &mut dyn FnMut(EndpointRole, usize, &str) -> bool) {
         let lists = [
             (EndpointRole::Dial, self.dial),
             (EndpointRole::Listen, self.listen),
         ];
         for (role, list) in lists {
             for (row, endpoint) in list.iter().copied().enumerate() {
-                visit(role, row, endpoint)?;
+                if !visit(role, row, endpoint) {
+                    return;
+                }
             }
         }
-        Ok(())
     }
 
     /// Hand `read` each text to listen on, in the list's order, read as [`Self::write_into`] writes
@@ -184,7 +204,7 @@ impl OpenEndpoints<'_> {
 }
 
 /// Why an admitted text is not written ([`OpenEndpoints::write_into`]): none where the rows lie in
-/// the session's arena, whose plan counted them and which [`OpenEndpoints::admit`] judged every
+/// the session's arena, whose plan counted them and which [`OpenEndpoints::admit`] admitted every
 /// text against.
 #[cfg(not(wz_on_use))]
 pub(crate) type Unwritten = core::convert::Infallible;
@@ -194,31 +214,35 @@ pub(crate) type Unwritten = core::convert::Infallible;
 #[cfg(wz_on_use)]
 pub(crate) type Unwritten = OpenError;
 
-/// Judge `endpoint`, the config's in row `row` of the list of `role`, as its row will hold it
-/// ([`row_text`]): a text longer than a row is refused as the role it is written as, and so is a
-/// text that states a value its reader refuses.
-fn admit_text(
-    role: EndpointRole,
-    row: usize,
-    endpoint: &str,
-    #[cfg(feature = "link-settings")] batch: u16,
-) -> Result<(), OpenError> {
+/// Why `endpoint`'s row would not hold it as its row holds it ([`row_text`]): a text longer than a
+/// row, or one that states a value its reader refuses; `None` for a text its row holds.
+fn text_refusal(endpoint: &str, #[cfg(feature = "link-settings")] batch: u16) -> Option<Refusal> {
     let mut made = LocatorText::new();
-    let kept = row_text(endpoint, &mut made)
+    let Some(kept) = row_text(endpoint, &mut made)
         .filter(|kept| kept.len() <= wz_session_core::caps::MAX_LOCATOR_LEN)
-        .ok_or_else(|| refused(role, row, Refusal::TextTooLong))?;
+    else {
+        return Some(Refusal::TextTooLong);
+    };
     // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
     // that is no batch, or a word its key does not take, is a value of the text its reader
     // refuses, here before any link reads it (`LinkSettings::with_endpoint_config`).
     #[cfg(feature = "link-settings")]
     if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(kept, batch).is_err() {
-        let bad = Refusal::Locator(wz_session_core::transport_refusal::DialRefused::BadAddress);
-        return Err(refused(role, row, bad));
+        return Some(Refusal::Locator(
+            wz_session_core::transport_refusal::DialRefused::BadAddress,
+        ));
     }
     #[cfg(not(feature = "link-settings"))]
     let _ = kept;
-    Ok(())
+    None
 }
+
+/// What judging an open's endpoint texts found ([`OpenEndpoints::judge`]): the first text whose
+/// row would not hold it, by its role and its row of its role's list, and why. Made only by that
+/// judgement, so an open's lend is handed texts that were judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub struct JudgedTexts(Option<(EndpointRole, usize, Refusal)>);
 
 /// Write `endpoint`, an admitted text of `role`, into the next row of `role` in `rows` as its row
 /// holds it ([`row_text`]).
@@ -346,6 +370,32 @@ pub struct OpenInput<'a> {
 }
 
 impl<'a> OpenInput<'a> {
+    /// This input with its endpoints' texts judged against the batch its config states
+    /// ([`OpenEndpoints::judge`]): what the open is assembled from, so every text is read before
+    /// the frame the session's image is taken in.
+    #[inline(always)]
+    pub fn judged(self) -> JudgedInput<'a> {
+        let judged = self.endpoints.judge(
+            #[cfg(feature = "link-settings")]
+            self.config.batch_size,
+        );
+        JudgedInput {
+            input: self,
+            judged,
+        }
+    }
+}
+
+/// An open's input whose endpoints' texts were judged ([`OpenInput::judged`]), the one form the
+/// open's assembly takes it in.
+pub struct JudgedInput<'a> {
+    /// The input.
+    pub(crate) input: OpenInput<'a>,
+    /// What judging its texts found.
+    pub(crate) judged: JudgedTexts,
+}
+
+impl<'a> OpenInput<'a> {
     /// The input of `config` under `limits` whose endpoints' texts are `dial` and `listen`, held as
     /// views by the ABI, in the order the session dials and listens on them, and which joins no group and
     /// states no link apart from the session's. The config counts the lists as they are, so its
@@ -449,11 +499,11 @@ mod tests {
         endpoints: OpenEndpoints<'_>,
         rows: (usize, usize),
     ) -> Result<EndpointTexts<crate::StatePolicy>, OpenError> {
-        endpoints.admit(
-            rows,
+        let judged = endpoints.judge(
             #[cfg(feature = "link-settings")]
             u16::MAX,
-        )?;
+        );
+        endpoints.admit(rows, judged)?;
         let mut texts = session_rows(rows.0, rows.1);
         #[cfg(not(wz_on_use))]
         let Ok(()) = endpoints.write_into(&mut texts);
@@ -699,6 +749,73 @@ mod tests {
         );
     }
 
+    /// A text judged refused after the first row past its role's rows is not the one answered: the
+    /// row past the dials' rows comes before every listen and every later dial, as the open writes
+    /// them, so the limit of the dials' rows is. Judged where it stands, the same refused text is
+    /// answered once the rows hold every text before it. Turned red by a judged text answered
+    /// whatever its place, or the rows counted after every text is judged.
+    #[test]
+    fn a_text_after_the_first_row_past_the_rows_is_not_the_one_answered() {
+        let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
+        let two = ["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"];
+        let over_dials = Some(OpenError::Arena(ArenaRefused::Limit {
+            limit: ArenaLimit::MaxStaticConnect,
+            why: UnlentRows::OverCeiling {
+                value: 2,
+                ceiling: 1,
+            },
+        }));
+        assert_eq!(
+            admitted(written(&two, &[long.as_str()]), (1, 1)).err(),
+            over_dials
+        );
+        let three = ["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447", long.as_str()];
+        assert_eq!(
+            admitted(written(&three, &[]), (1, 0)).err(),
+            Some(OpenError::Arena(ArenaRefused::Limit {
+                limit: ArenaLimit::MaxStaticConnect,
+                why: UnlentRows::OverCeiling {
+                    value: 3,
+                    ceiling: 1,
+                },
+            }))
+        );
+        assert_eq!(
+            admitted(written(&two, &[long.as_str()]), (2, 1)).err(),
+            Some(OpenError::Listen(EndpointRefusal::new(
+                EndpointAt::Listen(0),
+                Refusal::TextTooLong
+            ))),
+            "CONTROL: the rows hold the dials"
+        );
+    }
+
+    /// Judging the texts names the first whose row would not hold it, in the order the open writes
+    /// them, and none where every row holds its text. Turned red by a judgement that goes on past
+    /// the first refused text, or starts with the texts to listen on.
+    #[test]
+    fn the_judgement_names_the_first_text_its_row_would_not_hold() {
+        use super::JudgedTexts;
+        let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
+        let longer = format!("{long}7");
+        let judge = |endpoints: OpenEndpoints<'_>| {
+            endpoints.judge(
+                #[cfg(feature = "link-settings")]
+                u16::MAX,
+            )
+        };
+        let dial = ["tcp/10.0.0.1:7447", long.as_str(), longer.as_str()];
+        assert_eq!(
+            judge(written(&dial, &[longer.as_str()])),
+            JudgedTexts(Some((EndpointRole::Dial, 1, Refusal::TextTooLong)))
+        );
+        assert_eq!(
+            judge(written(&dial[..1], &[longer.as_str()])),
+            JudgedTexts(Some((EndpointRole::Listen, 0, Refusal::TextTooLong)))
+        );
+        assert_eq!(judge(written(&dial[..1], &dial[..1])), JudgedTexts(None));
+    }
+
     /// A text past the rows the plan counts for its role is refused under the limit of the role's
     /// rows, by how many the input lists and how many rows there are, to dial and to listen on; the
     /// texts the rows hold are admitted. Turned red by a text admitted past the rows, the rows of
@@ -764,7 +881,7 @@ mod tests {
             ],
             &["tcp/0.0.0.0:7447#batch_size=1"],
         );
-        assert_eq!(fits.admit((2, 1), 2048), Ok(()));
+        assert_eq!(fits.admit((2, 1), fits.judge(2048)), Ok(()));
         for (dial, listen, at) in [
             (
                 &["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447#batch_size=2049"][..],
@@ -793,7 +910,8 @@ mod tests {
             } else {
                 OpenError::Unreachable(refusal)
             };
-            let refused = written(dial, listen).admit((2, 1), 2048);
+            let endpoints = written(dial, listen);
+            let refused = endpoints.admit((2, 1), endpoints.judge(2048));
             assert_eq!(refused, Err(expected), "{dial:?} {listen:?}");
         }
     }

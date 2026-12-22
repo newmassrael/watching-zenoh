@@ -210,7 +210,7 @@ use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
 pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
 
-use crate::open_source::{Counted, OpenEndpoints, OpenInput, OpenSource};
+use crate::open_source::{Counted, JudgedInput, OpenEndpoints, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_session_control::ControlMsg;
 #[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
@@ -14832,7 +14832,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             MadeLinks(links),
             clock,
             entropy,
-            input,
+            input.judged(),
             policy,
             key_ids,
             storage,
@@ -14842,18 +14842,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::assemble`] of the links `links` makes where the engine keeps them, once the
     /// session's image is taken: the plan reads their shape before ([`LinksAt::shape`]), and the
     /// lend makes them at their place in the engine's transport and lends them there, so they are
-    /// never a value of the open's frames and never moved.
+    /// never a value of the open's frames and never moved. The input's endpoint texts were judged
+    /// before this frame ([`OpenInput::judged`]), so no reading of a text lies under it; what was
+    /// found is answered where the lend counts their rows.
     #[inline(never)]
     pub fn assemble_at<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
         clock: C,
         entropy: <L as LinksEntropy>::Source,
-        input: OpenInput<'_>,
+        input: JudgedInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let OpenStorage { memory, plan } = storage;
+        let JudgedInput { input, judged } = input;
         let OpenInput {
             config,
             limits,
@@ -15120,13 +15123,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             open::LendAsks {
                 #[cfg(any(
                     feature = "app-transport",
-                    feature = "link-settings",
                     feature = "lookup-walk",
                     feature = "queryable"
                 ))]
                 config: &config,
                 limits,
                 texts: &endpoints,
+                judged,
                 #[cfg(feature = "reassembly-router")]
                 policy: &policy,
                 #[cfg(feature = "group")]

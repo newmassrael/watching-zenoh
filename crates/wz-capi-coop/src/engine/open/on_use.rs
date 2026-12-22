@@ -63,13 +63,13 @@ pub(in crate::engine) fn lend_session<
     let LendAsks {
         #[cfg(any(
             feature = "app-transport",
-            feature = "link-settings",
             feature = "lookup-walk",
             feature = "queryable"
         ))]
         config,
         limits,
         texts,
+        judged,
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "group")]
@@ -80,14 +80,10 @@ pub(in crate::engine) fn lend_session<
         clock,
         handles,
     } = asks;
-    // The texts of the endpoints, each judged against the rows the plan counts for its role before
-    // the open takes anything: a text that has no row, or states what its reader refuses, is
-    // refused here with nothing to give back.
-    texts.admit(
-        plan.transport().endpoint_rows(),
-        #[cfg(feature = "link-settings")]
-        config.batch_size,
-    )?;
+    // The texts of the endpoints, counted against the rows the plan counts for each role before the
+    // open takes anything, and the first text the judgement before the open's frame refused, each
+    // answered in the order the open writes them, with nothing to give back.
+    texts.admit(plan.transport().endpoint_rows(), judged)?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]

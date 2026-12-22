@@ -272,7 +272,15 @@ where
         }
         #[cfg(not(feature = "time-base"))]
         let _ = time_base;
-        Self::assemble_at(parts, clock, entropy, input, policy, key_ids, storage)
+        Self::assemble_at(
+            parts,
+            clock,
+            entropy,
+            input.judged(),
+            policy,
+            key_ids,
+            storage,
+        )
     }
 }
 
