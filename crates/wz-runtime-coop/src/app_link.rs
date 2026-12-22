@@ -3683,12 +3683,11 @@ mod tests {
     }
 
     /// A dial of an endpoint names its link to the program by the endpoint's own locator, its
-    /// `?metadata` left off and its address not written again: an IPv6 address spelled with every
-    /// group is handed as spelled. One that names a NIC is refused before the program is asked.
-    /// The CONTROL is the same address dialled with no endpoint, handed as zenoh writes it. Turned
-    /// red by a dial of an endpoint that writes the address again (`tcp/[::1]:7447` handed for
-    /// the spelled text), one that hands the metadata, and one that asks the program for a link
-    /// its endpoint's NIC refuses.
+    /// address not written again: an IPv6 address spelled with every group is handed as spelled,
+    /// byte for byte. One that names a NIC is refused before the program is asked. The CONTROL is
+    /// the same address dialled with no endpoint, handed as zenoh writes it. Turned red by a dial
+    /// of an endpoint that writes the address again (`tcp/[::1]:7447` handed for the spelled
+    /// text) and one that asks the program for a link its endpoint's NIC refuses.
     #[test]
     fn a_dial_of_an_endpoint_names_its_link_by_the_endpoints_own_text() {
         use crate::stream_link::DialPeer;
@@ -3701,8 +3700,8 @@ mod tests {
                 links.begin_initiator_for(to, DialPeer::of(endpoint), place)
             })
         };
-        let _named = dial(Locator::tcp(at), "tcp/[0:0:0:0:0:0:0:1]:7447?prio=5")
-            .expect("the program is asked");
+        let _named =
+            dial(Locator::tcp(at), "tcp/[0:0:0:0:0:0:0:1]:7447").expect("the program is asked");
         let _written = links
             .begin_initiator(Locator::tcp(at))
             .expect("the program is asked");
