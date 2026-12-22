@@ -689,3 +689,27 @@ memory, but this is not read yet. The next reading pc5 is asked for is the split
 VmHWM into anonymous and file-backed pages (`/proc/<pid>/smaps_rollup` at the peak) on both
 sides. If the text is the gap, the step that closes it is a cell of the image lanes, the text's
 pages a run touches, not a step of AO. AO's own cells are held to the targets of section 8.11.
+
+**What pub and ping hold that sub and pong do not, read off the code.** In AO's cells a dialling
+role holds less than a listening one: the dialler's block writes 8 pages at the open with its one
+face (0-1, 534, the dial face's row over 535 to 537, the link's buffers on 546 and 547), the
+listener's 10 once a face is up, and the receive thread's stack is 2 pages dialling against 3
+listening. The transmit slot, the receive buffer and the writer's rows are the same rows in every
+role. R4 of the twin read the anonymous gap the same in pub and sub (+128) and in ping and pong
+(+148). So pc5's split between the dialling roles (over) and the listening ones (at par) does not
+come from an anonymous row that a dialler holds more. It comes from the file-backed share of the
+dial path or from the reference's listener holding more, which the smaps split decides. One
+dial-only cost is in the code: a host named by a name goes through the resolver (`getaddrinfo`,
+the NSS libraries and their files, an allocator arena), and a numeric host does not
+(`crates/wz-runtime-posix/src/net.rs` @ `numeric_address`). The harness's endpoint text decides
+whether this cost applies; if it does, the cell is how wz resolves a name, not the image.
+
+**Further structural steps, opened as rows only if the split shows anonymous pages** (KiB,
+estimates):
+
+| step | what it moves | pub | ping |
+|------|---------------|----:|-----:|
+| `AO-dial-face` | the fields of the dial face's row that the open writes, moved to the row's front: 535 to 537 become one page | -8 | -8 |
+| `AO-head-1` | the head's 1,505 written bytes on one page, and the records of page 534 right after it | -8 | -8 |
+| `AO-put-loop` | measure the pool pages a throughput publisher writes when it outruns the link (a put-loop case of `region_pages`), then keep the payload blocks it holds on one page | not measured | - |
+| after these, the AO steps above, and `ST`/`RL` | | about +15 | about 0 to +5 |
