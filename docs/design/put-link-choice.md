@@ -387,14 +387,19 @@ lc6c2 `d2601f5a95f`; the bodies are those of 12.2):
 | the walk: `legs_unheld`, `unheld_pass`, `walk`, `face_leg`, `leg_place_of`, `send_alone`, `Leg::send_to` | 425 | in its send body | `_z_send_n_msg`: one transport, its peers walked in the socket write | in the send body | for a plan of one face, the walk and the leg's frames; a walk is a loop of the send body only where more faces are reached |
 | the leg's send: `KeptLeg::send_as`, `put_written`, `dispatch_network_message_in` | 68 + 88 + 212 | the send body, 418 | `_z_transport_tx_send_n_msg` and its inner body | 418 | `put_written` as a layer; of the dispatch, every judgement the target bodies do not make (the stage and what it decides, the Control barrier, block-first) |
 | the frame: `TxRoute::push`, `PlaceState::push_within` | 127 + 92 | the append, 202 | the inner body's encode and batch | 202 | one of the two layers |
-| locks: the puts' lock, the face's place, the conduit's lock | in the above | three, 160 | two and the session's count | 160 | none past three |
+| locks: the puts' lock 15, the conduit's 14, the face's place 10 (23 with its body) | 52 | three, 160 | two and the session's count | already under it | none: wz wins this row by 108 |
+| atomics outside the locks: `TxHalf::try_hold` cmpxchg (in `told_owes`), `owes_held` xchg, `legs_unheld` xadd, `DynCount` retain and release | in the above | | the session's count, up and down (1514, 1568) | the count's pair | `told_owes`'s try and `owes_held` (neither body has them), `legs_unheld`'s count (with the walk); `DynCount`'s pair is pico's session count |
 
 Target, a put: **1,323 Ir at 8 B and 1,477 at 64 B**. The other cases:
 
 | case | path | target |
 |---|---|---|
-| a publisher's put with options | the door reads the options (as pico does at 1489-1509), no plan stands; the take decides it and sends it through the same send body | the kept put's Ir and the options' readings; d9 measures the same form |
-| a put to the groups | `put_prepared_group` and `GroupPut`, a send of its own; pico sends its multicast transport through the same `_z_send_n_msg` | the group's send in the same send body as a face's; d9 measures the group form |
+| a publisher's put with options | the door reads the options (as pico does at 1489-1509), no plan stands; the take decides it and sends it through the same send body | no measure to set against (the compared stack's build leaves metadata out, so it is not the same form); wz's target is the plain put's send body |
+| a put to the groups | `put_prepared_group` and `GroupPut`, a send of its own; pico sends its multicast transport through the same `_z_send_n_msg` | no measure to set against, as above; wz's target is the plain put's send body |
+
+The gap of 457.8 Ir (6e-2) by row: the door 176 over the put row, `put_on_links` 150 and the walk
+425 that neither body has; the send's rows are 33 under the compared send body and append, the
+locks 108 under, and what lies below the frame 153 under. So the whole gap is above the send.
 
 So a step of 6e-3 and 6d is judged by one rule: it deletes a judgement the two bodies do not make,
 or a frame they do not have, and records the gap left to 1,323. The gap now:
@@ -403,6 +408,7 @@ or a frame they do not have, and records the gap left to 1,323. The gap now:
 |---|---:|---:|
 | lc6c2 (6c) | 1,782.8 | 459.8 |
 | 6e-2 | 1,780.8 | 457.8 |
+| 6e-3 | pending (d9) | |
 
 ### 12.2 The layers above the send, and what each judges
 
@@ -513,6 +519,13 @@ plan first, before it judges anything but the moved payload, and judges only whe
 | the options made or not (`send_on_publisher`) | judged | not judged: a plan stands only for a bare put |
 | `life_refusal` | read | the plan's read under the puts' lock (6e-1), none before a start |
 | the word says more (`PublisherBits::says_more`) | read | not read: a word comes to say more only by a settings change, under a hold of the session that withdraws the plain way and forgets every plan; 6e-3 pins it with a test |
+
+Done in 6e-3: `SessionApi::publish_kept` is the one place a plan is read (`Session::put_prepared`, and
+`Session::put_prepared_group` from it under the send lock as under each face's place); the take's
+path reads none, and the door asks it first. Left as bodies: `publish_stated`, now the judgements
+of a put no plan stands for (the first put of a plan, a put with options), one callable body
+because a protected put (`config-e2e`) hands its frame to it from a callback; and `put_on_links`,
+the take's path. The design as it was set before the step:
 
 The engine's door takes one more form of write, a put answered only from a standing plan
 (`FilteredWrite::Kept(facts)`, answered `FilteredPut::Unplanned` with nothing taken where none
