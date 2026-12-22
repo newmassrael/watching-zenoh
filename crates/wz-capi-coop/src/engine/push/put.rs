@@ -518,8 +518,9 @@ pub(in crate::engine) struct KeptLeg<'a> {
 impl KeptLeg<'_> {
     /// [`Leg::send_to`] of a kept put under the name the link's sends are made under: the head
     /// written as its take kept it. A kept head is one the link writes from its parts, so the link
-    /// never hands the put back for an owned send.
-    #[cfg_attr(not(any(wz_one_link, all(wz_send_lock, wz_in_place))), inline(never))]
+    /// never hands the put back for an owned send. Inlined: the link's one send of a kept put is
+    /// its own frame (`SessionLinkActions::send_kept`), and this one only reads what it answers.
+    #[inline(always)]
     fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
