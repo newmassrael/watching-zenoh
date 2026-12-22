@@ -267,6 +267,59 @@ straight reads added in their place are S0's to measure: zenoh-pico's per-site s
 | S2 | the pin move and regeneration | the pin's lane | the generated reads |
 | S3 | delete the hook from the lent reads and the second readers (section 7, wz rows) | yes | section 6 |
 | S4 | the views read in place on the batch, the frames of section 3.3 | yes, with S2 | section 6, frames |
+| S5 | `ScoutingExtRule::ReadPast` behind `scouting-ext-read-past`, a Scout's and a Hello's read the document's set as a type (row `DEC-scout`) | yes | the four images |
+
+### 8.0 S0, measured, and what S1 must finish
+
+S0 (spike 59f6684b516 over 76754640715, measured by the measuring lane) bought a get 6.8% fewer
+instructions and grew every image; RAM did not move:
+
+| image | delta B |
+|---|---:|
+| nostd | +1,228 (text +1,072, rodata +156) |
+| pdef | +2,504 |
+| api | +2,504 |
+| ship | +2,456 |
+
+The cause is two decode bodies side by side: the straight reads were added (Request +2,059,
+Response +2,739) and the old `read_request` (-994) and `read_response` (-1,626) were not all
+deleted. The spike does not land and its branch is abandoned on the record.
+
+S1 is complete when SCE's straight read replaces the walker's body at the site, no old
+`read_request` / `read_response` body is left beside it, and each of the four images is at or
+below its base.
+
+Where the build says which reads are straight. The hot roots are one constant,
+`HOT_DECODE_CODECS` in `xtask/src/main.rs` (now the frame header, the Frame and the Push), handed
+by `regen_codecs` to `xtask/src/forge.rs` as `InlineDecode::Codecs` beside `ColdCodecs::Smaller`.
+The Request and the Response are not hot today: no hot body reads them, the session reads each by
+its own reader (`network_message/request_read.rs` @ `read_request_view`, `response_read.rs` @
+`read_response_view`). Making them hot is adding `"request", "response"` to that constant, which
+also changes the form of every codec their bodies read (query, reply, err, the Put and the Del, the
+wire expression, the extension entry, the timestamp and the responder extensions), so the image
+is measured twice: that line alone on the current pin, and that line with SCE's straight read.
+
+Which sets a participant's read judges by. Every network message is read through one door,
+`ChainAdmission::judged` (`ext_admit/chain.rs`) into `wz_codecs::read_judged_by`, by the set
+`admission_set` chooses. A build without the session core's `ext-body-rules` (the core default
+of the pico library: its default features do not name it and it takes `wz-capi-coop` without
+defaults) has one value of `Added`, so `adds_body_rules` is a constant `false` and every
+network message is judged by `AdmissionSet::DOCUMENT`; the policy cannot turn it on there. A
+build that carries the rules (the package's release behaviours) chooses by a policy read at run
+time, so the same read there is judged by a set the type cannot know. The declaration is one
+build constant on that feature: the document's set, a straight read with no walker, without it;
+the walker, with it. A Scout's and a Hello's read differs by `ScoutingExtRule` as well, which only
+`scouting-ext-read-past` can make anything but `Refuse`; neither is a hot read.
+
+Where the outer walker is still reached. Every read of the Request or the Response by an observer
+(`wz_codecs::Observer`, `SceCursor::observing`) is under `cfg(test)`: `request_read.rs` and
+`response_read.rs` (`through_the_codec`), `request_build.rs`, `response_build.rs`,
+`network_message.rs`, `query/in_place.rs`, `reply/in_place.rs`, `pubsub.rs`. The observer
+reads outside tests are the handshake's and scouting's (`inbound.rs` @ `parse_init`,
+`parse_open`, `parse_close`, `decode_keep_alive`, `decode_join_message`, `decode_oam`;
+`scouting_message.rs` @ `parse_scouting_consuming`; `scout_initiator.rs` @
+`classify_ignored_scout_rx`), none of them a hot codec's, so in the core default the walker is
+linked for those reads alone and S1's completion is judged on the network message reads.
 
 ### 8.1 S4, the borrowed view
 

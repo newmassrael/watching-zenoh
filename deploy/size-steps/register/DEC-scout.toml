@@ -1,0 +1,13 @@
+title = "a Scout's and a Hello's read judged by the document's set as a type where the build cannot read past"
+design = "docs/size/steps/dec.md"
+section = "8.0"
+status = "not-started"
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# ScoutingExtRule::ReadPast is a value of every build, so the Scout's and the Hello's reads are the
+# walker's even where only scouting-ext-read-past can choose it; the variant behind that feature
+# leaves those reads the document's set as a type and no walker linked for them.
+estimate = [-1500, 0]
+after = ["DEC"]
+deletes = ["walk_chain_with instance of the scouting reads in a build without scouting-ext-read-past"]
