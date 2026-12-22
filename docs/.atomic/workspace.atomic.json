@@ -9234,6 +9234,44 @@
       "carry_forward_bullets": [
         "ST-4c (config whole until it lies in the engine; clocked lifetime in place_session) follows; ST-5 owns the queryable answer path."
       ]
+    },
+    "Round 6786": {
+      "decision_summary": "Repay the wz-router-core red of the leg that turns on pubsub-ts-stack with shared-key-ids: three router_forward tests assumed shared egress copies in every form. A router that stacks timestamps writes each destination's routing record into the message, so two faces never share bytes and no named head forms; the tests now hold each form's own expectation instead of being cut out of the red form.",
+      "changes_bullets": [
+        "crates/wz-router-core/src/router_forward/egress_tests.rs: a_fan_out_held_at_two_destinations_shares_one_copy_until_both_drain expects Some(3) keepers without pubsub-ts-stack and None with it.",
+        "crates/wz-router-core/src/router_forward/face_key_form_tests.rs: the two dictionary tests expect one named head without pubsub-ts-stack and none with it; each face still gets the message named by its id."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-router-core --all-features --lib and --features router,shared-key-ids --lib on the merged tip; land-forms forms --judge on the range."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The atomic_tx and link_sets reds of wz-capi-coop stay with the red lane, bisected to 12-11..12-15 and 875..2188."
+      ]
+    },
+    "Round 6787": {
+      "decision_summary": "A row hold in the session core is read by its row's address only where rows lie apart, and a retracted key's slot stays until its last hold goes, so the interpreter finds no aliasing fault in the row hold units under Stacked Borrows or Tree Borrows. The verify lane gets the units row-holds and row-holds-fixed, and a bx run of it receives WZ_MIRI_BORROWS (declared in bx.toml's env pass list, owner approval 2026-12-22), so the aliasing model a run judged under is part of its key and printed with its MIRIFLAGS.",
+      "changes_bullets": [
+        "wz-session-core: a hold whose declaration went names no id; a held row is read by address only where rows lie apart; a retracted key's slot is kept until its last hold; a hold is given back as it goes on its session (KeyHoldOn).",
+        "wz-capi-core: the faces' key rows are asserted to lie apart from the tables.",
+        "tests: a released hold's count is read at its row's address; an entity's going gives back a retracted hold.",
+        "scripts/verify.sh, scripts/lib/verify_plan.py: units row-holds and row-holds-fixed; WZ_MIRI_BORROWS=tree runs Tree Borrows; verify.sh prints the MIRIFLAGS it ran under; a selftest arm.",
+        "bx.toml: [env] pass names WZ_MIRI_BORROWS.",
+        "scripts/lib/miri_inventory.py: the unread ceiling stays at 120 (main added one unread module, wz-capi-port test_groups; the branch's earlier 119 was the count before it)."
+      ],
+      "verification_bullets": [
+        "Miri on the branch before the merge (82abb9ad9f4): Stacked Borrows (-Zmiri-ignore-leaks -Zmiri-strict-provenance) row-holds 15 passed, row-holds-fixed 15 passed, rc 0; Tree Borrows (the same plus -Zmiri-tree-borrows) 15 and 15 passed, rc 0.",
+        "After merging origin/main: verify_plan --selftest 36 cases pass; miri_inventory --check OK (120 unread, ceiling 120); cargo check of wz-session-core with its tests.",
+        "Not run after the merge: the Miri units themselves (the lane runs them)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Miri units row-holds and row-holds-fixed were judged on the branch before the merge; the lane's own run judges them on the landed tree."
+      ]
     }
   },
   "inventory_entries": {
