@@ -6528,16 +6528,21 @@ mod place_tests {
         }
     }
 
-    /// `joins` read as an open that states no link apart reads them.
-    fn joins_read<'a>(joins: &'a [GroupJoin<&'a str>]) -> impl Iterator<Item = ReadJoin> + 'a {
+    /// `joins` to be read as an open that states no link apart reads them.
+    fn to_read<'a>(joins: &'a [GroupJoin<&'a str>]) -> JoinsToRead<'a> {
         #[cfg(feature = "link-settings")]
         static NONE_STATED: wz_session_core::link_settings::LinkStatements =
             wz_session_core::link_settings::LinkStatements::new();
-        let read = JoinsToRead::of(
+        JoinsToRead::of(
             joins,
             #[cfg(feature = "link-settings")]
             &NONE_STATED,
-        );
+        )
+    }
+
+    /// `joins` read one by one as an open that states no link apart reads them.
+    fn joins_read<'a>(joins: &'a [GroupJoin<&'a str>]) -> impl Iterator<Item = ReadJoin> + 'a {
+        let read = to_read(joins);
         joins.iter().map(move |join| read.read(join))
     }
 
@@ -6639,7 +6644,7 @@ mod place_tests {
             // inside it, as `bytes` counts them.
             let laid = unsafe { Laid::over(&arena) };
             let rows = Table::laid_rows(&laid, at, 2);
-            Table::over(rows, joins_read(&joins), &chains, member_keys())
+            Table::over(rows, to_read(&joins), &chains, member_keys())
         };
         #[cfg(wz_on_use)]
         let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
@@ -6648,7 +6653,7 @@ mod place_tests {
         // Counted as the plan counts the groups a config names, the one way an open counts them.
         let table = Table::counted(
             crate::arena::group_rows(joins.len()),
-            joins_read(&joins),
+            to_read(&joins),
             &chains,
             member_keys(),
         )
