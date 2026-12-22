@@ -908,3 +908,7 @@ about = "ST: the stack of a put, a get and a read: the pin's room and the send's
 [[document]]
 path = "docs/size/steps/payload-arena.md"
 about = "PA: the payload pools as one arena, values as large as the memory with no heap (replacement PA)"
+
+[[document]]
+path = "docs/size/steps/listener-face-at-open.md"
+about = "A face a listener takes after the open allocates nothing: the pipeline's blocks are rows of the arena (replacement AO)"
