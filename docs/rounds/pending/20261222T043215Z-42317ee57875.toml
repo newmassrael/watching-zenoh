@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-7c's first part, ST-4c's steps folded into the open-in-stages replacement: the open's first stack peak falls from 10,072 to 7,880 B on the twin (ST-7a's endpoint extent and ST-4c's assemble_at and place_session frames add up without overlap), no 215 B copy is left, and the second peak stays at 11,720 B.
+'''
+changes = '''
+- The folded ST-4c steps (assemble_at and place_session frames) on ST-7a.
+- docs/size: ST-7c.toml with the measured numbers; open-stages.md section 5 records ST-7a 9,000 M and ST-7c's first part 7,880 M; ST-7b's target 6,900 E and ST-7d's 5,600 E.
+'''
+verification = '''
+- Twin stack (measured, base 2224ad142fd): s1 10,072 to 7,880 (-2,192); place_session 3,936 to 3,728; assemble_at 3,328 to 2,416; s2 11,720 unchanged.
+- size-verdict against the merge base: nostd -16, pdef -32, api +96, ship +176, RAM +0 (a structural step; recorded in its row).
+- wz-capi-coop --all-features --lib: no failure outside the known heap list; wz-capi-pico --lib 760 passed.
+- forms: pass.
+'''
+carry = '''
+- 1,256 B to ST-7's target of 6,624: ST-7b (judge before assemble_at, refused once as measured +1,628 and being reshaped) and ST-7d (split assemble_at and place_session into stages).
+- HostPlan~OpenPlan second form (1,249 B) joins ST-7's bodies to delete.
+'''
