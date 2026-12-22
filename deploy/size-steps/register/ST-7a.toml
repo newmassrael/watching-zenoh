@@ -1,0 +1,20 @@
+title = "an endpoint's extent read by a walk that keeps no value"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7"
+change = "I4fdfe6bb4333ab45554d0ff5eb4e341ddfee835c"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Step 1 of 4 of ST-7; s1 7,600 B estimated in the design, to be measured at its tip.
+estimate = [-64, 64]
+deletes = [
+    "locator_text::endpoint_extent's LinkConfigRead",
+    "locator_text::metadata_malformed's LinkConfigRead",
+    "open_source::without_material's LinkConfigRead of each pair",
+    "group_locator::read_metadata's LinkConfigRead",
+    "EndpointView::metadata_unread's LinkConfigRead",
+]
+adds = ["locator_grammar::config_extent", "locator_grammar::ConfigExtent", "locator_grammar::walk_pairs"]
+after = ["ST-7"]
