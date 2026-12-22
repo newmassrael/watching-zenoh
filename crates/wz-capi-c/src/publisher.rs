@@ -57,7 +57,7 @@ use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
-use crate::statement::PublishStatement;
+use crate::statement::stated_on;
 // The engine is its own type and answers the port's calls by the traits: the session's id
 // `z_publisher_id` reads, the links a stated declaration keeps (`PublisherState::stated`), and
 // what the tests ask of it.
@@ -395,7 +395,7 @@ impl RowLoan {
 }
 
 /// The bit of a publisher's facts word ([`FilterFacts::word`]) that says its declaration stated
-/// links, a retry or the all-or-none form ([`PublishStatement`]), which each write then reads off
+/// links, a retry or the all-or-none form ([`PublishOptions::statement`]), which each write then reads off
 /// its row: the first of the bits the word keeps for this ABI.
 #[cfg(feature = "switch-doors")]
 const STATED: u32 = 1 << FilterFacts::KIND_AT;
@@ -856,7 +856,7 @@ pub unsafe extern "C" fn z_declare_publisher(
             publisher,
             key_expr,
             options,
-            Ok(PublishStatement::default()),
+            Ok(PublishOptions::default()),
         )
     }
 }
@@ -889,7 +889,7 @@ pub(crate) unsafe fn declare_publisher_stated(
     publisher: *mut z_owned_publisher_t,
     key_expr: *const z_loaned_keyexpr_t,
     options: *mut z_publisher_options_t,
-    statement: Result<PublishStatement, ZResult>,
+    statement: Result<PublishOptions<'static>, ZResult>,
 ) -> ZResult {
     guarded(|| {
         if publisher.is_null() {
@@ -919,7 +919,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         // No door of a build without the switch doors states anything, and its rows keep no bytes
         // for what a statement states.
         #[cfg(not(feature = "switch-doors"))]
-        if statement != PublishStatement::default() {
+        if statement.statement().is_some() {
             return Z_EGENERIC;
         }
         // What the declaration stated is part of the options every write starts from, and a
@@ -932,7 +932,7 @@ pub(crate) unsafe fn declare_publisher_stated(
             Ok(stated) => stated,
             Err(refusal) => return refusal,
         };
-        let base = statement.apply(held.publication_options(ke, stated));
+        let base = stated_on(held.publication_options(ke, stated), &statement);
         let levels = QosLevels::of_options(&base);
         let encoding = base.encoding.as_ref().map(PublishEncoding::view);
         let Some(word) = FilterFacts::word_of(levels, encoding.map(|encoding| encoding.packed_id))
@@ -944,7 +944,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         };
         let plain = goes_plain(&base, levels, &engine);
         #[cfg(feature = "switch-doors")]
-        let word = if statement == PublishStatement::default() {
+        let word = if statement.statement().is_none() {
             word
         } else {
             word | STATED
@@ -998,7 +998,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         // filter still asks its Interest and answers the matching status.
         let lifted = engine.lift_write_filter(filter);
         #[cfg(feature = "switch-doors")]
-        let lifted = lifted && keep_stated(&engine, filter, statement).is_some();
+        let lifted = lifted && keep_stated(&engine, filter, &statement).is_some();
         if !lifted {
             engine.undeclare_write_filter(filter);
             return Z_EGENERIC;
@@ -1038,18 +1038,20 @@ pub(crate) unsafe fn declare_publisher_stated(
 fn keep_stated(
     engine: &crate::session::EngineHold,
     filter: wz_capi_port::FilterId,
-    statement: PublishStatement,
+    statement: &PublishOptions<'_>,
 ) -> Option<()> {
-    if statement.retry.is_none() && !statement.atomic {
+    if statement.admission_retry.is_none() && !statement.atomic_tx {
         return Some(());
     }
     let room = engine
         .keep_filter_room(filter, std::mem::size_of::<Stated>())
         .ok()?;
     let stated = Stated {
-        attempts: statement.retry.map_or(0, |retry| retry.attempts.get()),
-        delay_us: statement.retry.map_or(0, |retry| retry.delay_us),
-        atomic: statement.atomic,
+        attempts: statement
+            .admission_retry
+            .map_or(0, |retry| retry.attempts.get()),
+        delay_us: statement.admission_retry.map_or(0, |retry| retry.delay_us),
+        atomic: statement.atomic_tx,
     };
     // SAFETY: the bytes are the row's, as many as asked, written by no one else, and written with
     // no alignment.
@@ -1938,14 +1940,12 @@ mod engine_tests {
             assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
             for (statement, label) in [
                 (
-                    PublishStatement {
-                        retry: Some(retry),
-                        atomic: true,
-                        ..PublishStatement::default()
-                    },
+                    PublishOptions::default()
+                        .with_admission_retry(retry)
+                        .with_atomic_tx(),
                     "stated",
                 ),
-                (PublishStatement::default(), "CONTROL: nothing stated"),
+                (PublishOptions::default(), "CONTROL: nothing stated"),
             ] {
                 let mut publisher: z_owned_publisher_t = std::mem::zeroed();
                 assert_eq!(
@@ -1954,7 +1954,7 @@ mod engine_tests {
                         &mut publisher,
                         z_view_keyexpr_loan(&view),
                         std::ptr::null_mut(),
-                        Ok(statement),
+                        Ok(statement.clone()),
                     ),
                     Z_OK,
                     "{label}"
@@ -1963,8 +1963,8 @@ mod engine_tests {
                     publisher_handle(z_publisher_loan(&publisher)).expect("a declared publisher");
                 let (_, facts) = state.row().expect("a publisher of an open session");
                 let put = state.options(facts, SampleKind::Put);
-                assert_eq!(put.admission_retry, statement.retry, "{label}");
-                assert_eq!(put.atomic_tx, statement.atomic, "{label}");
+                assert_eq!(put.admission_retry, statement.admission_retry, "{label}");
+                assert_eq!(put.atomic_tx, statement.atomic_tx, "{label}");
                 assert_eq!(
                     z_undeclare_publisher(
                         (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()

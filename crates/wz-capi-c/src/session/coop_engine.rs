@@ -9624,8 +9624,9 @@ mod tests {
             z_owned_queryable_t, z_owned_subscriber_t, z_view_keyexpr_t,
         };
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-        use crate::statement::{PublishStatement, QueryStatement};
+        use crate::statement::QueryStatement;
         use wz_session_core::link_restriction::LinkRestriction;
+        use wz_session_core::publish_options::PublishOptions;
         use wz_session_core::session_zid::SessionZid;
 
         let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
@@ -9638,10 +9639,7 @@ mod tests {
                 .expect("a listen row of the build")
                 .get()])
             .expect("one slot");
-        let links = PublishStatement {
-            links: one_link,
-            ..PublishStatement::default()
-        };
+        let links = PublishOptions::default().with_links(one_link);
         let target = QueryStatement {
             links: LinkRestriction::Any,
             target_peer: Some(SessionZid::from([0x01])),
@@ -9685,13 +9683,13 @@ mod tests {
                     (&mut payload as *mut crate::abi::z_owned_bytes_t)
                         .cast::<crate::abi::z_moved_bytes_t>(),
                     std::ptr::null_mut(),
-                    Ok(links)
+                    Ok(links.clone())
                 ),
                 Z_OK,
                 "a put that states a link"
             );
             assert_eq!(
-                crate::put::delete_stated(loaned, ke, std::ptr::null_mut(), Ok(links)),
+                crate::put::delete_stated(loaned, ke, std::ptr::null_mut(), Ok(links.clone())),
                 Z_OK,
                 "a delete that states a link"
             );

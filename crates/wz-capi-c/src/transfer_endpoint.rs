@@ -102,8 +102,8 @@ mod port {
         z_moved_transport_events_listener_t, z_undeclare_transport_events_listener,
     };
     use crate::keyexpr::z_view_keyexpr_loan;
-    use crate::statement::PublishStatement;
     use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
+    use wz_session_core::publish_options::PublishOptions;
 
     /// What a binding asks of its session.
     pub(super) struct Facts {
@@ -254,9 +254,9 @@ mod port {
         {
             return Outcome::Unreachable;
         }
-        let statement = PublishStatement {
-            target_peer,
-            ..PublishStatement::default()
+        let statement = match target_peer {
+            Some(zid) => PublishOptions::default().with_target_peer(zid),
+            None => PublishOptions::default(),
         };
         match crate::put::put_published(
             session,

@@ -49,6 +49,7 @@ use wz_session_core::atomic_tx::{self, AtomicTxError};
 use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError, LINK_SLOTS};
 use wz_session_core::peer_target::{self, PeerTargetError};
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::{
@@ -66,7 +67,7 @@ use crate::querier::z_querier_options_t;
 use crate::query::z_queryable_options_t;
 use crate::result::{ZResult, WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_ENULL};
 use crate::session::session_handle;
-use crate::statement::{PublishStatement, QueryStatement};
+use crate::statement::QueryStatement;
 use crate::sub::z_subscriber_options_t;
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
@@ -292,31 +293,36 @@ impl Stated for wz_capi_c_entity_ext_t {
 }
 
 impl Stated for wz_capi_c_publish_ext_t {
-    type Shape = PublishStatement;
-    type Admitted = PublishStatement;
+    type Shape = PublishOptions<'static>;
+    type Admitted = PublishOptions<'static>;
 
-    fn shape(ext: Option<&Self>) -> Result<PublishStatement, ZResult> {
+    /// The options that state what `ext` states and nothing else.
+    fn shape(ext: Option<&Self>) -> Result<PublishOptions<'static>, ZResult> {
+        let stated = PublishOptions::default();
         let Some(ext) = ext else {
-            return Ok(PublishStatement::default());
+            return Ok(stated);
         };
-        Ok(PublishStatement {
-            links: restriction_of(ext.link_mask).map_err(link_refusal)?,
-            retry: retry_value(ext.attempts, ext.delay_ms)?,
-            atomic: ext.all_or_none != 0,
-            #[cfg(feature = "transfer-endpoint")]
-            target_peer: None,
+        let stated = stated.with_links(restriction_of(ext.link_mask).map_err(link_refusal)?);
+        let stated = match retry_value(ext.attempts, ext.delay_ms)? {
+            Some(retry) => stated.with_admission_retry(retry),
+            None => stated,
+        };
+        Ok(if ext.all_or_none != 0 {
+            stated.with_atomic_tx()
+        } else {
+            stated
         })
     }
 
     /// The links, then the retry, then the all-or-none form, the first refusal answering.
     fn admit(
-        stated: PublishStatement,
+        stated: PublishOptions<'static>,
         policy: &SessionPolicy,
-    ) -> Result<PublishStatement, ZResult> {
+    ) -> Result<PublishOptions<'static>, ZResult> {
         let links = stated.links.admit_by(policy).map_err(link_refusal)?;
-        admit_retry(stated.retry, policy)?;
-        admit_atomic(stated.atomic, policy)?;
-        Ok(PublishStatement { links, ..stated })
+        admit_retry(stated.admission_retry, policy)?;
+        admit_atomic(stated.atomic_tx, policy)?;
+        Ok(stated.with_links(links))
     }
 }
 
@@ -622,8 +628,22 @@ mod tests {
     /// What a publish states, admitted under the snapshot an open resolves.
     fn publish_statement(
         ext: Option<&wz_capi_c_publish_ext_t>,
-    ) -> Result<PublishStatement, ZResult> {
+    ) -> Result<PublishOptions<'static>, ZResult> {
         super::admitted_by(ext, &opened())
+    }
+
+    /// Whether `got` states the links `links`, the retry `retry` and, where `atomic`, the
+    /// all-or-none form, and no node.
+    fn states(
+        got: &PublishOptions<'_>,
+        links: LinkRestriction,
+        retry: Option<AdmissionRetry>,
+        atomic: bool,
+    ) -> bool {
+        got.links == links
+            && got.admission_retry == retry
+            && got.atomic_tx == atomic
+            && got.target_peer.is_none()
     }
 
     /// What a query states, admitted under the snapshot an open resolves.
@@ -667,18 +687,17 @@ mod tests {
         publish.delay_ms = 10;
         publish.all_or_none = 1;
         assert_eq!(
-            super::admitted_by(Some(&publish), &on),
-            Ok(PublishStatement {
-                links: LinkRestriction::only([0]).expect("one slot"),
-                retry: Some(AdmissionRetry::new(2, 10_000).expect("a further pass")),
-                atomic: true,
-                #[cfg(feature = "transfer-endpoint")]
-                target_peer: None,
-            })
+            super::admitted_by(Some(&publish), &on).map(|got| states(
+                &got,
+                LinkRestriction::only([0]).expect("one slot"),
+                Some(AdmissionRetry::new(2, 10_000).expect("a further pass")),
+                true,
+            )),
+            Ok(true)
         );
         assert_eq!(
-            super::admitted_by(Some(&publish), &off),
-            Err(WZ_CAPI_C_E_POLICY_OFF)
+            super::admitted_by(Some(&publish), &off).err(),
+            Some(WZ_CAPI_C_E_POLICY_OFF)
         );
         let mut query = wz_capi_c_query_ext_t::OFF;
         query.has_target = 1;
@@ -897,10 +916,10 @@ mod tests {
             entity_links(Some(&wz_capi_c_entity_ext_t::OFF)),
             Ok(LinkRestriction::Any)
         );
-        assert_eq!(publish_statement(None), Ok(PublishStatement::default()));
+        assert_eq!(publish_statement(None).map(|got| got.statement()), Ok(None));
         assert_eq!(
-            publish_statement(Some(&wz_capi_c_publish_ext_t::OFF)),
-            Ok(PublishStatement::default())
+            publish_statement(Some(&wz_capi_c_publish_ext_t::OFF)).map(|got| got.statement()),
+            Ok(None)
         );
         assert_eq!(query_statement(None), Ok(QueryStatement::default()));
         assert_eq!(
@@ -928,11 +947,15 @@ mod tests {
         publish.link_mask = 0b110;
         decided(
             links_on(),
-            PublishStatement {
-                links: LinkRestriction::only([1, 2]).expect("two slots"),
-                ..PublishStatement::default()
-            },
-            publish_statement(Some(&publish)),
+            true,
+            publish_statement(Some(&publish)).map(|got| {
+                states(
+                    &got,
+                    LinkRestriction::only([1, 2]).expect("two slots"),
+                    None,
+                    false,
+                )
+            }),
         );
         let mut query = wz_capi_c_query_ext_t::OFF;
         query.link_mask = 0b110;
@@ -953,11 +976,15 @@ mod tests {
         publish.delay_ms = 20;
         decided(
             retry_on(),
-            PublishStatement {
-                retry: Some(AdmissionRetry::new(3, 20_000).expect("a further pass")),
-                ..PublishStatement::default()
-            },
-            publish_statement(Some(&publish)),
+            true,
+            publish_statement(Some(&publish)).map(|got| {
+                states(
+                    &got,
+                    LinkRestriction::Any,
+                    Some(AdmissionRetry::new(3, 20_000).expect("a further pass")),
+                    false,
+                )
+            }),
         );
         // Half a retry is no retry, whatever the policy: it is refused in the statement's shape,
         // as `wz_capi_c.h` says of a retry of no pass or no delay.
@@ -966,8 +993,8 @@ mod tests {
             half.attempts = attempts;
             half.delay_ms = delay_ms;
             assert_eq!(
-                publish_statement(Some(&half)),
-                Err(Z_EINVAL),
+                publish_statement(Some(&half)).err(),
+                Some(Z_EINVAL),
                 "{attempts} passes, {delay_ms} ms"
             );
         }
@@ -975,7 +1002,7 @@ mod tests {
         let mut wide = wz_capi_c_publish_ext_t::OFF;
         wide.attempts = 256;
         wide.delay_ms = 1;
-        assert_eq!(publish_statement(Some(&wide)), Err(Z_EINVAL));
+        assert_eq!(publish_statement(Some(&wide)).err(), Some(Z_EINVAL));
     }
 
     #[test]
@@ -984,21 +1011,17 @@ mod tests {
         publish.all_or_none = 1;
         decided(
             atomic_on(),
-            PublishStatement {
-                atomic: true,
-                ..PublishStatement::default()
-            },
-            publish_statement(Some(&publish)),
+            true,
+            publish_statement(Some(&publish))
+                .map(|got| states(&got, LinkRestriction::Any, None, true)),
         );
         // Any non-zero byte states it.
         publish.all_or_none = 0x80;
         decided(
             atomic_on(),
-            PublishStatement {
-                atomic: true,
-                ..PublishStatement::default()
-            },
-            publish_statement(Some(&publish)),
+            true,
+            publish_statement(Some(&publish))
+                .map(|got| states(&got, LinkRestriction::Any, None, true)),
         );
     }
 
@@ -1031,16 +1054,16 @@ mod tests {
         publish.delay_ms = 10;
         publish.all_or_none = 1;
         let all_on = links_on() && retry_on() && atomic_on();
-        let got = publish_statement(Some(&publish));
+        let got = publish_statement(Some(&publish)).map(|got| {
+            states(
+                &got,
+                LinkRestriction::only([0]).expect("one slot"),
+                Some(AdmissionRetry::new(2, 10_000).expect("a further pass")),
+                true,
+            )
+        });
         if all_on {
-            assert_eq!(
-                got,
-                Ok(PublishStatement {
-                    links: LinkRestriction::only([0]).expect("one slot"),
-                    retry: Some(AdmissionRetry::new(2, 10_000).expect("a further pass")),
-                    atomic: true,
-                })
-            );
+            assert_eq!(got, Ok(true));
         } else {
             assert_eq!(got, Err(WZ_CAPI_C_E_POLICY_OFF));
         }
