@@ -731,7 +731,9 @@ impl PutHead {
         let mut front = [0u8; PUT_ROOM];
         let len = self.write_front(&mut front, value)?;
         out.bytes(front.get(..len).unwrap_or(&front));
-        value.each(&mut |piece| out.bytes(piece));
+        value.each(crate::thin_call::OnBytes::new(&mut |piece| {
+            out.bytes(piece)
+        }));
         Ok(())
     }
 

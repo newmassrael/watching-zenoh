@@ -1,7 +1,9 @@
 title = "the Linux release laid out by its own plan, the committed list read by Windows alone"
 design = "docs/design/rss-parity.md"
 section = "7.6"
-status = "not-started"
+status = "branch"
+branch = "c42-runtext-1221"
+change = "I7a67f7d1c768ea89f97d620f41ae36e9c7238e57"
 families = ["platform"]
 cases = ["*"]
 owner = "c42-runtext-1221"

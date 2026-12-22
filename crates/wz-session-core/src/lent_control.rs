@@ -800,11 +800,11 @@ pub fn interest_final_propagated<'a>(interest_id: u64) -> LentInterest<'a> {
 #[derive(Clone, Copy)]
 pub struct InterestOf<'a, 'i>(pub &'a LentInterest<'i>);
 
-impl crate::tx_buf::WireWrite for InterestOf<'_, '_> {
+impl InterestOf<'_, '_> {
     // Out of line: a sender that hands it on through a closure of its own calls this body and
     // does not carry a copy of it.
     #[inline(never)]
-    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+    pub fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let Ok(()) = self.0.encode(out);
         Ok(())
     }
@@ -864,11 +864,11 @@ impl ResponseFinalOf {
 }
 
 #[cfg(feature = "codec-response-final")]
-impl crate::tx_buf::WireWrite for ResponseFinalOf {
+impl ResponseFinalOf {
     // Out of line: a sender that hands it on through a closure of its own calls this body and
     // does not carry a copy of it.
     #[inline(never)]
-    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+    pub fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let Ok(()) = self.encode(out);
         Ok(())
     }
@@ -878,8 +878,9 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
 
 /// A declaration written from its parts, as the arguments of the writer of this module that
 /// makes it: every declaration a session sends its link, and every one a group sends, where an
-/// owned `DeclareOwned` would be built only to be encoded and dropped. Its writer (its `WireWrite`) is one body, not
-/// generic, so the encoder of each kind is compiled once into it whoever sends the declaration.
+/// owned `DeclareOwned` would be built only to be encoded and dropped. Its writer
+/// (`WrittenDeclaration::write_wire`) is one body, not generic, so the encoder of each kind is
+/// compiled once into it whoever sends the declaration.
 ///
 /// Each kind is here where a sender of it is: a link's under its own declaration plane, and a
 /// group's (`session-multicast` with a heap) under the plane the group declares it by.
@@ -1200,7 +1201,7 @@ impl LentDeclaration<'_> {
     }
 
     /// The declaration as a session of `form` writes it to its link
-    /// ([`crate::tx_buf::WireWrite`]), in an envelope that names no interest
+    /// ([`crate::tx_buf::WireWriter`]), in an envelope that names no interest
     /// ([`WrittenDeclaration::in_interest`]).
     pub fn written_as(&self, form: DeclareQosExt) -> WrittenDeclaration<'_, '_> {
         WrittenDeclaration {
@@ -1604,11 +1605,11 @@ impl<'d> WrittenDeclaration<'d, '_> {
         feature = "declare-relay"
     )
 ))]
-impl crate::tx_buf::WireWrite for WrittenDeclaration<'_, '_> {
+impl WrittenDeclaration<'_, '_> {
     // Out of line: a sender that hands it on through a closure of its own calls this body and
     // does not carry a copy of it.
     #[inline(never)]
-    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+    pub fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         self.declaration
             .lay(self.form, self.interest, self.namespace, out)
     }
@@ -1776,7 +1777,12 @@ mod tests {
     fn one_kind(declaration: &LentDeclaration<'_>) -> (Vec<u8>, u8) {
         use wz_codecs::declare::DeclareWire;
         use wz_codecs::lent::Declare;
-        let bytes = written_by(&declaration.written_as(DeclareQosExt::Stamped)).expect("written");
+        let bytes = written_by(crate::tx_buf::WireWriter::new(
+            &|out: &mut crate::tx_buf::Layout<'_>| {
+                (declaration.written_as(DeclareQosExt::Stamped)).write_wire(out)
+            },
+        ))
+        .expect("written");
         assert_eq!(
             declaration.encoded_len(DeclareQosExt::Stamped),
             bytes.len(),
@@ -1805,7 +1811,12 @@ mod tests {
         )
     ))]
     fn refused(declaration: &LentDeclaration<'_>) -> Option<CodecError> {
-        let refusal = written_by(&declaration.written_as(DeclareQosExt::Stamped)).err();
+        let refusal = written_by(crate::tx_buf::WireWriter::new(
+            &|out: &mut crate::tx_buf::Layout<'_>| {
+                (declaration.written_as(DeclareQosExt::Stamped)).write_wire(out)
+            },
+        ))
+        .err();
         if refusal.is_some() {
             assert_eq!(
                 declaration.encoded_len(DeclareQosExt::Stamped),
@@ -2824,9 +2835,9 @@ mod tests {
 
     /// A message written by one of the writers a link and a group both send with, into a vector.
     #[cfg(feature = "alloc")]
-    fn written_by(writer: &dyn crate::tx_buf::WireWrite) -> Result<Vec<u8>, CodecError> {
+    fn written_by(writer: crate::tx_buf::WireWriter<'_>) -> Result<Vec<u8>, CodecError> {
         let mut bytes = Vec::new();
-        crate::tx_buf::over_vec(&mut bytes, |out| writer.write_body(out))?;
+        crate::tx_buf::over_vec(&mut bytes, |out| writer.call(out))?;
         Ok(bytes)
     }
 
@@ -2860,7 +2871,10 @@ mod tests {
         let last = LentDeclaration::FinalReply { interest_id: 0 };
         for (form, expected) in final_reply_forms() {
             let written = last.written_as(form);
-            let bytes = written_by(&written).expect("written");
+            let bytes = written_by(crate::tx_buf::WireWriter::new(
+                &|out: &mut crate::tx_buf::Layout<'_>| written.write_wire(out),
+            ))
+            .expect("written");
             assert_eq!(bytes, expected, "{form:?}");
             assert_eq!(written.encoded_len(), expected.len(), "{form:?}");
             assert_eq!(written.qos(), QOS_DECLARE, "{form:?}");
@@ -2881,7 +2895,10 @@ mod tests {
         for request_id in [0u32, 7, 1 << 28, u32::MAX] {
             for qos in levels {
                 let writer = ResponseFinalOf { request_id, qos };
-                let bytes = written_by(&writer).expect("written");
+                let bytes = written_by(crate::tx_buf::WireWriter::new(
+                    &|out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out),
+                ))
+                .expect("written");
                 assert_eq!(bytes, writer.encode_to_vec(), "{request_id} {qos:?}");
                 assert_eq!(
                     response_final_len(request_id, qos),
@@ -2890,7 +2907,12 @@ mod tests {
                 );
                 // Counted by the writer where its sink is a transmit buffer a count stands in for.
                 #[cfg(feature = "transport-tx-lend")]
-                assert_eq!(crate::tx_buf::encoded_len(&writer), bytes.len());
+                assert_eq!(
+                    crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(
+                        &|out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out)
+                    )),
+                    bytes.len()
+                );
             }
         }
     }
@@ -2908,11 +2930,16 @@ mod tests {
             interest_exact(9, InterestKinds::TOKENS, true, true, Some((5, Some("a/b"))))
                 .expect("a short key"),
         ] {
-            let bytes = written_by(&InterestOf(&interest)).expect("written");
+            let bytes = written_by(crate::tx_buf::WireWriter::new(
+                &|out: &mut crate::tx_buf::Layout<'_>| InterestOf(&interest).write_wire(out),
+            ))
+            .expect("written");
             assert_eq!(bytes, interest.encode_to_vec());
             #[cfg(feature = "transport-tx-lend")]
             assert_eq!(
-                crate::tx_buf::encoded_len(&InterestOf(&interest)),
+                crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(
+                    &|out: &mut crate::tx_buf::Layout<'_>| InterestOf(&interest).write_wire(out)
+                )),
                 bytes.len()
             );
             compared += 1;
@@ -2934,7 +2961,6 @@ mod tests {
     ))]
     #[test]
     fn the_one_writer_of_a_declaration_writes_its_kind_alone() {
-        use crate::tx_buf::WireWrite;
         let cases = [
             (
                 LentDeclaration::FinalReply { interest_id: 42 },
@@ -2979,8 +3005,12 @@ mod tests {
             ),
         ];
         for (declaration, expected) in &cases {
-            let bytes =
-                written_by(&declaration.written_as(DeclareQosExt::Stamped)).expect("written");
+            let bytes = written_by(crate::tx_buf::WireWriter::new(
+                &|out: &mut crate::tx_buf::Layout<'_>| {
+                    (declaration.written_as(DeclareQosExt::Stamped)).write_wire(out)
+                },
+            ))
+            .expect("written");
             assert_eq!(&bytes, expected);
             assert_eq!(declaration.encoded_len(DeclareQosExt::Stamped), bytes.len());
             assert_eq!(
@@ -3054,7 +3084,10 @@ mod tests {
         let marked = declaration
             .written_as(DeclareQosExt::Stamped)
             .in_interest(Some(0));
-        let bytes = written_by(&marked).expect("written");
+        let bytes = written_by(crate::tx_buf::WireWriter::new(
+            &|out: &mut crate::tx_buf::Layout<'_>| marked.write_wire(out),
+        ))
+        .expect("written");
         assert_eq!(
             bytes,
             peer_in(
@@ -3065,19 +3098,30 @@ mod tests {
         );
         assert_eq!(marked.encoded_len(), bytes.len(), "the count");
         assert_ne!(
-            written_by(&declaration.written_as(DeclareQosExt::Stamped)).expect("written"),
+            written_by(crate::tx_buf::WireWriter::new(
+                &|out: &mut crate::tx_buf::Layout<'_>| declaration
+                    .written_as(DeclareQosExt::Stamped)
+                    .write_wire(out)
+            ))
+            .expect("written"),
             bytes,
             "CONTROL: a declaration in no interest's envelope carries none"
         );
         let reply = LentDeclaration::FinalReply { interest_id: 42 };
         assert_eq!(
-            written_by(
-                &reply
+            written_by(crate::tx_buf::WireWriter::new(
+                &|out: &mut crate::tx_buf::Layout<'_>| reply
                     .written_as(DeclareQosExt::Stamped)
                     .in_interest(Some(0))
-            )
+                    .write_wire(out)
+            ))
             .expect("written"),
-            written_by(&reply.written_as(DeclareQosExt::Stamped)).expect("written"),
+            written_by(crate::tx_buf::WireWriter::new(
+                &|out: &mut crate::tx_buf::Layout<'_>| reply
+                    .written_as(DeclareQosExt::Stamped)
+                    .write_wire(out)
+            ))
+            .expect("written"),
             "an answer keeps its own interest"
         );
     }
@@ -3562,7 +3606,14 @@ mod tests {
                     owned_declare(&decorated),
                     "{form:?} declaration {at}"
                 );
-                assert_eq!(written_by(&under).as_ref(), Ok(&bytes), "{form:?} {at}");
+                assert_eq!(
+                    written_by(crate::tx_buf::WireWriter::new(
+                        &|out: &mut crate::tx_buf::Layout<'_>| under.write_wire(out)
+                    ))
+                    .as_ref(),
+                    Ok(&bytes),
+                    "{form:?} {at}"
+                );
                 assert_eq!(under.encoded_len(), bytes.len(), "{form:?} {at}");
                 assert_eq!(
                     bare.under_namespace(None).to_vec(),
@@ -3613,7 +3664,13 @@ mod tests {
             );
             let under = bare.under_namespace(Some("ns"));
             assert_eq!(under.to_vec().err(), Some(CodecError::LengthOutOfRange));
-            assert_eq!(written_by(&under).err(), Some(CodecError::LengthOutOfRange));
+            assert_eq!(
+                written_by(crate::tx_buf::WireWriter::new(
+                    &|out: &mut crate::tx_buf::Layout<'_>| under.write_wire(out)
+                ))
+                .err(),
+                Some(CodecError::LengthOutOfRange)
+            );
             assert_eq!(under.encoded_len(), 0);
         }
         let aliased = LentDeclaration::Subscriber {

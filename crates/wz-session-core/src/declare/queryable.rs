@@ -880,7 +880,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
             crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
             declare,
             peer_keyexpr_table,
-            &|_| false,
+            super::remote::LocalMatch::new(&|_| false),
             crate::declare::remote::Watches::every(),
         );
     }
@@ -1031,8 +1031,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
         let (peer, keys) = peer.parts();
-        self.0
-            .reevaluate_matching(KIND, &peer.0, keys, &querier_half(local_matching))
+        self.0.reevaluate_matching(
+            KIND,
+            &peer.0,
+            keys,
+            super::remote::LocalMatch::new(&querier_half(local_matching)),
+        )
     }
 
     /// The peer's link died: drop every declaration it had made and re-evaluate the matching
@@ -1053,7 +1057,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             KIND,
             &mut peer.0,
             keys,
-            &querier_half(local_matching),
+            super::remote::LocalMatch::new(&querier_half(local_matching)),
         )
     }
 
@@ -1117,7 +1121,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             keys,
             body,
             peer_keyexpr_table,
-            &querier_half(local_matching),
+            super::remote::LocalMatch::new(&querier_half(local_matching)),
         );
     }
 
@@ -1140,7 +1144,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             keys,
             body,
             peer_keyexpr_table,
-            crate::declare::remote::Reads::every(&querier_half(local_matching)),
+            crate::declare::remote::Reads::every(super::remote::LocalMatch::new(&querier_half(
+                local_matching,
+            ))),
         );
     }
 
@@ -1174,7 +1180,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             keys,
             messages,
             peer_keyexpr_table,
-            &querier_half(local_matching),
+            super::remote::LocalMatch::new(&querier_half(local_matching)),
         );
     }
 
@@ -1186,7 +1192,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local: &dyn Fn(&Criterion) -> bool,
+        local: super::remote::LocalMatch<'_>,
     ) {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
@@ -1206,7 +1212,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
         &mut self,
         peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
-        local: &dyn Fn(&Criterion) -> bool,
+        local: super::remote::LocalMatch<'_>,
     ) -> usize {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
@@ -1223,7 +1229,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local: &dyn Fn(&Criterion) -> bool,
+        local: super::remote::LocalMatch<'_>,
         watches: crate::declare::remote::Watches<'_>,
     ) -> crate::declare::remote::Told {
         let (peer, lent) = peer.into_lent();

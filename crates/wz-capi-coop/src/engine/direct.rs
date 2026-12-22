@@ -2372,7 +2372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// before it turns to its other tasks: the send that holds the lock may wait for room only this
     /// session's read makes.
     #[cfg(all(wz_send_lock, wz_in_place))]
-    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+    fn sends(&mut self, waits: bool, mut step: wz_session_core::thin_call::Step<'_>) -> bool {
         self.let_go();
         let send = if waits {
             Some(self.engine.send_held())
@@ -2382,7 +2382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         };
         if send.is_some() {
-            step();
+            step.call();
         }
         send.is_some()
     }
@@ -2585,8 +2585,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.records.owed_answer.stops() {
             return false;
         }
+        // Nor is a Request there asked whether the read stops for room: a link whose read stops
+        // takes no next unit (`Session::reads_stop_for_room`).
         #[cfg(wz_owes_answers)]
-        if self.owes_unkept() {
+        if self.owes_unkept() || self.stops_for_room() {
             return false;
         }
         !self.engine.closed.load(Ordering::Acquire)
