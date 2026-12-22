@@ -1000,9 +1000,11 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
 
 /// A session under a namespace writes no Put from a head it judged once, as the link rewrites the
 /// key of every message the session originates: no take keeps its publisher's bare puts, so each
-/// takes the session, none is sent as prepared, and every one reaches the router. Turned red by a
-/// head kept where the link rewrites its keys (`SessionLinkActions::kept_head`), or by a plan
-/// kept with no head (`Session::keep_plan`).
+/// takes the session, none is sent as prepared, none is written from its head (the link is sent
+/// the owned message), and every one reaches the router. Turned red by a head kept where the link
+/// rewrites its keys (`SessionLinkActions::kept_head`), by a plan kept with no head
+/// (`Session::keep_plan`), or by an owned send counted as written from the head
+/// (`LinkLeg::owned_sent`).
 #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
 #[test]
 fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
@@ -1031,7 +1033,7 @@ fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
             });
         });
 
-        let (taken, ready) = (takes(&engine), prepared(&engine));
+        let (taken, ready, headed) = (takes(&engine), prepared(&engine), planned(&engine));
         for _ in 0..3 {
             assert_eq!(
                 engine.publish_filtered(filter, b"v", super::bare()),
@@ -1040,6 +1042,7 @@ fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
         }
         assert_eq!(takes(&engine) - taken, 3, "each put takes the session");
         assert_eq!(prepared(&engine), ready, "and none is sent as prepared");
+        assert_eq!(planned(&engine), headed, "nor written from its head");
         sim.reads_until(&engine, "the router to receive the puts", || {
             router.seen(|s| s.pushes) == 3
         });

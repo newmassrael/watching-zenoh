@@ -514,39 +514,6 @@ pub(in crate::engine) struct KeptLeg<'a> {
     pub(in crate::engine) send: wz_session_core::session_actions::SendAs,
 }
 
-#[cfg(wz_prepared_puts)]
-impl KeptLeg<'_> {
-    /// [`Leg::send_to`] of a kept put under the name the link's sends are made under: the head
-    /// written as its take kept it. A kept head is one the link writes from its parts, so the link
-    /// never hands the put back for an owned send.
-    #[cfg_attr(not(any(wz_one_link, all(wz_send_lock, wz_in_place))), inline(never))]
-    fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        &self,
-        actions: &LinkActions<C, D>,
-        how: FaceSend,
-    ) -> LegSent {
-        let sent = actions.send_kept(
-            self.named,
-            &self.head,
-            wz_session_core::byte_run::RunRef::of(self.payload),
-            self.send,
-            push_ask(how),
-        );
-        debug_assert!(sent.is_some(), "a link hands back a head it kept");
-        let (outcome, fate) = match sent {
-            Some(Ok(Probed::NoRoom)) => (Ok(0), LegFate::NoRoom),
-            Some(sent) => leg_sent(actions, sent.map(|_| ())),
-            None => (Ok(0), LegFate::TookNothing),
-        };
-        LegSent {
-            outcome,
-            fate,
-            #[cfg(test)]
-            planned: fate == LegFate::Took,
-        }
-    }
-}
-
 /// The leg each face of a put is sent: a take's, which each link writes as its parts say, or a
 /// kept put's, which each link writes from the head its take kept.
 #[derive(Clone, Copy)]
@@ -569,11 +536,7 @@ impl<'l, 'a> Leg<'l, 'a> {
     ) -> LegSent {
         // One send in either case: two would each inline the whole of it.
         let named = (sender != 0).then(|| actions.set_chain_sender(sender));
-        let sent = match self {
-            Self::Taken(leg) => leg.send_as(actions, how),
-            #[cfg(wz_prepared_puts)]
-            Self::Kept(leg) => leg.send_as(actions, how),
-        };
+        let sent = self.send_as(actions, how);
         if let Some(named) = named {
             actions.set_chain_sender(named);
         }
@@ -587,6 +550,70 @@ impl<'l, 'a> Leg<'l, 'a> {
             Self::Taken(leg) => Some(leg),
             #[cfg(wz_prepared_puts)]
             Self::Kept(_) => None,
+        }
+    }
+
+    /// [`Self::send_to`] under the name the link's sends are made under, one body for either
+    /// leg: a take's is written as its parts say, and a link that does not take the plain form
+    /// (one that rewrites the keys the session originates) is sent the owned message in its place;
+    /// a kept put's is written from the head its take kept, which such a link never kept.
+    // Out of line: the session's sends are inlined into this one body, and each caller pays only
+    // the call and the name set around it. One thread's one link has one caller, and so has the
+    // send lock's one walk of a put's faces where every send ends in its call (`write_face`).
+    #[cfg_attr(not(any(wz_one_link, all(wz_send_lock, wz_in_place))), inline(never))]
+    fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        self,
+        actions: &LinkActions<C, D>,
+        how: FaceSend,
+    ) -> LegSent {
+        let (sent, _from_head) = match self {
+            Self::Taken(leg) => {
+                #[cfg(feature = "transport-shm")]
+                if let Some(sent) = leg
+                    .put
+                    .shm
+                    .and_then(|buffer| leg.send_shm_to(actions, how, buffer))
+                {
+                    return sent;
+                }
+                let (key, parts) = leg.push_on(actions);
+                match actions.send_put(key, parts, leg.put.send, push_ask(how)) {
+                    Some(sent) => (sent, parts.takes_head(key)),
+                    None => return leg.owned_sent(actions, key, how),
+                }
+            }
+            #[cfg(wz_prepared_puts)]
+            Self::Kept(leg) => {
+                let sent = actions.send_kept(
+                    leg.named,
+                    &leg.head,
+                    wz_session_core::byte_run::RunRef::of(leg.payload),
+                    leg.send,
+                    push_ask(how),
+                );
+                debug_assert!(sent.is_some(), "a link hands back a head it kept");
+                match sent {
+                    Some(sent) => (sent, true),
+                    None => {
+                        return LegSent {
+                            outcome: Ok(0),
+                            fate: LegFate::TookNothing,
+                            #[cfg(test)]
+                            planned: false,
+                        }
+                    }
+                }
+            }
+        };
+        let (outcome, fate) = match sent {
+            Ok(Probed::NoRoom) => (Ok(0), LegFate::NoRoom),
+            sent => leg_sent(actions, sent.map(|_| ())),
+        };
+        LegSent {
+            outcome,
+            fate,
+            #[cfg(test)]
+            planned: fate == LegFate::Took && _from_head,
         }
     }
 }
@@ -825,6 +852,40 @@ impl LinkLeg<'_> {
         #[cfg(not(feature = "routing-namespace"))]
         let _ = actions;
         Ok(msg)
+    }
+
+    /// The leg sent as its owned message (`Self::owned_push`), where the link of `actions` takes
+    /// the put from no parts: the owned message is not written from the publisher's head.
+    fn owned_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        key: NamedKey<'_>,
+        how: FaceSend,
+    ) -> LegSent {
+        let wz_session_core::session_actions::SendAs {
+            reliable,
+            express,
+            priority,
+        } = self.put.send;
+        let (outcome, fate) = match self.owned_push(actions, key) {
+            Ok(push) => {
+                let sent = actions.send_network_message_asked(
+                    push,
+                    reliable,
+                    express,
+                    priority,
+                    asked_by(how),
+                );
+                leg_sent(actions, sent)
+            }
+            Err(refused) => (Err(refused), LegFate::TookNothing),
+        };
+        LegSent {
+            outcome,
+            fate,
+            #[cfg(test)]
+            planned: false,
+        }
     }
 
     /// What the link of `actions`, the face at place `at`, answers a pass of a put sent under
@@ -1175,67 +1236,6 @@ impl LinkLeg<'_> {
                 }
             },
         )
-    }
-
-    /// [`Leg::send_to`] of a take's leg under the name the link's sends are made under. A link that does not
-    /// take the plain form (one that rewrites the keys the session originates) is sent the owned
-    /// message in its place.
-    // Out of line: the session's sends are inlined into this one body, and each caller pays only
-    // the call and the name set around it. One thread's one link has one caller, and so has the
-    // send lock's one walk of a put's faces where every send ends in its call (`write_face`).
-    #[cfg_attr(not(any(wz_one_link, all(wz_send_lock, wz_in_place))), inline(never))]
-    pub(in crate::engine) fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        &self,
-        actions: &LinkActions<C, D>,
-        how: FaceSend,
-    ) -> LegSent {
-        let PutBody {
-            payload: _,
-            kind: _,
-            meta: _,
-            send,
-            head: _,
-            shm,
-            #[cfg(not(wz_face_places))]
-                reach: _,
-        } = *self.put;
-        #[cfg(feature = "transport-shm")]
-        if let Some(sent) = shm.and_then(|buffer| self.send_shm_to(actions, how, buffer)) {
-            return sent;
-        }
-        #[cfg(not(feature = "transport-shm"))]
-        let _ = shm;
-        let (key, parts) = self.push_on(actions);
-        let (outcome, fate) = match actions.send_put(key, parts, send, push_ask(how)) {
-            Some(Ok(Probed::NoRoom)) => (Ok(0), LegFate::NoRoom),
-            Some(sent) => leg_sent(actions, sent.map(|_| ())),
-            None => {
-                let wz_session_core::session_actions::SendAs {
-                    reliable,
-                    express,
-                    priority,
-                } = send;
-                match self.owned_push(actions, key) {
-                    Ok(push) => {
-                        let sent = actions.send_network_message_asked(
-                            push,
-                            reliable,
-                            express,
-                            priority,
-                            asked_by(how),
-                        );
-                        leg_sent(actions, sent)
-                    }
-                    Err(refused) => (Err(refused), LegFate::TookNothing),
-                }
-            }
-        };
-        LegSent {
-            outcome,
-            fate,
-            #[cfg(test)]
-            planned: fate == LegFate::Took && parts.takes_head(key),
-        }
     }
 }
 
