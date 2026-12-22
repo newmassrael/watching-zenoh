@@ -111,18 +111,19 @@ Ir is the measured form's, 64 B, self, a message (M), and a frame (x 29.0).
 | T5 | `InputTurn::datagram` to `walk_records_in_place`, and `DirectSink::walk_lent`'s part a frame | `crates/wz-session-core/src/drive.rs`, direct.rs @ `fn walk_lent(` | 5.35 + 12.6 (E: the slope of its self over the two sizes) | 155 + 365 | P5 |
 | | **read, batch and drive, the frame's layers of section 1.1** | | **67.8** | **1,966** | reference **711** |
 
-Why a pass takes one frame of a link that keeps sending (R):
+Why a pass takes one frame of a link that keeps sending (R, at `4d18f105836`):
 
-- `StreamFlow::receive` reads the socket only for a batch it lacks a part of (`Front::Partial`); a
-  buffer that ends where a batch ends returns with no read (stream_link.rs @
-  `// Short of what the front needs, it would answer as it did: the stream is read`).
-- `run_rx` goes on past a unit only while the link's buffer holds a whole one
-  (walk.rs @ `while took && settled && !left && rx.holds_whole_unit() && hand.reads_on() {`), by a
-  rule written for fairness (`crates/wz-runtime-coop/src/session_drive.rs` @
-  `fn holds_whole_unit(&self) -> bool {`: a read goes on to the next face rather than reading one
-  peer's stream for as long as that peer sends).
-- So on a link whose sender cuts a batch per write, every frame ends its walk, the pass ends, and
-  the next pass waits (W1 to W5) and turns (T1 to T3) before the next receive (T4).
+- The receive's own loop over batches (`Asked::ReadOn`) goes on only where the sink runs on, and
+  the engine's sink does not after a unit that called the program
+  (`crates/wz-capi-coop/src/engine/direct.rs` @ `!core::mem::take(&mut self.loud) && self.reads_on()`):
+  a frame of samples is a take of its own, and whether a second follows is the walk's run's.
+- The run went on past a unit only while the link's buffer held a whole one
+  (`FaceRx::holds_whole_unit`), by a rule written for fairness: a stream whose read filled its
+  buffer holds the part of a batch whose rest is in the stack, and the walk ended there rather
+  than read one peer's stream for as long as that peer sends.
+- That input is held all the same (`StreamFlow::input_held`: a part behind a read that filled the
+  buffer), so the next pass does not wait for it: it pays the pass (W1, W2, T1 to T3) and not the
+  `poll`. The `poll` is paid after a read that took all the stack held, half the frames at 64 B.
 
 ### 3.3 The waits a host already registers once
 
@@ -146,40 +147,45 @@ The two textbook forms of a wait that costs nothing on a link that keeps sending
 on every platform, the completion port's included, and leaves (b) the waits of a quiet link. RX is
 (a) first, and (b) only where step 1's reading still shows the wait.
 
-### 4.1 RX step 1: a walk reads its stream until it would block, to one buffer
+### 4.1 RX step 1: a walk's run reads on while its link holds input, to a bound
 
-The receive's loop (`StreamFlow::receive`) lends every whole batch the buffer holds and, where
-none is left and the walk has taken less than one buffer's room since it began, reads the socket
-once more without waiting; it ends at a read that brings no whole batch (the socket would block, or
-the rest of a batch is still on its way). `run_rx`'s loop over units and the link's `ReadOn`
-request fold into that one loop: whether a walk goes on is decided by one body, the receive, which
-alone knows what the stream holds.
+The run of a walk goes on while the link holds input (`FaceRx::takes_on`, provided as
+`holds_input`), up to `RUN_UNITS` (32) units a walk: a stream whose read filled its buffer is read
+on from its stack in the same walk, with no pass and no wait between two of its frames. The
+answer the run asks is the one a wait already asks (`holds_input`), so the link's second answer
+(`holds_whole_unit`) goes from every link.
 
-- Fairness, as `holds_whole_unit` was written for: a walk takes at most one buffer's room of
-  bytes, what one receive into an empty buffer would take, then the next face's turn follows.
+- Fairness, as `holds_whole_unit` was written for: a run takes at most 32 units, then the next
+  face's turn follows; what it leaves is held input, which the next pass takes with no wait. A
+  group's step keeps its own bound (`StepWalk::holds_whole_unit`, the step's reads).
+- A datagram link answers as before: its held input is the datagram it holds, whole.
 - No clock between two receives of a walk (`receive-step.md` D1): a due that comes meanwhile is the
   next walk's, which the link's due word makes owed at once; a buffer is read in microseconds
   against a lease of seconds.
 - A buffer a sample still shares (`wz_links_lent`) is read only in room no sample holds; the
   compaction rule (`Front::Partial`) is unchanged.
-- On the completion port, the posted read that completed is taken by the walk and the next is posted
-  and taken in the same walk where it completes at once; the port's wait is reached only where it
-  does not. Read body by body at the step's code reading.
+- On the completion port, a posted read that completed is held input
+  (`StreamFlow::input_held`), so the run takes it in the same walk; one still standing ends the
+  run, and the port's wait follows. Checked by the Windows tests of the read and the close.
 
-Deletes (R; each confirmed at the step's code reading and named in its commit):
-`StreamFlow::holds_whole_unit` and `StreamFlow::read_on` (`crates/wz-runtime-coop/src/stream_link.rs`
-@ `pub(crate) fn holds_whole_unit(&self) -> bool {`), the trait's `SessionDatagramLink::holds_whole_unit`
-and `SessionDatagramLink::read_on` with their forwards (`crates/wz-runtime-coop/src/session_drive.rs`
-@ `fn holds_whole_unit(&self) -> bool {`, `crates/wz-runtime-coop/src/link_body.rs`,
-`crates/wz-runtime-coop/src/ip_link.rs`), `Asked::ReadOn`, and `run_rx`'s second loop over units.
-A datagram link holds one datagram a receive: its walk ends at it, decided by the same receive.
-`EventSink::runs_on` stays: a sink stops a run for its own reasons (a close, a lend kept).
+Deletes: `SessionDatagramLink::holds_whole_unit` and its forwards (the three of the references and
+boxes, `LinkBody`, `OwnedLink`, the newtype of the session drive), `StreamFlow::holds_whole_unit`, and
+the two receives' answers (`PumpRx` and the engine's `LinkRx` as `FaceRx`); `FaceRx::holds_whole_unit`
+becomes `FaceRx::takes_on`. `read_on` and `Asked::ReadOn` stay: a sink that calls nothing of the
+program (declarations, keep-alives) still reads on inside one receive.
 
-Target, at 64 B with a sender at full rate: a wait at most once in 32 receives (the reference's
-ratio), W1 to W5 and T1 to T3 once a walk, not once a frame:
-(233 + 435 + 165 + 113 + 330 + 274 + 195) / 32 = 54 Ir a frame in place of 1,745 (E), the frame's
-layers about 275 Ir a frame against the reference's 711; kernel cycles a message at or under the
-reference's 550 (counters), if hypothesis H1 and H2 of section 5 hold.
+Target: the pass between two frames of a run gone where the read filled the buffer, W1, W2 and T1
+to T3 once a run of up to 32 frames in place of once a frame (at most 1,467 Ir a frame of the
+filled half at 64 B, E). The `poll` after a read that took all the stack held is not this step's:
+it stays (E: 0.0176 a message), and section 4.1a reads it.
+
+### 4.1a RX step 1b, on step 1's reading: one read before the wait
+
+A run that ends at a read that took all the stack held tries the stack once more before the pass
+ends, the textbook's read until it would block: where the sender wrote meanwhile the `poll` goes,
+where it did not the try costs one `recvfrom` that finds nothing (`EAGAIN`). Which is cheaper is
+H1 and H2 of section 5 at the sender's rate: taken only where step 1's reading shows the `poll`
+still paid with the stack holding a frame by the time the run ends.
 
 ### 4.2 RX step 2, only on step 1's reading: the seat's wait over the kernel's set
 

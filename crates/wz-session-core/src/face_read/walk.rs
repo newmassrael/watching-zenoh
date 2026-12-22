@@ -6,7 +6,7 @@
 //! each record handed before the next is read.
 //!
 //! The walk is the one body of a face's read step whatever drives the read: the run of units the
-//! link already took from its stack, with the session's bookkeeping after its first unit where the
+//! link holds, read on from its stack to the run's bound, with the session's bookkeeping after its first unit where the
 //! face's time came, so the lease is judged after what the peer sent last, or where that unit
 //! completed the link's handshake, and the bookkeeping where the run took none, which tells the
 //! session of a link that is gone. The receive itself
@@ -51,6 +51,15 @@ pub enum Walked {
     Ended,
 }
 
+/// The most units one walk's run takes of a link that keeps holding input
+/// ([`FaceRx::takes_on`]). A run reads on from a stream's stack while a read filled the link's
+/// buffer, as a socket is read until it holds nothing before its reader waits on it again, so the
+/// batches of a peer that keeps sending are taken with no wait and no pass between two of them; the
+/// bound keeps that peer from holding the read, and with it the session's bookkeeping and its other
+/// faces, for as long as it sends. What a run leaves is held input, which the next pass takes
+/// with no wait.
+const RUN_UNITS: usize = 32;
+
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
@@ -70,15 +79,15 @@ pub trait FaceRx {
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
-    /// Whether the link holds input it already took from its stack.
+    /// Whether the link holds input the next take reads with no wait: what it already took from
+    /// its stack, or the rest of a unit its stack holds behind a read that filled its buffer.
     fn holds_input(&self) -> bool;
 
-    /// Whether what the link holds includes a whole unit the next take hands over with no read
-    /// of its stack: what a run goes on through past its first unit. A stream link whose last
-    /// read filled its buffer holds input whose rest is still in the stack, which only a read
-    /// brings. Provided as [`Self::holds_input`], for a link whose input is held a unit at a time.
-    fn holds_whole_unit(&self) -> bool {
-        self.holds_input()
+    /// Whether a run that took `run` units in this walk takes another. Provided as
+    /// [`Self::holds_input`] up to `RUN_UNITS` units: a receive whose own reads are bounded
+    /// otherwise (a group's step) answers by its own bound.
+    fn takes_on(&self, run: usize) -> bool {
+        run < RUN_UNITS && self.holds_input()
     }
 
     /// Whether the link's handshake completed: a unit of a link in its handshake is the last of
@@ -183,15 +192,16 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// Walk `input` at `now_ms`, each record handed to `hand` before the next is read.
     ///
     /// A run of what the link holds goes on, on a link whose session was established before the
-    /// walk, through every whole unit the link already took from its stack: the wait and the look
-    /// at the life are paid once for what one receive brought, as zenoh-pico's read of a peer's
-    /// socket processes what the read left behind its first batch before it waits again
+    /// walk, for as long as the link holds input ([`FaceRx::takes_on`]): every whole unit one
+    /// receive brought, as zenoh-pico's read of a peer's socket processes what the read left
+    /// behind its first batch before it waits again
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-    /// `static z_result_t _zp_unicast_process_peer_event(`). Past its first unit the run reads
-    /// nothing more of the stack ([`FaceRx::holds_whole_unit`]), as that read takes one receive
-    /// of each peer in turn: a peer that keeps its stream full would otherwise hold the run, and
-    /// the read of every other face of the session, for as long as it sends. A run that took
-    /// nothing serves the session, which tells it of a link that is gone.
+    /// `static z_result_t _zp_unicast_process_peer_event(`), and the units a stream's stack still
+    /// holds behind a read that filled the link's buffer, read with no wait between, so the wait
+    /// and the look at the life are paid once for what the stack held. The run is bounded
+    /// (`RUN_UNITS`): a peer that keeps its stream full would otherwise hold the run, and the read
+    /// of every other face of the session, for as long as it sends. A run that took nothing serves
+    /// the session, which tells it of a link that is gone.
     pub fn walk<H: EventSink>(&mut self, input: ReadInput, now_ms: u64, hand: &mut H) -> Walked {
         walk_rx(&mut self.rx, &mut self.taken, input, now_ms, hand)
     }
@@ -441,15 +451,15 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // peer sent last. A read that comes after the lease's deadline, its thread held up behind
     // the session's lock or on a busy host, then finds the peer's keep-alive in the link before
     // the lease is judged, and does not take a peer heard within its lease for lost; a link that
-    // keeps sending holds the bookkeeping off for one take at most, which reads the link's stack
-    // once. A walk that takes nothing serves it all the same, which tells the session of a link
-    // that is gone.
+    // keeps sending holds the bookkeeping off for one run at most, bounded by `RUN_UNITS`. A
+    // walk that takes nothing serves it all the same, which tells the session of a link that is
+    // gone.
     //
-    // A run that goes on past its first unit takes what the link already took off its stack
-    // (`FaceRx::holds_whole_unit`) at the walk's one reading and serves nothing between two units,
-    // as zenoh-pico's read of a peer handles what one receive left with no clock between
+    // A run that goes on past its first unit takes what the link holds (`FaceRx::takes_on`) at
+    // the walk's one reading and serves nothing between two units, as zenoh-pico's read of a peer
+    // handles what one receive left with no clock between
     // (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `} while (message_to_process);`): the
-    // run is bounded by that receive, and the session's time that came in it (its lease, the
+    // run is bounded (`RUN_UNITS`), and the session's time that came in it (its lease, the
     // keep-alive it owes, a request from outside its loop) is the next walk's, which the link's
     // due makes owed at once.
     //
@@ -474,11 +484,13 @@ fn run_rx<R: FaceRx, H: EventSink>(
     if (due || !took || opened || left) && rx.serve(now_ms, hand) {
         return Walked::Ended;
     }
-    while took && settled && !left && rx.holds_whole_unit() && hand.reads_on() {
+    let mut run = 1;
+    while took && settled && !left && rx.takes_on(run) && hand.reads_on() {
         if !rx.take_held(now_ms, hand) {
             break;
         }
         *taken = taken.wrapping_add(1);
+        run += 1;
     }
     Walked::Done
 }
@@ -502,8 +514,8 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
         (**self).holds_input()
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        (**self).holds_whole_unit()
+    fn takes_on(&self, run: usize) -> bool {
+        (**self).takes_on(run)
     }
 
     fn established(&self) -> bool {
@@ -949,16 +961,18 @@ mod tests {
         let settled = rx.established();
         let mut took = false;
         let mut served = false;
+        let mut run = 0;
         while rx.take_held(now_ms, hand) {
             took = true;
             *taken = taken.wrapping_add(1);
+            run += 1;
             if due && !served {
                 served = true;
                 if rx.serve(now_ms, hand) {
                     return Walked::Ended;
                 }
             }
-            if !settled || !rx.holds_whole_unit() || !hand.reads_on() {
+            if !settled || !rx.takes_on(run) || !hand.reads_on() {
                 break;
             }
         }
@@ -1169,7 +1183,7 @@ mod tests {
     /// and serves nothing between two of them, whatever the session's clock reads meanwhile, as
     /// zenoh-pico's read of a peer handles what one receive left with no clock between
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `} while (message_to_process);`): the
-    /// run is bounded by what the link took off its stack (`FaceRx::holds_whole_unit`), and the
+    /// run is bounded by what the link holds (`FaceRx::takes_on`), and the
     /// session's time that came in it is the next walk's. CONTROL: that next walk, due, serves it
     /// once, at its own reading, after its first unit. Turned red by a run that reads the clock
     /// between two units or serves the session there.
@@ -1239,25 +1253,20 @@ mod tests {
             self.whole > 0 || self.left > 0
         }
 
-        fn holds_whole_unit(&self) -> bool {
-            self.whole > 0
-        }
-
         fn established(&self) -> bool {
             true
         }
     }
 
-    /// A run over a stream its peer keeps full takes what one read of the stack brought and
-    /// leaves the rest held for the next walk, so the read of a session with many faces turns to
-    /// the next face, as zenoh-pico's read takes one receive of each peer in turn. The CONTROL is
-    /// the next walk, which reads the stack again and takes what that read brought. Turned red by
-    /// a run that goes on while its link holds input still to be read from the stack
-    /// (`holds_input` in the place of `holds_whole_unit` in `walk_rx`, or a `&mut` receive that
-    /// does not pass `holds_whole_unit` on): it takes every unit the peer sends, and a listener's
-    /// other faces wait for as long as that peer sends, their queries past their timeouts.
+    /// A run over a stream its peer keeps full reads on from the stack past what one read brought,
+    /// with no wait between, up to `RUN_UNITS` units, and leaves the rest held for the next walk,
+    /// so the read of a session with many faces still turns to the next face. The next walk reads
+    /// on from there; a run whose stack runs dry ends at it, holding nothing. Turned red by a run
+    /// that stops at what one read brought (3 units a walk, each next read behind a wait), by one
+    /// with no bound (the 1,000 units in one walk, a listener's other faces waiting for as long as
+    /// that peer sends), or by a `&mut` receive that does not pass `takes_on` on.
     #[test]
-    fn a_run_takes_what_one_read_of_the_stack_brought() {
+    fn a_run_reads_its_stack_on_to_its_bound() {
         let mut rx = Streamed {
             per_read: 3,
             left: 1_000,
@@ -1267,12 +1276,33 @@ mod tests {
         let mut hand = Hand::default();
         let mut read = FaceRead::over(&mut rx);
         assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
-        assert_eq!(read.taken(), 3, "the units one read brought");
+        assert_eq!(
+            read.taken(),
+            RUN_UNITS,
+            "read on past one read, to the bound"
+        );
         assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
-        assert_eq!(read.taken(), 6, "CONTROL: the next walk reads on");
-        assert_eq!((rx.reads, rx.left), (2, 994));
+        assert_eq!(
+            read.taken(),
+            2 * RUN_UNITS,
+            "the next walk reads on from there"
+        );
+        // Each read brings 3 units: 64 units take 22 reads, which brought 66.
+        assert_eq!((rx.reads, rx.whole, rx.left), (22, 2, 934));
         assert!(rx.holds_input(), "the rest is held for the next walk");
-        assert_eq!(hand.handed, 6, "each unit handed once");
+        assert_eq!(hand.handed, 2 * RUN_UNITS, "each unit handed once");
+
+        let mut dry = Streamed {
+            per_read: 3,
+            left: 5,
+            whole: 0,
+            reads: 0,
+        };
+        let mut read = FaceRead::over(&mut dry);
+        assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
+        assert_eq!(read.taken(), 5, "CONTROL: a stack run dry ends the run");
+        assert_eq!(dry.reads, 2);
+        assert!(!dry.holds_input());
     }
 
     /// A walk ends its receive once, after its last unit, whatever it took and however it ended,

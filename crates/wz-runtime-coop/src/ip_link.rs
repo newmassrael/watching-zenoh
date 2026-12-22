@@ -587,10 +587,6 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.holds_input()
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        self.0.holds_whole_unit()
-    }
-
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         self.0.waits_for_buffer()

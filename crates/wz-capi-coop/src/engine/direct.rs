@@ -3766,11 +3766,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         unsafe { self.rx.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer()
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.link() }.link().holds_whole_unit() && !self.rx.waits_for_chain_buffer()
-    }
-
     fn established(&self) -> bool {
         // SAFETY: as `LinkRx::lent`'s.
         unsafe { self.rx.link() }.handshake_completed()
