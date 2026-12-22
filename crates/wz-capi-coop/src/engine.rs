@@ -11282,19 +11282,35 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         #[cfg(not(feature = "key-wire-forms"))]
         let _ = key_form;
     }
+}
 
-    /// See the task form's: the read that steps the link itself reaches the registry under the
-    /// session's lock for each record (`direct`), and the link holds no gates. The records are
-    /// written at `records`, where the face's row keeps them.
-    #[inline(always)]
-    fn link_parts<'r, C: ClockSource + 'static, D: ?Sized + DynSink>(
-        &self,
-        actions: LinkHandle<C, D>,
-        records: RecordsPlace<'r, direct::LinkRecords<C, D, Abi>>,
-    ) -> (
-        RecordsWritten<'r, direct::LinkRecords<C, D, Abi>>,
-        LinkSession<C, D>,
+/// Each record is handed out as it is read, so nothing holds the link back: the link is read as the
+/// stack's links are, by the pump's reference on it.
+impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: EngineCallbacks>
+    LinkCalls<C, SessionLock, L, D> for LinkMaking<'_, Abi>
+{
+    type Dispatch = direct::LinkRecords<C, D, Abi>;
+    type Session = LinkSession<C, D>;
+
+    fn link_made(
+        &mut self,
+        _face: FaceId,
+        actions: &LinkHandle<C, D>,
+        key_form: Option<KeyWireForm>,
     ) {
+        self.tell_made(actions, key_form);
+    }
+
+    /// The read that steps the link itself reaches the registry under the session's lock for each
+    /// record (`direct`), and the link holds no gates. The records are written at `records`, where
+    /// the face's row keeps them.
+    #[inline(always)]
+    fn wire_parts<'r>(
+        &self,
+        _face: FaceId,
+        actions: LinkHandle<C, D>,
+        records: RecordsPlace<'r, Self::Dispatch>,
+    ) -> (RecordsWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
         let written = records.write(direct::FaceRecords {
             // The face's record holds its set before its link is made.
             face: self.face,
@@ -11318,33 +11334,6 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             owed_answer: Default::default(),
         });
         (written, LinkSession { actions })
-    }
-}
-
-/// Each record is handed out as it is read, so nothing holds the link back: the link is read as the
-/// stack's links are, by the pump's reference on it.
-impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: EngineCallbacks>
-    LinkCalls<C, SessionLock, L, D> for LinkMaking<'_, Abi>
-{
-    type Dispatch = direct::LinkRecords<C, D, Abi>;
-    type Session = LinkSession<C, D>;
-
-    fn link_made(
-        &mut self,
-        _face: FaceId,
-        actions: &LinkHandle<C, D>,
-        key_form: Option<KeyWireForm>,
-    ) {
-        self.tell_made(actions, key_form);
-    }
-
-    fn wire_parts<'r>(
-        &self,
-        _face: FaceId,
-        actions: LinkHandle<C, D>,
-        records: RecordsPlace<'r, Self::Dispatch>,
-    ) -> (RecordsWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
-        self.link_parts(actions, records)
     }
 }
 
