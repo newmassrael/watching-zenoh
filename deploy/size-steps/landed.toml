@@ -1709,3 +1709,7 @@ change = "I756b43be3ec69a7969694c806233ac24fd7d6966"
 [[landed]]
 step = "RL-9"
 change = "If054090fb2f32bdefddd3d5e7893b6aed4514300"
+
+[[landed]]
+step = "NH-ext-chain"
+change = "I4c197bdcb4b7ffaa4abfd830d270a4e9550fae33"

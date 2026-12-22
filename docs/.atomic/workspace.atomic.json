@@ -9327,6 +9327,53 @@
       "carry_forward_bullets": [
         "RL-8 next: the .data.rel.ro table of the Linux .so in the owner's order."
       ]
+    },
+    "Round 6791": {
+      "decision_summary": "Red repaid: a test build of wz-capi-coop with link-dtls alone refused hold_walk_with as unused. Its one caller, tests::quiet_read, moved to the simulated world under listen, query, queryable and push (eca7d4eb5cf), and the function kept its older conditions; it now takes its caller's.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: hold_walk_with is built under its caller's conditions (listen, query, queryable, push beside std, threads, udp-listen, not wz_owners)."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop --features link-dtls --all-targets -D warnings: red on main 6bbdaf8370e, green on the fix; clippy --all-features --all-targets green; forms 1 of 1. Test code only: no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6792": {
+      "decision_summary": "NH-ext-chain, complete: a handshake's extension chain is read where it lies. The extension readers (auth, multilink and the rest) take the chain's entries as borrowed bytes; the owned copies they were handed are deleted.",
+      "changes_bullets": [
+        "crates/wz-session-core: ExtChainRead and ReadChain hand entries where they lie; the auth and multilink entries are walked in place; an auth method takes its bytes where they lie (A5).",
+        "Deleted: ExtChainRead::held, ReadChain::held, HeldChain::held, drive::owned_chain, AuthDispatch::demux's Vec<ExtEntryOwned>, ext_chain::decode_ext_chain, AuthSubExt::from_body.",
+        "docs/size/steps/handshake-chain-in-place.md filed as a register document; register row NH-ext-chain completed."
+      ],
+      "verification_bullets": [
+        "wz-session-core --all-features --lib 6070 passed; wz-auth --all-features 32 passed; wz-capi-coop --all-features --lib no new failure against the known list; forms; size-verdict nostd/pdef/api/ship; size_register --unfiled 0; merge gate 0m."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AO step A2 starts on this landing."
+      ]
+    },
+    "Round 6793": {
+      "decision_summary": "Red repaid: wz-session-core built with session-unicast and no session-multicast failed group_tx_tests::a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number. Since f4c407c9dcf a route to a group is zero bytes without session-multicast and gives up no room, by design (its own test asserts it), so the test's expectation holds only where groups are sent; it now runs there.",
+      "changes_bullets": [
+        "crates/wz-session-core: the congestion test of a group's send is built under session-multicast, the condition every product user of GroupTx turns on."
+      ],
+      "verification_bullets": [
+        "wz-session-core --features alloc,codec-push,session-unicast,session-multicast group_tx_tests: 14 passed; clippy of that form and of alloc,codec-push,session-unicast: 0; forms 2 of 2. Test code only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GroupTx still compiles in builds that send no group: binding it to session-multicast is a separate item."
+      ]
     }
   },
   "inventory_entries": {
