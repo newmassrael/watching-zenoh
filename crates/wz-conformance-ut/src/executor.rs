@@ -20,6 +20,7 @@ use core::fmt::Write as _;
 
 use alloc::vec::Vec;
 
+use sce_forge_runtime::cbor;
 use sce_forge_runtime::codec::{CodecError, SceCursor};
 use sce_forge_runtime::portable::{Heap, SceBytes, SceString};
 
@@ -36,6 +37,7 @@ use crate::tmp::tmp_msg_confirm::TmpMsgConfirmPayload;
 use crate::tmp::tmp_msg_hello::TmpMsgHelloPayload;
 use crate::tmp::tmp_msg_hello_reply::TmpMsgHelloReplyPayload;
 use crate::tmp::tmp_msg_indication::TmpMsgIndicationPayload;
+use crate::tmp::tmp_msg_observations_lost::TmpMsgObservationsLostPayload;
 use crate::tmp::tmp_pics::TmpPicsPayload;
 use crate::tmp::tmp_proc_periodic_put::TmpProcPeriodicPutPayload;
 use crate::tmp::tmp_report::TmpReport;
@@ -489,6 +491,45 @@ impl<A: Adapter> Executor<A> {
         }))
     }
 
+    /// The answer to `frame`, which [`read`] refused as `why`; it changes nothing. When a hello
+    /// was accepted and the frame's sequence number can be read, it is a `confirm` of that number
+    /// with the result `malformed`, which the sequence numbers do not record; otherwise there is
+    /// none, and the TMP connection is to be closed.
+    pub fn unreadable(&self, frame: &[u8], why: &Unreadable) -> Option<Upper> {
+        if !self.open {
+            return None;
+        }
+        let number = sequence_number_of(frame)?;
+        let mut detail = Text::new();
+        // The bound holds every sentence and number below, so the write cannot fail.
+        let _ = match why {
+            Unreadable::Codec(error) => write!(detail, "{error:?}"),
+            Unreadable::Trailing { bytes } => write!(detail, "{bytes} bytes past the message"),
+        };
+        Some(TmpUpperMessage::Confirm(refusal(
+            number,
+            Failure {
+                result: TmpResult::Malformed,
+                detail: Some(detail),
+            },
+        )))
+    }
+
+    /// The `observations-lost` of `count` observations the queue could not hold, sent `at_ns`;
+    /// none of none, and none before a hello was accepted.
+    pub fn lost(&self, at_ns: u64, count: u64) -> Option<Upper> {
+        (self.open && count > 0).then_some(TmpUpperMessage::ObservationsLost(
+            TmpMsgObservationsLostPayload { at_ns, count },
+        ))
+    }
+
+    /// The TMP connection closed: every entity is taken back, and nothing is answered or
+    /// indicated until a new hello is accepted.
+    pub fn close(&mut self) {
+        self.release_all();
+        self.open = false;
+    }
+
     /// Whether `handle` holds an entity of `kind`.
     fn alive(&self, handle: u64, kind: EntityKind) -> bool {
         matches!(self.entities.get(handle), Some((found, _)) if *found == kind)
@@ -746,6 +787,34 @@ impl<A: Adapter> Executor<A> {
         }
     }
 }
+
+/// The sequence number of a frame that is no message, read where a message holds it: the field
+/// `sequence_number` of the record of the case of `pdu`. Any other shape reads none.
+fn sequence_number_of(frame: &[u8]) -> Option<u64> {
+    let mut cursor = SceCursor::new(frame);
+    let c = &mut cursor;
+    for _ in 0..cbor::read_map_len(c).ok()? {
+        if cbor::read_uint(c).ok()? != PDU_KEY {
+            cbor::skip(c).ok()?;
+            continue;
+        }
+        if cbor::read_map_len(c).ok()? != 1 {
+            return None;
+        }
+        cbor::read_text(c, None).ok()?;
+        for _ in 0..cbor::read_map_len(c).ok()? {
+            if cbor::read_text(c, None).ok()? == "sequence_number" {
+                return cbor::read_uint(c).ok();
+            }
+            cbor::skip(c).ok()?;
+        }
+        return None;
+    }
+    None
+}
+
+/// The key of `pdu` in the map of a frame (`tmp_lower`).
+const PDU_KEY: u64 = 0;
 
 fn exhausted() -> Failure {
     Failure::with_detail(TmpResult::ResourcesExhausted, "no handle is left to give")
@@ -1446,6 +1515,92 @@ mod tests {
             read(&[0xa0]),
             Err(Unreadable::Codec(CodecError::CborRequiredKeyMissing))
         );
+    }
+
+    /// The frame of `command(number, put(2))` with its request's case renamed, so that it is no
+    /// message and its sequence number still reads.
+    fn renamed_put(number: u64) -> Vec<u8> {
+        let mut frame = TmpLower {
+            pdu: command(number, put(2)).into_storage(),
+        }
+        .encode_to_vec()
+        .expect("encode");
+        let name = b"PUBLISHER_PUT";
+        let at = frame
+            .windows(name.len())
+            .position(|window| window == name)
+            .expect("the case is named");
+        frame[at] = b'Q';
+        frame
+    }
+
+    #[test]
+    fn a_frame_that_is_no_message_is_answered_malformed_and_changes_nothing() {
+        let mut executor = with_publisher();
+        let frame = renamed_put(3);
+        let why = read(&frame).expect_err("no message");
+        assert_eq!(why, Unreadable::Codec(CodecError::CborUnknownVariant));
+        let answer = confirm(executor.unreadable(&frame, &why).expect("an answer"));
+        assert_eq!(
+            (answer.sequence_number, answer.result),
+            (3, TmpResult::Malformed)
+        );
+        assert_eq!(detail(&answer), "CborUnknownVariant");
+        assert!(executor.adapter().puts.is_empty());
+        assert_eq!(
+            confirm(executor.receive(&command(3, put(2)))).result,
+            TmpResult::Ok
+        );
+    }
+
+    #[test]
+    fn a_frame_whose_number_cannot_be_read_has_no_answer() {
+        let executor = with_publisher();
+        for frame in [&[0xa0][..], &[0xff], &[0xa1, 0x00, 0xa0]] {
+            let why = read(frame).expect_err("no message");
+            assert!(executor.unreadable(frame, &why).is_none(), "{frame:?}");
+        }
+        let hello = TmpLower {
+            pdu: hello(TMP_VERSION).into_storage(),
+        }
+        .encode_to_vec()
+        .expect("encode");
+        let trailing = [hello.as_slice(), &[0]].concat();
+        let why = read(&trailing).expect_err("no message");
+        assert!(executor.unreadable(&trailing, &why).is_none());
+        let before = Executor::new(Fake::default());
+        let frame = renamed_put(1);
+        let why = read(&frame).expect_err("no message");
+        assert!(before.unreadable(&frame, &why).is_none());
+    }
+
+    #[test]
+    fn what_was_lost_is_sent_only_after_a_hello_and_only_when_some_was() {
+        let mut executor = Executor::new(Fake::default());
+        assert!(executor.lost(1, 3).is_none());
+        reply(executor.receive(&hello(TMP_VERSION)));
+        assert!(executor.lost(1, 0).is_none());
+        assert!(matches!(
+            executor.lost(9, 3),
+            Some(TmpUpperMessage::ObservationsLost(
+                TmpMsgObservationsLostPayload { at_ns: 9, count: 3 }
+            ))
+        ));
+    }
+
+    #[test]
+    fn a_closed_connection_takes_every_entity_back_and_answers_nothing_more() {
+        let mut executor = with_publisher();
+        executor.close();
+        assert_eq!(
+            executor.adapter().released,
+            [Made::Publisher(2), Made::Session(1)]
+        );
+        assert_eq!(
+            confirm(executor.receive(&command(3, put(2)))).result,
+            TmpResult::Sequence
+        );
+        assert!(executor.lost(1, 1).is_none());
     }
 
     #[test]
