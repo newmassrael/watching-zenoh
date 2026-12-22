@@ -394,7 +394,7 @@ function, some 105 over the seven), compares and branches, and spills.
 | step | deletes | Ir a put (8 B), estimated | measured |
 |---|---|---:|---:|
 | LC-6a | `kept_head_on`, its closure, `SessionLinkActions::kept_head` | 0 (once a way) | pending |
-| LC-6c | on a put's first pass: `legs_unheld` as a body apart, its `on` closure called through `dyn LentLeg`, the call of `walk_lent_legs` (the walk inlined, `legs_after_first` cold for the passes that wait). Left to delete at the finished replacement: `walk_lent_legs`'s `dyn` walk, still taken by `legs_after_first` and by the promise passes (`promise_faces`, `send_under_promises`), and `legs_after_first` itself once a wait's pass is the first pass's body again | -100 to -200 | |
+| LC-6c | on every pass of a put's legs: its `on` closure called through `dyn LentLeg`, the frame of `walk_lent_legs`; every pass one body (`unheld_pass`) with the walk and the leg inlined in it, `legs_unheld` one body. Left to delete at the finished replacement: `walk_lent_legs`'s `dyn` walk, taken by the promise passes alone (`promise_faces`, `send_under_promises`) | -100 to -200 | |
 | LC-6f | the door's side calls made one judgement: `::of` 36, `take_moved_bytes` 30, `targets_admitted` 17, `retain_live` 14, the two drops 19 (116 at bd94d430850), and `publish_stated`, `publish_filtered` on a bare put: the door reads its publisher's way and calls the one body | -150 to -250 | |
 | LC-6d | `dispatch_network_message_in` and `put_by` on a kept put's path: the kept head and the payload go to the conduit's take with no `OutboundMessage` made; `SiteSend`'s drop (70) and `leg_place_of` (32) on the walk's face | -150 to -250 | |
 | LC-6e | `CoopRuntime::write` as a layer: the place's append in the take's body | -40 to -80 | |
