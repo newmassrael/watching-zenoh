@@ -1,0 +1,25 @@
+title = "each TLS endpoint's words read once, where they are kept"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-8b4"
+change = "I15e836f252db580b08ac62e7e8339e08fe10ceb0"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# s1's peak at ST-8b2 is the TLS branch: place_session 3,424 + read_open 1,168 +
+# GenericShunt::next 320 + own_endpoints' filter closure 1,808 + read_endpoint 112 + 8 = 6,840.
+# The closure held the link words three times: the reading's answer (480), LocatorTls (416) and
+# the (role, row, locator) tuple (432). One loop now reads each endpoint into one place, the
+# reading written into the locator's field (read_link_config_in), and hands it by reference: the
+# answer's copy, the tuple and the shunt go. About -1,150 on that branch, which then falls under
+# the assemble branch's 6,504; s1 about 6,504 (-336). MT .text: the closure's three moves of the
+# words and the shunt's body leave; ST-8b2's +784 is read_open's outline, which this keeps.
+estimate = [-400, -300]
+deletes = [
+    "own_endpoints' iterator chain and the (role, row, LocatorTls) tuple it handed on",
+    "the collect into Result<Vec> and its GenericShunt",
+    "LocatorTls::read, which copied the reading's words out of its answer",
+]
+adds = ["each_own_endpoint", "LocatorTls::read_in"]
+after = ["ST-8b2"]
