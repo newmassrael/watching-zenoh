@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Interest (B-INT-1): the mode is the header's bits 5 (current) and 6 (future), so final is both
+  clear. Then the interest id, what the Interest asks for when the mode is not final, and the
+  extensions.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="interest">
+  <sce:import src="interest_spec.scxml" kind="codec" as="interest_spec"/>
+  <sce:import src="net_ext_entry.scxml" kind="codec" as="net_ext_entry"/>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="mid" bit="0" width="5" fixed="0x19"/>
+      <sce:flag name="current" bit="5"/>
+      <sce:flag name="future" bit="6"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:field id="interest_id" sce:type="uint32" sce:byte="1" sce:bit-size="vle"/>
+    <sce:embed id="spec" type="interest_spec" sce:byte="2" sce:present-if="header.current || header.future"/>
+    <sce:tlv-chain id="extensions" type="net_ext_entry" sce:byte="3" max-depth="ext_max=16"
+                   terminate-on="entry-flag" entry-flag-name="Z" sce:present-if="header.Z"/>
+  </datamodel>
+</scxml>

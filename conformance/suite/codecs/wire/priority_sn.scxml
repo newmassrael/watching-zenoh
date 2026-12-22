@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The next sequence numbers of one priority: the reliable channel's, then the best-effort
+  channel's (B-JOIN-1, B-JOIN-3). Whether they fit the resolution (B-JOIN-4) is the verdict's.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="priority_sn">
+  <datamodel>
+    <sce:field id="reliable" sce:type="uint64" sce:byte="0" sce:bit-size="vle"/>
+    <sce:field id="best_effort" sce:type="uint64" sce:byte="1" sce:bit-size="vle"/>
+  </datamodel>
+</scxml>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A timestamp: the time, then the id of the clock that took it (B-NET-5, B-PUT-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="timestamp">
+  <datamodel>
+    <sce:field id="time" sce:type="uint64" sce:byte="0" sce:bit-size="vle"/>
+    <sce:field id="id_len" sce:type="uint64" sce:byte="1" sce:bit-size="vle"/>
+    <sce:field id="id" sce:type="bytes" sce:byte="2" sce:bit-size="length-ref"
+               sce:length-field="id_len" sce:max-size="16"/>
+  </datamodel>
+</scxml>
