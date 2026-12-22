@@ -3466,12 +3466,17 @@ std::thread_local! {
 /// (`direct::Session::hold_walk`): what a test sends from `hold` lies on the socket before the
 /// walk turns the rows after that face. The hold runs on the thread that reads, so a read of a
 /// simulated world, whose one thread is the test's, is held with no second thread to let it go.
-// Its tests read the seat's walk, which no read makes where the team's threads own the faces.
+// Its tests read the seat's walk, which no read makes where the team's threads own the faces,
+// and are built where `tests::quiet_read` is: a listener that queries, answers and pushes.
 #[cfg(all(
     test,
     feature = "std",
     feature = "threads",
     feature = "udp-listen",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
     not(wz_owners)
 ))]
 pub(crate) fn hold_walk_with(hold: impl FnOnce() + 'static) {
