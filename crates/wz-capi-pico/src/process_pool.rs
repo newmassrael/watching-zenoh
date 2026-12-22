@@ -1421,6 +1421,11 @@ struct Context {
     /// The library's own log, which a sink the program sets is handed (`log-sink`).
     #[cfg(feature = "log-sink")]
     log: crate::log_sink::Log,
+    /// The C locale the advanced publisher's cache reads a time's number in ([`in_c_locale`]),
+    /// made as the context is laid so that no read after the open makes it: `None` where the C
+    /// library could not make it, and a number is then read as none.
+    #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+    c_locale: Option<crate::os::CLocale>,
 }
 
 impl Context {
@@ -1609,6 +1614,16 @@ impl Reserved {
         Some(unsafe { &(*context.as_ptr()).pools })
     }
 
+    /// The C locale of the context, the region reserved first when none is ([`Self::region`]):
+    /// `None` when no region could be reserved or its locale could not be made.
+    #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+    fn c_locale(&mut self) -> Option<&crate::os::CLocale> {
+        self.region()?;
+        let context = self.context?;
+        // SAFETY: as `pools`.
+        unsafe { (*context.as_ptr()).c_locale.as_ref() }
+    }
+
     /// Where the block of the context held came from, or `None`.
     #[cfg(test)]
     fn origin(&self) -> Option<Origin> {
@@ -1687,6 +1702,8 @@ impl Reserved {
             core::ptr::addr_of_mut!((*at).pools).write(Pools::unlaid());
             #[cfg(feature = "commit-rows")]
             core::ptr::addr_of_mut!((*at).late).write(None);
+            #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+            core::ptr::addr_of_mut!((*at).c_locale).write(crate::os::CLocale::made());
         }
         #[cfg(feature = "log-sink")]
         {
@@ -2412,6 +2429,14 @@ pub(crate) fn payload_room() -> usize {
 /// block taken first reserves, as an object does ([`take`]).
 pub(crate) fn take_block(bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
     RESERVED.with(|reserved| reserved.region()?.take_payload(bytes, holder))
+}
+
+/// `read` run over the C locale of the library's context, under the lock it is held behind so
+/// that no door lets it go while it is read: `None` when no region could be reserved or its locale
+/// could not be made.
+#[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+pub(crate) fn in_c_locale<R>(read: impl FnOnce(&crate::os::CLocale) -> R) -> Option<R> {
+    RESERVED.with(|reserved| reserved.c_locale().map(read))
 }
 
 /// The limits every session of this ABI opens under before its config states any: the snapshot
@@ -3496,6 +3521,35 @@ mod tests {
             reserved.region().map(|pools| pools.table.base()),
             Some(base)
         );
+    }
+
+    /// The context makes the C locale as it is laid, and a number is read in it with a point.
+    /// Turned red by a lay that leaves the locale out (`Reserved::lay`), or a locale whose radix
+    /// is not the C one.
+    #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
+    fn the_context_makes_the_c_locale_as_it_is_laid() {
+        let plan = BUILT_PLAN.expect("the build's counts make pools");
+        let mut reserved = reserve_from_heap(&plan).expect("the test's heap has the memory");
+        let read = reserved.c_locale().map(|locale| {
+            // SAFETY: a NUL-terminated literal and no end.
+            unsafe { locale.strtod(c"1.5".as_ptr(), core::ptr::null_mut()) }
+        });
+        assert_eq!(read, Some(1.5));
+    }
+
+    /// No C locale is read where the build's memory has no region to give. Turned red by a
+    /// locale read with no context laid.
+    #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+    #[test]
+    fn no_c_locale_is_read_where_no_region_is_reserved() {
+        let mut reserved = Reserved::apart_from(|_| None);
+        assert!(reserved.c_locale().is_none());
     }
 
     /// The build's default pools hold what a pico program holds when the largest channel zenoh-pico's

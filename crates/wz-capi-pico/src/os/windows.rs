@@ -603,46 +603,41 @@ mod c_number {
         fn crt_strtod_l(text: *const c_char, end: *mut *mut c_char, locale: *mut c_void) -> f64;
     }
 
-    /// The C runtime's `strtod` in the C locale, whatever locale the program set: a radix character
-    /// a program's `setlocale` chose (`,`) would cut a number short or read another. Read with
-    /// `_strtod_l` over a locale made once for the process; `None` where the C locale cannot be made.
-    ///
-    /// # Safety
-    /// `text` is a NUL-terminated string, and `end` null or a place the reader writes where it
-    /// stopped.
-    pub(crate) unsafe fn strtod_c(text: *const c_char, end: *mut *mut c_char) -> Option<f64> {
-        let locale = c_locale()?;
-        // SAFETY: the caller's, and `locale` is a locale the process keeps for its life.
-        Some(unsafe { crt_strtod_l(text, end, locale) })
+    /// The C locale's numeric category, which the library's context makes where it is laid and
+    /// frees as it goes (`crate::process_pool`), so that no number read after the open makes it.
+    pub(crate) struct CLocale(*mut c_void);
+
+    impl CLocale {
+        /// The C locale's numeric category: `None` while the C runtime cannot make it (it has no
+        /// memory).
+        pub(crate) fn made() -> Option<Self> {
+            // SAFETY: "C" names the locale every C runtime has.
+            let made = unsafe { crt_create_locale(LC_NUMERIC, c"C".as_ptr()) };
+            // Checked before it is held: a locale held is one its drop frees.
+            if made.is_null() {
+                None
+            } else {
+                Some(Self(made))
+            }
+        }
+
+        /// The C runtime's `strtod` in this locale, whatever locale the program set: a radix
+        /// character a program's `setlocale` chose (`,`) would cut a number short or read another.
+        /// Read with `_strtod_l`.
+        ///
+        /// # Safety
+        /// `text` is a NUL-terminated string, and `end` null or a place the reader writes where it
+        /// stopped.
+        pub(crate) unsafe fn strtod(&self, text: *const c_char, end: *mut *mut c_char) -> f64 {
+            // SAFETY: the caller's, and the locale is this one's, live until it goes.
+            unsafe { crt_strtod_l(text, end, self.0) }
+        }
     }
 
-    /// The C locale's numeric category, made once for the process and kept: `None` while the C
-    /// runtime cannot make it (it has no memory).
-    fn c_locale() -> Option<*mut c_void> {
-        use core::sync::atomic::{AtomicPtr, Ordering};
-        static C_LOCALE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
-        let held = C_LOCALE.load(Ordering::Acquire);
-        if !held.is_null() {
-            return Some(held);
-        }
-        // SAFETY: "C" names the locale every C runtime has.
-        let made = unsafe { crt_create_locale(LC_NUMERIC, c"C".as_ptr()) };
-        if made.is_null() {
-            return None;
-        }
-        match C_LOCALE.compare_exchange(
-            core::ptr::null_mut(),
-            made,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => Some(made),
-            Err(first) => {
-                // Another thread made it first; its locale is the one kept.
-                // SAFETY: `made` is this call's own locale, which nothing else holds.
-                unsafe { crt_free_locale(made) };
-                Some(first)
-            }
+    impl Drop for CLocale {
+        fn drop(&mut self) {
+            // SAFETY: the locale `made` made, which nothing reads after it goes.
+            unsafe { crt_free_locale(self.0) };
         }
     }
 
@@ -703,7 +698,7 @@ mod c_number {
 #[cfg(all(test, feature = "advanced"))]
 pub(crate) use c_number::in_comma_locale;
 #[cfg(feature = "advanced")]
-pub(crate) use c_number::strtod_c;
+pub(crate) use c_number::CLocale;
 
 #[cfg(test)]
 mod tests {

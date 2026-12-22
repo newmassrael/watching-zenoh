@@ -681,70 +681,73 @@ pub use threads::*;
 #[cfg(feature = "advanced")]
 mod c_number {
     use core::ffi::c_char;
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    use core::ffi::c_void;
 
-    /// The C library's `strtod` in the C locale, whatever locale the program set: a radix character
-    /// a program's `setlocale` chose (`,`) would cut a number short or read another. Linux's and
-    /// Apple's C libraries read it with `strtod_l` over a locale made once for the process; bionic's
-    /// only radix is the C locale's, so on Android its `strtod` is that reader. Another Unix reads
-    /// with its `strtod`, under the program's locale. `None` where the C locale cannot be made.
-    ///
-    /// # Safety
-    /// `text` is a NUL-terminated string, and `end` null or a place the reader writes where it
-    /// stopped.
-    pub(crate) unsafe fn strtod_c(text: *const c_char, end: *mut *mut c_char) -> Option<f64> {
-        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-        {
-            let locale = c_locale()?;
-            // SAFETY: the caller's, and `locale` is a locale the process keeps for its life.
-            Some(unsafe { strtod_l(text, end, locale) })
+    /// The C locale's numeric category, which the library's context makes where it is laid and
+    /// frees as it goes (`crate::process_pool`), so that no number read after the open makes it.
+    /// Linux's and Apple's C libraries read in it with `strtod_l`; bionic's only radix is the C
+    /// locale's, so on Android its `strtod` is that reader. Another Unix reads with its `strtod`,
+    /// under the program's locale.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    pub(crate) struct CLocale(libc::locale_t);
+    /// The C locale's numeric category, which this Unix's `strtod` reads without.
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    pub(crate) struct CLocale;
+
+    impl CLocale {
+        /// The C locale's numeric category: `None` while the C library cannot make it (it has no
+        /// memory).
+        pub(crate) fn made() -> Option<Self> {
+            #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+            {
+                // SAFETY: "C" names the locale every C library has, and a null base makes every
+                // other category the C locale's too.
+                let made = unsafe {
+                    libc::newlocale(libc::LC_NUMERIC_MASK, c"C".as_ptr(), core::ptr::null_mut())
+                };
+                // Checked before it is held: a locale held is one its drop frees.
+                if made.is_null() {
+                    None
+                } else {
+                    Some(Self(made))
+                }
+            }
+            #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+            {
+                Some(Self)
+            }
         }
-        #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-        {
-            // SAFETY: the caller's.
-            Some(unsafe { libc::strtod(text, end) })
+
+        /// The C library's `strtod` in this locale, whatever locale the program set: a radix
+        /// character a program's `setlocale` chose (`,`) would cut a number short or read another.
+        ///
+        /// # Safety
+        /// `text` is a NUL-terminated string, and `end` null or a place the reader writes where it
+        /// stopped.
+        pub(crate) unsafe fn strtod(&self, text: *const c_char, end: *mut *mut c_char) -> f64 {
+            #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+            {
+                // SAFETY: the caller's, and the locale is this one's, live until it goes.
+                unsafe { strtod_l(text, end, self.0) }
+            }
+            #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+            {
+                // SAFETY: the caller's.
+                unsafe { libc::strtod(text, end) }
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    impl Drop for CLocale {
+        fn drop(&mut self) {
+            // SAFETY: the locale `made` made, which nothing reads after it goes.
+            unsafe { libc::freelocale(self.0) }
         }
     }
 
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     extern "C" {
         fn strtod_l(text: *const c_char, end: *mut *mut c_char, locale: libc::locale_t) -> f64;
-    }
-
-    /// The C locale's numeric category, made once for the process and kept: `None` while the C
-    /// library cannot make it (it has no memory).
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    fn c_locale() -> Option<libc::locale_t> {
-        use core::sync::atomic::{AtomicPtr, Ordering};
-        static C_LOCALE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
-        let held = C_LOCALE.load(Ordering::Acquire);
-        if !held.is_null() {
-            return Some(held);
-        }
-        // SAFETY: "C" names the locale every C library has, and a null base makes every other
-        // category the C locale's too.
-        let made =
-            unsafe { libc::newlocale(libc::LC_NUMERIC_MASK, c"C".as_ptr(), core::ptr::null_mut()) };
-        if made.is_null() {
-            return None;
-        }
-        match C_LOCALE.compare_exchange(
-            core::ptr::null_mut(),
-            made,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => Some(made),
-            Err(first) => {
-                // Another thread made it first; its locale is the one kept.
-                // SAFETY: `made` is this call's own locale, which nothing else holds.
-                unsafe {
-                    libc::freelocale(made);
-                }
-                Some(first)
-            }
-        }
     }
 
     /// Runs `read` with this thread's numeric locale one whose radix is `,`, for the test named
@@ -842,7 +845,7 @@ mod c_number {
 ))]
 pub(crate) use c_number::in_comma_locale;
 #[cfg(feature = "advanced")]
-pub(crate) use c_number::strtod_c;
+pub(crate) use c_number::CLocale;
 
 #[cfg(test)]
 mod tests {
