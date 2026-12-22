@@ -17125,7 +17125,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
     // Read only by the face-locks form's costs of a round trip (`tests::listen`, `std`), so
-    // compiled where it is.
+    // compiled where it is: a read team's form counts it only beside the driven reader
+    // (`OwnedWork`).
     #[cfg(all(
         test,
         feature = "std",
@@ -17134,7 +17135,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "query",
         feature = "queryable",
         feature = "threads",
-        not(wz_one_lock)
+        not(wz_one_lock),
+        any(not(wz_owners), feature = "driven-reader")
     ))]
     pub(crate) fn due_readings(&self) -> usize {
         self.lock().0.engine.due_readings.get()

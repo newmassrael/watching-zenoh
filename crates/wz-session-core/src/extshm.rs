@@ -168,7 +168,9 @@ pub fn encode_shm_establishment_ext() -> ExtEntryOwned {
 /// Project the peer's SHM capability from an Init / Open ext chain — ANDed against
 /// the local offer to finalize `is_shm` (zenoh `is_shm &= other.is_some()`).
 #[cfg(feature = "session-extshm")]
-pub fn peer_offered_shm(extensions: &[ExtEntryOwned]) -> bool {
+pub fn peer_offered_shm<E: crate::ext_view::ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+) -> bool {
     crate::unit_ext::chain_has_ext_eid(extensions, SHM_ESTABLISHMENT_EXT_ID)
 }
 
@@ -460,12 +462,11 @@ pub fn encode_shm_zbuf_ext(body: &[u8]) -> Result<ExtEntryOwned, CodecError> {
 /// Which PHASE the body belongs to is decided by which chain was passed in. A
 /// repeated one is read by its last entry ([`crate::ext_view::last_by_eid`]).
 #[cfg(feature = "session-extshm")]
-pub fn peer_shm_zbuf_body(extensions: &[ExtEntryOwned]) -> Option<&[u8]> {
-    crate::ext_view::last_by_eid(extensions, crate::ext_header::ext_eid(SHM_ZBUF_EXT_HEADER))
-        .and_then(|e| match &e.body {
-            ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => Some(z.value.as_slice()),
-            _ => None,
-        })
+pub fn peer_shm_zbuf_body<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+    extensions: impl IntoIterator<Item = E>,
+) -> Option<&'c [u8]> {
+    crate::ext_view::last_by_eid_in(extensions, crate::ext_header::ext_eid(SHM_ZBUF_EXT_HEADER))?
+        .plain_zbuf_in()
 }
 
 /// The no_std/std seam for the SHM AUTH SEGMENT — the half of the
@@ -1689,7 +1690,10 @@ impl ShmAuthDispatch {
     /// all three (`let Ok(init_syn) = .. else { trace; return Ok(()) }`), so the session
     /// continues without SHM. This step never refuses the link; the Open messages do
     /// ([`ShmAuthError`]).
-    pub fn recv_init_syn(&mut self, extensions: &[ExtEntryOwned]) {
+    pub fn recv_init_syn<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &mut self,
+        extensions: impl IntoIterator<Item = E>,
+    ) {
         self.forget_peer();
         let Some(a) = self.authenticator.as_ref() else {
             return;
@@ -1727,7 +1731,10 @@ impl ShmAuthDispatch {
     /// not decode, a challenge that does not match ours, or a segment we cannot
     /// map. All four mean the same thing to upstream (`Ok(None)`), and all four
     /// leave the session up without shared memory.
-    pub fn recv_init_ack(&mut self, extensions: &[ExtEntryOwned]) -> bool {
+    pub fn recv_init_ack<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &mut self,
+        extensions: impl IntoIterator<Item = E>,
+    ) -> bool {
         self.forget_peer();
         let Some(a) = self.authenticator.as_ref() else {
             return false;
@@ -1824,7 +1831,10 @@ impl ShmAuthDispatch {
     /// segment it mapped without waiting for the OpenAck and would send descriptors to a node
     /// that runs plain. An OpenSyn with no `Shm` ext, or one over a segment this node never
     /// mapped (no proposal it could have accepted), is not shared memory's and is ignored.
-    pub fn recv_open_syn(&mut self, extensions: &[ExtEntryOwned]) -> ShmOpenReceived {
+    pub fn recv_open_syn<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &mut self,
+        extensions: impl IntoIterator<Item = E>,
+    ) -> ShmOpenReceived {
         let ignored = ShmOpenReceived {
             accepted: false,
             rx: None,
@@ -1915,7 +1925,10 @@ impl ShmAuthDispatch {
     /// node cannot honour refuses the link ([`ShmAuthError`]) where 1.10.1 went on with
     /// shared memory on the acceptor's side only: a segment this node did not map (so it
     /// proposed nothing), a body that does not decode, counters that cannot be opened.
-    pub fn recv_open_ack(&mut self, extensions: &[ExtEntryOwned]) -> ShmOpenReceived {
+    pub fn recv_open_ack<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &mut self,
+        extensions: impl IntoIterator<Item = E>,
+    ) -> ShmOpenReceived {
         let ignored = ShmOpenReceived {
             accepted: false,
             rx: None,
@@ -3042,7 +3055,7 @@ mod tests {
 
             let init_syn: alloc::vec::Vec<_> = alice.send_init_syn().into_iter().collect();
             bob.recv_init_syn(&init_syn);
-            let absent = bob.recv_open_syn(&[]);
+            let absent = bob.recv_open_syn::<&ExtEntryOwned>(&[]);
             assert!(
                 !absent.accepted && absent.refusal.is_none(),
                 "no ext, not shared memory's"
@@ -3149,7 +3162,7 @@ mod tests {
             assert!(alice.recv_init_ack(&init_ack));
             let ack = bob.send_open_ack(true, true).expect("negotiated").ext;
             assert!(alice.recv_open_ack(core::slice::from_ref(&ack)).accepted);
-            let absent = alice.recv_open_ack(&[]);
+            let absent = alice.recv_open_ack::<&ExtEntryOwned>(&[]);
             assert!(
                 !absent.accepted && absent.refusal.is_none(),
                 "absence is not agreement, and not an error either"
@@ -3184,7 +3197,7 @@ mod tests {
 
             // No offer: an InitAck without an `Shm` ext, then an OpenAck with one.
             let (mut alice, _) = pair();
-            assert!(!alice.recv_init_ack(&[]));
+            assert!(!alice.recv_init_ack::<&ExtEntryOwned>(&[]));
             let ignored = alice.recv_open_ack(&[well_formed()]);
             assert!(!ignored.accepted, "no offer, so no shared memory");
             assert!(
