@@ -481,6 +481,24 @@ A break, approved by the owner, 2026-12-21: A transport was a block of the libra
 the place, and the count lies beside the transport in that place.
 '''
 
+[[revision]]
+revision = 34
+major = 1
+records = ["transfer-endpoint-capi-c"]
+summary = '''
+The endpoint of a transfer protocol, in a build of the `transfer-endpoint` feature, off by default:
+a node that sends and receives messages larger than a sample as a protocol the program describes in
+JSON says, offering each message, cutting it into pieces for the receivers that took it, joining the
+pieces of one it receives in storage the program lends and keeping the protocol's times, the
+program carrying each sample and the clock. `wz_capi_c_transfer_endpoint_storage_size`,
+`_options_default`, `_new_in`, `_find_channel`, `_receive`, `_send`, `_send_keyed`,
+`_node_gone`, `_cancel`, `_cancel_received`, `_poll`, `_get_next_due`, `_next_put`, `_settle`,
+`_next_event`, `_admit`, `_judge`, `_give_back`, `_loan`, `_move`, `_drop` and the two internal
+doors, the structs and numbers they take (`WZ_CAPI_C_TRANSFER_*`) and the code
+`WZ_CAPI_C_E_NOT_FOUND` (-114) come with it. The pico ABI's `zext_transfer_endpoint_*` are the same
+doors, with the same layouts and numbers.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
@@ -1750,3 +1768,95 @@ since = 27
 [[symbol]]
 name = "wz_capi_c_declare_advanced_publisher_ext"
 since = 30
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_storage_size"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_options_default"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_new_in"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_find_channel"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_receive"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_send"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_send_keyed"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_node_gone"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_cancel"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_cancel_received"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_poll"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_get_next_due"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_next_put"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_settle"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_next_event"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_admit"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_judge"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_give_back"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_loan"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_move"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_drop"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_internal_transfer_endpoint_null"
+since = 34
+
+[[symbol]]
+name = "wz_capi_c_internal_transfer_endpoint_check"
+since = 34

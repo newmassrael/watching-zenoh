@@ -9685,6 +9685,86 @@
         "1,256 B to ST-7's target of 6,624: ST-7b (judge before assemble_at, refused once as measured +1,628 and being reshaped) and ST-7d (split assemble_at and place_session into stages).",
         "HostPlan~OpenPlan second form (1,249 B) joins ST-7's bodies to delete."
       ]
+    },
+    "Round 6810": {
+      "decision_summary": "The conformance suite's upper tester serves the lower tester over one connection: an executor answers each test management frame, indicates what a held entity sees, answers a malformed frame and counts lost observations, and a C program of the pico API drives it; the program compiles in the crate's tests and the images are unchanged.",
+      "changes_bullets": [
+        "wz-conformance-ut executor: no indication for an entity no longer held; unreadable (malformed with a readable number), lost (after a hello, when above 0) and close (releases every entity, queued queries included).",
+        "wz-conformance-ut-c: serve.rs and wzut_serve (one TCP connection, a 2 ms read poll); c/ut_pico.c, the pico API program; a get's state is owned by its closure alone and freed where the closure drops (pico's z_get contract, api.c and primitives.c read).",
+        "pico_program.rs compiles ut_pico.c in cargo test against the rendered config.h in the default and the coop forms, the way wz-capi-pico's C tests do; no new job or leg.",
+        "The TMP codecs regenerated with the observations-lost unit; deploy/crate_layers.toml gives the C upper tester's library its form and peer."
+      ],
+      "verification_bullets": [
+        "wz-conformance-ut-c --lib 25 passed (adapter, observer, frame, serve, pico_program); wz-conformance-ut executor and handle ran=34 pass; clippy rc 0.",
+        "crate_layer --check, upstream census, no-allocator population, SPDX --check: rc 0.",
+        "size-verdict: nostd, pdef, api, ship +0, RAM +0; forms: 5 compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Linking ut_pico.c against the library under test and running it against the lower tester is the next step (CF-2 S5)."
+      ]
+    },
+    "Round 6811": {
+      "decision_summary": "One fact, one type: four twin types take names of their own, a hold that can never be built is Infallible, and two field copies (ProgramCalls, QueryFields) are deleted for the one body that already reads the same facts; the census of second forms and type twins shrinks and the images are unchanged.",
+      "changes_bullets": [
+        "Renames: GroupSend to GroupWay (session-core), JoinedGroup to RouterGroup (capi-core), KeyexprRow to KeyexprAggregate (capture), RowCell to FaceLinkCell (runtime-coop).",
+        "TimeBaseHold is core::convert::Infallible.",
+        "Deleted bodies: ProgramCalls (PortCalls::of_program reads the program) and QueryFields (read into QueryOptions by reach_stated and levels_stated).",
+        "deploy/ssot_census.toml: second_form 239 rows and 340,374 B, type_twin 240,163 B; the HostPlan and OpenPlan pair is a red row owned by the stack lane's ST-7d, which deletes HostPlan."
+      ],
+      "verification_bullets": [
+        "SSOT gates (second_form, type_twin, value_table, fact_owner --check): pass.",
+        "size-verdict: nostd, pdef, api, ship +0, RAM +0.",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "HostPlan and OpenPlan: ST-7d deletes HostPlan (its register row names it)."
+      ]
+    },
+    "Round 6812": {
+      "decision_summary": "The C library gains the transfer endpoint as a build switch: twenty-three doors in wz-capi-c answer from the one body wz-capi-pico already holds, a missing transfer answers a code of its own, and a default build is unchanged in all four images.",
+      "changes_bullets": [
+        "wz-capi-c feature transfer-endpoint: 23 doors over wz-capi-pico/src/transfer_endpoint/body.rs, the one body; WZ_CAPI_C_E_NOT_FOUND = -114, named in the door header and the result tables.",
+        "SSOT rows for the transfer endpoint point at body.rs.",
+        "wz-capi-pico transfer_receiver.rs test: its storage is zeroed where it is laid (the layer-direction gate's red on main)."
+      ],
+      "verification_bullets": [
+        "size-verdict: nostd, pdef, api, ship +0, RAM +0.",
+        "wz-capi-pico --lib (result tables and the transfer endpoint's tests): rc 0; forms: 30 compile.",
+        "layer_direction and the door header gate: pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The consumer session is told the landing commit; C1cc and C1ch run after the landing.",
+        "stream_supervision.rs:1232 holds the same storage pattern the layer-direction gate does not name; its lane reads it."
+      ]
+    },
+    "Round 6813": {
+      "decision_summary": "Replacement ST step 7b lands: an open's judgment of its inputs is a small Copy value on OpenInput, read in place, and the group rows are read into their row by reference instead of moving each join four times by value; the open's main-thread stack peak falls by 1,360 B.",
+      "changes_bullets": [
+        "OpenInput.judged: the judgment is a field made by OpenInput::of and pico's place_session; JudgedTexts is Option<FirstRefused{role,row,why}>, a small Copy value; judge and admit are out of line; admit builds the one refusal it answers; the refusal order is unchanged.",
+        "GroupRows::over: read_joins is deleted; JoinsToRead (two references) writes each join into its row's field (read_into, out of line).",
+        "Deleted bodies: JudgedInput, read_joins and its closure, the judged texts' owned refusal bodies.",
+        "docs/size/steps ST-7b row and note section 5 record the two forms' measures; ST-7d's deletions name HostPlan and its take."
+      ],
+      "verification_bullets": [
+        "Main-thread stack (MT twin, measuring session, merge base f1fd4603227): s1 peak 9,000 to 7,640 B; place_session 3,872, assemble_at 2,448; s2 11,720 unchanged; read_joins' frame 1,712 to read_into's 1,104.",
+        "size-verdict against the merge base: nostd +32, pdef +64, api -16, ship +176 flash; RAM +0 (a structural step's change, recorded in the ST-7b row).",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 24 compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ST-7d next: the open's plan written in place (d1, measured next), the arena's refusals recorded by one out-of-line body, the doubled entity_rows judgment on the open path, place_session's policy and TLS copies, then HostPlan."
+      ]
     }
   },
   "inventory_entries": {

@@ -2601,16 +2601,18 @@ help = "The sending side of a transfer: one message cut into protected segments,
 # it, and receives one by answering the offer, joining the pieces in lent storage and saying it has
 # it, keeping the protocol's times; the program carries each sample and the clock. Off by default:
 # neither zenoh-c nor zenoh-pico has such doors. The pico ABI's doors are zext_* and part of its
-# unstable surface; the endpoint is wz-app-frame's `transfer_endpoint`.
+# unstable surface, the zenoh-c ABI's are wz_capi_c_transfer_endpoint_*, one body behind the two;
+# the endpoint is wz-app-frame's `transfer_endpoint`. The zenoh-c ABI has no unstable capability,
+# so the edge reaches pico alone, as segment-sender's does.
 [[capability]]
 id = "transfer-endpoint"
 kconfig = "WZ_CAP_TRANSFER_ENDPOINT"
 default = "off"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
 implies = ["unstable-api"]
-help = "A node of a transfer protocol the program describes: messages larger than a sample offered, cut, joined and confirmed, the program carrying the samples (zext_transfer_endpoint_*, wz-own doors)."
+help = "A node of a transfer protocol the program describes: messages larger than a sample offered, cut, joined and confirmed, the program carrying the samples (zext_transfer_endpoint_*, wz_capi_c_transfer_endpoint_*, wz-own doors)."
 
 # Reception supervision per stream: a receiver gives each periodic stream a deadline of its period
 # times a factor, and is told once when a stream stops arriving, with saturating error counts per
