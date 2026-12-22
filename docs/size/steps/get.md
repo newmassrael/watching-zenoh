@@ -819,6 +819,24 @@ Deleted: the walk of every placed face and its four judgements at each get and e
 `up_wires_on` as a filter over the face table. Measured against the asking side's
 `faces_reached` (71 Ir, 43 of them the walk and its judgements): at most 30.
 
+Step S4a, the faces up. The links' generation (`LinkSupervisor::generation`) already counts every
+change that can move a face's up state: a link put in, brought up or ended, and a face placed or
+let go. The put's verdicts and prepared puts stand on the same count. The engine keeps the set of
+faces whose link is up, marked with the generation it was read at (`FaceWires::faces_up`). A take
+under the same generation reads the set and walks no face. The first take after a change reads the
+faces once and keeps the set again, so the walk runs once per route change, not once per get. A
+test build checks the kept set against a fresh read at every take whose generation stands.
+`faces_reached` copies the set, stamped with the take's number (`FaceSlots::stamped`). For a
+reach that takes every face up (`Reach::takes_every_face`: no set, no filter, no node, no gate),
+that copy is the answer. A reach that states one of them judges only the faces in the set, with the
+one judgement every walk of the faces up shares (`FaceWires::reaches_face`). Deleted in S4a: the
+walk of every placed face and its up judgement at each get and each put. The link-slot, filter and
+node judgements stay per up face for a reach that states them, until the steps after S4a keep
+their sets as the table above says. The measured get states none of them.
+
+S4 is complete when a get's op side costs no more than zenoh-pico's in the same run. S1 measured
+it at 11,255 Ir against 10,553 (1.07), so S4 and the steps after it owe that gap.
+
 ### 10.3 The executor: a wake runs the row its wait found
 
 zenoh-pico, line by line (its runtime's executor and its background executor):

@@ -1,11 +1,17 @@
 title = "the faces a get reaches kept ahead, written where routes change, walked by the get"
 design = "docs/size/steps/get.md"
-section = "10.2.2"
-status = "not-started"
+section = "10.2.3"
+status = "branch"
+branch = "gets4-1222"
+change = "I2493da082b7c2b2a6b4879c922c3a265d8b41cc9"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
-# Step of GET for the register: faces_reached is 71 Ir a get (asking side), 43 of them the walk
-# of the up wires judged against the reach at each get; the set moves only with a declaration or
-# a face, so it is written there and the get reads it, at most 30, a set of one face walked once.
-deletes = ["faces_reached's walk of every up wire at each get"]
+# Step S4a of GET: faces_reached reads the faces up off a set the links' generation marks, read
+# once after each change of a face's link, and walks no face for a reach that states no set,
+# filter, node or gate. The link-slot, filter and node sets are the steps after it. Complete when
+# a get's op side costs no more than zenoh-pico's in the same run.
+deletes = [
+  "faces_reached's walk of every placed face and its up judgement at each get and each put",
+  "up_wires_on in the builds where faces_reached was its one reader",
+]
