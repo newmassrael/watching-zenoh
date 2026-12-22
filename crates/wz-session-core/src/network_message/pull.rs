@@ -73,6 +73,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     feature = "codec-request",
     feature = "rx-request"
 ))]
+#[inline(always)]
 pub(super) fn lend_request<'f, E: EachRecord<'f>>(
     rules: crate::ext_admit::ChainRules,
     payload: &'f [u8],

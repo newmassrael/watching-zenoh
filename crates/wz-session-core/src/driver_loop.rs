@@ -2851,6 +2851,7 @@ pub fn walk_lent_repeats<F: RepeatSink>(
     feature = "codec-request",
     feature = "rx-request"
 ))]
+#[inline(always)]
 pub(crate) fn lend_request<F: EventSink + ?Sized>(
     walk: LentWalk<'_>,
     on_event: &mut F,

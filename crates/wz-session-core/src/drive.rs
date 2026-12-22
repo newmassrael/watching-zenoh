@@ -1657,7 +1657,8 @@ where
 
     // A Request a link keeps the datagram of waits where it lies while the host takes no record
     // now, or leaves it (`EventSink::leaves_request`); one a link lets go of is lent whatever the
-    // host says, as the walk handed it before it stopped before Requests.
+    // host says: once the link's lend returns, its bytes are nowhere to be lent from.
+    #[inline(always)]
     fn lend_request(&mut self, unit: &[u8], record_at: usize, on_event: &mut F) -> Option<usize> {
         #[cfg(all(feature = "codec-request", feature = "rx-request"))]
         {

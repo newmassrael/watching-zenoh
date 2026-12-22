@@ -2275,6 +2275,7 @@ pub(crate) fn walk_each_record<'f>(
     feature = "codec-request",
     feature = "rx-request"
 ))]
+#[inline(always)]
 pub(crate) fn lend_one_request<'f>(
     rules: crate::ext_admit::ChainRules,
     payload: &'f [u8],
