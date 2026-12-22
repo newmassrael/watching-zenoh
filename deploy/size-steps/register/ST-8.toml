@@ -10,7 +10,8 @@ owner = "stack-paths-1221"
 # writes into the place it is handed; steps ST-8a1 to ST-8f in the design's section 4. Session
 # 2's query answered, 11,720 B against the compared library's 9,776 B and zenoh-pico's 8,960 B
 # (whose peer dials no lost link again): steps ST-8g to ST-8i in section 8, handed to the
-# session-2 stack replacement S2 (docs/size/steps/session2-stack.md), which owns them. ST-8d makes
+# session-2 stack replacement S2 (docs/size/steps/session2-stack.md, design da656eb91ce):
+# ST-8g and ST-8h are its S2-2 and S2-3, and it withdraws ST-8i. ST-8d makes
 # SessionInitParams in its place: the receive thread's handshake peak, 9,448 B, is deepest at
 # init_core's copy of its 1,072 B to the heap, so that thread goes from 3 pages to 2.
 estimate = [-2800, 0]
@@ -21,6 +22,5 @@ deletes = [
     "link_params' per-link SessionInitParams and build_wire's struct updates",
     "HalvesMaking, WireMaking, WireBuilt and PlacedWire",
     "PinnedRoom's bound by the kinds of rows, and the kinds' arms inlined in call_pinned",
-    "the link's write of a reply under the queryable's callback",
 ]
 after = ["ST-7"]
