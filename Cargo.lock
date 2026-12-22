@@ -4950,6 +4950,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-conformance-ut-c"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "wz-codegen-build",
+ "wz-conformance-ut",
+]
+
+[[package]]
 name = "wz-decl-build"
 version = "0.1.0"
 dependencies = [
