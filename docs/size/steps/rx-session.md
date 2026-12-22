@@ -1,6 +1,6 @@
 # The receiving session: the wake-up and the declaration tables
 
-Status: map, 2026-12-23. No step of it is made.
+Status: map, 2026-12-23. One step is made, on a branch: one-read 4a (2.2).
 
 The cell is what a session pays to take in what its peer sent: a Push, and a declaration or an
 undeclaration of the peer's. It is split on two axes. The first is what every wake-up costs before
@@ -126,7 +126,13 @@ against 3,689 now. Section 5 of that note lists the bodies that go. Steps 1 and 
 wait that says what it found is `AppWaits::wait_ready` with `to_front` as they stand), and step 3
 was taken back. Two steps are left:
 
-- **one-read step 4**: the receive answers its unit; `OnUnit` and its closure go.
+- **one-read step 4**: the receive answers its unit; `OnUnit` and its closure go. Its first part,
+  4a (row `one-read-4a`), is made: a take reads on from every unit its link holds whole, whatever
+  the unit called, and `EventSink::runs_on`, `DirectSink::loud` and `AfterRecord` go. A
+  callback's time inside a take is paid as zenoh-pico pays it: its read handles what one receive
+  left with no reading of the clock between (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+  `zbuf = _z_zbuf_view(&ztu->_common._zbuf, to_read);`), and the run that holds the take is
+  bounded (`RUN_UNITS`).
 - **one-read step 5**: the turn in one loop. `seat_wait`, `row_turn`, `rows_due_us`,
   `step_due`, `step_owed`, `walk` and `walk_read` become the pump's one loop, which reads
   each row's word once.
@@ -149,6 +155,14 @@ gathers the entries once a pass, which is where this shrinks. It is not counted 
 
 `walk_lent` (391) is the hand-out of the message. `docs/design/rx-per-message.md` found it
 level with zenoh-pico's hand-out (925 against 918) and it is not this axis.
+
+### 2.3 Over sockets: the wait a full read leaves
+
+The simulator's figures have no socket wait. Over sockets, `docs/size/steps/rx-path.md` section
+4.2 (row `RX-2`) keeps a stream's `more` from a read that filled its room until the link is read
+again, so the turn reads the next frames before it waits, and one `poll` a pass goes. It is judged
+on the waits and the kernel cycles a message, not on this cell's instructions, and it is a step of
+this axis.
 
 ## 3. Axis 1: the read of the link
 
@@ -285,6 +299,27 @@ Estimate: decl/sub, decl/qbl and undecl/sub tables -1,200 to -1,500 each. That i
 `publish_verdicts_at`'s 1,713 to a write of the words met, and `relate`'s calls from the
 judgement. Not measured.
 
+**Step rxs-T3.** A key with no wildcard is related to another such key by its length and bytes.
+
+- Whether a key holds a wildcard is read once, where the key is made, as its form is (the owner's
+  ruling of 2026-12-19). It is one bit in a word the key has, not a field.
+- `relate` asks that bit of both keys first. Where neither has a wildcard, the keys meet exactly
+  when their bytes are equal, and the walk (`keyexpr_walk`) is not entered. The walk stays for a
+  key with one.
+- zenoh-pico relates a declaration with its interests by `_z_keyexpr_forward_intersects`, 208
+  (4.1).
+
+Estimate: decl/sub, decl/qbl and undecl/sub tables -400 to -700 each, from `relate`'s 804 with
+what it calls. How much of the 804 is the dispatch's relate and how much the judgement's, which
+rxs-T1 deletes, is not measured apart, so the two estimates overlap by that share. Not measured.
+
+Why not a hash or a trie of the filters. Either replaces the walk over the filters, not the relate
+of one pair. After rxs-T1 that walk is one relate per filter a declaration meets. A table keyed by
+key pays where a session holds many filters, and costs its upkeep at every declaration where it
+holds few. How many filters the measured session holds is not read here. The table is taken when a
+session that holds many is measured, and it is built on the bit above, since only a key with no
+wildcard can be hashed whole.
+
 **Step rxs-T2, to read first.** `from_utf8` costs 243.5 a declaration. The key is checked as text
 on receipt, which zenoh-pico does not do. Its call site is not in the measured lines, so the step
 is to find it before anything is claimed. The owner's ruling of 2026-12-19 checks a key's form
@@ -307,15 +342,54 @@ where it is made, and a received key is made by the peer.
 
 | step | axis | row | lands | judged on |
 |---|---|---|---|---|
+| one-read 4a | turn | `one-read-4a` | yes | bytes; `runs_on`, `loud`, `AfterRecord` gone |
 | one-read 4 | turn | `one-read` | yes | receive/8 dispatch |
 | one-read 5 | turn | `one-read` | yes | dispatch in every case; the bodies of `one-read.md` section 5 gone |
 | rxs-L1 | link | `rxs-L1` | yes | link read, receive/8 and decl/sub |
 | rxs-T1 | tables | `rxs-T1`, after `LG-2` | yes | tables, decl/sub, decl/qbl, undecl/sub |
+| rxs-T3 | tables | `rxs-T3` | yes | `relate`, decl/sub, decl/qbl, undecl/sub |
 | rxs-T2 | tables | none until read | | `from_utf8` a declaration |
+| RX-2 | turn, over sockets | `RX-2` | yes | waits and kernel cycles a message |
 
 Each step lands as it is ready, its deltas written in its row, with the tests of its area green.
 The cell is judged when they are done: the totals of section 1 against zenoh-pico's, no second
 path, no RAM grown.
+
+### 6.1 What the steps leave, decl/sub
+
+The reference is beaten at -3,880 (12,118.5 against 8,238). The steps above, with two not yet rows,
+come to -4,100 to -5,100 (estimates, not measured). The sum counts rxs-L1, whose link read is paid
+by a declaration as by a Push:
+
+| layer | wz now | zenoh-pico | steps | after, estimated | left against zenoh-pico |
+|---|---:|---:|---|---:|---:|
+| link read | 1,784 | 145 | rxs-L1 -550 | ~1,234 | +1,089 |
+| batch and frame head | 453 | 474 | | 453 | -21 |
+| message decode | 1,032 | 652 | DEC's straight read of the Declare (section 5), -200 to -445 | 587 to 832 | -65 to +180 |
+| dispatch | 4,650 | 1,022 | one-read 4 and 5 -1,362; `dispatch_declare_record`'s path -150 to -300 | 2,988 to 3,138 | +1,966 to +2,116 |
+| tables | 3,593 | 732 | rxs-T1 -1,200 to -1,500; rxs-T3 -400 to -700; rxs-T2 -243 | 1,150 to 1,750 | +418 to +1,018 |
+| callback, memcpy, harness | 606 | 828 | | 606 | -222 |
+| total | 12,118.5 | 3,853 | | ~7,000 to ~8,000 | +3,165 to +4,160 |
+
+The two not yet rows: the Declare as a hot root of DEC waits for SCE's straight read, and
+`dispatch_declare_record`'s path (405 self, with `DirectSink::declare`'s 270) is not read line by
+line yet. The tables' figure after the steps is 1,150 to 1,750, not ~1,000: rxs-T1 alone is -1,200
+to -1,500.
+
+After these steps decl/sub beats the reference by 200 to 1,200 and stays 1.8 to 2.1 times
+zenoh-pico's. What is left is the next target of this map, not opened as rows:
+
+- **Dispatch, +2,000.** decl/sub's dispatch layer is 1,772 more than receive/8's. The layers are
+  cut by file, so `publish_verdicts_at` (`engine.rs`) may be counted there and not in the
+  tables, and then rxs-T1 and the turn's steps count one body twice. The measuring lane's split of
+  the bodies decides it, and the estimates of rxs-T1 and one-read are corrected on it. What stays
+  after that is read body by body against zenoh-pico's mutex, frame and handler (2.1).
+- **Link read, +1,100.** After rxs-L1 the application link's read keeps its table holds and its
+  framing (`received_meta` 112, `stream_try_read` 107, `StreamFlow::receive` 228 self).
+  zenoh-pico views the batch where its socket put it, and its harness's copy is counted as harness.
+- **Tables, +400 to +1,000.** The declaration's own entry, `dispatch_declare_record` and the
+  registry, against zenoh-pico's find or register in one list (`_z_interest_process_declares`,
+  1,014 with what it calls, 4.1).
 
 ## 7. Owners
 
