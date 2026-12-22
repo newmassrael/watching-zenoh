@@ -5123,44 +5123,34 @@ pub(crate) unsafe fn write_family(
     #[cfg(test)]
     send_rows::hand(write.facts);
     guarded(|| {
+        let parts = SendParts::of(write.options, write.facts);
+        if let Err(no_room) = parts.sent_attachment() {
+            return no_room.code();
+        }
+        let buf = if write.kind == SampleKind::Put {
+            match crate::bytes::take_moved_bytes(payload) {
+                Ok(Some(buf)) => Some(buf),
+                Ok(None) => return Z_ERR_NULL,
+                Err(no_room) => return no_room.code(),
+            }
+        } else {
+            None
+        };
+        let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         // A publisher's put that brings nothing of its own is sent from the plan a take of its
-        // filter kept where one stands, before anything of the write is judged: the plan stands
-        // for every answer those judgements give such a put (`publisher_kept`).
-        let mut taken = None;
+        // filter kept where one stands, before anything else of the write is judged: the plan
+        // stands for every answer those judgements give such a put (`publisher_kept`).
         if let WriteSource::Publisher(publisher) = source {
             if write.kind == SampleKind::Put
                 && write.options.is_null()
                 && stated.is_none()
                 && matches!(retry.admitted(), Ok(None))
             {
-                let buf = match crate::bytes::take_moved_bytes(payload) {
-                    Ok(Some(buf)) => buf,
-                    Ok(None) => return Z_ERR_NULL,
-                    Err(no_room) => return no_room.code(),
-                };
-                if let Some(sent) = publisher_kept(publisher, buf.flat().unwrap_or_default()) {
+                if let Some(sent) = publisher_kept(publisher, payload) {
                     return publish_code(sent);
                 }
-                taken = Some(buf);
             }
         }
-        let parts = SendParts::of(write.options, write.facts);
-        if let Err(no_room) = parts.sent_attachment() {
-            return no_room.code();
-        }
-        let buf = if write.kind == SampleKind::Put {
-            match taken {
-                Some(buf) => Some(buf),
-                None => match crate::bytes::take_moved_bytes(payload) {
-                    Ok(Some(buf)) => Some(buf),
-                    Ok(None) => return Z_ERR_NULL,
-                    Err(no_room) => return no_room.code(),
-                },
-            }
-        } else {
-            None
-        };
-        let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         // The levels the options state, read once: a value an enum field does not name refuses the
         // write before anything is admitted or sent.
         let levels = match parts.levels() {
