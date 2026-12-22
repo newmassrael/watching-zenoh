@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-conformance-ut — the common part of the upper tester of the zenoh conformance test suite
+# (ISO/IEC 9646-2, the coordinated method): what every upper tester does whatever implementation
+# it sits above, and the boundary an adapter of one API family implements. It links nothing of
+# any implementation, wz's included: an upper tester for a wz build, for upstream zenoh or for
+# another implementation is this crate and one adapter, so no library under test depends on it.
+#
+# It is `no_std` with `alloc`, so the same rules run beside an implementation on a board.
+
+[package]
+name = "wz-conformance-ut"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The common part of the conformance suite's upper tester: the test management protocol's rules, apart from any implementation."
+
+[lib]
+name = "wz_conformance_ut"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

@@ -4941,6 +4941,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-conformance-ut"
+version = "0.1.0"
+
+[[package]]
 name = "wz-decl-build"
 version = "0.1.0"
 dependencies = [
