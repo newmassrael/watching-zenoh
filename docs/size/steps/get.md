@@ -355,7 +355,7 @@ What the replacement deletes, by step (bodies named as `file` @ the item):
 |---|---|
 | GET-1 | withdrawn by its measurement (section 6.1); `state_defaults` stays |
 | GET-4 | `session::open_session_handle` (the engine's `issue_order` answers a closed session); `order_get`'s second match of `GetFrom` and its `tokens` read (one match reads where the get is asked from with its options); `declared_of`'s NULL read inside `wire_key_on`, which takes the loan the door read by reference (`declared_in`). `write_defaults`' two library calls wait on the per-line count's ruling |
-| GET-2 | `reply::decode_responder_ext_body` (`reply.rs` line 509) and its call from `reply/in_place.rs`, once the slot keeps the responder's body (SCE R3); `ChainAdmission::show` on the lent reads, once the document states the target's range (SR16 of `codec-parity.md`) |
+| GET-2 | withdrawn, folded into GET-D1 (section 10.3): `reply::decode_responder_ext_body` (`reply.rs` line 509) and its call from `reply/in_place.rs`, once the slot keeps the responder's body (SCE R3); `ChainAdmission::show` on the lent reads, once the document states the target's range (SR16 of `codec-parity.md`) |
 | GET-3 | the out-of-line call of `encode_zint_out` from `Layout::vle` for a value under 128 (a one-byte VLE written in place); judged on the put as well |
 
 Nothing is added beside an existing body: each step rewrites the body it names and deletes the old
@@ -472,3 +472,217 @@ part of the walk's cost, for SCE to read with R1.
   largest functions, and the rules of `get-peer` were written from those alone.
 - The executor's and the read's split of the shared turn between the get and the other received
   messages: their lanes' figures.
+
+## 10. The structural replacement
+
+The steps GET-1 to GET-5 each took a few instructions off a body that stays (-5 to -25 a get): the
+get still loses, 1.07 asking and 1.05 answering. This section names the structure that puts it under
+zenoh-pico, cell by cell, and the bodies it deletes. It replaces sections 6 and 7 as the plan; the
+steps already landed stay landed.
+
+Figures: the package form's run of section 0 (`opcount`, host-peer-admin, tcp, 8 B), Ir a get by
+function; GET-4's own run where named. Bytes: wz's are the symbols of the api image at `800fb3f26bb`
+(Linux, the size verdict's receipt); zenoh-pico's are `nm -S` of a host build of its shared
+library, its build flags not the package's, so they are of the same order, not the same figure.
+**Ir by line of zenoh-pico's bodies is not measured**: the run gives them by function, and its
+per-line reading of wz (section 6.1) has no twin for zenoh-pico yet (section 10.6).
+
+### 10.1 What loses, read by pairs of stages
+
+A stage boundary is drawn by the rules' function names, and zenoh-pico and wz cut one piece of work
+at different functions. Where two stages hold one piece of work, they are read as their sum.
+
+| side | cells | zenoh-pico | wz | wz less zenoh-pico | reading |
+|---|---|---:|---:|---:|---|
+| asking | entry + register | 1,289 | 1,657 | +368 | the door and the get's record: wz's structure (10.2) |
+| asking | decode | 1,434 | 2,235 | +801 | the Response's read: SCE's structure (10.3) |
+| asking | request | 1,971 | 1,815 | -156 | wz wins |
+| asking | reply + final | 2,935 | 2,324 | -611 | wz wins |
+| asking | executor, read, wait | 2,084 | 2,399 | +315 | the wake's word, the stream's read: `l3-W2`, `RD-1-P2`, `stream-read` (section 7) |
+| answering | decode | 861 | 1,730 | +869 | the Request's read: SCE's structure (10.3) |
+| answering | send + reply-encode | 3,319 | 2,650 | -669 | **no loss** (10.4) |
+| answering | trigger | 3,440 | 2,651 | -789 | wz wins |
+| answering | executor, read, wait | 1,274 | 1,898 | +624 | as asking |
+
+So the get loses in two structures of its own and one shared with every received message: the
+asking door with the get's record, and the read of a message (the decode of both sides). The peer's
+send is not one of them.
+
+### 10.2 The asking door and the get's record (entry + register, +368)
+
+zenoh-pico, line by line (its API, its primitives and its session's query table):
+
+| body | bytes | Ir | what its lines do |
+|---|---:|---:|---|
+| `z_get` | 87 | 43 | `strlen(parameters)`, then the substring form |
+| `z_get_with_parameters_substr` | 372 | 90 | the closure copied and nulled (2 words); `opt = *options` (one struct copy) or the defaults; `timeout_ms == 0` made 10,000; the token's pointer; `_z_n_qos_make`; one call of `_z_query` with 18 arguments; three drops of what was moved in (null tests) |
+| `z_get_options_default` | 76 | 21 | eleven stores |
+| `_z_strstr`, `_z_bstrstr`, `_z_parameters_has_anyke` | 49, 178, 131 | 80 | the time selector and `_anyke` searched in the parameters (counted as entry by the rules, called from `_z_query`) |
+| `_z_query` | 1,153 | 440 | the peers counted (`_z_transport_get_peers_count`); the key copied; AUTO resolved; the session's lock; **the pending query filled in place**, field by field (`pq->_target = target;` ... eleven stores); the lock let go; the wire key; `_z_n_msg_make_query`; `_z_send_n_msg` |
+| `_z_unsafe_register_pending_query` | 74 | 461 | `qid = zn->_query_id++` and one list push, its `malloc` |
+| `_z_n_msg_make_query` | 423 | 60 | the Request built on the stack from the arguments |
+| `_z_session_is_closed`, `_z_pending_query_register_cancellation`, `_z_declared_keyexpr_alias_to_wire` | 36, 485, 111 | 70 | |
+
+The work is: read the options once, write the pending record once, in place, and build the message
+from the arguments. The record is written once; the message is built from what the call holds.
+
+wz, as GET-4 left it:
+
+| body | bytes | Ir | what it does that zenoh-pico's does not |
+|---|---:|---:|---|
+| `z_get`, `c_str_len` | 126, 14 | 37, 17 | the same `strlen`, out of line (54 against 43) |
+| `write_defaults` (the program's `z_get_options_default`) | 121 | 71 | a 144-byte image copied and the rest set, two library calls, where zenoh-pico makes eleven stores |
+| `order_get` | 2,872 | 322 | reads the options into a `QueryAsk` (`state_defaults`, `stated_by` 46, `write_query`, `lend_value`), then writes a `GetOrder` over it: the get described twice before the engine sees it |
+| `ReplyKeyExpr::from_parameter_bytes_in` | 491 | 16 | |
+| `Session::issue_order` (`ask_legs` inlined) | 6,506 | 950 | reads the `GetOrder` into a `GetAsked`, the `GetAsked` into a `PendingGetAsk` and a `GetSend` of eleven cells, reserves the row from the `PendingGetAsk`, and writes the Request from the `GetSend` |
+| `Session::faces_reached` | 399 | 167 | |
+
+The get is described four times (`QueryAsk`, `GetOrder`, `GetAsked`, `PendingGetAsk` with
+`GetSend`) and written once into its row. zenoh-pico describes it once (its arguments) and writes it
+once (its pending record).
+
+**The structure: a get is written once, into its row, by its door.** As a declaration is
+(`docs/design/one-decl-body.md`, the row filled by its door): the door asks the engine for the
+get's row, under the hold that reserves it, and writes what the options state into the row where it
+stands (target, consolidation, timeout, QoS, acceptance, destination, the value, the attachment and
+the encoding lent for the call, the key's wire form); the engine owes the legs and writes the Request
+from the row and the lent parts, under the same hold. One description, the row, read by the one
+writer of the Request. Nothing of the get is copied between the door and the row.
+
+| target | zenoh-pico | wz now | wz target |
+|---|---:|---:|---:|
+| entry + register | 1,289 | 1,657 | at most 1,100 |
+
+Read by the parts zenoh-pico's own figures give: the door's reads of the options (zenoh-pico's
+substr, 90) and the record's write (its `_z_query` less its send, about 300) need no more in wz;
+wz has no `malloc` for the record (zenoh-pico's 461); the `strlen` door is zenoh-pico's 43.
+
+What it deletes (wz bodies):
+
+- `wz_capi_port::GetOrder`, `GetOf` and `SessionApi::issue_get`'s order form, in every engine and
+  ABI that writes one (`wz-capi-pico`, `wz-capi-c`, `wz-zenoh`, `wz-capi-core`, `wz-capi-coop`);
+- the door's `QueryAsk` as a record of its own: `get::state_defaults`, `get::stated_by` writing it,
+  `get::write_query`, `get::lend_value`, `get::COMPOSED`, and the querier's `ask_into` copy of
+  its row into it;
+- in `wz-capi-coop`: `GetAsked` and its `query`, `snapshot` and `kind`; `PendingGetAsk` as the
+  issue's copy (the row is written in place); the cells of `GetSend` that carry the request's parts
+  (`request`, `abi`, `rid`), read from the row instead; `Session::issue_order` and `ask_legs` as
+  two bodies, one body left that reserves, writes and sends;
+- `write_defaults`' image copy for the get's options, if its rows' stores are fewer bytes than
+  the image (read at its step; zenoh-pico's 76 bytes and 21 Ir are the figure to beat).
+
+Kept: the walk of the faces a get reaches (`Reach`, the leg columns), which zenoh-pico does not
+have (it asks its one transport); the leg columns are the row's, not a copy.
+
+### 10.3 The read of a message (decode, +801 asking, +869 answering)
+
+zenoh-pico, line by line (its network, message, extension and scalar codecs), the answering side's
+Request (861 Ir in the run):
+
+| body | bytes | Ir | what its lines do |
+|---|---:|---:|---|
+| `_z_network_message_decode` | 373 | 82 | the message zeroed, one header byte, one `switch` on its id |
+| `_z_request_decode` | 317 | 66 | the QoS default; the id (`_z_zsize_decode`); the key (`_z_wireexpr_decode`, 199 B); the chain if Z; one byte; one `switch` on the body's id, the Query read into `msg->_body._query` where it stands |
+| `_z_msg_ext_decode_iter` | 157 | 66 | a loop: read an entry, call the message's callback, test the Z bit |
+| `_z_msg_ext_decode` | 76 | 56 | one entry: its header, its body by its encoding |
+| `_z_request_decode_extensions` | 307 | (not in the top six) | one `switch` on the entry's full id; each known entry written into its field; an unknown one refused if mandatory |
+| `_z_query_decode`, `_z_query_decode_extensions` | 242, 388 | (not in the top six) | consolidation and parameters by the header's flags, the chain if Z |
+| `_z_zint64_decode` | 202 | 240 | a VLE, **one call of `_z_uint8_decode` a byte** |
+| `_z_uint8_decode` | 46 | 140 | one byte with a bound test |
+
+zenoh-pico's read is one pass: each field is read once into the message where it lies, each entry by
+one `switch`. Its cost is the call a byte of its VLE reader (380 of its 861).
+
+wz (the run's six largest; the rest of the 1,730 is not in the top six):
+
+| body | bytes | Ir | what it does that zenoh-pico's does not |
+|---|---:|---:|---|
+| `network_message::read_request` | 1,295 | 326 | the admission set chosen, the read's `Result` and its verdict, the record's bytes (section 3 of `query-decode.md`) |
+| `walk_chain_with<ExtEntryWalk, ..>` | 1,128 | 309 | each entry: mark, entry by value, carrier, since, judgment, show, failed, counted, advance, keep, scan's after |
+| `ChainAdmit::admit_judged` | 718 | 206 | each entry: reserved encoding, identity under its mask, find of its rank among 128, seen, body codec searched in two tables |
+| `WireexprView::read_into` | 338 | 119 | the key: as zenoh-pico's `_z_wireexpr_decode` |
+| `pull::lend_view<RequestRead, ..>` | 657 | 113 | the view lent to the walk of records |
+| `SceCursor::read_vle_inner` | 523 | 111 | the VLE past its first byte, out of line |
+| `QueryView::read_with`, `walk_chain_with<QueryExtensionsWalk, ..>` | 817, 913 | (not in the top six) | the Query built in a temporary and copied over a default the caller installed (three writes of each slot) |
+
+The asking side's Response reads alike: `walk_chain_with` 326, `read_vle_inner` 277,
+`admit_judged` 206, `read_response` 152 (2,042 B), `MsgPutView::read_into_with` 152 (1,597 B),
+`lend_view<ResponseRead, ..>` 148, against zenoh-pico's `_z_zint64_decode` 384, `_z_uint8_decode`
+210, `_z_network_message_decode` 162, `_z_zsize_decode` 91, `_z_response_decode_extension` 79,
+`_z_bytes_decode` 78.
+
+`query-decode.md` (lane `fold-codec`) splits the Request's excess: at most 135 is wz's own bodies,
+427 is SCE's runtime (the walk and the judgment), 184 the generated view's copy.
+
+**The structure: one generated read a message, each field read once into the view where it lies, each
+chain read by one `switch` over the identities its document names.** What zenoh-pico's hand-written
+read does, generated: the header's flags decide the fields; each field is read once, in place, into
+the view the walk of records lends (no temporary, no default installed first); a chain is a loop whose
+turn reads one entry and `switch`es on its full identity, known identities written into their field
+(the body of an identity with a codec read there, once, into its field), an unknown one skipped or
+refused by the mandatory bit; a VLE's first byte read inline, the rest out of line. The judgments the
+document states of an entry (a value's range, a repeated identity) are lines of that `switch`, not a
+search of tables at run time. The view handed to the trigger is the view the read wrote.
+
+This is an SCE emission: the codecs are generated (`out/wz-codecs`) and the walk is SCE's runtime. It
+merges `query-decode.md`'s R1 (the judgment's path), R2 (the view read in place) and R3 (a body kept
+in its slot) into one shape, and asks for it of every chain, not of the Request alone.
+
+| target | zenoh-pico | wz now | wz target |
+|---|---:|---:|---:|
+| answering decode (the Request) | 861 | 1,730 | at most 700 |
+| asking decode (Response and Final) | 1,434 | 2,235 | at most 1,150 |
+
+Read by `query-decode.md`'s table: the key (151) and the entries' reads (116) are under
+zenoh-pico's already; with the judgment at a `switch` (zenoh-pico's 33) and the loop at its turn
+(zenoh-pico's 88 less its call a byte), the Query in place (zenoh-pico's 36), and wz's wrapper at its
+verdict alone, the Request reads in about 600 against zenoh-pico's 792 in that note's count. The
+asking side's target is the same ratio.
+
+What it deletes, once the emission is pinned (wz bodies; SCE's own are SCE's to name):
+
+- `ext_admit::chain::ChainAdmission`'s lent-read path: `show`, `admitted`, the per-read choice of the
+  set in `read_request` and `read_response`; `network_message::read_request_view`;
+- the second readers of a kept body: `reply::decode_responder_ext_body`,
+  `sample::decode_source_info_payload`, the lent callers of `declare_ext_keyexpr::parse_ext_keyexpr_body`,
+  and the four `BodyHook` impls (`query-decode.md` section 4);
+- the generated temporaries the views are copied from (`QueryView::read_into_with`'s copy and the
+  arm's default before it), and `walk_chain_with` with `ChainAdmit::admit_judged` from every lent
+  read (SCE's runtime keeps what an observer's read needs, if anything);
+- GET-2 (section 7) is folded into this step.
+
+### 10.4 The peer's send is not a loss
+
+zenoh-pico's send stage is the flush alone: `_z_transport_tx_send_n_msg` (1,026 B, 399 Ir),
+`_z_send_n_msg` (813 B, 254), `_z_link_send_wbuf` (276 B, 130), `send` (128), the TCP write
+(41 B, 28). The message's bytes are written into its batch by `_z_wbuf_write_bytes` (448 B, 795 Ir),
+`_z_wbuf_write` (250 B, 198) and the encoders, which the rules count as reply-encode (2,374). wz
+writes the message into its link's record in the send stage (`PlaceState::push_within` 230,
+`write_message` 136, `RingLend::lend` 146, `TxRoute::push` 142, `tx_slot_send` 240 for the two
+messages, `dispatch_network_message_in` 300 for the two) and encodes in reply-encode (845). The
+pair is 2,650 against 3,319: wz writes a reply's two messages 669 instructions under zenoh-pico. No
+step replaces it; the rules are left as they are, and the pair is read together.
+
+### 10.5 Steps
+
+Each step lands when ready and its tests are green; a step between may grow an image, measured and
+written in `deploy/size-steps/register/GET.toml`. Judged when finished: the two cells of 10.2 and 10.3
+at their targets, no old body beside a new one, RAM not grown.
+
+| step | what | layer | waits on |
+|---|---|---|---|
+| GET-S1 | the get's row lent to its door: the engine's reserve answers the row, the door writes the options into it; `GetOrder` and the door's `QueryAsk` go; `issue_order` reads the row | entry, register | the coordinator's word on the port's change (every engine's `issue_get`) |
+| GET-S2 | `issue_order` and `ask_legs` one body; `GetAsked`, `PendingGetAsk` as a copy, and `GetSend`'s request cells go | register | GET-S1 |
+| GET-S3 | the get's options defaults written as stores where they are fewer bytes than the image | entry | GET-S1 |
+| GET-D0 | the emission's shape asked of SCE (10.3), with `fold-codec`'s R1 to R3 merged into it | decode | the coordinator, to SCE |
+| GET-D1 | the pin that emits it, and the wz bodies of 10.3 deleted | decode | SCE's answer, GET-D0 |
+
+### 10.6 What this section does not know
+
+- zenoh-pico's Ir by line, for `z_get_with_parameters_substr`, `_z_query`, `_z_request_decode`,
+  `_z_msg_ext_decode_iter`, `_z_zint64_decode` and the Response's reads: the same per-line reading
+  the measuring session made of `order_get`, on the zenoh-pico arm's `callgrind` file of the same run.
+- `issue_order`'s Ir by line: which of its 950 are the copies 10.2 deletes and which the legs' walk,
+  which stays.
+- The rest of each decode stage past its six largest functions (546 of the Request's 1,730).
+- zenoh-pico's bytes in the package's own build.

@@ -1,0 +1,16 @@
+title = "a get written once into its row, and a message read once into its view"
+design = "docs/size/steps/get.md"
+section = "10"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+# The structural replacement of the get (section 10), judged when finished, Ir a get by opcount
+# (package form, tcp, 8 B) against zenoh-pico's:
+# asking entry + register at most 1,100 (zenoh-pico 1,289, wz 1,657 at GET-4);
+# answering decode, the Request, at most 700 (zenoh-pico 861, wz 1,730);
+# asking decode, Response and Final, at most 1,150 (zenoh-pico 1,434, wz 2,235).
+# The answering send with its reply-encode is under zenoh-pico already (2,650 against 3,319).
+# Steps GET-S1 to GET-S3 (the row lent to its door) are this lane's; GET-D0 and GET-D1 (one
+# generated read a message) wait on SCE, with query-decode.md's R1 to R3 merged into one shape.
+deletes = ["wz_capi_port::GetOrder and GetOf", "get::state_defaults, stated_by's QueryAsk, write_query, lend_value, COMPOSED", "querier ask_into's copy into QueryAsk", "wz_capi_coop GetAsked", "PendingGetAsk as the issue's copy", "GetSend's request cells", "Session::issue_order and ask_legs as two bodies", "ChainAdmission's lent-read path (show, admitted, the set chosen per read)", "network_message::read_request_view", "reply::decode_responder_ext_body", "sample::decode_source_info_payload", "parse_ext_keyexpr_body's lent callers", "the four BodyHook impls", "the generated views' temporaries and defaults", "walk_chain_with and ChainAdmit::admit_judged on every lent read"]
