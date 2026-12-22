@@ -20,3 +20,6 @@ pub mod adapter;
 pub mod frame;
 pub mod observer;
 pub mod serve;
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod pico_program;
