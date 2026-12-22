@@ -128,6 +128,8 @@ FORM_UNIT = "form"
 #: A word of a source, and what follows the name of a function where it is called or named with its types.
 #: The characters a path pattern of bx reads as its own, or refuses.
 NOT_SPELLED = frozenset("[]{}\\*?\n")
+#: bx's pattern for the names of the tree's root directory (bx RFC 0020, 4.2).
+ROOT_LISTING = "./"
 
 WORD = re.compile(r"\w+")
 CALLED = re.compile(r"\s*(?:\(|::\s*<)")
@@ -760,7 +762,7 @@ def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: s
     for d in listed:
         parts = d.split("/")
         if not any("/".join(parts[:i]) in whole for i in range(1, len(parts) + 1)):
-            out.add(f"{d}/")
+            out.add(f"{d}/" if d else ROOT_LISTING)
     odd = next((p for p in sorted(out | whole) if not NOT_SPELLED.isdisjoint(p)), None)
     if odd is not None:
         raise Unread(f"the name of {odd!r} has a character no pattern of bx spells")
@@ -788,7 +790,10 @@ def inputs(form: Form, tree: GitTree) -> list[str]:
         raise Unread(f"its build is not read: {err}") from err
     if record["opaque"]:
         raise Unread("; ".join(record["opaque"]))
-    files, listed = lane_graph.loaded(tree, space)
+    # The record's lock entries of this workspace name the packages the form builds.
+    mine = f"{form.root}: "
+    built = [e[len(mine):] for e in record["inputs"]["lock"] if e.startswith(mine)]
+    files, listed = lane_graph.loaded(tree, space, built)
     files |= {row[0] for row in record["inputs"]["files"]}
     # Python lists the runner's directory to find what it imports.
     place = posixpath.dirname(preflight_shapes.RUNNER)
@@ -1377,6 +1382,8 @@ def selftest() -> None:
     assert patterns(held, {"a/b/c.rs", "a/b/d.rs", "f/g.rs", "top"}, {"v/sub"}, {"f", "a/b"}) \
         == ["a/b/**", "f/", "f/g.rs", "top", "v/**"]
     assert patterns([*held, "v/x"], set(), {"v/sub"}, set()) == ["v/sub/**"]
+    # Red if the root's names are spelled as anything but bx's root listing.
+    assert patterns(held, set(), set(), {""}) == [ROOT_LISTING]
     for name in ("a/[b].rs", "a/*"):
         try:
             patterns([name, "a/z"], {name}, set(), set())
@@ -1395,9 +1402,9 @@ def selftest() -> None:
             given = unit(form, tree)["inputs"]
             got: dict[str, str] = {}
             for p in given:
-                base = p[:-len("**")] if p.endswith("/**") else p
+                base = "" if p == ROOT_LISTING else p[:-len("**")] if p.endswith("/**") else p
                 rows = {e: "" if p.endswith("/") else tree.entries[e].oid for e in tree.entries
-                        if e == p or (base.endswith("/") and e.startswith(base))}
+                        if e == p or ((not base or base.endswith("/")) and e.startswith(base))}
                 assert rows, f"{p} names no path of the tree"
                 got.update({f"{p} {e}": oid for e, oid in rows.items()})
             return got
@@ -1413,6 +1420,15 @@ def selftest() -> None:
             after = keyed(moved)
             assert after != first, moved
             first = after
+        # The packages with a build script the form builds (engine, core), as cargo reads them before
+        # the script has run: the names from the root down, the whole package and the repository's
+        # submodule list. Red if `lane_graph.loaded` leaves one out, or reads a package with a build
+        # script the form does not build (tool, given one here) whole. The form's own package (app) is
+        # whole by its sources already.
+        repo.commit({".gitmodules": "", "w/tool/build.rs": "fn main() {}\n"})
+        scripted = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
+        assert {ROOT_LISTING, "w/", "w/core/**", "w/engine/**", ".gitmodules"} <= set(scripted), scripted
+        assert "w/tool/**" not in scripted, scripted
 
     # A command read back is the form it was written from: a row of a form red after its landing
     # keeps the command, and the sheriff compiles it again from there. Red if a word is lost.
