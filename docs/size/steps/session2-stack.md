@@ -294,7 +294,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 |---|---|---|---|
 | S2Q-0 | withdrawn: the walk's place is read in every build of the engine (section 3.1) | | |
 | S2Q-1 | a link's Request handed apart: the walk of a link's `Frame` stops before each Request and returns; the walk of the datagram lends it by `lend_left_request` in the link's lend and goes on | the Request's hand under the walk of a link's `Frame` (`walk_lent` and the run of Pushes' hand under the callback); `hand_kept` and `lend_kept_request`'s view inlined in `row_turn`; `keep_request`'s key room in `lend_view`'s frame | query 11,800 to 9,800 **M**; s2 to 10,312 |
-| S2Q-1b | a rejoined chain's Request handed apart by the same body, and the store's Requests read by it | the walk's Request arm under a rejoined chain; `lend_kept_request`, the store's own reader of a Request | images down |
+| S2Q-1b | a rejoined message's Request lent apart from its walk (`walk_lending_requests`), and the store's kept Requests read by the lend's one read (`pull::lend_request`), the kept key written into the lent view (`LentView::name`, asked by `EachRecord::kept_key`) | the hand of a rejoined Request under the walk of its message; `lend_kept_request`'s own read of a Request (`read_request_view` inlined in `hand_kept_of`) and its rewrite of the key, `lend_kept_request` left the store's entry to the lend | images down |
 | S2Q-1c | a group's Request handed apart: `multicast_rx`'s reader of `walk_units` lends by the same body | the walk's Request arm (`DirectSink::record` handing a Request from a walk) in every build | images down |
 | S2Q-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
@@ -351,7 +351,11 @@ green.
   second query's callback in that order, each query's reply before its Final, the first query's
   answers before the second's. The tests of `reader-stops-for-room.md`, of a fragmented query and
   of a query between Pushes run unchanged.
-- S2Q-1b: a fragmented query rejoined is lent apart and answered once, in order with what follows it.
+- S2Q-1b, `wz-session-core`, `a_rejoined_request_is_lent_apart_from_the_walk_of_its_message`: a
+  query sent as a chain and a put behind it; a sink that hands Requests apart is handed the query
+  once with no walk under the hand, then the put within its `Frame`'s walk; the CONTROL, a sink
+  that hands none apart, is handed the query within the walk. The kept Requests' tests of
+  `wz-capi-coop` (`reader-stops-for-room.md`, a fragmented query) run unchanged.
 - S2Q-1c: a group's Request and Push in one `Frame` are handed in order, the Request apart.
 - S2Q-2 and S2Q-3: `stack-paths.md` sections 4.1 and 4.2.
 - S2Q-4: what a look carries does not change; the life's tests (`link_life.rs`, `state_look_tests`)
