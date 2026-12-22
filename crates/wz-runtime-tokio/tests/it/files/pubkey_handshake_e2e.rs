@@ -123,9 +123,15 @@ impl<M: wz_session_core::auth_dispatch::AuthMethod> wz_session_core::auth_dispat
     }
     fn open_recv_init_ack(
         &mut self,
-        sub: Option<wz_session_core::auth_dispatch::AuthSubExt>,
+        sub: Option<wz_session_core::auth_dispatch::AuthSubExt<&[u8]>>,
     ) -> Result<(), wz_session_core::auth_dispatch::AuthError> {
-        *self.seen.lock().unwrap() = sub.clone();
+        use wz_session_core::auth_dispatch::AuthSubExt;
+        // Kept past the handshake, so its bytes are copied out of the message they lie in.
+        *self.seen.lock().unwrap() = sub.as_ref().map(|sub| match sub {
+            AuthSubExt::Unit => AuthSubExt::Unit,
+            AuthSubExt::Z64(value) => AuthSubExt::Z64(*value),
+            AuthSubExt::Zbuf(bytes) => AuthSubExt::Zbuf(bytes.to_vec()),
+        });
         self.inner.open_recv_init_ack(sub)
     }
     fn open_open_syn(
@@ -138,7 +144,7 @@ impl<M: wz_session_core::auth_dispatch::AuthMethod> wz_session_core::auth_dispat
     }
     fn open_recv_open_ack(
         &mut self,
-        sub: Option<wz_session_core::auth_dispatch::AuthSubExt>,
+        sub: Option<wz_session_core::auth_dispatch::AuthSubExt<&[u8]>>,
     ) -> Result<(), wz_session_core::auth_dispatch::AuthError> {
         self.inner.open_recv_open_ack(sub)
     }

@@ -574,10 +574,6 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.holds_input())
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        on_flow!(self, flow => flow.holds_whole_unit())
-    }
-
     #[cfg(feature = "session-unicast-accept")]
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn waits_for_buffer(&self) -> bool {

@@ -6196,7 +6196,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let tx = &self.link.tx;
         tx.transport_available
             .is_open()
-            .then(|| tx.limits.frame(class))
+            .then(|| tx.limits.frame(crate::transport_tx::FrameClass::of(class)))
     }
 
     /// Settle this link's send limits ([`crate::transport_tx::TxLimits`]) from what the
@@ -6213,9 +6213,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.tx.transport_available.close();
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
-        self.settle_class(peer, crate::reliability::Reliability::BestEffort, ring);
+        let (_, best_effort) = self.class_budget(peer, crate::reliability::Reliability::BestEffort);
         // The reliable class's batch is the link's negotiated one.
-        let batch = self.settle_class(peer, crate::reliability::Reliability::Reliable, ring);
+        let (batch, reliable) = self.class_budget(peer, crate::reliability::Reliability::Reliable);
+        self.link
+            .tx
+            .limits
+            .settle(best_effort, reliable, crate::sn::mask_from_res(ring));
         let shape = self.tx_queue_shape_over(batch);
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
@@ -6224,24 +6228,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         shape
     }
 
-    /// Settle the send limits of one reliability class of this link at `ring`
-    /// ([`crate::transport_tx::TxLimits`]), and answer the batch they were settled from.
+    /// The batch of one reliability class of this link and the frame budget it leaves
+    /// ([`crate::transport_tx::TxLimits`]).
     #[cfg(wz_data_send)]
     // Out of line: the two classes of `Self::settle_tx_limits` each inlined the formula whole.
     #[inline(never)]
-    fn settle_class(
+    fn class_budget(
         &self,
         peer: Option<PeerInitCaps>,
         class: crate::reliability::Reliability,
-        ring: u8,
-    ) -> usize {
+    ) -> (usize, usize) {
         let batch = self.batch_mtu_for(peer, class);
-        let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
-        self.link
-            .tx
-            .limits
-            .settle(class, budget, crate::sn::mask_from_res(ring));
-        batch
+        (
+            batch,
+            batch.saturating_sub(self.batch_envelope_bytes_for(class)),
+        )
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
@@ -8832,10 +8833,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Err` is a handshake ABORT upstream (`?` out of the establishment FSM),
     /// so the caller tears the session down rather than degrading silently.
     #[cfg(all(feature = "session-extqos", feature = "codec-init-body"))]
-    pub fn negotiate_qos_link_against_peer(
+    pub fn negotiate_qos_link_against_peer<E: crate::ext_view::ExtEntryView>(
         &self,
         is_ack: bool,
-        extensions: &[ExtEntryOwned],
+        extensions: impl IntoIterator<Item = E>,
     ) -> Result<(), crate::extqos::QosLinkError> {
         use crate::extqos::PeerQos;
         let peer = crate::extqos::peer_qos_ext_state(extensions)?;
@@ -9541,7 +9542,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// all. Measured — that is exactly what happened before this existed, and it
     /// presented as "the challenge-response never completes".
     #[cfg(all(feature = "session-extshm", feature = "codec-init-body"))]
-    pub fn shm_peer_offered(&self, extensions: &[ExtEntryOwned]) -> bool {
+    pub fn shm_peer_offered<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &self,
+        extensions: impl IntoIterator<Item = E>,
+    ) -> bool {
         if self.shm_auth_installed() {
             crate::extshm::peer_shm_zbuf_body(extensions).is_some()
         } else {
@@ -9585,7 +9589,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// challenge. Never refuses the link: a body that does not decode is ignored, as zenoh
     /// 1.10.x ignores it.
     #[cfg(feature = "session-extshm")]
-    pub fn shm_recv_init_syn(&self, extensions: &[ExtEntryOwned]) {
+    pub fn shm_recv_init_syn<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &self,
+        extensions: impl IntoIterator<Item = E>,
+    ) {
         R::with_own_lock(&self.shm_auth, |d| d.recv_init_syn(extensions));
         // R3123 -- a new establishment is a new peer: this link lets go of the handoff it opened
         // from the last one, so nothing is written to counters that are no longer in play.
@@ -9609,7 +9616,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// map the acceptor's segment. A failure here is not an error: it clears the
     /// SHM capability and the session continues without shared memory.
     #[cfg(feature = "session-extshm")]
-    pub fn shm_recv_init_ack(&self, extensions: &[ExtEntryOwned]) {
+    pub fn shm_recv_init_ack<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &self,
+        extensions: impl IntoIterator<Item = E>,
+    ) {
         // The `installed` guard is NOT optional: without an authenticator
         // `recv_init_ack` reports `false` because there is no exchange to
         // complete, and clearing on that would tear the SHM capability off every
@@ -9659,9 +9669,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// 1.10.2 refuses the link rather than run plain beside a peer that sends descriptors); the
     /// caller fails the establishment.
     #[cfg(feature = "session-extshm")]
-    pub fn shm_recv_open_syn(
+    pub fn shm_recv_open_syn<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
         &self,
-        extensions: &[ExtEntryOwned],
+        extensions: impl IntoIterator<Item = E>,
     ) -> Result<(), crate::extshm::ShmAuthError> {
         let (installed, received) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_open_syn(extensions))
@@ -9692,9 +9702,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// this node cannot honour (zenoh 1.10.2 refuses the link); the caller fails the
     /// establishment.
     #[cfg(feature = "session-extshm")]
-    pub fn shm_recv_open_ack(
+    pub fn shm_recv_open_ack<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
         &self,
-        extensions: &[ExtEntryOwned],
+        extensions: impl IntoIterator<Item = E>,
     ) -> Result<(), crate::extshm::ShmAuthError> {
         let (installed, received) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_open_ack(extensions))
@@ -11698,7 +11708,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 lean,
             },
             crate::transport_tx::FrameEmit {
-                reliability: wire_reliability,
+                class: crate::transport_tx::FrameClass::of(wire_reliability),
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload,
@@ -14674,36 +14684,69 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.rewrites_originated_keys() {
             return None;
         }
+        let class = self.push_class(key, parts.kind, parts.value.len(), parts.meta);
+        let write = PushWire {
+            named: (key.wire().id(), key.wire().suffix()),
+            value: &parts.value,
+            qos: push_qos(parts.meta.qos),
+            form,
+        };
+        self.put_written(&write, class, send, ask)
+    }
+
+    /// The class a Push of `kind` on `key`, `len` bytes of payload with `meta` beside them, is
+    /// counted in; one nothing reads where the build counts nothing (`transport-stats`).
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
+    fn push_class(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        kind: crate::sample::SampleKind,
+        len: usize,
+        meta: &crate::metadata::PushMetadata<'_>,
+    ) -> crate::stats::NetworkStatsClass {
+        #[cfg(feature = "transport-stats")]
+        {
+            self.stats_keys_of(
+                crate::network_message::publication_stats_class(
+                    0,
+                    Some(key.text()),
+                    kind,
+                    len,
+                    meta,
+                    |_| None,
+                ),
+                || Some(key.text()),
+            )
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        {
+            let _ = (key, kind, len, meta);
+            crate::stats::NetworkStatsClass::unread()
+        }
+    }
+
+    /// The one tail of every Push's send, from a Push its form was judged for ([`Self::put_by`])
+    /// or kept with ([`Self::send_kept`]): `write` sized and handed to the transport's one send
+    /// of a network message, counted in `class`, at the stage `ask` names, as [`Self::put_by`]
+    /// says.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    fn put_written(
+        &self,
+        write: &PushWire<'_>,
+        class: crate::stats::NetworkStatsClass,
+        send: SendAs,
+        ask: PutAsk,
+    ) -> Option<Result<Probed, SendWireError>> {
         let SendAs {
             reliable,
             express,
             priority,
         } = send;
-        let value = &parts.value;
-        let qos = push_qos(parts.meta.qos);
-        let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
-        #[cfg(feature = "transport-stats")]
-        let class = self.stats_keys_of(
-            crate::network_message::publication_stats_class(
-                0,
-                Some(key.text()),
-                parts.kind,
-                value.len(),
-                parts.meta,
-                |_| None,
-            ),
-            || Some(key.text()),
-        );
-        #[cfg(not(feature = "transport-stats"))]
-        let class = crate::stats::NetworkStatsClass::unread();
-        let push_wire = PushWire {
-            named: (mapping_id, suffix),
-            value,
-            qos,
-            form,
-        };
-        let write = |out: &mut crate::tx_buf::Layout<'_>| push_wire.write_wire(out);
-        let encode = crate::tx_buf::WireWriter::new(&write);
+        let (mapping_id, suffix) = write.named;
+        let (value, qos, form) = (write.value, write.qos, write.form);
+        let wire = |out: &mut crate::tx_buf::Layout<'_>| write.write_wire(out);
+        let encode = crate::tx_buf::WireWriter::new(&wire);
         // The Push's own size, worked out from its parts where they say it: a Push has no size
         // constant (its payload's bound is a u32 length), and the link lends a slot of this size,
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
@@ -14771,6 +14814,70 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             stage = DispatchStage::Fresh;
             owner_asks = true;
+        }
+    }
+
+    /// The head `parts` write their Put on `key` from over this link, kept for every plain Put of
+    /// their publisher there ([`Self::send_kept`]): what the one judgement of a Push's form
+    /// (`PushParts::form`) answers, where this link writes a Push from borrowed parts at all,
+    /// which a link that rewrites the keys it originates does not
+    /// ([`Self::rewrites_originated_keys`]). `None` for a Push not written from its head.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn kept_head(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: &PushParts<'_>,
+    ) -> Option<crate::lent_push::KeptHead> {
+        match parts.form(key)? {
+            PushForm::Head(head) if !self.rewrites_originated_keys() => {
+                Some(crate::lent_push::KeptHead(*head))
+            }
+            _ => None,
+        }
+    }
+
+    /// A Put of `value` on `key` from the head [`Self::kept_head`] kept, sent as `send` says and
+    /// asked as `how` says, as [`Self::send_put`] sends one: the head written as it was judged,
+    /// its form not asked again. Where the link's egress gate may refuse the Put or give it
+    /// another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn send_kept(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        kept: &crate::lent_push::KeptHead,
+        value: crate::byte_run::RunRef<'_>,
+        send: SendAs,
+        how: PushAsk,
+    ) -> Option<Result<Probed, SendWireError>> {
+        #[cfg(wz_egress_gate)]
+        {
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(kept.0.qos()),
+                ..Default::default()
+            };
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value,
+                meta: &meta,
+                head: Some(kept.0),
+            };
+            self.send_put(key, parts, send, how)
+        }
+        #[cfg(not(wz_egress_gate))]
+        {
+            let write = PushWire {
+                named: (key.wire().id(), key.wire().suffix()),
+                value: &value,
+                qos: kept.0.qos(),
+                form: PushForm::Head(&kept.0),
+            };
+            let class = self.push_class(
+                key,
+                crate::sample::SampleKind::Put,
+                value.len(),
+                &crate::metadata::PushMetadata::default(),
+            );
+            self.put_written(&write, class, send, PutAsk::Asked(how))
         }
     }
 

@@ -299,16 +299,6 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
-    /// Whether what the link holds ([`Self::holds_input`]) includes a whole unit the next
-    /// receive hands over with no read of its stack. A stream link whose last read filled its
-    /// buffer holds input whose rest the stack still holds, which only a read brings: a read that
-    /// takes one face's input after another goes on to the next face there, rather than reading
-    /// one peer's stream for as long as that peer sends. The provided form is
-    /// [`Self::holds_input`], for a link that holds its input a whole unit at a time.
-    fn holds_whole_unit(&self) -> bool {
-        self.holds_input()
-    }
-
     /// Whether the link has input waiting in its stack that it cannot read: it receives into a
     /// pool of buffers its session's links share, holds none, and every one is held by another
     /// link for something of its own. A wait on its input would end at once and the step
@@ -1033,10 +1023,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).holds_input()
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        (**self).holds_whole_unit()
-    }
-
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
@@ -1147,10 +1133,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).holds_input()
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        (**self).holds_whole_unit()
-    }
-
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
@@ -1259,10 +1241,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn holds_input(&self) -> bool {
         (**self).holds_input()
-    }
-
-    fn holds_whole_unit(&self) -> bool {
-        (**self).holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -5133,9 +5111,6 @@ impl<
     fn holds_input(&self) -> bool {
         self.session.link.holds_input() && !self.transport.rx().waits_for_chain_buffer()
     }
-    fn holds_whole_unit(&self) -> bool {
-        self.session.link.holds_whole_unit() && !self.transport.rx().waits_for_chain_buffer()
-    }
 
     fn established(&self) -> bool {
         self.session.handshake_completed()
@@ -5732,10 +5707,6 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn holds_input(&self) -> bool {
         self.0.holds_input()
-    }
-
-    fn holds_whole_unit(&self) -> bool {
-        self.0.holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]

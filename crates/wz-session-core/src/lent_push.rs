@@ -644,6 +644,13 @@ pub struct PutHead {
     qos: crate::sample::QosLevel,
 }
 
+/// A publisher's head judged once to write every plain Put on its key over a link (the session
+/// actions' `kept_head`), which each send of such a Put writes as it is (`send_kept`), its form
+/// not asked again. Made in this crate alone, where a link judged it.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptHead(pub(crate) PutHead);
+
 /// The room of a [`PutHead`].
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const PUT_HEAD_ROOM: usize = 8;

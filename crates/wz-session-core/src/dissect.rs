@@ -1697,15 +1697,15 @@ pub fn readable_ext_bodies_line(enc: u8) -> String {
 /// same shape — `crate::auth_dispatch::AuthDispatch::mux` runs
 /// `AuthSubExt::into_ext_entry` over its methods, `crate::ext_chain::encode_ext_chain`s
 /// them, and wraps the result with `crate::extauth::encode_auth_ext` — and
-/// reads it back through `..::demux`, which is `decode_ext_chain` on the same
-/// bytes. So the layout has a producer AND a consumer in this tree, which is
+/// reads it back through `..::demux`, which walks the same bytes where they
+/// lie. So the layout has a producer AND a consumer in this tree, which is
 /// the rule [`walk_ext_zbuf_body`] admits a walker under.
 ///
 /// # The chain is read as the wire says
 ///
 /// The protocol bounds the chain by nothing, so it is read until an entry's `Z`
 /// flag is clear, as every chain here is ([`walk_ext_chain_z`]), and as the
-/// participant's `decode_ext_chain` reads it.
+/// participant's demultiplex walks it.
 ///
 /// # The sub-ext bodies, and the sentence that used to stop here
 ///
