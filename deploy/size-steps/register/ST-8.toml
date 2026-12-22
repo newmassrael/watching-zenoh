@@ -6,9 +6,11 @@ families = ["open-close", "links", "query"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "stack-paths-1221"
 # Structural replacement of the open's and a link's making: s1 7,016 B (401462115c3) against
-# the compared library's 6,624 B in the same run. Each stage writes into the place it is
-# handed; steps ST-8a1 to ST-8f in the design's section 4. Session 2's query answered, 11,720 B
-# against the compared library's 9,776 B: steps ST-8g to ST-8i in section 8. ST-8d makes
+# the compared library's 6,624 B and zenoh-pico 1.10.2's 8,544 B in the same run. Each stage
+# writes into the place it is handed; steps ST-8a1 to ST-8f in the design's section 4. Session
+# 2's query answered, 11,720 B against the compared library's 9,776 B and zenoh-pico's 8,960 B
+# (whose peer dials no lost link again): steps ST-8g to ST-8i in section 8, handed to the
+# session-2 stack replacement S2 (docs/size/steps/session2-stack.md), which owns them. ST-8d makes
 # SessionInitParams in its place: the receive thread's handshake peak, 9,448 B, is deepest at
 # init_core's copy of its 1,072 B to the heap, so that thread goes from 3 pages to 2.
 estimate = [-2800, 0]

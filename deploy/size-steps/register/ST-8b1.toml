@@ -1,0 +1,25 @@
+title = "the open's input read twice, measured before the take and written in the engine"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-7d"
+change = "I5a9be3823ae84a1c30afcdb8d1249275c2df1b5e"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# The engine's half of ST-8b: assemble_unpublished reads its input from a source (OpenReads),
+# once to measure it (every refusal that costs nothing, the texts' admission, the plan, the zid)
+# and once, after the take, to write the config, the limits and the statements at the engine's
+# place, where the lend reads them. Every ABI still hands an OpenInput, its own source, until
+# ST-8b2 and ST-8b3; the estimate is assemble_unpublished's by-value endpoints and statements
+# (48 + 72 B) and the copies the lend took of them. Measured values replace it at its tip.
+estimate = [-300, -120]
+deletes = [
+    "assemble_unpublished's OpenInput by value and its destructuring into the frame",
+    "the endpoints' texts and the link statements held in assemble_unpublished across the lend",
+    "LendAsks' config, limits, texts, judged and statements, read by the lend at the engine's place",
+    "the lend's admission of the texts and the looks' room, asked once in the measure",
+    "the writes of config, limits and link_settings after the lend",
+]
+adds = ["OpenReads", "Measured", "ReadWitness (debug builds only)", "write_input", "InputWritten"]
+after = ["ST-7d12"]

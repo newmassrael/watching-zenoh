@@ -25,12 +25,14 @@ The same run (the package's cost gate, its scene `DETSIM_STACK`) measures each s
 
 | session | wz | compared | over | zenoh-pico |
 |---|---:|---:|---:|---|
-| session 1 (its peak the open) | 7,016 | 6,624 | 392 | not measured in this scene |
-| session 2 (its peak a query read and answered) | 11,720 | 9,776 | 1,944 | not measured in this scene |
+| session 1 (its peak the open) | 7,016 | 6,624 | 392 | 8,544 (program 6,120 + executor 2,424) |
+| session 2 (its peak a query read and answered) | 11,720 | 9,776 | 1,944 | 8,960 (program 6,120 + executor 2,840) |
 
-zenoh-pico's figures above are of another scene (a listener and a client, its executor
-7,944 B **M**); its measure in this scene is asked of the measuring session. Session 2's chain
-and its structure are section 8.
+zenoh-pico 1.10.2 is measured in the same scene, multi-threaded against multi-threaded, each
+session on a stack of its own **M**: wz is under it in session 1 and over it by 2,760 B in
+session 2. One asymmetry: zenoh-pico's peer does not dial a lost link again (`no_redial`), so its
+session 2 holds no handshake of a link made again, which wz's does. Session 2's chain and its
+structure are section 8.
 
 Replacement OP (`open-placement.md`) places the open's heap in the session's image and has
 its own stack steps; its OP-S1 (the links and limits made once and moved once into the engine,
@@ -210,8 +212,8 @@ parameter on stable Rust. A sink is a loop over the cursor, and the cursor is th
 |---|---:|---:|---:|---:|
 | the open (program thread) | 7,176 | 2,400 | 4,456 | 2,952 (program thread) |
 | a link's session (`row_turn` down) | about 6,600 | 2,600 | 2,680 | |
-| s1 (the run's peak, one thread) | 7,016 | at most 4,400 | 6,632 to 7,832 (two threads, another scene) | 6,624 |
-| s2, a query read and answered (section 8) | 11,720 | at most 6,800 | 3,376 (its read task, another scene) | 9,776 |
+| s1 (the run's peak, one thread) | 7,016 | at most 4,400 | 8,544 (program and executor) | 6,624 |
+| s2, a query read and answered (section 8) | 11,720 | at most 6,800 | 8,960 (program and executor) | 9,776 |
 
 s1 after is the larger of the open, a link's session and the read paths, the last owned by ST-1
 to ST-3 (`stack-paths.md`; a query answered 7,616 B **M** today, target 3,376 B). The target
@@ -259,10 +261,21 @@ read's frame, deterministic, and is handed what the driver's effects answered.
 | ST-8b2 | the pico ABI's `place_session` a driver: its effects in turn, then the engine with a source of its reading | `place_session`'s input, `Stated`, dial views, the policy's second copy and the reading's values held through the assembly | `place_session` 4,064 to about 1,100 |
 | ST-8b3 | the other ABIs' opens (`wz-capi-c`, `wz-zenoh`) the same | their inputs held through the assembly | their opens' frames |
 
+Two conditions make the two reads one input. First, a source's read is pure: it reads, and
+every effect of the open (the scout's look, the thread's bind, the region's claim, the TLS and
+link parts, the entropy) runs once, in the driver or in the engine outside the reads; the pico
+ABI's `read_open` is held to that by a source that counts its reads (ST-8b2), each effect seen
+once. Second, the config the ABI reads is not changed by its caller for the open's call: a C
+program's `z_owned_config_t` is the caller's, borrowed by `z_open` until it returns, so both
+reads see the same bytes. In a build with debug assertions the second read gives again the words
+the first kept (the plan's shape, the zid the config states, whether `admit_config` admits it)
+and the open asserts they agree (`ReadWitness`); a release build has none of it.
+
 Tests: an open refused by its config takes nothing (the measure refuses before the take), for
-each refusal the reading and `admit_config` give; the two reads of one config write the same
-config (a source that counts its reads and compares the two inputs); an open by a region and by
-a config end with the same engine fields; each ABI's open tests unchanged.
+each refusal the reading and `admit_config` give; the input measured once and written once (a
+source that counts its reads); a source whose reads answer apart stops at its second read in a
+build with debug assertions; an open by a region and by a config end with the same engine fields;
+each ABI's open tests unchanged.
 
 ## 5. What the replacement deletes
 
@@ -279,7 +292,7 @@ ST-7d12.
 ## 6. Completion
 
 Judged at ST-8f and ST-8i: both chains at or under their targets, s1 at most 4,400 B, s2 at
-most 6,800 B (under the compared library's 9,776 B), no value of the
+most 6,800 B (under zenoh-pico's 8,960 B and the compared library's 9,776 B), no value of the
 list in section 1 built in one frame and moved through another, no old body beside its
 replacement, the four images not grown over the replacement, RAM not grown.
 
@@ -293,6 +306,10 @@ replacement, the four images not grown over the replacement, RAM not grown.
   lend, each row computed again where it is written, so no plan is kept (section 2.1).
 
 ## 8. Session 2: a query read and answered
+
+Steps ST-8g to ST-8i belong to the session-2 stack replacement S2 (its note
+`docs/size/steps/session2-stack.md`); this section is the reading it starts from, and ST-8 keeps
+the open's path (ST-8a to ST-8f) and s1.
 
 s2's peak, 11,720 B **M** at 401462115c3 (d9's stack sites of that run, scene `DETSIM_STACK`),
 is a query read and answered in its own callback: the receive's chain down to the queryable's
@@ -342,7 +359,8 @@ The structure, two moves:
 | ST-8h | each kind's call by its own body | the kinds' arms inlined in `call_pinned`; the query's marshal in `run_peer_queryable`'s frame | `call_pinned` 592 and `run_peer_queryable` 704 each to at most 216 |
 | ST-8i | the reply sent by LC-7's `send_on_place` with its flush at the face's turn: written into the face's open batch under the callback, handed to the link after the receive returns (the batch filled under the callback handed over there by the same body) | the link's write under the callback; what `reply_query` and `send_reply` stage beside the batch | s2 by the reply's link chain, about -1,500 |
 
-Target: s2 at most 6,800 B **E**, under the compared library's 9,776 B; with the receive lane's
+Target: s2 at most 6,800 B **E**, under zenoh-pico's 8,960 B and the compared library's 9,776 B
+in the same scene; with the receive lane's
 `lend_view` at zenoh-pico's decode (408), about 5,900 B **E**. Each step's frames are read by d9
 at its tip. Tests: those of `stack-paths.md` sections 4.1 and 4.2, and for ST-8i a reply written
 in a callback reaches the peer after the receive returns, in order with the Final; a reply that
