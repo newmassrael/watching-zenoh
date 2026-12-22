@@ -15,6 +15,9 @@ owner = "s2stack-1222"
 # and keep_request +1,432 out of line (-184 net), the lend's closure and body +1,221, its head
 # +7, the walk's stop +382; S2Q-1b (lend_kept_request's reader) and S2Q-1c (the walk's Request
 # arm) take it back.
+# The landing's verdict at its tip against its merge base: nostd +656, pdef +880, api +1,120,
+# ship +1,240, RAM 0 in each (the coordinator's reading, 2026-12-23). Stated here, not as
+# `measured`: the step lands as its own item, whose landing's record is its measurement.
 # The walk's Request arm stays for a group's walk, a rejoined chain and the lean path (S2Q-1b, S2Q-1c).
 estimate = [-100, 100]
 deletes = [

@@ -1,0 +1,21 @@
+title = "the lend of one Request one body for each sink, which every walk calls"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "not-started"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Pays back what S2Q-1b and S2Q-1c wrote again: read at S2Q-1c's tip against its merge base, MT
+# .text +5,040 B, +2,616 of it the lend of one Request (driver_loop::lend_request is
+# inline(always), so walk_lent +1,055, walk_rejoined_records +647 and lend_member_records +790
+# each carry it, and the store's sink KeptHand is one more lend_view instance, +433). The lend
+# becomes one body for each sink, a sink that hands Requests apart is handed none in place by any
+# walk, and the store lends through its sink's own instance (design note, section 4, S2Q-1c's
+# images). Estimate to be read at its tip.
+estimate = [-1600, -800]
+deletes = [
+    "the lend of one Request inlined in walk_lent, walk_rejoined_records and lend_member_records",
+    "the lend in place in DirectSink's walk_lent",
+    "the lend_view instance of the store's own sink (KeptHand)",
+]
+after = ["S2Q-1c"]
