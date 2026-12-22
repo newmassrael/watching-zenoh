@@ -3016,10 +3016,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         at
     }
 
-    /// Keep `refused` as the plan's refusal unless it holds an earlier one. Written into the plan
-    /// where it is met: an out-of-line body would be handed it through a copy in its caller's
-    /// frame, a slot for each place the walk refuses at.
-    #[inline(always)]
+    /// Keep `refused` as the plan's refusal unless it holds an earlier one.
+    #[inline(never)]
     const fn refuse(&mut self, refused: ArenaRefused) {
         if self.refused.is_none() {
             self.refused = Some(refused);

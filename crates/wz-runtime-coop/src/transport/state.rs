@@ -515,7 +515,7 @@ pub struct RowLend<'g, T: TransportFaces> {
 unsafe fn write_actions<T: TransportFaces>(
     at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
-    (params, made_in): (&SessionInitParams, MadeIn),
+    (params, made_in): (SessionInitParams, MadeIn),
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
@@ -529,7 +529,7 @@ unsafe fn write_actions<T: TransportFaces>(
         let link = core::ptr::addr_of_mut!((*cell).link);
         let Ok(actions) = SessionLinkActions::<LinkRuntime<T>, LinkTime<T>>::build_placed(
             place,
-            params.clone(),
+            params,
             clock,
             |halves| {
                 // The link keeps its due in its owner's row where the owner lends one.
@@ -770,7 +770,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn place_actions(
         &self,
         sink: PlacedOf<T>,
-        (params, made_in): (&SessionInitParams, MadeIn),
+        (params, made_in): (SessionInitParams, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
@@ -1090,8 +1090,8 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// The session of the link `opened` as face `face`, in `role`, dialled to or taken on
-    /// `endpoint` and opened with the parameters `making` lends, the caller's one value of them,
-    /// which the endpoint's statements are written over where they lie, built in `place`, which its owner holds
+    /// `endpoint` and opened with `params`, the caller's one value of them, moved down to the link's
+    /// actions with the endpoint's statements written over it, built in `place`, which its owner holds
     /// and steps itself ([`Self::place_link`]): its actions placed with their
     /// halves in the owner's row and its pump behind the gates the session puts it behind
     /// (`calls`). What the session's tables keep of the link is the session's to do
@@ -1106,10 +1106,8 @@ impl<T: TransportFaces> TransportState<T> {
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
-        making: (
-            &mut SessionInitParams,
-            WireMaking<'_, T::Clock, SharedOf<T>>,
-        ),
+        params: SessionInitParams,
+        making: WireMaking<'_, T::Clock, SharedOf<T>>,
         place: PumpPlace<'p, T>,
     ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>
     where
@@ -1132,7 +1130,14 @@ impl<T: TransportFaces> TransportState<T> {
             gate,
         };
         let mut written = RowWritten(None);
-        let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
+        let built = self.build_wire(
+            calls,
+            opened,
+            opened_as,
+            params,
+            making,
+            (row, &mut written),
+        )?;
         let record = self
             .place_link(place, built.fields, stage)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
@@ -1156,12 +1161,9 @@ impl<T: TransportFaces> TransportState<T> {
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
-        (params, making): (
-            &mut SessionInitParams,
-            WireMaking<'_, T::Clock, SharedOf<T>>,
-        ),
-        row: RowLend<'_, T>,
-        written: &mut RowWritten<T>,
+        params: SessionInitParams,
+        making: WireMaking<'_, T::Clock, SharedOf<T>>,
+        (row, written): (RowLend<'_, T>, &mut RowWritten<T>),
     ) -> Result<WireBuilt<T, K>, TransportRefusal> {
         let OpenedAs {
             face,
@@ -1217,7 +1219,10 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-times")]
         let no_progress_us = stated.no_progress_us();
         // The endpoint's statements and the session's offer are written over the parameters where
-        // they lie, the caller's one value of them, so no second value of them is made here.
+        // they lie, the caller's one value of them moved down to the link's actions, so no second
+        // value of them is made here.
+        #[cfg(any(feature = "link-settings", feature = "handshake-offer"))]
+        let mut params = params;
         #[cfg(feature = "link-settings")]
         {
             params.seq_num_res = stated.width(params.seq_num_res);

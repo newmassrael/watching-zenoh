@@ -7047,7 +7047,7 @@ where
     };
     let (held, actions) = transport.place_actions(
         opened,
-        (&params, made_in),
+        (params, made_in),
         state.engine.session_time.clone(),
         (SessionRole::Initiator, false),
         wz_runtime_coop::transport::RowLend {
@@ -14917,9 +14917,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.at(),
             endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),
         );
-        // The one value of the link's parameters, which the making writes the endpoint's statements
-        // over where it lies and the link's actions copy once into their place.
-        let mut params = state.engine.link_params()?;
+        // The one value of the link's parameters, moved down to the link's actions, the endpoint's
+        // statements written over it on the way.
+        let params = state.engine.link_params()?;
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = face.face_id(state).ok_or(TransportRefusal::NoEndpoint)?;
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -14986,16 +14986,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 node: dialled_for(endpoint, state.engine.found_node()),
                 dial_role: face_id == DIAL_FACE,
             },
-            (
-                &mut params,
-                WireMaking {
-                    made_in,
-                    local: &state.engine.local,
-                    entropy: &mut state.engine.entropy,
-                    clock: &state.engine.session_time,
-                    timeouts: state.engine.config.timeouts,
-                },
-            ),
+            params,
+            WireMaking {
+                made_in,
+                local: &state.engine.local,
+                entropy: &mut state.engine.entropy,
+                clock: &state.engine.session_time,
+                timeouts: state.engine.config.timeouts,
+            },
             PumpPlace {
                 place,
                 stage,
