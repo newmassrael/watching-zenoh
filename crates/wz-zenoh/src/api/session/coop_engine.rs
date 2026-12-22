@@ -528,6 +528,8 @@ impl CoopSession {
             .iter()
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
+        // The parts of the session's links, where the open keeps them until it makes the links.
+        let mut parts = core::mem::MaybeUninit::uninit();
         let engine = Session::assemble_timed(
             (TimedLinks {
                 time_base,
@@ -542,7 +544,7 @@ impl CoopSession {
                     transport: app_transport,
                 },
             })
-            .clocked()?,
+            .clocked(&mut parts)?,
             host::entropy(),
             wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
                 .joining(&group_views),
