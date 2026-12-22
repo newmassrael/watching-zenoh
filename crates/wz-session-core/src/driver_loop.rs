@@ -2904,6 +2904,46 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     lent
 }
 
+/// Walk `walk`'s records into `sink` as [`EventSink::walk_lent`] does, each Request lent apart
+/// where the sink hands them so ([`EventSink::hands_requests_apart`]): the walk stops before it
+/// unread and returns, the Request is lent by the one read of a Request ([`lend_request`]), and
+/// the walk goes on after it, as a link's walk of a `Frame` does (`drive::lend_left_request`).
+/// The walk of a message rejoined from its fragments, which lies in its buffer until the walk
+/// ends, so none of its Requests is left unread. How far the records went, and whether the walk
+/// stopped before their end.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "storage-profile",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
+fn walk_lending_requests<F: EventSink + ?Sized>(
+    mut walk: LentWalk<'_>,
+    sink: &mut F,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    let apart = sink.hands_requests_apart();
+    let request_at = |payload: &[u8], at: usize| {
+        payload
+            .get(at)
+            .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_REQUEST)
+    };
+    let mut at = 0usize;
+    loop {
+        let (read, stopped) = sink.walk_lent(walk.rest(at).with_requests_apart())?;
+        at = at.saturating_add(read);
+        if !(stopped && apart && request_at(walk.payload, at)) {
+            return Ok((at, stopped));
+        }
+        let lent = lend_request(walk.rest(at), sink)?;
+        at = at.saturating_add(lent);
+        if lent == 0 || at >= walk.payload.len() {
+            return Ok((at, false));
+        }
+    }
+}
+
 /// What a walk of a payload lent where it lies is handed ([`EventSink::walk_lent`]): the payload
 /// and the record buffer the walk passes around, the carrying frame's reliability, SN and
 /// priority, whether the walk may stop before a record the sink takes no further (a receive that
@@ -3060,6 +3100,36 @@ impl<'a> LentWalk<'a> {
     pub(crate) fn with_requests_apart(mut self) -> Self {
         self.apart = true;
         self
+    }
+
+    /// The walk of this one's records from `from` on, judged, counted and admitted as these are,
+    /// for as long as it is borrowed (`walk_lending_requests`).
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile",
+        feature = "codec-request",
+        feature = "rx-request"
+    ))]
+    fn rest(&mut self, from: usize) -> LentWalk<'_> {
+        LentWalk {
+            rules: self.rules,
+            payload: self.payload.get(from..).unwrap_or_default(),
+            place: self.place,
+            may_stop: self.may_stop,
+            apart: self.apart,
+            lends: self.lends,
+            #[cfg(feature = "alloc")]
+            has_ext: self.has_ext,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            counted: &mut *self.counted,
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+            admit: self
+                .admit
+                .as_mut()
+                .map(|admit| -> &mut dyn crate::lent_ingress::LentIngress { &mut **admit }),
+        }
     }
 
     /// The same walk reading each record only to step over it: no record is lent, asked of or
@@ -3505,6 +3575,21 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
         let walk = walk.with_aliases(aliases);
         #[cfg(feature = "rx-shared-bytes")]
         let walk = walk.with_frame(frame);
+        // A rejoined Request is lent apart from the walk as a `Frame`'s is, so what its hand calls
+        // runs on none of the walk's frames.
+        #[cfg(all(
+            feature = "session-unicast",
+            feature = "codec-request",
+            feature = "rx-request"
+        ))]
+        {
+            walk_lending_requests(walk, sink)
+        }
+        #[cfg(not(all(
+            feature = "session-unicast",
+            feature = "codec-request",
+            feature = "rx-request"
+        )))]
         sink.walk_lent(walk)
     };
     // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.

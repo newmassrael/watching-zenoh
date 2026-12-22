@@ -13553,8 +13553,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
     /// its own, its read slot held as `slot`.
-    // Out of line: the view each kept Request is read into lies in this frame, apart from the
-    // turn's, which every record of the link's input is handed under.
+    // Out of line: the hand of each kept Request lies in this frame, apart from the turn's, which
+    // every record of the link's input is handed under.
     #[cfg(wz_owes_answers)]
     #[inline(never)]
     fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {

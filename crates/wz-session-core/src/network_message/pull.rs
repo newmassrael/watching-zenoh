@@ -200,6 +200,17 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
     each: &mut E,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     V::lend(rules, cursor, |view| {
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "rx-request",
+            feature = "session-unicast"
+        ))]
+        if let Some(key) = each.kept_key() {
+            if !view.name(key) {
+                return Ok(());
+            }
+        }
         // The session's namespace strips the record's key in place or drops it, before it is lent.
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         let kept = each.admit(|ingress| view.admit(ingress));
@@ -301,6 +312,20 @@ trait LentView<'f>: Sized {
     /// The record as the walk hands it over, lent for the call.
     fn walked(&self) -> WalkedRecord<'_, 'f>;
 
+    /// Name the record by `key`, a key expression written out whole, in place of the key it was
+    /// sent with: a Request kept to dispatch later, whose key was resolved as it was first read
+    /// (`super::lend_kept_request`). Whether `key` is one a record can be named by; a kind that
+    /// names no key keeps none.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast"
+    ))]
+    fn name(&mut self, _key: &'f str) -> bool {
+        true
+    }
+
     /// Whether `ingress` keeps the record, its key expression changed in place to what the session
     /// reads it as: every record that names none is kept.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -376,6 +401,36 @@ impl<'f> LentView<'f> for super::RequestRead<'f> {
 
     fn walked(&self) -> WalkedRecord<'_, 'f> {
         WalkedRecord::Lent(crate::driver_loop::RecordView::Request(self))
+    }
+
+    // The key's id is 0, no declaration's, so the key is read as its suffix alone, whichever space
+    // the record named it in.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast"
+    ))]
+    fn name(&mut self, key: &'f str) -> bool {
+        use sce_forge_runtime::codec::{Maybe, Text};
+        use wz_codecs::wireexpr::WireexprViewVariant;
+        let Ok(text) = Text::try_from(key) else {
+            return false;
+        };
+        let len = Maybe::some(key.len() as u64);
+        match &mut self.view.keyexpr.body {
+            WireexprViewVariant::WireexprLocal(arm) => {
+                arm.id = 0;
+                arm.suffix = Maybe::some(text);
+                arm.suffix_len = len;
+            }
+            WireexprViewVariant::WireexprNonlocal(arm) => {
+                arm.id = 0;
+                arm.suffix = Maybe::some(text);
+                arm.suffix_len = len;
+            }
+        }
+        true
     }
 
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
