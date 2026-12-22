@@ -7,9 +7,10 @@ change = "Ifd79480e530cb30de19ebf7748edda8832183610"
 families = ["query", "inbound", "read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
-# Step 1 of S2: session 2 11,720 B (401462115c3) to about 10,200 B estimated: walk_lent 960 off the
-# callback's chain, a kept Request's view 672 out of row_turn, keep_request's key room 264 out of
-# lend_view, the lend's own frames about 150 B on. To be read in the scene at this step's tip.
+# Step 1 of S2, read in the scene at d1a058d6c76 against ab5793386fe: the query's chain 11,800 to
+# 9,800 (walk_lent -960, lend_view -480, row_turn -800, lend_left_request +224, OnUnit +16);
+# session 2's peak 11,800 to 10,312, now the dial's chain (open 10,312, recover 10,136), which
+# S2Q-4 takes; session 1 7,720 unchanged; MT .text +1,456 B, its symbols asked of the measurer.
 # The walk's Request arm stays for a group's walk, a rejoined chain and the lean path (S2Q-1b, S2Q-1c).
 estimate = [-100, 100]
 deletes = [
