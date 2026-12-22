@@ -1,7 +1,7 @@
 # One get, by instructions, against zenoh-pico (replacement GET)
 
-Kind: a structural replacement, `GET`, of the get's instruction cell (register row
-`deploy/size-steps/register/GET.toml`). Status: design, 2026-12-22, lane `get-1222`, read at
+Kind: a structural replacement, `GET`, of the get's instruction cell (register rows
+`deploy/size-steps/register/GET-1.toml` to `GET-3.toml`). Status: design, 2026-12-22, lane `get-1222`, read at
 origin/main `4727cc1049`. No code is changed by this note; the steps of section 7 change it.
 `query-speed.md` and `query-decode.md` (lane `fold-codec`, 2026-12-21) read the same path at
 `fa4a429671` and `41c1b4726e`; their QS-1 and QS-2 are in the tree measured here. This note reads
@@ -339,7 +339,7 @@ What the replacement deletes, by step (bodies named as `file` @ the item):
 
 | step | deletes |
 |---|---|
-| GET-1 | `get::state_defaults` (`get.rs` line 1202), the defaults' second write; the defaults written as the query's constant starting value; `stated_by` as a call of its own where only the session's door reads it; `EngineHold::into_let_go`'s clone in `order_get` if the hold guards nothing the engine's row does not |
+| GET-1 | `get::state_defaults` (`get.rs` line 1202), the defaults' second write: the defaults are `get::DEFAULT_QUERY`, the constant the door and a querier's declaration start from. Read and kept: `stated_by` stays out of line, as the querier's declaration reads it too; `EngineHold::into_let_go`'s clone stays, as it keeps the session's place standing for a close made from inside the reply closure's drop (`reply_callback`) |
 | GET-2 | `reply::decode_responder_ext_body` (`reply.rs` line 509) and its call from `reply/in_place.rs`, once the slot keeps the responder's body (SCE R3); `ChainAdmission::show` on the lent reads, once the document states the target's range (SR16 of `codec-parity.md`) |
 | GET-3 | the out-of-line call of `encode_zint_out` from `Layout::vle` for a value under 128 (a one-byte VLE written in place); judged on the put as well |
 
@@ -389,7 +389,5 @@ part of the walk's cost, for SCE to read with R1.
 - The 190.4 Ir the run left unclassified and unnamed (the run prints twelve).
 - The answering side by stages: `op_stages.tsv` has no rules for the peer's role, so its +445 is read
   only from its largest functions.
-- What `EngineHold::into_let_go` guards in `order_get` (section 3, door 6): read in GET-1's own section
-  before code.
 - The executor's and the read's split of the shared turn between the get and the other received
   messages: their lanes' figures.

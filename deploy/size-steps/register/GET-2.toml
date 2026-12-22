@@ -1,0 +1,10 @@
+title = "a reply's responder and a lent read are read once, where the document keeps them"
+design = "docs/size/steps/get.md"
+section = "6"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+# Step 3 of 3 of GET: waits on SCE R3 (or the field form of query-decode.md QD-1) and R1, R2.
+deletes = ["reply::decode_responder_ext_body", "ChainAdmission::show on the lent reads"]
+after = ["GET-3"]

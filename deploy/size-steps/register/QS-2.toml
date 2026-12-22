@@ -1,8 +1,6 @@
 title = "a query's answer asks once whether the session closed and what its key is"
 design = "docs/size/steps/query-speed.md"
 section = "4"
-status = "branch"
-branch = "query-once-1221"
 change = "I72c8f2fd401ebc07889502f294bbd760744abae0"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
