@@ -632,3 +632,132 @@ images measured at its tip and its row written.
   `a_link_over_a_stream_its_place_does_not_hold_is_refused_as_unsupported` (the open answers
   `Unsupported`; the CONTROL, a place that names it, opens), and each composer's test of 3.3.1.
 - RL-2 and later: named with each step.
+
+## 7. The constants of the package library (.rodata)
+
+### 7.1 What is measured
+
+The package's common library: the 123 rows of the zenoh-pico API the package compares, its MT
+release profile (99 features on the zenoh-pico defconfig; `config-policy` and `config-document`
+on, `config-limits` off), x86_64 Linux, the profile `capi-nostd`, linked with `--gc-sections`
+from a version script of the rows' roots, against the reference library linked the same way. At
+core fc4d44604c: .rodata 34,543 B against 13,796 (+20,747), .data.rel.ro 7,200 against 1,216
+(+5,984; its items are sections 2 and 5.2). Every item was split by the input section of the
+link map and attributed by the instruction that points at it.
+
+None of the four verdict images builds `config-policy` or `config-document`: both are off in
+`deploy/wz-config.toml` (`upstream_off = ["zenoh-pico"]`) and on only in the host profiles
+that carry the extension doors (`host-peer-ext`, `host-peer-ext-admin`, `host-peer-all`). In
+the core's pico-form DLL `PolicyStatements::compose_into` is the empty body
+(`crates/wz-capi-pico/src/config_policy.rs`), so the tables of 7.3 are not in it. The steps of
+7.3 measure +0 in the four images and are read on the package library, as RL-4 step 1 is.
+
+The reference library's column of 7.2 is read from its source; until it is, the 9,788 B of 7.3
+are counted as the package's own feature (7.2), and the cell's comparison of like with like is
+the rest.
+
+### 7.2 What each library has, before its bytes
+
+| Feature | package library | reference library | wz bytes in the cell |
+|---|---|---|---|
+| policies stated by name (`zext_config_set_policy`, a document's `zext/policies`) | on, by contract | not read yet | 4,185 (7.3) |
+| limits stated by a document (`zext/limits`, a runtime's document) | on, by contract | not read yet | 5,603 (7.3) |
+| TLS over Mbed TLS | on | on | 5,807 against 6,795 of the same C files |
+
+A feature the reference library has not is written here with its bytes and stays on: the
+package's profile turns `CONFIG_WZ_CAP_CONFIG_DOCUMENT` on as part of its contract, so the
+cell's work is a smaller body of the same feature, not the feature off.
+
+### 7.3 The policy and limit tables: names at the doors, places in the open (RL-10)
+
+The open of every session composes the config's statements (`compose_into`, then
+`policy_document::resolve_layers_into`), so the 123 rows reach 9,788 B of tables, each through
+the open:
+
+| Item | Bytes | Reached from the open by |
+|---|---|---|
+| policy ids and value ids, one text (`POLICY_NAMES`) | 3,037 | refusals that name a policy (`PolicyEntry::id`), the `Stated::Read` arm |
+| where each policy's names end (`POLICY_NAME_ENDS`) | 164 | `PolicyEntry::id` |
+| `POLICIES`, 82 rows of 8 B | 656 | `write_layer` |
+| `HELD_AT`, 82 rows of 4 B | 328 | `PolicyEntry::select` |
+| `SESSION_LIMITS`, 74 rows of 32 B | 2,368 | `write_limits` over a `LimitSet` |
+| session limit ids, one text | 1,671 | refusals that name a limit (`LimitEntry::id`), `FoundLimit::find` |
+| `RUNTIME_LIMITS`, 16 rows of 32 B | 512 | `FoundLimit::find`, the `StatedLimits::Read` arm |
+| `CAPACITY_LIMITS`, 54 names | 1,052 | `FoundLimit::find` |
+
+What the code does with them at the open (read at fc4d446):
+
+- The statements a config holds are places already: the doors find each name once and keep
+  a `PolicySet` (a byte a policy) and a `LimitSet` (`policy_document.rs`, `PolicySet::state`),
+  and `compose_into` hands both as `Stated::Set` and `StatedLimits::Set`. A profile is a set
+  too (`Profile::layer`). So no value is read twice and no name is compared at the open.
+- The names are linked into the open by two things only. The resolution's `Read` arms, which
+  find a statement by its id, are compiled into the one resolution the open calls, though the
+  open never hands it a `Read`. And every refusal carries the policy's or the limit's id as
+  `&'static str` (`Reason::UnknownValue`, `OutsideDomain`, `BuildBound`, `StatedTwice`,
+  `LimitOutsideDomain`, `LimitNotRead`, ...), which `compose_into` drops at once
+  (`.map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)`).
+- `POLICIES` and `HELD_AT` are two rows of the same policy at the same index. A limit row keeps
+  three `usize` (24 B on a 64-bit host) for numbers a `u32` holds, and its id's offset.
+
+The structure:
+
+1. One resolution over sets. The open's resolution takes the layers as sets alone. A layer of
+   statements by name (a runtime's document, the zenoh-c ABI, the tests) is turned into a set
+   by the one finder of a name, which refuses an unknown id and an id stated twice as it does
+   today, and is then resolved by the same resolution. No second resolver: the `Read` arms
+   are deleted, and the finder is the doors'.
+2. A refusal names its policy or its limit by its place (a `u8` of the table), and the id is
+   read where a refusal is written out (`Display` of `Refusal`, the zenoh-c ABI's message, the
+   tests). The ids then leave every image that writes no refusal out, the 123 rows among them,
+   and stay in the doors, which compare names.
+3. One row a policy: `POLICIES` and `HELD_AT` merged, the field being the row's index; four
+   values at most (read: 110 policies of two values, 8 of three, 2 of four) fit the domain and
+   the codes in a byte each: 8 B a policy, 6 B where the row is packed.
+4. A limit row of 16 B: `least`, `most` and `capacity` as `u32`, a build whose number passes
+   it failing to compile, the open-ended `most` a flag; the id's offset moves to an array of
+   ends beside the text, read only with the id.
+
+| Item | Before | After (estimate) |
+|---|---|---|
+| policy names and their ends | 3,201 | 0 in the 123 rows |
+| limit names (session, runtime, capacity) | 2,723 | 0 in the 123 rows |
+| `RUNTIME_LIMITS` | 512 | 0 in the 123 rows (no runtime at a session's open) |
+| `POLICIES` and `HELD_AT` | 984 | 656 (492 packed) |
+| `SESSION_LIMITS` | 2,368 | 1,184 |
+| sum | 9,788 | 1,840 (1,676) |
+
+Deleted bodies: the `Read` arms of `select_each` and `select_limit_each` and
+`select_stated_limit`'s search inside the resolution, `HELD_AT` as a table of its own, the
+`&'static str` of every `Reason` variant that names a policy or a limit, `LimitRow`'s three
+`usize` and its `id_at`/`id_len`. RAM: none moves; a runtime's document is turned into a set
+of 16 places on the stack of its door, not of the open.
+
+Tests: a refusal names its policy and its limit by its place, and the id read back is the
+declared one; a layer of statements by name resolves to the snapshots the set its finder makes
+resolves to, and the finder refuses an unknown id and an id stated twice; every limit row gives
+back the domain, the capacity and the word `LimitEntry::of` was handed, and one policy row the
+field, the values and the held place its two rows give today.
+
+A name hashed in place of its text (a perfect hash with a fingerprint) would take the ids out
+of the doors too, but would admit an unknown name whose fingerprint matches; the doors keep the
+text and compare it exactly.
+
+### 7.4 The rest of the cell, by owner
+
+| Item | Bytes | Owner, structure |
+|---|---|---|
+| policy and limit tables | 9,788 | RL-10, 7.3 |
+| Mbed TLS (C) | 5,807 | none: under the reference's 6,795 of the same files |
+| jump tables of the compiled machines and passes | 5,328 | none: the reference's are 5,380 |
+| `process_pool::Reserved::region`'s constant | 1,064 | not read yet: a value the code copies from .rodata, to be read in the map |
+| `place_session`'s constants | 728 | not read yet, as above |
+| `walk_chain_with::<ExtEntryWalk, ...>`'s constants | 1,048 | SCE, one request with every generated share |
+| `ENCODING_NAMES` | 860 | RL-1 (3.1): the text of the encodings zenoh-pico names |
+| endpoint option names (`EndpointText`) | 467 | the locator grammar's, RL-4 (3.4) |
+| error sentences of the host stack and `Display` texts, read by no row | about 2,000 | not read yet, each by its reader |
+
+The cell is complete when the package library's .rodata is at most the reference library's,
+read by the same recipe, and each line above has either gone or stands with its reason. Its
+.data.rel.ro cell is complete the same way, at most the reference library's 1,216 B, its items
+owned by RL-1 to RL-9 (sections 2 and 5.2).

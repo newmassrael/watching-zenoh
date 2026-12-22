@@ -1,0 +1,20 @@
+title = "names at the doors and places in the open: the policy and limit tables"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3"
+status = "not-started"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Read on the package library (7.1): none of the four images builds config-policy or
+# config-document, so each step is +0 there. 9,788 B of .rodata at fc4d44604c: the policy names
+# 3,201, the limit names 2,723, RUNTIME_LIMITS 512, POLICIES and HELD_AT 984, SESSION_LIMITS
+# 2,368. Estimate 1,840 B after (1,676 with the policy row packed). RAM: none moves.
+estimate = [7900, 8100]
+deletes = [
+    "the Read arms of select_each and select_limit_each in the resolution",
+    "select_stated_limit's search of a limit by its id inside the resolution",
+    "HELD_AT as a table beside POLICIES",
+    "the &'static str of every Reason that names a policy or a limit",
+    "LimitRow's three usize and its id_at and id_len",
+]
+after = ["RL-4"]
