@@ -153,6 +153,9 @@ pub fn text(value: &str) -> Text {
     Text::from_text(&value[..end]).unwrap_or_default()
 }
 
+/// An entity a request to end it handed back, and why it was not ended.
+pub type Kept<E> = (E, Failure);
+
 /// What the upper tester says of itself in a `hello-reply`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Identity {
@@ -172,7 +175,9 @@ pub struct Identity {
 ///
 /// A request that makes an entity is given the handle the entity will have, so that what the
 /// adapter observes of it later (a sample, a query, a reply) names it. A request that ends an
-/// entity is given the entity, which is the adapter's to release whatever it answers. Every request but
+/// entity is given the entity, and either ends it, and its handle is gone, or hands it back with
+/// why not ([`Kept`]), and the entity stays under its handle: `unsupported` changed nothing.
+/// Every request but
 /// [`Adapter::identity`], [`Adapter::release`] and the clock is answered `unsupported` where
 /// the adapter does not implement it.
 pub trait Adapter {
@@ -200,9 +205,8 @@ pub trait Adapter {
         Err(Failure::unsupported())
     }
 
-    fn session_close(&mut self, session: Self::Entity) -> Result<(), Failure> {
-        self.release(session);
-        Err(Failure::unsupported())
+    fn session_close(&mut self, session: Self::Entity) -> Result<(), Kept<Self::Entity>> {
+        Err((session, Failure::unsupported()))
     }
 
     /// The session's zenoh id, which the confirm carries as its answer.
@@ -219,9 +223,8 @@ pub trait Adapter {
         Err(Failure::unsupported())
     }
 
-    fn keyexpr_undeclare(&mut self, keyexpr: Self::Entity) -> Result<(), Failure> {
-        self.release(keyexpr);
-        Err(Failure::unsupported())
+    fn keyexpr_undeclare(&mut self, keyexpr: Self::Entity) -> Result<(), Kept<Self::Entity>> {
+        Err((keyexpr, Failure::unsupported()))
     }
 
     fn publisher_declare(
@@ -233,9 +236,8 @@ pub trait Adapter {
         Err(Failure::unsupported())
     }
 
-    fn publisher_undeclare(&mut self, publisher: Self::Entity) -> Result<(), Failure> {
-        self.release(publisher);
-        Err(Failure::unsupported())
+    fn publisher_undeclare(&mut self, publisher: Self::Entity) -> Result<(), Kept<Self::Entity>> {
+        Err((publisher, Failure::unsupported()))
     }
 
     fn publisher_put(
@@ -279,9 +281,8 @@ pub trait Adapter {
         Err(Failure::unsupported())
     }
 
-    fn subscriber_undeclare(&mut self, subscriber: Self::Entity) -> Result<(), Failure> {
-        self.release(subscriber);
-        Err(Failure::unsupported())
+    fn subscriber_undeclare(&mut self, subscriber: Self::Entity) -> Result<(), Kept<Self::Entity>> {
+        Err((subscriber, Failure::unsupported()))
     }
 
     fn queryable_declare(
@@ -293,9 +294,8 @@ pub trait Adapter {
         Err(Failure::unsupported())
     }
 
-    fn queryable_undeclare(&mut self, queryable: Self::Entity) -> Result<(), Failure> {
-        self.release(queryable);
-        Err(Failure::unsupported())
+    fn queryable_undeclare(&mut self, queryable: Self::Entity) -> Result<(), Kept<Self::Entity>> {
+        Err((queryable, Failure::unsupported()))
     }
 
     fn query_reply(
@@ -307,9 +307,8 @@ pub trait Adapter {
     }
 
     /// Ends a query with its final reply; the query is gone after it.
-    fn query_end(&mut self, query: Self::Entity) -> Result<(), Failure> {
-        self.release(query);
-        Err(Failure::unsupported())
+    fn query_end(&mut self, query: Self::Entity) -> Result<(), Kept<Self::Entity>> {
+        Err((query, Failure::unsupported()))
     }
 
     fn get(
@@ -330,9 +329,8 @@ pub trait Adapter {
         Err(Failure::unsupported())
     }
 
-    fn token_undeclare(&mut self, token: Self::Entity) -> Result<(), Failure> {
-        self.release(token);
-        Err(Failure::unsupported())
+    fn token_undeclare(&mut self, token: Self::Entity) -> Result<(), Kept<Self::Entity>> {
+        Err((token, Failure::unsupported()))
     }
 }
 
@@ -552,10 +550,9 @@ impl<A: Adapter> Executor<A> {
                 let session = adapter.session_open(r, handle)?;
                 self.made(K::Session, session)
             }
-            TmpRequest::SESSIONCLOSE(r) => {
-                adapter.session_close(take(entities, r.session, K::Session)?)?;
-                Ok(Done::default())
-            }
+            TmpRequest::SESSIONCLOSE(r) => end(entities, r.session, K::Session, |made| {
+                adapter.session_close(made)
+            }),
             TmpRequest::SESSIONZID(r) => {
                 let answer = adapter.session_zid(entity(entities, r.session, K::Session)?)?;
                 Ok(Done {
@@ -569,10 +566,9 @@ impl<A: Adapter> Executor<A> {
                     adapter.keyexpr_declare(entity(entities, r.session, K::Session)?, r, handle)?;
                 self.made(K::Keyexpr, made)
             }
-            TmpRequest::KEYEXPRUNDECLARE(r) => {
-                adapter.keyexpr_undeclare(take(entities, r.keyexpr, K::Keyexpr)?)?;
-                Ok(Done::default())
-            }
+            TmpRequest::KEYEXPRUNDECLARE(r) => end(entities, r.keyexpr, K::Keyexpr, |made| {
+                adapter.keyexpr_undeclare(made)
+            }),
             TmpRequest::PUBLISHERDECLARE(r) => {
                 let handle = entities.next().map_err(|_| exhausted())?;
                 let made = adapter.publisher_declare(
@@ -582,10 +578,9 @@ impl<A: Adapter> Executor<A> {
                 )?;
                 self.made(K::Publisher, made)
             }
-            TmpRequest::PUBLISHERUNDECLARE(r) => {
-                adapter.publisher_undeclare(take(entities, r.publisher, K::Publisher)?)?;
-                Ok(Done::default())
-            }
+            TmpRequest::PUBLISHERUNDECLARE(r) => end(entities, r.publisher, K::Publisher, |made| {
+                adapter.publisher_undeclare(made)
+            }),
             TmpRequest::PUBLISHERPUT(r) => {
                 adapter.publisher_put(entity(entities, r.publisher, K::Publisher)?, r)?;
                 Ok(Done::default())
@@ -612,8 +607,9 @@ impl<A: Adapter> Executor<A> {
                 self.made(K::Subscriber, made)
             }
             TmpRequest::SUBSCRIBERUNDECLARE(r) => {
-                adapter.subscriber_undeclare(take(entities, r.subscriber, K::Subscriber)?)?;
-                Ok(Done::default())
+                end(entities, r.subscriber, K::Subscriber, |made| {
+                    adapter.subscriber_undeclare(made)
+                })
             }
             TmpRequest::QUERYABLEDECLARE(r) => {
                 let handle = entities.next().map_err(|_| exhausted())?;
@@ -624,17 +620,15 @@ impl<A: Adapter> Executor<A> {
                 )?;
                 self.made(K::Queryable, made)
             }
-            TmpRequest::QUERYABLEUNDECLARE(r) => {
-                adapter.queryable_undeclare(take(entities, r.queryable, K::Queryable)?)?;
-                Ok(Done::default())
-            }
+            TmpRequest::QUERYABLEUNDECLARE(r) => end(entities, r.queryable, K::Queryable, |made| {
+                adapter.queryable_undeclare(made)
+            }),
             TmpRequest::QUERYREPLY(r) => {
                 adapter.query_reply(entity(entities, r.query, K::Query)?, r)?;
                 Ok(Done::default())
             }
             TmpRequest::QUERYEND(r) => {
-                adapter.query_end(take(entities, r.query, K::Query)?)?;
-                Ok(Done::default())
+                end(entities, r.query, K::Query, |made| adapter.query_end(made))
             }
             TmpRequest::GET(r) => {
                 let handle = entities.next().map_err(|_| exhausted())?;
@@ -647,10 +641,9 @@ impl<A: Adapter> Executor<A> {
                     adapter.token_declare(entity(entities, r.session, K::Session)?, r, handle)?;
                 self.made(K::Token, made)
             }
-            TmpRequest::TOKENUNDECLARE(r) => {
-                adapter.token_undeclare(take(entities, r.token, K::Token)?)?;
-                Ok(Done::default())
-            }
+            TmpRequest::TOKENUNDECLARE(r) => end(entities, r.token, K::Token, |made| {
+                adapter.token_undeclare(made)
+            }),
         }
     }
 
@@ -758,6 +751,26 @@ fn entity<E>(
     }
 }
 
+/// Hands the entity of `handle`, which must be of `kind`, to `ending`: its handle is gone once it
+/// is ended, and names it still when `ending` hands it back.
+fn end<E>(
+    entities: &mut Handles<(EntityKind, E)>,
+    handle: u64,
+    kind: EntityKind,
+    ending: impl FnOnce(E) -> Result<(), Kept<E>>,
+) -> Result<Done, Failure> {
+    match entities.get(handle) {
+        Some((found, _)) if *found == kind => {}
+        _ => return Err(unknown(handle, kind)),
+    }
+    entities
+        .end_with(handle, |(kind, made)| {
+            ending(made).map_err(|(made, failure)| ((kind, made), failure))
+        })
+        .ok_or_else(|| unknown(handle, kind))??;
+    Ok(Done::default())
+}
+
 /// The entity of `handle`, which must be of `kind`, taken out: its handle is gone.
 fn take<E>(
     entities: &mut Handles<(EntityKind, E)>,
@@ -792,6 +805,8 @@ mod tests {
     use crate::tmp::tmp_msg_command::TmpMsgCommandPayload;
     use crate::tmp::tmp_msg_reset::TmpMsgResetPayload;
     use crate::tmp::tmp_msg_run_procedure::TmpMsgRunProcedurePayload;
+    use crate::tmp::tmp_req_publisher_undeclare::TmpReqPublisherUndeclarePayload;
+    use crate::tmp::tmp_req_session_close::TmpReqSessionClosePayload;
     use crate::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
 
     #[derive(Debug, Clone, PartialEq)]
@@ -844,6 +859,12 @@ mod tests {
         ) -> Result<Made, Failure> {
             self.calls.push("open");
             Ok(Made::Session(handle))
+        }
+
+        fn session_close(&mut self, session: Made) -> Result<(), Kept<Made>> {
+            assert!(matches!(session, Made::Session(_)));
+            self.calls.push("close");
+            Ok(())
         }
 
         fn publisher_declare(
@@ -1075,6 +1096,36 @@ mod tests {
         assert_eq!(detail(&session), "no Publisher has the handle 1");
         assert_eq!(executor.adapter().calls, ["open", "publisher"]);
         assert!(executor.adapter().puts.is_empty());
+    }
+
+    #[test]
+    fn an_ending_the_adapter_does_not_implement_keeps_the_entity() {
+        let mut executor = with_publisher();
+        let undeclare =
+            TmpRequest::PUBLISHERUNDECLARE(TmpReqPublisherUndeclarePayload { publisher: 2 });
+        assert_eq!(
+            confirm(executor.receive(&command(3, undeclare))).result,
+            TmpResult::Unsupported
+        );
+        assert_eq!(
+            confirm(executor.receive(&command(4, put(2)))).result,
+            TmpResult::Ok
+        );
+        assert!(executor.adapter().released.is_empty());
+    }
+
+    #[test]
+    fn an_ended_entity_has_no_handle_after() {
+        let mut executor = with_publisher();
+        let close = TmpRequest::SESSIONCLOSE(TmpReqSessionClosePayload { session: 1 });
+        assert_eq!(
+            confirm(executor.receive(&command(3, close.clone()))).result,
+            TmpResult::Ok
+        );
+        assert_eq!(executor.adapter().calls, ["open", "publisher", "close"]);
+        let again = confirm(executor.receive(&command(4, close)));
+        assert_eq!(again.result, TmpResult::UnknownHandle);
+        assert!(executor.adapter().released.is_empty());
     }
 
     #[test]

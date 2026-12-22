@@ -69,6 +69,21 @@ impl<E> Handles<E> {
         self.live.remove(&handle)
     }
 
+    /// Hands the entity of `handle` to `end`, which either ends it, and its handle is gone, or
+    /// hands it back with why not, and it stays under its handle; none when no entity has
+    /// `handle`.
+    pub fn end_with<T, F>(
+        &mut self,
+        handle: u64,
+        end: impl FnOnce(E) -> Result<T, (E, F)>,
+    ) -> Option<Result<T, F>> {
+        let entity = self.live.remove(&handle)?;
+        Some(end(entity).map_err(|(entity, why)| {
+            self.live.insert(handle, entity);
+            why
+        }))
+    }
+
     /// Takes every entity out, the newest first, as a `reset` returns them: an entity made on
     /// another (a publisher on a session) is made after it, so it is returned before it.
     /// The handles are not given again.
@@ -153,5 +168,19 @@ mod tests {
         *h.get_mut(n).unwrap() += 5;
         assert_eq!(h.get(n), Some(&5));
         assert_eq!(h.get_mut(n + 1), None);
+    }
+
+    #[test]
+    fn an_entity_handed_back_keeps_its_handle() {
+        let mut h = Handles::new();
+        let n = h.give("publisher").unwrap();
+        assert_eq!(
+            h.end_with(n, |e| Err::<(), _>((e, "refused"))),
+            Some(Err("refused"))
+        );
+        assert_eq!(h.get(n), Some(&"publisher"));
+        assert_eq!(h.end_with(n, |_| Ok::<_, (&str, ())>(7)), Some(Ok(7)));
+        assert_eq!(h.get(n), None);
+        assert_eq!(h.end_with(n, |_| Ok::<_, (&str, ())>(7)), None);
     }
 }
