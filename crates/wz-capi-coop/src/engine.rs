@@ -374,9 +374,9 @@ mod registry;
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
-// The parts of the image an on-use open takes, printed by a measurement.
-#[cfg(all(test, feature = "std", wz_on_use))]
-mod image_layout;
+// The parts of a session's image, printed by a measurement.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod image_layout;
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.

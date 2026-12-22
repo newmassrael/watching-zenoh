@@ -180,7 +180,7 @@ pub(crate) fn take<S: ZeroEmpty, E: RetiresFirst>(
 /// byte, and the image's bytes: read off an image taken of the allocator and given back, so the
 /// engine's place is the one its claim names. What a measurement of the image's parts starts from
 /// (`engine::image_layout`).
-#[cfg(all(test, feature = "std", wz_on_use))]
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn parts_of<S: ZeroEmpty, E: RetiresFirst>() -> (usize, usize, usize) {
     let Taken { state, engine } =
         take::<S, E>(&crate::arena::AllocatorMemory).expect("the allocator answers");

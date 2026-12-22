@@ -8,7 +8,9 @@
 //! engine's fields, the fields of its state and those of the engine's half, then the transport's.
 //! A part's bytes run to the next part of its level, its padding included. Fields a test build
 //! alone has are named so, as they move what follows them. A measurement, read with
-//! `--ignored --nocapture`: it asserts only that each part lies inside its level.
+//! `--ignored --nocapture`: it asserts only that each part lies inside its level. Where the open
+//! lays the session's tables out in the block (a region), the application's rows and the arena
+//! follow the head ([`block_parts`]), and `tests::arena_host` prints the arena's rows by page.
 
 use super::*;
 use core::mem::{offset_of, size_of};
@@ -43,6 +45,20 @@ const TEST_ONLY: [&str; 13] = [
     "group_places_made",
 ];
 
+/// The parts of the block of a session whose open lays its tables out in it, with an arena of
+/// `reserved` bytes, as `image::take_with_arena` lays them: the head's bytes, where the
+/// application's rows start, where the arena starts (the block's last `reserved` bytes) and the
+/// block's bytes.
+#[cfg(not(wz_on_use))]
+pub(crate) fn block_parts(reserved: usize) -> [usize; 4] {
+    let block = image_block_layout::<Links, Clock, Abi>(reserved)
+        .expect("the block lies within the address space")
+        .size();
+    let head = size_of::<crate::image::ImageHead<Own, Engine>>();
+    let rows_at = wz_session_core::bounded::Arena::span(head).expect("the head is spanned");
+    [head, rows_at, block - reserved, block]
+}
+
 /// Print the parts of one level, which starts `start` bytes into the image and is `bytes` long,
 /// each at its offset into the level, in the order they lie.
 fn print_level(level: &str, start: usize, bytes: usize, mut parts: Vec<(&'static str, usize)>) {
@@ -74,7 +90,7 @@ fn print_level(level: &str, start: usize, bytes: usize, mut parts: Vec<(&'static
 fn print_the_parts_of_a_sessions_image() {
     let (state_at, engine_at, bytes) = crate::image::parts_of::<Own, Engine>();
     std::println!(
-        "image: {bytes} B, {} pages; its state at {state_at}, {} B; its engine at {engine_at}, {} B",
+        "image head: {bytes} B, {} pages; its state at {state_at}, {} B; its engine at {engine_at}, {} B",
         bytes.div_ceil(PAGE),
         size_of::<Own>(),
         size_of::<Engine>(),
