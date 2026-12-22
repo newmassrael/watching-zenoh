@@ -16193,7 +16193,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// after it is waited for, as it was judged before (`Self::held_past_first`).
     #[cfg(wz_face_writes)]
     #[inline(always)]
-    fn walk_face_legs(
+    pub(super) fn walk_face_legs(
         &self,
         droppable: bool,
         whole: bool,
@@ -16288,9 +16288,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         failed.map_or(Ok(0), Err)
     }
 
-    /// [`Self::walk_face_legs`] for the legs of every put that waits for room with nothing held: a
-    /// plain one's, and those of one sent under its faces' promises, the asking's and the
-    /// sending's. One body that calls the leg, out of line where the build sends puts of both kinds.
+    /// [`Self::walk_face_legs`] for the passes of a put that waits for room with nothing held past
+    /// its first (`Session::legs_unheld`, whose first pass walks the faces in its own body), and
+    /// for those of one sent under its faces' promises, the asking's and the sending's. One body
+    /// that calls the leg, out of line where the build sends puts of both kinds.
     #[cfg(all(wz_face_places, feature = "push"))]
     #[cfg_attr(wz_promises, inline(never))]
     pub(super) fn walk_lent_legs(
