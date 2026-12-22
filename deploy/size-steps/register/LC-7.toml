@@ -1,7 +1,7 @@
 title = "a kept plan sent on its face's place, with no walk and no leg layers"
 design = "docs/design/put-link-choice.md"
 section = "12.5"
-status = "not-started"
+status = "branch"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "link-pick-1221"
@@ -13,6 +13,21 @@ owner = "link-pick-1221"
 # Steps: 7a send_on_place and the kept plan of one face sent by it (1,150); 7b the session's one
 # send body, its form made at the keep (960); 7c the push one layer (880). Each step's measured
 # Ir and size verdict is written here as it lands; a step may grow an image for a while.
+# 7a (6156e43f0a1, 1571c69b85f): send_on_place, with its state PlaceWalk, is the one body a face
+#   of a pass is sent its leg by; walk_face_legs's loop calls it, and a kept plan whose take
+#   reached one face (DroppedOn::only) calls it with no set read (leg_unheld_at, leg_at_place).
+#   unheld_pass's closure is one body (leg_on_link) both call; the wait after a first pass one
+#   out-of-line body (legs_until_room); the whole judgement one body (judged_whole_first), and
+#   held_past_first reads no row for a set of one face. Deleted from a one-face put: the set's
+#   word walk, held_past_first's walk of every row. Kept: face_leg (the place half, also
+#   offer_face_legs's), send_alone, Leg::send_to, SendWait (7b). Tests: the new
+#   a_kept_put_to_one_face_takes_its_place_once_and_walks_no_set; face form `plain_put:: put`
+#   119 passed, group form 147 passed. Ir and the four images: pending (d9, c9).
+#   The send layers d9 read by line (get-lines3, Ir an op, compared stack in wz words): the put
+#   line's send 118 (wz dispatch_network_message_in 150 + push_within 115), append 65 (wz
+#   LinksLent 73 + TxRegion::lend 30 + tx_slot_send 120), encode+socket 53 (wz the write_face
+#   closure 64). 7a deletes none of these lines: dispatch's head is 7b's, push_within 7c's, and
+#   LinksLent, TxRegion::lend and tx_slot_send are in no step's deletes yet.
 estimate = [800, 2400]
 deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers"]
 after = ["LC-6"]
