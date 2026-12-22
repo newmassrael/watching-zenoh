@@ -1457,6 +1457,91 @@ fn a_plan_stands_only_until_the_sessions_close_begins() {
     });
 }
 
+/// A plan stands for the session's life where a move of its links ends it, as where its close
+/// does: once the client's one link ends and ends the session, a bare put of a publisher whose
+/// plan stood reads no plan. CONTROL: before, the plan stands. Turned red by a plan read on a
+/// session its links ended (`Session::put_prepared`'s reading of `closed`, which
+/// `Session::end_with_links` sets).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_plan_stands_only_until_its_links_end_the_session() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let bare = || engine.publish_filtered(filter, b"v", super::bare());
+        assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+        let ready = prepared(&engine);
+        assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+        assert_eq!(prepared(&engine) - ready, 1, "CONTROL: the plan stands");
+
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link's end to end the session", || {
+            SessionDrive::is_closed(&*engine)
+        });
+        let ready = prepared(&engine);
+        let _ = bare();
+        assert_eq!(
+            prepared(&engine),
+            ready,
+            "a put on the session its links ended reads no plan"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// No plan stands before a prepared session's start: a bare put of a publisher whose way was kept
+/// before the start reaches no link, and once the start brings the link up and the way opens, the
+/// first put takes the session and keeps the plan the next is sent from. Turned red by a plan kept
+/// or read before the start, which the first put after it would be sent from.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_prepared_session_keeps_no_plan_before_its_start() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.assembled(sim.config());
+        engine.hold_links_to_start(crate::AfterStart::Open(crate::OpenUntil::DialBegun));
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let (_hold, filter) = way_with(&*engine, "demo/x", params, |_| {});
+        let prepared = || engine.takes.prepared.load(Ordering::SeqCst);
+        let taken = || engine.takes.core.load(Ordering::SeqCst);
+        let bare = || engine.publish_filtered(filter, b"v", super::bare());
+
+        let ready = prepared();
+        let _ = bare();
+        let _ = bare();
+        assert_eq!(prepared(), ready, "no put before the start reads a plan");
+        assert_eq!(router.seen(|s| s.pushes), 0, "nor reaches a link");
+
+        assert_eq!(engine.start_held_links(), Ok(()));
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        let (ready, before) = (prepared(), taken());
+        assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+        assert_eq!(
+            (prepared() - ready, taken() - before),
+            (0, 1),
+            "the first put after the start takes the session"
+        );
+        assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+        assert_eq!(prepared() - ready, 1, "and the next is sent from its plan");
+        sim.reads_until(&engine, "the router to receive both puts", || {
+            router.seen(|s| s.pushes) == 2
+        });
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// A publisher's bare put is asked for as prepared before its way is read: the put a take kept
 /// says what its filter's word would, so a prepared put reads no word. Where every face
 /// shares the send lock a put of a row no put is kept for takes no lock to learn so, as a put held

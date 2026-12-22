@@ -2450,14 +2450,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let PutBy::Bare(_) = put.by else {
             return None;
         };
-        #[cfg(wz_face_places)]
-        if self.closed.load(Ordering::Acquire) {
-            return None;
-        }
         let filter = row_of(put.filter()?)?;
         let (mapping_id, params, keyexpr) = {
             #[cfg(wz_face_places)]
             let _puts = self.prepared_lock.lock();
+            // As in `Self::put_prepared`: a plan stands for the session's life, read under the
+            // puts' lock, the caller's send lock where the faces share one.
+            if self.is_closing() || self.closed.load(Ordering::Acquire) {
+                return None;
+            }
             // SAFETY: the puts' lock is held until what is sent is read, the caller's send lock
             // where the faces share one.
             let prepared = unsafe { self.prepared.read(filter) }?;

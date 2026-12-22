@@ -1241,6 +1241,73 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     SessionDrive::close(&*member);
 }
 
+/// A put kept for the groups stands for the session's life, as a face's does: once a close begins
+/// (`Session::mark_closing`) a bare put reads no kept put, and once the session is closed none
+/// does and no datagram carries it. CONTROL: before, the kept put is sent. Turned red by a kept
+/// put read on a session whose close began or that is closed (`Session::put_prepared_group`).
+#[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
+#[test]
+fn a_put_kept_for_the_groups_stands_only_until_the_sessions_close_begins() {
+    use wz_capi_port::FilteredPut;
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let filter = member
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/group/closing",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    member.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
+    let frames = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f != T_MID_JOIN)
+            })
+            .count()
+    };
+    let prepared = || member.takes.prepared.load(Ordering::SeqCst);
+    let bare = || member.publish_filtered(filter, b"v", super::bare());
+
+    let ready = prepared();
+    assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+    assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+    assert_eq!(prepared() - ready, 1, "CONTROL: the kept put is sent");
+
+    member.mark_closing();
+    let ready = prepared();
+    let _ = bare();
+    assert_eq!(prepared(), ready, "a put once the close began reads none");
+
+    SessionDrive::close(&*member);
+    let (ready, sent) = (prepared(), frames());
+    let _ = bare();
+    assert_eq!(prepared(), ready, "nor once the session closed");
+    assert_eq!(frames(), sent, "and no datagram carries the put");
+}
+
 /// Where the build keeps no put for the groups (`prepared-group-puts` off), each bare put on a group
 /// session takes the session, none is kept, and each is sent to the group all the same. CONTROL: the
 /// first plain put is sent. Turned red by a take that keeps a put the build has no use for
