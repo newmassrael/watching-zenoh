@@ -268,15 +268,68 @@ Target: `poll` a message at 64 B from 0.0176 toward one in many receives (the re
 holds exactly the room a read filled costs one read that finds nothing (`EAGAIN`) before the wait,
 at most one a wait.
 
-### 4.3 RX step 3, only on step 2's reading: the seat's wait over the kernel's set
+### 4.3 RX step 3, on step 2's reading: the seat waits on the kernel's set
 
-Where step 2's reading still shows `poll` on a busy link (a link of many short batches between two
-senders, say), the seat waits on the set the read team's owners already wait on
-(`net/ready.rs`), registered as a link is attached and let go as it goes, and the seat's per-wait
-gathering of the links' entries goes on hosts that make a set: one wait body for the seat and the
-owners, not two. Deletes, named on that reading: the seat's link entries put anew each wait
-(`put_face_entries` for links, `poll_on` for links where a set is made). Windows is (b) already.
-Not a step until step 2 is measured.
+The cell is the wait a pass makes where a pass still waits: W2's entries put for every face, W4's
+`pollfd` written for each and the `poll` that walks them, W5's walk of what it found (section
+3.1: 13.77 + 1.76 + 2.95 Ir a message at 64 B before step 1, a frame 399 + 51 + 86). Each is paid
+again every wait and grows with the faces, as zenoh-pico's peer mode pays P2a to P2d every turn
+(`FD_ZERO`, an `FD_SET` and an `FD_ISSET` a peer, `select` walking the set); its client mode
+waits on nothing and blocks in its `recv`. The reference registers a socket once and waits on
+`epoll_wait`, which answers the ready alone. Not a step until step 2 is measured: where step 2
+leaves a wait once in many receives, what step 3 saves is that share of a few hundred Ir a wait.
+
+**The structure.** On a host whose kernel makes a set (`LinkWaits::makes_ready_sets`: Linux,
+Android and macOS, `crates/wz-runtime-posix/src/net/ready.rs`), the seat holds the session's
+sockets in one set made at the open, as the read team's owners hold theirs
+(`crates/wz-capi-coop/src/engine/owners.rs` @ `if !set.hold(on, base.wrapping_add(self.at), false) {`):
+
+- a face's socket is held as its link is attached (`ReadySet::hold`, the face's row its key) and
+  let go as the link goes (`ReadySet::let_go`); a port's and a group's sockets as theirs are;
+- what a face is waited on for is changed only where it changes (input; input or room; room alone
+  for a read stopped for room; nothing for a face that waits for a buffer), one `epoll_ctl` a
+  change, as `direct.rs` @ `if owes != owned.room && set.hold(` does for an owner's;
+- the wait is `ReadySet::wait`: the keys found ready are the rows the pass turns, with no entry
+  put and no walk of the faces; a face that holds input already waits for nothing, as now
+  (`FaceEntry::Holds`); the due words and the earliest due stay (W2's timers), and so does the
+  look for what the set cannot hold (a program's link, `WaitOn::AppLink`), bounded as now;
+- the session's wake is the set's own (`ready.rs`'s `SetWake`, held in the set as it is made):
+  one descriptor, not put beside the rows each wait (`wait_bound`'s `beside`).
+
+Level-triggered, as `ready.rs` is: the seat and the owners wait through one body. Step 2's rule
+reads readiness off the last read and would let an edge-triggered set stand, but a second
+registration body for the seat alone is the second body this replacement removes; not taken.
+Windows is this structure already (`WindowsWaits::wait_ready`, a dequeue of the session's port).
+
+**Allocation and RAM.** The set is made at the open (`epoll_create1` and the wake's
+`epoll_ctl`) and allocates nothing after it. The seat holds it by value, the host's type as
+`LinkWaits::Wake` is (an associated type), not the owners' `Box<dyn ReadySet>` under `alloc`,
+so a form with no allocator has it. RAM: the set's descriptor in the session (4 B, in the wake's
+row where it fits), against the wait rows the open reserves a face (`WaitRows::reserved`, one
+`LinkWait` a face), which a host with a set reserves for its non-socket entries alone. The stack
+of a wait: the set's events (`EVENTS` = 32, 12 B each on x86_64 Linux: 384 B) in place of `WaitSet`'s
+64 `pollfd` (512 B).
+
+**Deletes**, on hosts that make a set, in the step that moves the last of their callers: `poll_on`
+and its `WaitSet`/`NO_FDS`, `PosixWaits::wait_ready`'s walk (`front_the_ready` stays for Windows),
+the seat's `put_face_entries` for faces whose socket is held, and `wait_bound`'s wake put each
+wait. Their callers are the seat's pass, the open's wait (`wait_rows` is the open's too) and the
+ports' and groups' waits: a step that moves some and leaves `poll_on` beside the set for the rest
+is the old path left beside the new, which this replacement does not land as finished. Hosts
+without a set keep `poll_on` as their one wait.
+
+**Risks.** A face that waits for a buffer and stays held for its input is answered by every wait of
+a level-triggered set: a spin; its interest goes to nothing until the buffer comes back
+(`Session::buffer_back`), one `epoll_ctl` each way. A descriptor closed and its number taken by
+a new socket before `let_go` is answered under the old row's key: the let-go is made before the
+close, which the step reads off the owners' let-go (`owners.rs` @ `set.let_go(on);`) before it
+copies it. `epoll_ctl` a face's change costs about one
+`poll` entry's walk in the kernel; a face that flips between input and room every pass would pay
+it every pass (read from `strace -c` at the step).
+
+**Target**: the wait's Ir a message at 64 B, W2 to W5 less the due words, to the `epoll_wait` and
+the keys found; `poll` 0, `epoll_ctl` a message about 0 on a steady link. Bytes, judged at the
+replacement's end against step 2's tip.
 
 ### 4.4 Not this note's
 
