@@ -20,6 +20,11 @@ owner = "link-pick-1221"
 # The kept leg and the frame made once are not measured yet.
 # A namespaced link rewrites the keys it originates and keeps no head, so its bare puts are
 # each sent by a take.
+# Measured merged on main 6bbdaf8370e (size-verdict, the landing's tree): nostd +272, pdef
+# +1,568, api +1,440, ship +1,820, RAM +0; past the estimate. pdef's largest: LinkLeg::send_as
+# +661, KeptLeg::send_as +451, put_on_faces +411, SendParts::take_moved +232, send_reply +186
+# against LinkLeg::send_on -673, lend_on -192, SendParts::of -167. The replacement owes this
+# back before it is complete (CLAUDE.local.md, a structural replacement).
 estimate = [0, 400]
 deletes = ["Session::prepared_body's rebuild", "LinkLeg::send_as and LinkLeg::send_to on a kept put", "LinkLeg's LegAfterTake", "the form and size asked in put_by of a kept head", "SendPass and its call", "Session::until_room's first-pass arm", "the sender named and named back on each leg", "held_past_first's call and its closure's call_once shim on each pass", "the copy of a whole frame to set its told flag"]
 after = ["LC-1"]
