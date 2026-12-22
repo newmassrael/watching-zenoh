@@ -416,7 +416,8 @@ fn with_written<R>(
 }
 
 /// The rows of a session's established faces, read one at a time where the session keeps them
-/// (`wz_capi_port::SessionApi::face_link_at`), with no copy of them all.
+/// (`wz_capi_port::SessionApi::face_link_at`), with no copy of them all. Named by a type
+/// parameter: a build's one implementor is called directly, the tests' rows by their own.
 trait FaceRows {
     /// The row at cursor `at`; `None` past the last.
     fn row_at(&self, at: usize) -> Option<FaceLinkRow>;
@@ -451,7 +452,7 @@ impl Peer {
 /// The transport's peers: one for each unicast face, read off the row of its first link. The
 /// documents describe the unicast transport: a member of a joined group is a transport of its own,
 /// which the C surface lists and these documents do not.
-fn peers(faces: &dyn FaceRows) -> impl Iterator<Item = Peer> + '_ {
+fn peers<F: FaceRows>(faces: &F) -> impl Iterator<Item = Peer> + '_ {
     let mut at = 0usize;
     core::iter::from_fn(move || {
         let row = faces.row_at(at)?;
@@ -489,7 +490,7 @@ const KEY_BYTES: usize = "@/".len() + 32 + "/pico/session/transports/0/peers/".l
 /// [`escape_pieces`]), so the records read back by splitting at them ([`send_records`]). Only a
 /// key the query reaches has its document written, so a narrow query pays for the documents it
 /// asked for and no others.
-fn write_replies(out: &mut dyn PieceOut, identity: &Identity, faces: &dyn FaceRows, query: &str) {
+fn write_replies<F: FaceRows>(out: &mut dyn PieceOut, identity: &Identity, faces: &F, query: &str) {
     let base = |key: &mut FixedText<KEY_BYTES>, tail: &str| {
         put(key, "@/");
         put(key, &identity.zid);
@@ -578,12 +579,12 @@ enum Depth {
 /// The document at `depth` ([`Depth`]), written by one body for every depth: the openings of
 /// the depths above the peers down to `depth`, the peers, then the same depths' closings. A
 /// document above the peers holds the transport, which is written only with `link`.
-fn tree_doc(
+fn tree_doc<F: FaceRows>(
     out: &mut dyn PieceOut,
     depth: Depth,
     identity: &Identity,
     link: Option<&TransportLink>,
-    faces: &dyn FaceRows,
+    faces: &F,
 ) {
     if depth == Depth::Root {
         put(out, "{\"session\":");
@@ -663,7 +664,7 @@ fn link_kind(protocol: &str) -> Option<LinkKind> {
 
 /// `[PEER, ...]`, one per established face. A peer pico cannot encode is left out, which only a
 /// face that came up after [`write_replies`] read the roles meets.
-fn peers_doc(out: &mut dyn PieceOut, faces: &dyn FaceRows) {
+fn peers_doc<F: FaceRows>(out: &mut dyn PieceOut, faces: &F) {
     put(out, "[");
     let mut first = true;
     for peer in peers(faces) {
