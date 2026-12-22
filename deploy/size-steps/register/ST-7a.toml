@@ -9,9 +9,9 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "stack-paths-1221"
 # Step 1 of 4 of ST-7, estimated in the design at s1 7,600 B.
 # Measured at 802e4dd3a4 over 9224477a52: s1 10,072 to 9,000 (-1,072), endpoint_extent's
-# frame 1,056 to 144 and off the peak chain; s2 11,752 unchanged. The base's assemble_at
-# (+912) and place_session (+192) grew on main against the design's reading, so 1,400 B
-# remain to the step's target, carried by ST-7b.
+# frame 1,056 to 144 and off the peak chain; s2 11,752 unchanged. main holds s1 10,072 since
+# 6bbdaf8370: the design's reading of assemble_at 2,416 and place_session 3,744 was of the
+# open's steps not on main (st-4c), which ST-7c takes up; with them s1 is estimated 7,900.
 # Images: nostd -16, pdef 0, api 0, ship +80 (walk_pairs 364 as one body). RAM +0.
 estimate = [-64, 64]
 deletes = [
