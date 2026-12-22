@@ -244,7 +244,8 @@ struct FirstRefused {
 enum TextRefusal {
     /// Its row's text is longer than a row.
     TooLong,
-    /// It states a value its reader refuses.
+    /// It states a value its reader refuses (`link-settings`).
+    #[cfg(feature = "link-settings")]
     ValueRefused,
 }
 
@@ -253,6 +254,7 @@ impl FirstRefused {
     fn refusal(self) -> OpenError {
         let why = match self.why {
             TextRefusal::TooLong => Refusal::TextTooLong,
+            #[cfg(feature = "link-settings")]
             TextRefusal::ValueRefused => {
                 Refusal::Locator(wz_session_core::transport_refusal::DialRefused::BadAddress)
             }
