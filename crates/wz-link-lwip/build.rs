@@ -23,6 +23,7 @@
 // this crate just relays the bit to the cfg surface.
 
 const HEAP_WAITS: &str = "DEP_WZ_RUNTIME_COOP_HEAP_WAITS";
+const LINK_OWES: &str = "DEP_WZ_RUNTIME_COOP_LINK_OWES";
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(lwip_real_build)");
@@ -41,5 +42,16 @@ fn main() {
     println!("cargo:rerun-if-env-changed={HEAP_WAITS}");
     if std::env::var(HEAP_WAITS).is_ok_and(|declared| declared == "1") {
         println!("cargo:rustc-cfg=wz_runtime_heap_waits");
+    }
+
+    // Whether the engine's stream link may be left owing its stream the rest of a frame, as the
+    // engine's build script says it (`DEP_WZ_RUNTIME_COOP_LINK_OWES`): with it a send writes what
+    // the stream takes and keeps the rest, without it a send writes its frame whole and waits for
+    // the stream's room. Any crate of the graph can name it, so this crate's features cannot say
+    // it; the tests of a peer that never reads are of one or the other.
+    println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
+    println!("cargo:rerun-if-env-changed={LINK_OWES}");
+    if std::env::var(LINK_OWES).is_ok_and(|declared| declared == "1") {
+        println!("cargo:rustc-cfg=wz_runtime_link_owes");
     }
 }

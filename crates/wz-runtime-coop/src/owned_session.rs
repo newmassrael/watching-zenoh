@@ -10,7 +10,7 @@
 //! of gates (`crate::held_gates`), which answers nothing once the hold let the actions go, so a
 //! session ended is read as gone and nothing keeps its actions. The session's pump (`OwnedPump`,
 //! stepped by its caller or by the task `spawn_owned_session` makes) holds the hold and lets the
-//! link go after the pump, the gate retired first (`RowCell`). Nothing on the link or the actions
+//! link go after the pump, the gate retired first (`FaceLinkCell`). Nothing on the link or the actions
 //! is counted. A holder that reads the link otherwise, or sends through it alone, takes the actions
 //! and the hold alone (`held_actions`).
 
@@ -22,7 +22,7 @@ use wz_session_core::row_link::RowPlace;
 use crate::gates::{GateWord, GatesRef};
 use crate::link_cells::{CellOwner, CellRef};
 use crate::session_drive::{DynSink, HeldLink, SessionDatagramLink, SessionLinks, SharedPump};
-use crate::session_runtime::{GatedHold, RowCell};
+use crate::session_runtime::{FaceLinkCell, GatedHold};
 use crate::sync::LockKind;
 
 #[cfg(feature = "held-sessions")]
@@ -223,10 +223,10 @@ where
 {
     // SAFETY: the table's gates outlive every place on them (this function's contract, the hold's
     // count among the counts on it), and the link stays valid until the hold retires the gate,
-    // before the owner lets the link go (`RowCell`'s drop).
+    // before the owner lets the link go (`FaceLinkCell`'s drop).
     let row = unsafe { gates.place::<K::Word, D>(NonNull::from(&*owner)) }?;
     // SAFETY: `gates` is the table `row`'s gate lies in.
-    let hold = unsafe { GatedHold::new(RowCell::new(row, owner), Some(gates.clone())) };
+    let hold = unsafe { GatedHold::new(FaceLinkCell::new(row, owner), Some(gates.clone())) };
     Some((row, hold))
 }
 
@@ -350,7 +350,7 @@ where
         Ok(key) => key,
         Err(refused) => {
             // The link goes first, its gate retired, then the actions and the gate.
-            drop(RowCell::new(row, sink));
+            drop(FaceLinkCell::new(row, sink));
             drop(owner);
             return Err(match refused {
                 ClaimRefused::Full(full) => HeldRefused::Gates(full),
@@ -370,7 +370,7 @@ where
     };
     // SAFETY: `owner` owns the cell of the actions, which keeps a count on the table the gate
     // `row` was placed on lies in.
-    let held = unsafe { GatedHold::new(RowCell::new(row, sink), Some(owner)) };
+    let held = unsafe { GatedHold::new(FaceLinkCell::new(row, sink), Some(owner)) };
     Ok((actions, held, key))
 }
 

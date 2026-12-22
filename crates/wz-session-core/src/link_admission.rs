@@ -1738,7 +1738,7 @@ mod book_tests {
         // arena and the book, which nothing else uses.
         let arena = unsafe { Arena::over_zeroed(base, bytes) };
         // SAFETY: the one table asked lies at the arena's start, inside its bytes.
-        let laid = unsafe { Laid::over(&arena) };
+        let laid = unsafe { Laid::over(&arena, bytes) };
         let order = SessionPolicy::defaults().link_tie_order();
         let mut book = LinkBook::over(&LOW, order, LinkBookRows::laid(&laid, At::START, 2));
         assert_eq!(book.rows(), Quota::at_most(2));

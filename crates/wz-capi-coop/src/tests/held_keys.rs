@@ -756,9 +756,12 @@ fn a_copy_of_a_hold_made_after_the_close_holds_no_count() {
             .acquire_keyexpr("demo/copy/closed")
             .expect("room for a declaration");
         // SAFETY: the engine stands for the test, and neither the close nor a release after it
-        // removes the row.
-        let facts = unsafe { program.head() }.expect("the engine places its holds");
-        let count = facts.count();
+        // removes the row, whose count is read past the program's release.
+        let count = unsafe {
+            wz_session_core::session_tables::KeyexprFacts::count_at(
+                program.row_address().expect("the engine places its holds"),
+            )
+        };
         assert_eq!(
             count.holds(),
             1,

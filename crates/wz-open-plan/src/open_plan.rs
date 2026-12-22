@@ -40,6 +40,7 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_codecs::whatami::WhatAmIMatcher;
 use wz_node_time::node_clock::TimestampingEnabled;
 use wz_platform::tls_material::{CapiTlsConfig, TlsRole};
+use wz_router_core::gossip::SCOUTING_DELAY_MS;
 use wz_session_core::ext_member;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
@@ -1067,6 +1068,7 @@ fn listen_phase_of(node: &ZenohNodeConfig) -> ListenPhase {
 fn dial_phase(node: &ZenohNodeConfig, whatami: WhatAmI) -> DialPhase {
     let default = PhasePolicy::connect_default_for(whatami);
     let schedule = node.connect_retry.unwrap_or(RetryPolicy::ZENOH_DEFAULT);
+    let scouting_delay_ms = node.scouting_delay_ms.unwrap_or(SCOUTING_DELAY_MS);
     DialPhase {
         policy: PhasePolicy {
             budget: node.connect_timeout_ms.unwrap_or(default.budget),
@@ -1084,10 +1086,10 @@ fn dial_phase(node: &ZenohNodeConfig, whatami: WhatAmI) -> DialPhase {
         start_window: node
             .open_connect_scouted
             .unwrap_or(true)
-            .then(|| std::time::Duration::from_millis(node.scouting_delay_ms.unwrap_or(500))),
+            .then(|| std::time::Duration::from_millis(scouting_delay_ms)),
         // R3125 -- and a router's open is held for the same delay in full, unconditionally
         // (`start_router` sleeps it), where a peer's ends when its start conditions are met.
-        router_hold: std::time::Duration::from_millis(node.scouting_delay_ms.unwrap_or(500)),
+        router_hold: std::time::Duration::from_millis(scouting_delay_ms),
         // `open/return_conditions/declares`, which a peer's open honours as it does
         // `connect_scouted`: it waits for the initial declarations of the peers it met.
         // Upstream's default is true.

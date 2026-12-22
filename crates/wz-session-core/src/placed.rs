@@ -380,7 +380,7 @@ mod tests {
         let arena = unsafe { Arena::over_zeroed(base, bytes) };
         let second = At::laid(ARENA_ALIGN).expect("an offset on the alignment");
         // SAFETY: the one span asked lies inside the arena, apart from any other.
-        let laid = unsafe { Laid::over(&arena) };
+        let laid = unsafe { Laid::over(&arena, bytes) };
         let vacant = laid.vacant::<Counted<'_>>(second);
         assert_eq!(
             vacant.at.as_ptr().cast::<u8>(),

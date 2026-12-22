@@ -25,7 +25,7 @@ use super::CatchAll;
 use crate::arena::{
     ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, ShapeRegion,
 };
-use crate::{CoopConfig, EngineHold, OpenError};
+use crate::{EngineHold, OpenError};
 
 /// What the memory of this test's thread was asked, and the commit it refuses.
 #[derive(Default)]

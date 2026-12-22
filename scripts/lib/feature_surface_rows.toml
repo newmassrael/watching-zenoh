@@ -474,6 +474,11 @@
 # types they take, declared in `wz_capi_c.h`; off by default, as upstream times its sessions
 # by the system's clock alone.
 "off_axis wz-capi-c time-base" = ""
+
+# `transfer-endpoint` the same: it gates `pub mod transfer_endpoint`, whose public items are the
+# `wz_capi_c_transfer_endpoint_*` doors and the structs, constants and types they take, declared
+# in `wz_capi_c.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-c transfer-endpoint" = ""
 "off_axis wz-capi-c zenoh-c-no-unstable-api" = ""
 "off_axis wz-capi-c zenoh-c-shared-memory" = ""
 "off_axis wz-capi-coop" = "the cooperative engine behind a wz C ABI: a workspace-internal rlib the C ABI crate selects as its engine, with no path a C program names; its features that gate a public items, `scout`, `scout-datagram`, `listen`, `tls-mbedtls` and `tls-rustls`, are the blocking scouting window, the window over one datagram socket of the stack the engine runs on (`scout_datagram::scout_window`, which the pico ABI's `scout-mcu` asks through, and `run_scout` over it), the listening role's `Session::listening` and the host's `tls/` link (`tls::HostTls`) over Mbed TLS (`tls::MbedTls`) or rustls (`tls::RustlsTls`), and all five are run: the second by `scout_datagram`'s unit tests, the others over loopback sockets (`tests/tls_provider.rs` for Mbed TLS, and both channels through the pico ABI's `tls_coop_roundtrip`, under its `tls-mbedtls` and `transport-link-tls`)"

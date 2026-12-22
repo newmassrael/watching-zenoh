@@ -373,7 +373,7 @@ impl<'a> Declarations<'a> {
     ///
     /// `false` when a cap held any message back. Named for the same question
     /// [`crate::interest::Coverage::unclaimed_exact`] and
-    /// [`crate::agg::KeyexprRow::anchors_exact`] answer, and deliberately the
+    /// [`crate::agg::KeyexprAggregate::anchors_exact`] answer, and deliberately the
     /// same word: a reader who has learned what `_exact` means on one plane
     /// should not have to learn it again here.
     pub fn counts_are_exact(&self) -> bool {

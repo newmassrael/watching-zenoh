@@ -42,8 +42,8 @@ use crate::locator_grammar::parse_dscp_value;
 /// The rule the reader of a group's endpoint is handed, named beside it for its callers.
 pub use crate::locator_grammar::PairRule;
 use crate::locator_grammar::{
-    read_link_config, span_in, span_text, split_byte, LinkKey, LinkKeys, LinkWords, UnknownKey,
-    VALUE_SEPARATOR,
+    config_extent, read_link_config, span_in, span_text, split_byte, LinkKey, LinkKeys, LinkWords,
+    UnknownKey, VALUE_SEPARATOR,
 };
 /// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the interface a `udp/` endpoint's link is
 /// placed on. An endpoint to listen on that names one is the group pico's listen opens there, and
@@ -390,7 +390,7 @@ const fn udp_keys(rule: PairRule) -> LinkKeys {
 /// `z_result_t ret = _z_str_intmap_from_strn(strint, p_start, 0, NULL, p_len);`), so it refuses
 /// only a span with no `=`; zenoh keeps every pair of it.
 fn read_metadata(metadata: &str, rule: PairRule) -> Result<(), GroupLocatorError> {
-    if read_link_config(metadata, LinkKeys::NONE, rule).malformed {
+    if config_extent(metadata, LinkKeys::NONE, rule).malformed {
         Err(GroupLocatorError::Malformed)
     } else {
         Ok(())

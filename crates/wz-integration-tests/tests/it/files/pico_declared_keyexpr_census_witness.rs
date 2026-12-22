@@ -12,7 +12,7 @@
 //! ## The gap this fills, and it is NOT a missing capability
 //!
 //! `wz-capture` resolves an aliased keyexpr already: `DeclKexpr` binds an id to
-//! a suffix in the SENDER's space (`agg.rs`), `KeyexprRow::keyexpr` is the
+//! a suffix in the SENDER's space (`agg.rs`), `KeyexprAggregate::keyexpr` is the
 //! literal "after alias resolution", and `UnresolvedAlias` reports an id nobody
 //! bound. `agg.rs`'s own unit tests drive all of it from hand-built frames.
 //!

@@ -53,20 +53,36 @@
 
 static int started;
 
-/* Mbed TLS's allocator before `wz_tls_start` hands it the arena, where the configuration names
- * them (`wz_tls_crypto_config.h`): a refusal, so nothing allocates from a heap. An image built
- * against another configuration (Zephyr's) does not reference them. */
-void *wz_tls_no_calloc(size_t count, size_t size)
+#if defined(WZ_TLS_ARENA)
+/* The head of the arena `wz_tls_start` is handed, laid at its start by the crate's Rust side
+ * (`src/arena.rs`, whose `Shared` it is): the two functions that carve Mbed TLS's allocations
+ * from the allocator after the head and give them back, and the counts they keep. Reached through
+ * the one word below, so the library's static memory holds no allocator. */
+struct wz_tls_arena {
+	void *(*take)(struct wz_tls_arena *arena, size_t count, size_t size);
+	void (*give)(struct wz_tls_arena *arena, void *ptr);
+	size_t used;
+	size_t blocks;
+	size_t peak_used;
+	size_t peak_blocks;
+};
+
+static struct wz_tls_arena *arena_head;
+
+/* Mbed TLS's allocator, as the configuration names it (`wz_tls_crypto_config.h`): the arena's,
+ * and a refusal before the start, so nothing allocates from a heap. */
+void *wz_tls_calloc(size_t count, size_t size)
 {
-	(void)count;
-	(void)size;
-	return NULL;
+	return arena_head != NULL ? arena_head->take(arena_head, count, size) : NULL;
 }
 
-void wz_tls_no_free(void *ptr)
+void wz_tls_free(void *ptr)
 {
-	(void)ptr;
+	if (arena_head != NULL && ptr != NULL) {
+		arena_head->give(arena_head, ptr);
+	}
 }
+#endif
 
 #if defined(_WIN32) && defined(MBEDTLS_PSA_DRIVER_GET_ENTROPY)
 /* The process's random number generator (`bcryptprimitives.dll`), which no header or import
@@ -125,7 +141,11 @@ int wz_tls_start(unsigned char *arena, size_t len)
 		return WZ_TLS_E_STATE;
 	}
 	if (arena != NULL) {
-#if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
+#if defined(WZ_TLS_ARENA)
+		/* The head the crate's Rust side laid at the arena's start, the allocator after it. */
+		(void)len;
+		arena_head = (struct wz_tls_arena *)(void *)arena;
+#elif defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
 		mbedtls_memory_buffer_alloc_init(arena, len);
 #else
 		(void)len;
@@ -141,9 +161,20 @@ int wz_tls_start(unsigned char *arena, size_t len)
 	return 0;
 }
 
+#if defined(WZ_TLS_ARENA)
+int wz_tls_started(void)
+{
+	return started;
+}
+#endif
+
 int wz_tls_arena_peak(size_t *bytes, size_t *blocks)
 {
-#if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C) && defined(MBEDTLS_MEMORY_DEBUG)
+#if defined(WZ_TLS_ARENA)
+	*bytes = arena_head != NULL ? arena_head->peak_used : 0;
+	*blocks = arena_head != NULL ? arena_head->peak_blocks : 0;
+	return 0;
+#elif defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C) && defined(MBEDTLS_MEMORY_DEBUG)
 	mbedtls_memory_buffer_alloc_max_get(bytes, blocks);
 	return 0;
 #else
@@ -155,7 +186,12 @@ int wz_tls_arena_peak(size_t *bytes, size_t *blocks)
 
 void wz_tls_arena_peak_reset(void)
 {
-#if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C) && defined(MBEDTLS_MEMORY_DEBUG)
+#if defined(WZ_TLS_ARENA)
+	if (arena_head != NULL) {
+		arena_head->peak_used = arena_head->used;
+		arena_head->peak_blocks = arena_head->blocks;
+	}
+#elif defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C) && defined(MBEDTLS_MEMORY_DEBUG)
 	mbedtls_memory_buffer_alloc_max_reset();
 #endif
 }

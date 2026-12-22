@@ -1,0 +1,119 @@
+# The open in stages: each stage's values alone on the stack (replacement ST-7)
+
+Status: design, 2026-12-22, lane `stack-paths-1221`. Replacement ST-7
+(`deploy/size-steps/register/ST-7.toml`). Kind: a structural replacement, judged at its
+completion (section 6). Figures are marked **M** where they are a reading of a measured run or a
+library's machine code, **R** where read from the source at origin/main `6bbdaf8370`, and **E**
+where estimated.
+
+## 0. The cell
+
+The session's deepest stack is its open. In the multi-threaded form with `tls/` and a time base,
+session 1 of the deterministic run peaks at 8,968 B (core `bbacf34f5e`, the run's stack sites)
+**M** against the compared library's 6,624 B in the same run **M**. The steps ST-4c and ST-4d
+moved it by 16 B either way: each took one value out of one frame, and the chain stayed the
+same five frames held at once. This replacement changes the chain's shape.
+
+## 1. How it was read
+
+- wz: the stack sites of the deterministic run (`sim/detsim_guard.c`, symbolised from the
+  library's debug information), session 1's peak, frame by frame, with the slots of
+  `place_session` and `assemble_at` read from the same library's DWARF variables **M**.
+- zenoh-pico: its library built at the pinned source (the twin's control library), each function's
+  prologue read as `stack_frame_gate.prologue_frames` reads one (pushes, `sub` of `rsp`, return
+  address), and the deepest chain of direct calls from `z_open` **M**; what each frame holds read
+  from `vendor/zenoh-pico` **R**.
+
+## 2. zenoh-pico's open, line by line
+
+zenoh-pico's session is taken of the heap first (`_z_session_rc_init`), and every stage after
+writes into it through a pointer; each stage holds only its own few locals, and the config is
+read by key where it lies (`_z_config_get`), never copied.
+
+| frame | B | what it holds | source |
+|---|---:|---|---|
+| `z_open` | 128 | the options copied (`z_open_options_t opts`), the zid (16 B), the result | `src/api/api.c` @ `z_result_t z_open(` |
+| `_z_session_init` > executor init | 128 + 64 + 32 | the session's fields written through `zn` | `src/session/utils.c` @ `z_result_t _z_session_init(` |
+| `_z_executor_null` | 4,104 | the executor returned by value: its task table | the deepest of pico's open, a sibling of the link chain |
+| `_z_open` | 208 | the two locator lists (`_z_string_svec_t`, 24 B each), the mode | `src/net/session.c` @ `z_result_t _z_open(` |
+| `_z_open_locators` > `_z_open_locators_client` | 112 + 160 | the pending peers list | `src/net/session.c` |
+| `_z_open_connect_locator` (`_z_open_inner` inlined) | 160 | the clock, the retry state, one locator by pointer | `src/net/session.c` @ `static z_result_t _z_open_connect_locator(` |
+| `_z_new_transport` | 272 | the link and the establish parameters of one locator | `src/transport/manager.c` @ `z_result_t _z_new_transport(` |
+| `_z_open_link` > endpoint parse | 176 + 48 + 96 + 80 + 176 + 216 | one endpoint (`_z_endpoint_t ep`) and its config map, read when the link is made | `src/link/link.c` @ `z_result_t _z_open_link(` |
+| `_z_unicast_open_client` > `_z_unicast_handshake_open` | 8 + 880 | the two transport messages of the handshake (`ism`, `iam`) | `src/transport/unicast/transport.c` |
+| `_z_link_recv_t_msg` > decode | 336 + 416 | the receive buffer view and the decode of one message | `src/transport/common/rx.c` |
+
+Chains: the executor's init 4,456 B (`z_open` 128, `_z_session_init` 128, 64, 32, 4,104); the
+link's open and handshake 2,680 B (`z_open` 128, `_z_open` 208, 112, 160, 160, 272, 8, 880,
+752). An endpoint's text is read once, where its link is made, 792 B below `_z_open_link`'s
+caller; the session's creation reads none.
+
+## 3. wz's open, as the run reads it
+
+| frame | B | what it holds | source |
+|---|---:|---|---|
+| `place_session` (`assemble_timed` inlined) | 3,744 | the statements copied at entry (632), the input built as `assemble_at`'s argument (800), the reading's `Result<OpenReading, _>` (624), the policy and the `SessionTls` read more than once (76 and 152 B slots), the `tls/` channel's place (224) | `crates/wz-capi-pico/src/session.rs`, `place_session` |
+| `Session::assemble_at` (`lend_session` inlined) | 2,416 | the config moved through the frame (672, copied in from the input and out into the image), the plan laid out (448), the lend's `Result<Lent, _>` (320), the open's places (128), the transport tables (120) | `crates/wz-capi-coop/src/engine.rs`, `assemble_at`; `engine/open/region.rs` |
+| `OpenEndpoints::admit` > `walk` | 96 + 160 | the walk over both roles' lists | `crates/wz-capi-coop/src/open_source.rs` |
+| the admission's closure (`admit_text`, `row_text` inlined) | 816 | a made text (`LocatorText`) and the link settings' judgement of the endpoint's config | `open_source.rs` @ `fn admit_text(` |
+| `locator_text::endpoint_extent` | 1,056 | the endpoint's view and a whole `LinkConfigRead`: a value of every key of the link's table and their read rows, of which the extent keeps two numbers (`taken`, `malformed`) | `crates/wz-runtime-coop/src/locator_text.rs` @ `pub fn endpoint_extent(` |
+| `locator_grammar::read_link_config` | 672 | the same reading being built | `crates/wz-session-core/src/locator_grammar.rs` |
+| sum | 8,968 | | **M** |
+
+The texts are judged inside the lend (`engine/open/region.rs` @ `texts.admit(`), so the
+judgement's chain stands on the two largest frames of the open; and every text is read twice,
+by the judgement and again by the write into its row (`write_into`, `row_text`), each time
+through the whole reading.
+
+## 4. The structure
+
+Two forms, both the textbook's:
+
+1. **Stages called one after another.** The open is a sequence of stages, each a call from a
+   shallow caller that returns before the next, so only one stage's slots are on the stack at a
+   time: the endpoints judged before the session's image is taken, then the image taken and
+   assembled, then the links. A stage that needs what an earlier one found is handed its answer,
+   a few words, never the earlier stage's frame.
+2. **Large values written at their place.** What the session keeps (its config, its statements,
+   its links' channel) is written where the session's image keeps it, by the stage that makes it,
+   and read there afterwards; no frame between holds a copy.
+
+And the reading of an endpoint's text is one pass over its span that keeps what its caller asks:
+the judgement and the row's extent ask two numbers, so the walk keeps two numbers; a link that
+reads its statements asks their values, so that walk keeps them, where the link is made.
+
+## 5. The steps
+
+| step | change | deletes | s1 after (MT twin) |
+|---|---|---|---:|
+| ST-7a | the extent of an endpoint read by a walk of its span that keeps the bytes taken and whether it is malformed (`config_extent`), for the judgement and the row's text; the values of the keys read only where a link reads its statements | `endpoint_extent`'s whole `LinkConfigRead`, and `metadata_malformed`'s, on the judging and writing paths; the same of each pair `without_material` judges, of a group's metadata (`read_metadata`) and of `EndpointView::metadata_unread` | 9,000 **M** (on main's 10,072) |
+| ST-7b | the endpoints' texts judged as a stage of their own where the open's input is built, before the assembly's frame (`OpenEndpoints::judge`, out of line, kept in `OpenInput.judged`: `OpenInput::of` and the pico ABI's `place_session`), against the batch the config states; what it keeps is the first refused text alone, its role, row and a reason code, a few bytes (`JudgedTexts`), and the lend builds only the refusal it answers, out of line (`OpenEndpoints::admit`), in the order it answered before, so no refusal moves; and each group's endpoint read into its row where the row lies, so `GroupRows::over` holds no group plan by value | the reading of every text under `assemble_at` in the lend's admission (`region.rs`, `on_use.rs` @ `texts.admit(`), the chain of 1,728 B (`admit` 96, `walk` 160, the judging closure 816, `read_link_config` 656) on top of `assemble_at`; `GroupRows::over`'s 1,700 B, read below | 6,900 **E**; the first form measured 9,508 **M** (refusal bodies by value in `place_session` +848 and `assemble_at` +816, the peak moved to `assemble_at` and `GroupRows::over` 1,700), the second form keeps a few bytes and is measured again |
+| ST-7c | the open's statements read where the config holds them and its input lent to the assembly, the config written once from where the ABI built it into the image (main's ST-4c and ST-4d, folded here) | the 632 B copy of the statements, the input's 800 B argument slot, `assemble_at`'s 672 B config slot and its two copies | first part (the folded ST-4c's steps, taken ahead of ST-7b): 7,880 **M**, `place_session` 3,728, `assemble_at` 2,416; the rest 6,300 **E** |
+| ST-7d | `assemble_at` as stages per branch (the plan laid out, the image lent, the links made), each out of line and called in turn, so the plan's 448 B and the lend's 320 B are never held together; and the pico ABI's `place_session` likewise (the config read, the pools and the scout, then the assembly), so the two largest frames of the chain, 3,728 + 2,416 = 6,144 B at the first part of ST-7c, are never on the stack whole together | the slots of `assemble_at` and of `place_session` held across all their branches; the host links' second form of the plan (`wz-zenoh` `HostPlan`, `links.rs`, and its `take`), which the plan holds instead as one part of its own (`OpenPlan`'s host links' part, moved as one field), so the links made after the assembly read the plan's own part | 5,600 **E**, at or under 6,624 |
+
+`GroupRows::over`'s frame, read off its body (d9 measures 1,700 B in the MT twin): `read_joins` reads each group's endpoint (`GroupPlan::read` over `parse_group_locator`) into a `ReadJoin`, a `GroupJoin<Result<GroupPlan, Refusal>>` of some 400 B (`UdpGroup`: the endpoint's 96-byte text, its address, and `GROUP_JOIN_CAPACITY` = 11 extra addresses of 17 B each; the plan's `LinkSettings`), and the item is moved by value through the map's closure, `with_endpoint`, the loop's item and `GroupSlot::init_in`'s argument before it is written into the row: four copies of one plan in the one frame, all inlined into `over`. The step reads each plan into the row's own `join` field, out of line, so the frame holds a pointer and the join's flags.
+
+Each step's completion proof, the table filled at its tip:
+
+| step | tests that hold it | measured by | lands when |
+|---|---|---|---|
+| ST-7a | the reading of every endpoint form the open's tests name gives the same extent and refusal as before (`open_source` tests, `locator_text` tests), plus a test of a span cut at a malformed pair | the run's stack sites: `endpoint_extent` and its reading | tests green; the step's own frames smaller |
+| ST-7b | a text past its role's rows and one its reader refuses are refused before any memory is taken (`redial_heap`'s refusal tests, `open_source` admission tests); the rows hold what they held | the stack sites: the admission's chain off `assemble_at` | tests green |
+| ST-7c | the session's config and statements read in the image equal what the ABI stated (`open` tests of each ABI, pico `open`, `time_base`) | `place_session` and `assemble_at` frames | tests green |
+| ST-7d | the open's refusals at each branch give back what was taken (`region`, `on_use` tests) | `assemble_at`'s frame | tests green |
+
+## 6. Completion
+
+Targets, by case: in the multi-threaded form of the cell (`tls/`, a time base), session 1's
+peak at or under 6,624 B; in `pico-peer-coop` and `pico-api-coop-nostd`, the open's frames
+read at each step's build, none larger than before, and the deepest of them at or under
+zenoh-pico's link chain, 2,680 B, plus the frames of what the ABI writes that pico does not.
+Judged at ST-7d's tip: s1 at or under the target, no reading of an endpoint that keeps the key
+values off a link's own statements, no judgement inside the lend, no copy of the statements or of
+the config in a frame, RAM not grown in any image.
+
+The wz bodies the replacement deletes: `endpoint_extent`'s and `metadata_malformed`'s whole
+reading (`LinkConfigRead` built to keep two numbers); the admission's call in the lend, both
+`region.rs` and `on_use.rs`; the second reading of each text in `write_into`; the copy of
+`Stated::OPENING` at the open's entry; `OpenInput` handed by value and `assemble_at`'s config slot
+with its copy in and copy out; `assemble_at`'s one frame of every branch.

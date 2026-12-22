@@ -1930,13 +1930,11 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
                     let holding = |out: &mut crate::tx_buf::Layout<'_>| {
                         switch_point();
-                        crate::tx_buf::WireWrite::write_wire(
-                            &crate::lent_control::ResponseFinalOf {
-                                request_id: 9,
-                                qos: blocking,
-                            },
-                            out,
-                        )
+                        crate::lent_control::ResponseFinalOf {
+                            request_id: 9,
+                            qos: blocking,
+                        }
+                        .write_wire(out)
                     };
                     let len = crate::transport_tx::size_hint(|| {
                         crate::lent_control::response_final_len(9, blocking)
@@ -1944,7 +1942,10 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let dispatched = actions.dispatch_network_message_at(
                         super::DispatchStage::Fresh,
                         crate::transport_tx::OutboundMessage::response_final(
-                            blocking, true, len, &holding,
+                            blocking,
+                            true,
+                            len,
+                            crate::tx_buf::WireWriter::new(&holding),
                         ),
                     );
                     sent.store(dispatched.is_ok(), Ordering::SeqCst);
@@ -3377,6 +3378,45 @@ mod egress_gate {
             "a try is asked whole"
         );
         assert_eq!(written(&link), before, "and nothing of it is written");
+    }
+
+    /// A Put sent from a kept head is the gate's to judge as any Push is: refused on a key the
+    /// gate denies, answered as sent with nothing written, and written on one it admits. Turned
+    /// red by a kept send that leaves the gate out.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_kept_put_is_asked_of_the_gate() {
+        use crate::session_actions::{Probed, PushAsk, PushParts};
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        let none = crate::metadata::PushMetadata::default();
+        for (text, admitted) in [("lab/a", true), ("lab/secret/a", false)] {
+            let id = crate::wire_key::MappedId::new(7).expect("not zero");
+            let key = NamedKey::under(text, crate::named_key::Prefix::of(id, text))
+                .expect("a key under its declaration");
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(b"v"),
+                meta: &none,
+                head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
+            };
+            let kept = parts.kept_head(key).expect("the key's own head");
+            let before = written(&link);
+            assert_eq!(
+                actions.send_kept(
+                    key,
+                    &kept,
+                    crate::byte_run::RunRef::of(b"v"),
+                    SEND,
+                    PushAsk::Send(EgressAsk::Admission)
+                ),
+                Some(Ok(Probed::Sent)),
+                "{text}"
+            );
+            assert_eq!(written(&link) > before, admitted, "{text}");
+        }
+        assert_eq!(asked_of(&asked).len(), 2, "each put is asked once");
     }
 
     /// A pass of a put whose Push is a chain of fragments asks its gate once and sends the chain in
@@ -4921,6 +4961,123 @@ mod lent_frame_refusal {
                 qos.raw
             );
             assert!(runs() > before, "the parts are written in its place");
+        }
+    }
+
+    /// A head is kept only where the one judgement of a Push's form writes the Push from it: a
+    /// plain Put whose head names its key by the declaration alone and carries its QoS byte. A
+    /// Del, a Put that carries more than its QoS, a head of another declaration, a head of
+    /// another QoS where the build carries one, and no head are kept none. Turned red by a kept head that skips any of the
+    /// form's tests (`PushParts::form`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_head_is_kept_only_where_the_push_is_written_from_it() {
+        use crate::lent_push::PutHead;
+        use crate::sample::{QosLevel, SampleKind};
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let plain = crate::metadata::PushMetadata::default();
+        let attached = crate::metadata::PushMetadata {
+            attachment: Some(b"a"),
+            ..Default::default()
+        };
+        let own = PutHead::new(7, QosLevel::DEFAULT);
+        let parts = |kind, meta, head| super::super::PushParts {
+            kind,
+            value: crate::byte_run::RunRef::of(b"v"),
+            meta,
+            head,
+        };
+        assert!(
+            parts(SampleKind::Put, &plain, own).kept_head(key).is_some(),
+            "CONTROL: a plain Put of its own head"
+        );
+        for (name, kind, meta, head) in [
+            ("a Del", SampleKind::Del, &plain, own),
+            ("an attachment", SampleKind::Put, &attached, own),
+            (
+                "another declaration",
+                SampleKind::Put,
+                &plain,
+                PutHead::new(8, QosLevel::DEFAULT),
+            ),
+            ("no head", SampleKind::Put, &plain, None),
+        ] {
+            assert_eq!(parts(kind, meta, head).kept_head(key), None, "{name}");
+        }
+        // A build that carries no QoS writes every head at the default one.
+        #[cfg(feature = "pubsub-qos")]
+        assert_eq!(
+            parts(
+                SampleKind::Put,
+                &plain,
+                PutHead::new(7, QosLevel::from_raw(0x1a))
+            )
+            .kept_head(key),
+            None,
+            "another QoS"
+        );
+    }
+
+    /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
+    /// that rides and the one that does not, and its parts' writer does not run. Turned red by a
+    /// kept send whose tail writes another byte than the one send of its parts, or one that
+    /// writes the parts.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_kept_put_is_the_frame_its_parts_make() {
+        use crate::session_actions::{EgressAsk, PushAsk};
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
+        for qos in [
+            crate::sample::QosLevel::DEFAULT,
+            crate::sample::QosLevel::from_raw(0x1a),
+        ] {
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(qos),
+                ..Default::default()
+            };
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(b"v"),
+                meta: &meta,
+                head: crate::lent_push::PutHead::new(7, qos),
+            };
+            let plain =
+                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+            let before = runs();
+            assert_eq!(
+                one_frame(&|actions| {
+                    let kept = parts.kept_head(key).expect("the key's own head");
+                    actions
+                        .send_kept(
+                            key,
+                            &kept,
+                            crate::byte_run::RunRef::of(b"v"),
+                            send,
+                            PushAsk::Send(EgressAsk::Admission),
+                        )
+                        .map(|sent| sent.map(|_| ()))
+                }),
+                plain,
+                "qos {:#04x}",
+                qos.raw
+            );
+            assert_eq!(runs(), before, "the kept head is written, not the parts");
         }
     }
 
@@ -8966,9 +9123,9 @@ mod link_stamps {
         impl EventSink for Holds<'_> {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-            fn sends(&mut self, _waits: bool, step: &mut dyn FnMut()) -> bool {
+            fn sends(&mut self, _waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
                 let before = self.0.written.load(Ordering::SeqCst);
-                step();
+                step.call();
                 self.1.push(self.0.written.load(Ordering::SeqCst) - before);
                 true
             }
@@ -9019,11 +9176,11 @@ mod link_stamps {
         impl EventSink for Held {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+            fn sends(&mut self, waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
                 self.asked += 1;
                 assert!(!waits || !self.held, "a step waits for the send");
                 if !self.held {
-                    step();
+                    step.call();
                 }
                 !self.held
             }
@@ -12468,7 +12625,10 @@ mod group_tx_tests {
     fn a_group_frames_a_message_on_its_link_and_its_join_reads_past_it() {
         let (group, socket) = group();
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 7);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.sent(),
             [vec![0x25, 0x07, 0xAA, 0xBB]],
@@ -12491,7 +12651,10 @@ mod group_tx_tests {
         group.start_at(41);
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 41);
         assert_eq!(group.next_sn(Priority::DEFAULT, false), 41);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.sent(),
             [vec![0x25, 0x29, 0xAA, 0xBB]],
@@ -12613,8 +12776,14 @@ mod group_tx_tests {
         });
         let route = group.route();
         route.tx.conduits.set_active(true);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
-        assert!(matches!(group.send(urgent, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(matches!(
+            group.send(urgent, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert!(
             socket.sent().is_empty(),
             "both wait in their conduits' frames"
@@ -12654,7 +12823,7 @@ mod group_tx_tests {
             ..limits()
         });
         assert!(matches!(
-            with_qos.send(urgent, &body),
+            with_qos.send(urgent, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Pushed)
         ));
         let sent = socket.sent();
@@ -12669,7 +12838,7 @@ mod group_tx_tests {
 
         let (without, socket) = group();
         assert!(matches!(
-            without.send(urgent, &body),
+            without.send(urgent, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Pushed)
         ));
         assert_eq!(socket.sent(), [vec![0x25, 0x07, 0xAA, 0xBB]]);
@@ -12697,7 +12866,7 @@ mod group_tx_tests {
             ..PUT
         };
         assert!(matches!(
-            group.send(message, &long),
+            group.send(message, crate::tx_buf::WireWriter::new(&long)),
             Ok(PushOutcome::Pushed)
         ));
         let sent = socket.sent();
@@ -12732,7 +12901,7 @@ mod group_tx_tests {
             };
             let (plain, plain_socket) = group();
             assert!(matches!(
-                plain.send(message, &write),
+                plain.send(message, crate::tx_buf::WireWriter::new(&write)),
                 Ok(PushOutcome::Pushed)
             ));
             let (squeezing, socket) = group_of(GroupTxLimits {
@@ -12740,7 +12909,7 @@ mod group_tx_tests {
                 ..limits()
             });
             assert!(matches!(
-                squeezing.send(message, &write),
+                squeezing.send(message, crate::tx_buf::WireWriter::new(&write)),
                 Ok(PushOutcome::Pushed)
             ));
             let (wire, frame) = (socket.sent(), plain_socket.sent());
@@ -12773,11 +12942,14 @@ mod group_tx_tests {
         let (group, socket) = group();
         socket.gone.store(true, Ordering::SeqCst);
         assert!(
-            matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)),
+            matches!(
+                group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+                Ok(PushOutcome::Pushed)
+            ),
             "the frame was handed over; the socket's refusal closes the gate behind it"
         );
         assert!(matches!(
-            group.send(PUT, &body),
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
             Err(SendWireError::TransportUnavailable)
         ));
         assert!(socket.sent().is_empty());
@@ -12790,12 +12962,17 @@ mod group_tx_tests {
     /// the gate stays open for the next message, which leaves on the number after it, and the
     /// message is its sender's to count, not one the link lost. Turned red by a send that answers
     /// the socket's refusal for room as pushed, or by a place that counts the answered message
-    /// lost as well.
+    /// lost as well. Only a build that sends to groups (`session-multicast`) holds what a route is
+    /// to a group (`RouteGroup`), and so a give-up of a frame its socket let go.
+    #[cfg(feature = "session-multicast")]
     #[test]
     fn a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number() {
         let (group, socket) = group();
         socket.full.store(true, Ordering::SeqCst);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Congested)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Congested)
+        ));
         #[cfg(feature = "link-loss-count")]
         {
             let route = group.route();
@@ -12811,7 +12988,10 @@ mod group_tx_tests {
             );
         }
         socket.full.store(false, Ordering::SeqCst);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.sent(),
             [vec![0x25, 0x08, 0xAA, 0xBB]],
@@ -12828,11 +13008,14 @@ mod group_tx_tests {
         let (group, socket) = group();
         let refuses = |_: &mut crate::tx_buf::Layout<'_>| Err(CodecError::InvalidUtf8);
         assert!(matches!(
-            group.send(PUT, &refuses),
+            group.send(PUT, crate::tx_buf::WireWriter::new(&refuses)),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
         ));
         assert!(socket.sent().is_empty(), "nothing of it left");
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.sent(),
             [vec![0x25, 0x07, 0xAA, 0xBB]],
@@ -12888,10 +13071,13 @@ mod group_tx_tests {
         assert!(close_us > 0, "the default policy waits before it closes");
         let group = GroupTx::<PlainRuntime>::new(sink, 7, limits(), waits());
         assert!(matches!(
-            group.send_at_once(PUT, &body),
+            group.send_at_once(PUT, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Congested)
         ));
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Congested)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Congested)
+        ));
         assert_eq!(
             *full.asked.lock().expect("no test thread panicked"),
             [0, close_us]
@@ -12909,14 +13095,20 @@ mod group_tx_tests {
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
         let group =
             GroupTx::<PlainRuntime>::placed(<PlainRuntime>::place_link(sink), 7, limits(), waits());
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
         assert!(
             group.route().own.place().retire(),
             "the holder retires its place"
         );
         assert!(
-            !matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)),
+            !matches!(
+                group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+                Ok(PushOutcome::Pushed)
+            ),
             "a send past the retirement reaches no link"
         );
         assert_eq!(socket.sent().len(), 1, "and nothing more leaves");
@@ -12933,7 +13125,10 @@ mod group_tx_tests {
             inside.set(group.sending());
             body(out)
         };
-        assert!(matches!(group.send(PUT, &probe), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&probe)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert!(inside.get(), "the sender held its conduit while it wrote");
         assert!(!group.sending(), "and let go of it once it returned");
     }
@@ -12946,8 +13141,14 @@ mod group_tx_tests {
     fn a_group_window_holds_its_messages_in_one_frame_until_the_stop() {
         let (group, socket) = group();
         group.batch_start();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert!(socket.sent().is_empty(), "the window holds the frame");
         group.batch_stop();
         assert_eq!(
@@ -12967,8 +13168,14 @@ mod group_tx_tests {
     fn a_window_frame_given_up_for_room_at_its_flush_drops_each_message_once() {
         let (group, socket) = group();
         group.batch_start();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         socket.full.store(true, Ordering::SeqCst);
         group.batch_flush();
         assert!(socket.sent().is_empty(), "CONTROL: the socket took nothing");
@@ -13001,13 +13208,19 @@ mod group_tx_tests {
         };
         let (group, socket) = group();
         group.batch_start();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         socket.full.store(true, Ordering::SeqCst);
         let put = Outbound {
             size: LONG.len(),
             ..PUT
         };
-        assert!(matches!(group.send(put, &long), Ok(PushOutcome::Congested)));
+        assert!(matches!(
+            group.send(put, crate::tx_buf::WireWriter::new(&long)),
+            Ok(PushOutcome::Congested)
+        ));
         assert!(socket.sent().is_empty(), "CONTROL: the socket took nothing");
         #[cfg(feature = "transport-stats")]
         assert_eq!(
@@ -13025,7 +13238,10 @@ mod group_tx_tests {
     #[test]
     fn a_join_reads_past_the_frames_handed_over_and_fences_the_link() {
         let (group, socket) = group();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         let mut on = crate::sn::MulticastTxConduits::new(crate::sn::mask_from_res(2));
         group.advertise(&mut on);
         let next = on.advertise_default();
@@ -13041,7 +13257,10 @@ mod group_tx_tests {
     fn a_join_hands_the_open_frame_over_before_it_reads_past_it() {
         let (group, socket) = group();
         group.batch_start();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert!(socket.sent().is_empty(), "the window holds the frame");
         let mut on = crate::sn::MulticastTxConduits::new(crate::sn::mask_from_res(2));
         group.advertise(&mut on);
@@ -13065,7 +13284,10 @@ mod group_tx_tests {
             },
             waits(),
         );
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.fences.load(Ordering::SeqCst),
             0,
@@ -13079,7 +13301,7 @@ mod group_tx_tests {
             ..PUT
         };
         assert!(matches!(
-            group.send(control, &body),
+            group.send(control, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Pushed)
         ));
         assert_eq!(socket.fences.load(Ordering::SeqCst), 1);
@@ -13095,7 +13317,7 @@ mod group_tx_tests {
         let group = GroupTx::<PlainRuntime>::new(sink, 7, limits(), waits());
         assert!(matches!(group.try_reserve(PUT, 1), Ok(None)));
         assert!(matches!(
-            group.send_reserved(PUT, &body),
+            group.send_reserved(PUT, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Pushed)
         ));
         assert!(full
@@ -13167,11 +13389,22 @@ mod group_tx_tests {
         let at_once = core::cell::Cell::new(None);
         let holding = |out: &mut crate::tx_buf::Layout<'_>| {
             link.full.store(true, Ordering::SeqCst);
-            waited.set(group.send(droppable, &body).ok());
-            at_once.set(group.send_at_once(droppable, &body).ok());
+            waited.set(
+                group
+                    .send(droppable, crate::tx_buf::WireWriter::new(&body))
+                    .ok(),
+            );
+            at_once.set(
+                group
+                    .send_at_once(droppable, crate::tx_buf::WireWriter::new(&body))
+                    .ok(),
+            );
             body(out)
         };
-        assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&holding)),
+            Ok(PushOutcome::Pushed)
+        ));
         (waited.take(), at_once.take())
     }
 
@@ -13224,16 +13457,19 @@ mod group_tx_tests {
                     lean: false,
                 },
                 FrameEmit {
-                    reliability: crate::reliability::Reliability::Reliable,
+                    class: crate::transport_tx::FrameClass::Reliable,
                     deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
-                &probe_body,
+                crate::tx_buf::WireWriter::new(&probe_body),
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
             body(out)
         };
-        assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&holding)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             probed.take(),
             Some((true, false)),
@@ -13431,6 +13667,79 @@ mod offered_push {
 /// How a session's sends of the caller's own ask for room, as its owner names it
 /// (`SessionLinkActions::set_room_ask`): waiting, trying once with no wait, or as a send whose wait
 /// was spent with nothing of the session held.
+/// The mark a sender leaves on its conduit (`SenderInside`) on a session's own route, which a
+/// droppable sender whose try of the conduit failed reads to tell a sender from the writer's flush.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "alloc",
+    not(feature = "tx-lend-only")
+))]
+mod conduit_sender_mark {
+    use super::*;
+    use crate::qos::Priority;
+    use crate::transport_tx::{ConduitTake, FrameClass, FrameEmit, PushOn, Pushed};
+    use crate::tx_deadline::PushDeadline;
+
+    /// A push of one message on the session's default conduit: whether the conduit read as held
+    /// by a sender while the message was written, whether it still reads so once the push
+    /// returned, and whether the push wrote.
+    fn marked_around_a_push(
+        actions: &SessionLinkActions<PlainRuntime, StillClock>,
+    ) -> (Option<bool>, bool, bool) {
+        let route = actions.route();
+        let marked = || {
+            crate::runtime_cell::FlagCell::load(
+                route.tx.conduits.sender_flag(Priority::DEFAULT),
+                Ordering::Relaxed,
+            )
+        };
+        let inside = core::cell::Cell::new(None);
+        let probe = |out: &mut crate::tx_buf::Layout<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+            inside.set(Some(marked()));
+            out.bytes(&[0xAA, 0xBB]);
+            Ok(())
+        };
+        let pushed = route.push(
+            ConduitTake::Wait,
+            PushOn {
+                priority: Priority::DEFAULT,
+                held: false,
+                reserved: false,
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
+                #[cfg(feature = "transport-lowlatency")]
+                lean: false,
+            },
+            FrameEmit {
+                class: FrameClass::Reliable,
+                deadline: PushDeadline::new(false, &params().tx_queue),
+                worst_case_payload: 2,
+            },
+            crate::tx_buf::WireWriter::new(&probe),
+        );
+        (
+            inside.get(),
+            marked(),
+            matches!(pushed, Pushed::Written(Ok(_))),
+        )
+    }
+
+    /// Where a try of the conduit can fail, a sender marks the conduit for as long as it writes
+    /// and lets the mark go as it returns. Turned red by a write that marks nothing on a session's
+    /// own route, or a mark left behind.
+    #[test]
+    fn a_sender_marks_its_conduit_while_it_writes_where_a_try_of_it_can_fail() {
+        let (actions, _link) = bundle();
+        actions.enter_established();
+        let (inside, after, written) = marked_around_a_push(&actions);
+        assert!(written, "CONTROL: the push wrote");
+        assert_eq!(inside, Some(true), "marked while it wrote");
+        assert!(!after, "and unmarked once it returned");
+    }
+}
+
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod room_ask {
     use alloc::sync::Arc;
@@ -13797,8 +14106,11 @@ mod room_ask {
             out.bytes(&[0xAA, 0xBB]);
             Ok::<(), sce_forge_runtime::codec::CodecError>(())
         };
-        let message =
-            OutboundMessage::new(outbound, crate::stats::NetworkStatsClass::unread(), &body);
+        let message = OutboundMessage::new(
+            outbound,
+            crate::stats::NetworkStatsClass::unread(),
+            crate::tx_buf::WireWriter::new(&body),
+        );
         for keeps in [true, false] {
             for at_once in [false, true] {
                 let (link, actions) = untaken(keeps);
@@ -17745,7 +18057,7 @@ mod ring_lend {
         value: &'a [u8],
     }
 
-    impl crate::tx_buf::WireWrite for Put<'_> {
+    impl Put<'_> {
         fn write_wire(
             &self,
             out: &mut crate::tx_buf::Layout<'_>,
@@ -17774,7 +18086,9 @@ mod ring_lend {
                 lean: false,
             },
             FrameEmit {
-                reliability: crate::reliability::Reliability::from_reliable_bool(reliable),
+                class: crate::transport_tx::FrameClass::of(
+                    crate::reliability::Reliability::from_reliable_bool(reliable),
+                ),
                 deadline: PushDeadline::new(false, &tx_queue()),
             },
             &Put { value },

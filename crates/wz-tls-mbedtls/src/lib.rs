@@ -51,6 +51,9 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+// Mbed TLS's allocator over the arena, which the configuration this crate builds names.
+#[cfg(feature = "vendored")]
+mod arena;
 mod ffi;
 mod lock;
 // The tests of the entropy source the C side gives PSA Crypto on Windows

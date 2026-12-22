@@ -101,17 +101,6 @@ pub const LINK_CLOSED: i8 = 2;
 /// The open or the send failed.
 pub const LINK_FAILED: i8 = 3;
 
-/// The calls a C program supplied, the required ones present, as a door reads them.
-#[derive(Clone, Copy)]
-pub struct ProgramCalls {
-    pub context: *mut c_void,
-    pub open: OpenFn,
-    pub send: SendFn,
-    pub close: LinkFn,
-    pub drained: Option<LinkFn>,
-    pub drop: Option<DropFn>,
-}
-
 /// A call of the program's open as the transport makes it. The `-unwind` form of each call lets a
 /// Rust program's panic unwind as out of a Rust call, and a call of the plain C ABI may be made
 /// through it.
@@ -144,21 +133,26 @@ unsafe impl Send for PortCalls {}
 unsafe impl Sync for PortCalls {}
 
 impl PortCalls {
-    /// The calls a C program handed a door.
-    pub fn of_program(calls: ProgramCalls) -> Self {
+    /// The calls a C program handed a door, the required ones present, read out of the door's
+    /// own table: `drained` and `drop` may be absent.
+    pub fn of_program(
+        context: *mut c_void,
+        open: OpenFn,
+        send: SendFn,
+        close: LinkFn,
+        drained: Option<LinkFn>,
+        drop: Option<DropFn>,
+    ) -> Self {
         // SAFETY (each transmute): a call of the C ABI made through a pointer of its `-unwind`
         // form is ABI-compatible (`fn`, "ABI compatibility"); the signatures are otherwise the same.
         Self {
-            context: calls.context,
-            open: unsafe { core::mem::transmute::<OpenFn, OpenCall>(calls.open) },
-            send: unsafe { core::mem::transmute::<SendFn, SendCall>(calls.send) },
-            close: unsafe { core::mem::transmute::<LinkFn, LinkCall>(calls.close) },
-            drained: calls
-                .drained
+            context,
+            open: unsafe { core::mem::transmute::<OpenFn, OpenCall>(open) },
+            send: unsafe { core::mem::transmute::<SendFn, SendCall>(send) },
+            close: unsafe { core::mem::transmute::<LinkFn, LinkCall>(close) },
+            drained: drained
                 .map(|drained| unsafe { core::mem::transmute::<LinkFn, LinkCall>(drained) }),
-            drop: calls
-                .drop
-                .map(|drop| unsafe { core::mem::transmute::<DropFn, DropCall>(drop) }),
+            drop: drop.map(|drop| unsafe { core::mem::transmute::<DropFn, DropCall>(drop) }),
         }
     }
 

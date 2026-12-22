@@ -31,6 +31,7 @@ use super::group_stack::{
     WorldMember, GROUP,
 };
 use super::sim::each_seed;
+use super::DoorPut;
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
 use crate::{CoopConfig, OpenError, Session};
@@ -1123,7 +1124,8 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one kept past a hold that moved its way
 /// (`HeldPuts::forget_all`), by one never kept (`Session::put_on_faces`), or by one asked for
-/// after its filter's word is read where each face's place is apart (`Session::put_prepared`).
+/// after its filter's word is read, under the send lock as where each face's place is apart
+/// (`Session::publish_kept`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
 #[test]
 fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
@@ -1176,10 +1178,7 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     let prepared = || member.takes.prepared.load(Ordering::SeqCst);
     let bare_puts = |count: usize| {
         for _ in 0..count {
-            assert_eq!(
-                member.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(member.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
     };
 
@@ -1193,11 +1192,10 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         "the first bare put takes the session and keeps its put"
     );
     assert_eq!(prepared() - ready, 3, "each put after it is sent as kept");
-    let first = cfg!(wz_face_places);
     assert_eq!(
         ways() - read,
-        if first { 1 } else { 4 },
-        "a kept put is asked for before its filter's word where no send lock is taken for it"
+        1,
+        "a kept put is asked for before its filter's word"
     );
     assert_eq!(
         frames(),
@@ -1239,6 +1237,73 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     );
     assert_eq!(prepared(), ready, "and is never sent as kept");
     SessionDrive::close(&*member);
+}
+
+/// A put kept for the groups stands for the session's life, as a face's does: once a close begins
+/// (`Session::mark_closing`) a bare put reads no kept put, and once the session is closed none
+/// does and no datagram carries it. CONTROL: before, the kept put is sent. Turned red by a kept
+/// put read on a session whose close began or that is closed (`Session::put_prepared_group`).
+#[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
+#[test]
+fn a_put_kept_for_the_groups_stands_only_until_the_sessions_close_begins() {
+    use wz_capi_port::FilteredPut;
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let filter = member
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/group/closing",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    member.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
+    let frames = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f != T_MID_JOIN)
+            })
+            .count()
+    };
+    let prepared = || member.takes.prepared.load(Ordering::SeqCst);
+    let bare = || member.put_bare(filter, b"v");
+
+    let ready = prepared();
+    assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+    assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+    assert_eq!(prepared() - ready, 1, "CONTROL: the kept put is sent");
+
+    member.mark_closing();
+    let ready = prepared();
+    let _ = bare();
+    assert_eq!(prepared(), ready, "a put once the close began reads none");
+
+    SessionDrive::close(&*member);
+    let (ready, sent) = (prepared(), frames());
+    let _ = bare();
+    assert_eq!(prepared(), ready, "nor once the session closed");
+    assert_eq!(frames(), sent, "and no datagram carries the put");
 }
 
 /// Where the build keeps no put for the groups (`prepared-group-puts` off), each bare put on a group
@@ -1299,10 +1364,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
         frames(),
     );
     for _ in 0..3 {
-        assert_eq!(
-            member.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(member.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
     }
     assert_eq!(
         member.takes.core.load(Ordering::SeqCst) - taken,
@@ -1402,7 +1464,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         )),
     );
     let prepared = || first.takes.prepared.load(Ordering::SeqCst);
-    let bare_put = || first.publish_filtered(filter, b"v", bare());
+    let bare_put = || first.put_as_door(filter, b"v", bare());
     let kept_now = |what: &str| {
         for _ in 0..3 {
             assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "{what}");
@@ -2895,7 +2957,7 @@ mod asked {
     /// group as the Err in its place, the member's Final after it, so the get ends inside its
     /// timeout. The CONTROL is the same reply with a schema of that length, which comes whole.
     /// Turned red by a reply the group's writer refused that is dropped with nothing in its place
-    /// (`GroupPush::reply`).
+    /// (`GroupTx::reply`).
     #[test]
     fn a_members_reply_past_a_fields_bound_reaches_the_get_as_its_err() {
         use wz_session_core::query_sink::AnswerParts;
@@ -6108,7 +6170,7 @@ mod woken {
         };
         let bare = declare();
         assert_eq!(
-            member.publish_filtered(bare, b"general", crate::tests::bare()),
+            member.put_bare(bare, b"general"),
             wz_capi_port::FilteredPut::NotPlain,
             "CONTROL: a row that keeps no plain way"
         );
@@ -6130,7 +6192,7 @@ mod woken {
         );
         assert!(
             matches!(
-                member.publish_filtered(filter, b"plain", crate::tests::bare()),
+                member.put_bare(filter, b"plain"),
                 wz_capi_port::FilteredPut::Sent(Ok(_))
             ),
             "the bare put is sent the plain way"
@@ -9248,7 +9310,7 @@ mod searches {
             };
             let bare_put = || {
                 assert_eq!(
-                    member.publish_filtered(filter, b"v", FilteredWrite::Bare(facts)),
+                    member.put_as_door(filter, b"v", FilteredWrite::Bare(facts)),
                     FilteredPut::Sent(Ok(0))
                 );
             };

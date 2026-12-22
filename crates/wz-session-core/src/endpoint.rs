@@ -14,8 +14,8 @@ use core::net::SocketAddr;
 
 use crate::address_text::{cut_host_port, read_port};
 use crate::locator_grammar::{
-    read_link_config, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords, PairRule,
-    UnknownKey, TLS_MATERIAL,
+    config_extent, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords, PairRule, UnknownKey,
+    TLS_MATERIAL,
 };
 use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 
@@ -292,7 +292,7 @@ impl EndpointView<'_> {
     /// `z_result_t _z_locator_metadata_from_string(`), as the one reader of a span reads it by
     /// pico's rule.
     pub fn metadata_unread(&self) -> bool {
-        read_link_config(self.metadata, LinkKeys::NONE, PairRule::PICO).malformed
+        config_extent(self.metadata, LinkKeys::NONE, PairRule::PICO).malformed
     }
 }
 

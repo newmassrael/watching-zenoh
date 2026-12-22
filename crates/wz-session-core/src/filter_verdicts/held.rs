@@ -12,7 +12,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use super::*;
 use crate::handed::FaceSlots;
-use crate::lent_push::PutHead;
+use crate::lent_push::KeptHead;
 use crate::named_key::NamedKey;
 use crate::publish_options::PlainPutParams;
 
@@ -20,7 +20,7 @@ use crate::publish_options::PlainPutParams;
 /// groups, its key named by a declaration.
 #[derive(Clone, Copy)]
 enum Goes {
-    Faces(PutHead),
+    Faces(KeptHead),
     Groups(crate::wire_id::ExprId),
 }
 
@@ -61,12 +61,12 @@ impl<const WORDS: usize> Kept<WORDS> {
     #[inline(always)]
     pub unsafe fn named<'k>(&self) -> Option<NamedKey<'k>> {
         // SAFETY: the caller's contract.
-        NamedKey::by_head(unsafe { self.text() }, &self.head()?)
+        NamedKey::by_head(unsafe { self.text() }, &self.head()?.0)
     }
 
-    /// The Put's head, `None` for a put of the groups.
+    /// The Put's head, as a link judged it, `None` for a put of the groups.
     #[inline(always)]
-    pub fn head(&self) -> Option<PutHead> {
+    pub fn head(&self) -> Option<KeptHead> {
         match self.goes {
             Goes::Faces(head) => Some(head),
             Goes::Groups(_) => None,
@@ -103,15 +103,17 @@ impl<const WORDS: usize> Kept<WORDS> {
 /// is of a put sent as one taken before the hold was.
 ///
 /// A slot is written the first time a put is kept in it, not with the puts: a session's open makes
-/// the marks alone.
+/// the marks alone. Laid out as declared (`repr(C)`), what the open writes first and the slots
+/// last, so the pages of the slots are not touched until a put is kept.
+#[repr(C)]
 pub struct HeldPuts<const WORDS: usize> {
     /// The places whose slot keeps a put.
     kept: Places,
-    slots: [UnsafeCell<MaybeUninit<Kept<WORDS>>>; FILTER_ROWS],
     /// Set while a thread is at a slot, so that a run of the model checker in which two are there
     /// at once, one of them without the puts' lock, fails ([`Self::at_slots`]).
     #[cfg(feature = "model")]
     reached_now: crate::atomic::AtomicBool,
+    slots: [UnsafeCell<MaybeUninit<Kept<WORDS>>>; FILTER_ROWS],
 }
 
 /// A thread at the puts' slots in a run of the model checker ([`HeldPuts::at_slots`]).
@@ -201,7 +203,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         &self,
         filter: WriteFilterHandle,
         key: &str,
-        head: PutHead,
+        head: KeptHead,
         params: PlainPutParams,
         reached: &FaceSlots<WORDS>,
     ) {
@@ -305,8 +307,11 @@ mod tests {
         }
     }
 
-    fn head(id: crate::wire_id::ExprId) -> PutHead {
-        PutHead::new(id, QosLevel::DEFAULT).expect("a head of a declared key")
+    fn head(id: crate::wire_id::ExprId) -> KeptHead {
+        KeptHead(
+            crate::lent_push::PutHead::new(id, QosLevel::DEFAULT)
+                .expect("a head of a declared key"),
+        )
     }
 
     /// The faces a take read at the mark `as_of` reached: the places `at`.
@@ -340,7 +345,7 @@ mod tests {
         keep(7, None, &[0, 64 + 3]);
         let put = read(row).expect("the put kept");
         assert_eq!(named(&put).text(), key);
-        assert!(head(7).names(named(&put).wire()), "named by the head");
+        assert!(head(7).0.names(named(&put).wire()), "named by the head");
         assert_eq!((put.head(), *put.params()), (Some(head(7)), params(None)));
         assert!(*put.reached() == reached(5, &[0, 64 + 3]));
         assert!(
@@ -453,5 +458,18 @@ mod tests {
         // SAFETY: as above.
         unsafe { HeldPuts::init_at(at) };
         assert!(!read(), "the same handle, of puts made again");
+    }
+
+    /// The marks, which a session's open writes, lie before the slots, which it does not, and the
+    /// slots end the puts. Turned red by the compiler's order of the fields, which laid the marks
+    /// after the slots.
+    #[test]
+    fn the_marks_lie_before_the_slots() {
+        type Puts = HeldPuts<WORDS>;
+        let slots = core::mem::offset_of!(Puts, slots);
+        assert!(core::mem::offset_of!(Puts, kept) < slots);
+        let end =
+            slots + core::mem::size_of::<[UnsafeCell<MaybeUninit<Kept<WORDS>>>; FILTER_ROWS]>();
+        assert!(core::mem::size_of::<Puts>() - end < core::mem::align_of::<Puts>());
     }
 }
