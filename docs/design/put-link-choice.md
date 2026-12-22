@@ -601,3 +601,120 @@ are the one read of the plan, as 6e-3 set.
 Order: 6e-3, then 6d's form, then the push layer; each measured by d9. The let-go's question is
 the first step of 6d: it deletes two of the four atomics outside the locks and changes no body
 above the link.
+
+### 12.5 LC-7: a kept plan sent on its face's place, with no walk and no leg layers
+
+The owner's direction (2026-12-22) is structural wins only: the bit walk's shave (6d-3) is
+stopped, and the two large pieces left on a kept put are deleted by one structure. The put beats
+pico in its form (0.86, 12.1). This section sets it against the compared stack in the same form
+(the package's MT build, Release, batches of 2,048, the sending thread, a plain put with no
+metadata, Ir by opcount), by share and by layer.
+
+The compared stack's put and wz's are read in the same five shares (d9, lc-split, 2026-12-22):
+each instruction of the sending thread counted once, in the first share its rule names (the
+other object it lies in, a locked instruction, the function it is in, the body it was inlined
+from, else a compare or a branch to the judgement and the rest to the layers above). The
+compared stack's table has no frame lines, so wz's frames (line 0, pushes and pops, stack moves,
+the stack pointer and the return) are counted in the function they belong to. wz at `f4deaa53ae1`
+(the 6d-2 fix; 1,599.0 Ir a put at 8 B, 1,623.3 at 64 B):
+
+| share | the compared stack, 8 B / 64 B | wz now, 8 B / 64 B | wz target, 8 B / 64 B | how |
+|---|---:|---:|---:|---|
+| the layers above (entry, the row's choice, the wrappers; wz's frames between its layers) | 165 / 165 | 803.5 / 805.1 | 150 / 150 | the layers merged: frames deleted with the layers they are of |
+| encode (the frame's append, the integers, the payload's copy) | 253 / 249 | 231.5 / 240.6 | 231 / 240 | kept at or under what it is |
+| locks (the peer's lock and its let-go, the mutex, the tries) | 269 / 268 | 148.4 / 149.9 | 148 / 149 | kept at or under what it is |
+| judgements (route, admission, the send's own branches) | 560 / 558 | 383.8 / 386.4 | 300 / 300 | the dispatch's rows fixed by the put's facts made once at the keep |
+| socket (the batch's write) | 55 / 160 | 2.3 / 11.7 on the sending thread | 25 / 60 | counted with the engine turn's flush divided by the puts it carried (d9), so the share is the same work on both sides |
+| other | 21 / 80 | 29.5 / 29.5 | 26 / 30 | |
+| **a put** | **1,323 / 1,479** | **1,599.0 / 1,623.3** | **880 / 929** | |
+
+wz loses one share, the layers above, by 638 (803.5 against 165), and wins every other. Of the
+layers above, 638.9 Ir are frames (line 0 220.6, pushes and pops 170.7, stack moves 159.3, the stack
+pointer and the return 64.2, `lea` 24): the share is the number of layers a put passes, not their
+work. The layers it passes (put-lines3, 8 B, self Ir):
+
+| layer | self Ir |
+|---|---:|
+| the door: `z_publisher_put`, `write_family`, the payload's take | ~300 above the plan |
+| the plan's read: `publish_kept` (`put_prepared`, `HeldPuts::read`, `kept_leg`, `SendWait`) | 110 |
+| the pass: `legs_unheld` 84, `unheld_pass` 232 (the walk, `face_leg`, the leg's closure, line 0 72) | 316 |
+| the face's place: `leg_place_of` 32, its let-go 51 | 83 |
+| the leg's send: `KeptLeg::send_as`, `put_written` | 156 |
+| the dispatch: `dispatch_network_message_in` (81 of it the `FrameEmit` built on the stack) | 212 |
+| the push: `TxRoute::push` 127, `push_within` 91.5 | 218.5 |
+
+A kept put passes eleven frames from its door to its write (`z_publisher_put`, `write_family`,
+`publish_kept`, `legs_unheld`, `unheld_pass`, `leg_place_of`, `KeptLeg::send_as`, `put_written`,
+`dispatch_network_message_in`, `TxRoute::push`, `push_within`); the compared stack passes four
+(its entry, its row, its send body, its append). The target passes five: the door, the plan's read
+with the face's send inlined in it (`send_on_place`), the session's one send body, and the write.
+
+**The structure.** One body sends a message on one face: `Session::send_on_place`. It has two
+halves, each one body:
+
+- the place: the face's place held (`leg_place_of`, the one hold, tried for a droppable put), the
+  face read up under the hold, the put's mark on the row, and the place let go by its word (6d-1);
+- the link: the message sent on the held link, under the sender's name where one is named, and its
+  answer read where it is made into the leg's fate (`LegSent`). Today this half is `Leg::send_to`
+  with `send_alone` around it and `KeptLeg::send_as` or `LinkLeg::send_as` out of line under it.
+
+A form whose faces share one hold (the send lock), one link (`wz_one_link`) or the dial role's one
+face holds its own way and calls the link half; the link half is the only send of a leg in every
+form. Every sender on a face goes through it:
+
+- a kept plan of one face (the most of them) names its face's place (the lead place, the lowest of
+  `reached`, kept in `Kept`'s room past the head, its size pinned by a const assertion), and
+  `publish_kept` calls `send_on_place` on it with no pass and no walk;
+- a plan of more faces, the take's pass and the passes of the wait for room walk the set and call
+  the same body for each face; the pass's own bookkeeping (a chain owed before the leg, the faces
+  that had no room, the wait's answer) stays in the pass, around the call;
+- the get's Request, Reply and Final (GET-T) send by the same body, its message one more kind of
+  leg, made a trait then (the second use), not before;
+- a reply sent under a callback (ST-8i) asks the link half to write into the face's open batch and
+  leave the link's write to the face's turn once the receive returns, the batch handed over in place
+  by the same body where it fills: the flush point is one of the body's arguments (now, or at the
+  face's turn), not a second body.
+
+Below the link half, the session's one send body: `send_kept`, `put_written` and the body of
+`dispatch_network_message_in` are one layer, which takes a form (the dispatch's head: the stage,
+block-first, express, the Control barrier, the class, the conduit take's kind, the deadline's kind,
+12.4) and reads only the rows a put must read (the sends open, the deferred sends, a drop for room,
+the caller's window, the lease). A kept plan holds its form, made by the head once at the keep; a
+take, a get's message and a reply make theirs by the same head. `TxRoute::push` and `push_within`
+are one layer under it.
+
+**Deletes**, at the finish, from every form (each with the step that deletes it):
+
+| body | goes into | step |
+|---|---|---|
+| `face_leg`, the leg closure of `unheld_pass`, `send_alone` | `send_on_place`'s place half; the pass keeps its bookkeeping around the call | LC-7a |
+| `Leg::send_to` as a layer over `KeptLeg::send_as` and `LinkLeg::send_as` | `send_on_place`'s link half, the leg's two sends inlined in it | LC-7a |
+| the pass, the walk and `legs_unheld`'s hot part on a plan of one face; `SendWait` made and answered by a put that waits for nothing | `publish_kept` calls `send_on_place` on the lead place; the wait is made only where a face had no room | LC-7a |
+| `KeptLeg::send_as`, `put_written` as frames; `dispatch_network_message_in`'s head made per put | the session's one send body, its form made at the keep | LC-7b |
+| `FrameEmit` built on the stack between the dispatch and the push | the form and the message read where they lie | LC-7b |
+| `TxRoute::push` and `PlaceState::push_within` as two layers | one push layer | LC-7c |
+
+Kept as bodies: `leg_place_of` (the one hold), `unheld_pass` (the walk's loop over more faces, and the
+wait's passes), `until_room` (the cold wait), `write_message` (the write). No body is copied, and no
+old path is left beside a new one.
+
+**Steps**, each landed when ready and measured by d9 (the five shares at 8 B and 64 B, and the four
+images), its measured row written in `deploy/size-steps/register/LC-7.toml`; a step may grow an
+image for a while, and the replacement is judged when finished:
+
+| step | what | a put, 8 B, after it |
+|---|---|---:|
+| LC-7a | `send_on_place`, and the kept plan of one face sent by it from `publish_kept` | 1,150 |
+| LC-7b | the session's one send body, the form made at the keep | 960 |
+| LC-7c | the push one layer | 880 |
+
+**Tests**, deterministic, each in its step: a kept put to one face takes that face's place once and
+walks no set (the tests' place and walk counts); a plan whose lead face's link was replaced since is
+not sent on the new link (12.3); a kept put that finds no room on its face waits and is sent once room
+is made, as a take's put is; a plan of two faces is sent to both through the walk; a droppable kept
+put is dropped where another holder has the place, as a take's is; a reply written under a callback
+reaches the link at the face's turn, and one that fills the batch hands it over in place.
+
+**RAM**: none grows. The lead place lies in `Kept`'s room past the head, pinned by a const
+assertion on `Kept`'s size, and the form replaces the rows of `PlainPutParams` it is made from or
+lies in the same room; a step that would grow the slot does not land.

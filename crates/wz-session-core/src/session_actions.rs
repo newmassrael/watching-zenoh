@@ -11723,7 +11723,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-lowlatency")]
                 lean,
             },
-            crate::transport_tx::FrameEmit {
+            &mut crate::transport_tx::FrameEmit {
                 class: crate::transport_tx::FrameClass::of(wire_reliability),
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
@@ -14666,7 +14666,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::send_put`]'s body, for a Push asked as `ask` says: a promised Push
     /// ([`Self::send_promised_push`]) is sent at its stage under the room it holds, its gate asked
     /// when the room was.
+    // Out of line: the one frame a Push its form is judged for passes before the dispatch, the
+    // tail it shares with a kept put inlined in it (`Self::put_written`).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
     fn put_by(
         &self,
         key: crate::named_key::NamedKey<'_>,
@@ -14745,8 +14748,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one tail of every Push's send, from a Push its form was judged for ([`Self::put_by`])
     /// or kept with ([`Self::send_kept`]): `write` sized and handed to the transport's one send
     /// of a network message, counted in `class`, at the stage `ask` names, as [`Self::put_by`]
-    /// says.
+    /// says. Inlined in each of the two, so a Push passes one frame of the session's between its
+    /// leg and the dispatch.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
     fn put_written(
         &self,
         write: &PushWire<'_>,
@@ -14837,7 +14842,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// asked as `how` says, as [`Self::send_put`] sends one: the head written as it was judged,
     /// its form not asked again. Where the link's egress gate may refuse the Put or give it
     /// another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
+    // Out of line: the one frame a kept put passes between its face's leg, which inlines its call
+    // in every pass that sends one, and the dispatch.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
     pub fn send_kept(
         &self,
         key: crate::named_key::NamedKey<'_>,

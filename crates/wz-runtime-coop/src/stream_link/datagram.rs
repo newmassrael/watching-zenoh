@@ -627,7 +627,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         self.tx
             .hold()
-            .region()
+            .ring_moves()
             .send_now(slot, start, len, |frame| self.send_datagram(peer, frame))
             .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
     }

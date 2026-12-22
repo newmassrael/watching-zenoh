@@ -155,6 +155,21 @@ mod row_site;
 #[cfg(all(wz_face_places, feature = "push", wz_promises))]
 type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
 
+/// What a walk of a publish's faces' legs keeps from one face to the next
+/// (`Session::walk_face_legs`): whether the publish may be dropped and is judged on all of its
+/// faces together (`whole`), whether the next face's place is tried rather than waited for, and the
+/// last leg's failure, a small value apart from the answer, so the walk keeps no `Result` of a leg
+/// to copy each face.
+#[cfg(wz_face_writes)]
+struct PlaceWalk {
+    droppable: bool,
+    whole: bool,
+    tries: bool,
+    failed: Option<FanoutError>,
+    #[cfg(wz_behind_waiters)]
+    behind: BehindWaiters,
+}
+
 pub(super) use row_site::PlaceKey;
 pub(super) use row_site::RowSite;
 
@@ -16231,15 +16246,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&DroppedOn>,
         leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<usize, FanoutError> {
-        let mut tries = droppable;
-        // The last leg's failure, a small value apart from the answer: the answer of a walk that
-        // fails no leg is `Ok(0)`, so the walk keeps no `Result` of the leg's to copy each face.
-        let mut failed = None;
-        // A face a blocking send waits on for its room is passed over by a droppable leg before
-        // its place is taken (`BehindWaiters`): the room the
-        // wait is for is not given to the droppable send that happens to look first.
-        #[cfg(wz_behind_waiters)]
-        let mut behind = BehindWaiters::new(droppable && !whole, self.wait_before_drop_us);
+        #[cfg(test)]
+        self.takes.face_walks.fetch_add(1, Ordering::Relaxed);
+        let mut walk = self.place_walk(droppable, whole);
         // The faces are walked by the bits of the set the pass is for, those a pass after the first
         // offers the leg again to or else those the take found up, a word copied once and its bits
         // taken lowest first, and no other row is read, as zenoh-pico's put reads its one
@@ -16273,49 +16282,115 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             while word != 0 {
                 let at = base.wrapping_add(word.trailing_zeros() as usize);
                 word &= word.wrapping_sub(1);
-                // Read in the walk, not through the store's one out-of-line read of a row: the
-                // walk reads one row a face it sends to.
-                let Some(face) = self.direct.store().get(at) else {
-                    continue;
-                };
-                // The place is one of the set walked, so the take's set names it unless a pass
-                // before chose it: what is left to ask of the face is when it took its link.
-                if !face.up_when_read(reached) || again.is_some_and(|_| !reached.contains(at)) {
-                    continue;
-                }
-                #[cfg(wz_behind_waiters)]
-                if behind.drops(&self.rooms, self.held_drop, at) {
-                    continue;
-                }
-                #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
-                self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-                let sent = match self.face_leg(tries, face, at, reached, leg) {
-                    Ok(None) => continue,
-                    Ok(Some(sent)) => {
-                        tries = droppable && !whole;
-                        sent
-                    }
-                    Err(told) => {
-                        let dropped = self.dropped_on_face(told);
-                        if whole {
-                            return dropped;
-                        }
-                        dropped
-                    }
-                };
-                if let Err(error) = sent {
-                    failed = Some(error);
+                if let Some(ended) = self.send_on_place(&mut walk, at, reached, again, leg) {
+                    return ended;
                 }
             }
+        }
+        self.walk_ends(&walk)
+    }
+
+    /// [`Self::walk_face_legs`] of a first pass whose set names the one place `at`
+    /// ([`DroppedOn::only`]): the face's leg sent as the walk sends each, with no set read.
+    #[cfg(all(wz_face_places, feature = "push"))]
+    #[inline(always)]
+    pub(super) fn leg_at_place(
+        &self,
+        droppable: bool,
+        whole: bool,
+        reached: &DroppedOn,
+        at: usize,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+    ) -> Result<usize, FanoutError> {
+        let mut walk = self.place_walk(droppable, whole);
+        if let Some(ended) = self.send_on_place(&mut walk, at, reached, None, leg) {
+            return ended;
+        }
+        self.walk_ends(&walk)
+    }
+
+    /// What a walk of a publish's faces' legs keeps from one face to the next
+    /// ([`Self::walk_face_legs`]), a `droppable` one judged on all of its faces where `whole`.
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn place_walk(&self, droppable: bool, whole: bool) -> PlaceWalk {
+        PlaceWalk {
+            droppable,
+            whole,
+            tries: droppable,
+            failed: None,
+            // A face a blocking send waits on for its room is passed over by a droppable leg
+            // before its place is taken (`BehindWaiters`): the room the wait is for is not given
+            // to the droppable send that happens to look first.
+            #[cfg(wz_behind_waiters)]
+            behind: BehindWaiters::new(droppable && !whole, self.wait_before_drop_us),
+        }
+    }
+
+    /// The leg of a walk on the face at place `at`, one of the set the walk is for
+    /// ([`Self::walk_face_legs`]): the one body every face of a publish's pass is sent its leg by,
+    /// under its own place (`Self::face_leg`). A face whose row is gone, whose link is not the one
+    /// the take that read `reached` found, which a pass before this one did not choose (`again`),
+    /// or behind whose waiter a droppable leg is passed over, is not sent it. `Some` of what the
+    /// walk answers where the leg's drop ends it, a publish judged whole dropped on this face.
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn send_on_place(
+        &self,
+        walk: &mut PlaceWalk,
+        at: usize,
+        reached: &DroppedOn,
+        again: Option<&DroppedOn>,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+    ) -> Option<Result<usize, FanoutError>> {
+        // Read in the walk, not through the store's one out-of-line read of a row: the walk reads
+        // one row a face it sends to.
+        let face = self.direct.store().get(at)?;
+        // The place is one of the set walked, so the take's set names it unless a pass before
+        // chose it: what is left to ask of the face is when it took its link.
+        if !face.up_when_read(reached) || again.is_some_and(|_| !reached.contains(at)) {
+            return None;
         }
         #[cfg(wz_behind_waiters)]
-        if let Some(told) = behind.dropped() {
+        if walk.behind.drops(&self.rooms, self.held_drop, at) {
+            return None;
+        }
+        #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
+        self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+        let sent = match self.face_leg(walk.tries, face, at, reached, leg) {
+            Ok(None) => return None,
+            Ok(Some(sent)) => {
+                walk.tries = walk.droppable && !walk.whole;
+                sent
+            }
+            Err(told) => {
+                let dropped = self.dropped_on_face(told);
+                if walk.whole {
+                    return Some(dropped);
+                }
+                dropped
+            }
+        };
+        if let Err(error) = sent {
+            walk.failed = Some(error);
+        }
+        None
+    }
+
+    /// What a walk of a publish's faces' legs answers once every face of its set was walked
+    /// ([`Self::walk_face_legs`]): the last leg's failure, a drop told behind a waiter where no
+    /// leg failed, else `Ok(0)`.
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn walk_ends(&self, walk: &PlaceWalk) -> Result<usize, FanoutError> {
+        #[cfg(wz_behind_waiters)]
+        if let Some(told) = walk.behind.dropped() {
             self.count_unsent_drop();
-            if told && failed.is_none() {
-                failed = Some(FanoutError::HeldConduit);
+            if told && walk.failed.is_none() {
+                return Err(FanoutError::HeldConduit);
             }
         }
-        failed.map_or(Ok(0), Err)
+        walk.failed.map_or(Ok(0), Err)
     }
 
     /// [`Self::walk_face_legs`] for the legs of a put sent under its faces' promises, the asking's
@@ -16340,13 +16415,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// found up, past the first, judged by a try of its send place, as a droppable leg's first pass
     /// tries it (`Self::on_face_legs`), and nothing sent on any. The first is judged last, by the
     /// try its own leg is sent under (`Self::walk_face_legs`), so a publish to one face takes that
-    /// face's place once. `Some` of whether the caller is told where it is dropped, on every face,
-    /// counted once; `None` where every face past the first takes it.
+    /// face's place once, and a set of one face ([`DroppedOn::only`]) has none past it to read.
+    /// `Some` of whether the caller is told where it is dropped, on every face, counted once;
+    /// `None` where every face past the first takes it.
     #[cfg(all(wz_face_places, wz_drops_whole))]
     pub(super) fn held_past_first(&self, reached: &DroppedOn) -> Option<bool> {
         let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
         let mut told = None;
-        let walked = if behind.judges_whole(&self.rooms) {
+        let walked = if behind.judges_whole(&self.rooms) || reached.only().is_some() {
             None
         } else {
             Some(self.direct.walked_at())
