@@ -4,10 +4,12 @@ section = "3.3"
 status = "branch"
 branch = "rl3-1222"
 change = "Ia03143464f621e460a4b23c5d8569421f17893bd"
-# Step 1 at bb4fae7900 against the merge base 1c3666a103: its own, RAM +0 in every image. The
-# nostd growth is the drop of a link's socket, a match of two arms where it was one call through
-# the kept drop; the shipped library's tables are read on its twin.
-measured = ["nostd=+24", "pdef=-24", "api=-72", "ship=-80"]
+# Step 1 at a1dc4b2e2e against the merge base 1c3666a103, RAM +0 in every image. At bb4fae7900,
+# before a hold of a type of no rank was refused at the open rather than asserted, it measured
+# nostd +24, pdef -24, api -72, ship -80; the refusal's Result through every link constructor,
+# chiefly the group link's open (place_group_link +68 pdef, +260 ship), is the rest, a body
+# step 3 deletes.
+measured = ["nostd=+40", "pdef=+88", "api=+72", "ship=+184"]
 families = ["links", "rest"]
 cases = ["*"]
 owner = "one-owner"
