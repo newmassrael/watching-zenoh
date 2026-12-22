@@ -1,0 +1,1266 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The upper tester's half of the test management protocol: the answer to each message of the
+//! lower tester, and the indication of each thing the implementation was seen to do.
+//!
+//! [`Executor`] holds the rules every upper tester keeps (the hello, the sequence numbers, the
+//! handles, the reset and the compound procedures) and leaves to an [`Adapter`] only the calls of
+//! one API family. An adapter is given entities by the executor and never sees a handle it did not
+//! make an entity for: a handle of another kind, or of no entity, is answered `unknown-handle`
+//! before the adapter is asked. A request the adapter does not implement is answered
+//! `unsupported`.
+//!
+//! The executor holds the protocol's messages on the heap, so that a message is the size of what
+//! it carries and not of its bounds; [`read`] and [`write`] turn one frame into a message and
+//! back through the generated codecs ([`crate::tmp`]), and the channel and its framing are the
+//! caller's.
+
+use core::fmt::Write as _;
+
+use alloc::vec::Vec;
+
+use sce_forge_runtime::codec::{CodecError, SceCursor};
+use sce_forge_runtime::portable::{Heap, SceBytes, SceString};
+
+use crate::handle::Handles;
+use crate::sequence::{Admission, Sequencer};
+use crate::tmp::tmp_compound::TmpCompound;
+use crate::tmp::tmp_ind_query::TmpIndQueryPayload;
+use crate::tmp::tmp_ind_reply::TmpIndReplyPayload;
+use crate::tmp::tmp_ind_reply_end::TmpIndReplyEndPayload;
+use crate::tmp::tmp_ind_sample::TmpIndSamplePayload;
+use crate::tmp::tmp_lower::TmpLower;
+use crate::tmp::tmp_lower_message::TmpLowerMessage;
+use crate::tmp::tmp_msg_confirm::TmpMsgConfirmPayload;
+use crate::tmp::tmp_msg_hello::TmpMsgHelloPayload;
+use crate::tmp::tmp_msg_hello_reply::TmpMsgHelloReplyPayload;
+use crate::tmp::tmp_msg_indication::TmpMsgIndicationPayload;
+use crate::tmp::tmp_pics::TmpPicsPayload;
+use crate::tmp::tmp_proc_periodic_put::TmpProcPeriodicPutPayload;
+use crate::tmp::tmp_report::TmpReport;
+use crate::tmp::tmp_req_get::TmpReqGetPayload;
+use crate::tmp::tmp_req_keyexpr_declare::TmpReqKeyexprDeclarePayload;
+use crate::tmp::tmp_req_publisher_declare::TmpReqPublisherDeclarePayload;
+use crate::tmp::tmp_req_publisher_delete::TmpReqPublisherDeletePayload;
+use crate::tmp::tmp_req_publisher_put::TmpReqPublisherPutPayload;
+use crate::tmp::tmp_req_query_reply::TmpReqQueryReplyPayload;
+use crate::tmp::tmp_req_queryable_declare::TmpReqQueryableDeclarePayload;
+use crate::tmp::tmp_req_session_delete::TmpReqSessionDeletePayload;
+use crate::tmp::tmp_req_session_open::TmpReqSessionOpenPayload;
+use crate::tmp::tmp_req_session_put::TmpReqSessionPutPayload;
+use crate::tmp::tmp_req_subscriber_declare::TmpReqSubscriberDeclarePayload;
+use crate::tmp::tmp_req_token_declare::TmpReqTokenDeclarePayload;
+use crate::tmp::tmp_request::TmpRequest;
+use crate::tmp::tmp_result::TmpResult;
+use crate::tmp::tmp_upper::TmpUpper;
+use crate::tmp::tmp_upper_message::TmpUpperMessage;
+
+/// The version of the protocol this upper tester speaks (`tmp.toml`, `version`).
+pub const TMP_VERSION: u64 = 2;
+
+/// A message of the lower tester.
+pub type Lower = TmpLowerMessage<Heap>;
+/// A message of the upper tester.
+pub type Upper = TmpUpperMessage<Heap>;
+/// The confirm of a numbered message.
+pub type Confirm = TmpMsgConfirmPayload<Heap>;
+/// A text of the protocol, at its bound.
+pub type Text = SceString<255, Heap>;
+/// A byte string of the protocol, at its bound.
+pub type Bytes = SceBytes<4096, Heap>;
+
+/// Why a frame of the lower tester is not one message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreadable {
+    /// The codec refused it.
+    Codec(CodecError),
+    /// One message was read and `bytes` were left after it.
+    Trailing { bytes: usize },
+}
+
+/// The message of the lower tester one frame holds, the whole frame read.
+pub fn read(frame: &[u8]) -> Result<Lower, Unreadable> {
+    let mut cursor = SceCursor::new(frame);
+    let message = TmpLower::decode(&mut cursor).map_err(Unreadable::Codec)?;
+    match cursor.remaining() {
+        0 => Ok(message.pdu.into_storage()),
+        bytes => Err(Unreadable::Trailing { bytes }),
+    }
+}
+
+/// The frame of one message of the upper tester.
+pub fn write(message: Upper) -> Result<Vec<u8>, CodecError> {
+    TmpUpper {
+        pdu: message.into_storage(),
+    }
+    .encode_to_vec()
+}
+
+/// What an entity is, by the primitive that made it; a handle names an entity of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    Session,
+    Keyexpr,
+    Publisher,
+    Subscriber,
+    Queryable,
+    /// A query a queryable received, which the upper tester indicated.
+    Query,
+    /// A query the upper tester sent, until its replies end.
+    Get,
+    Token,
+}
+
+/// Why a request was not carried out: a result other than `ok`, and what the implementation
+/// said of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failure {
+    pub result: TmpResult,
+    pub detail: Option<Text>,
+}
+
+impl Failure {
+    /// The result alone.
+    pub const fn new(result: TmpResult) -> Self {
+        Failure {
+            result,
+            detail: None,
+        }
+    }
+
+    /// The API family has no counterpart for the request.
+    pub const fn unsupported() -> Self {
+        Self::new(TmpResult::Unsupported)
+    }
+
+    /// The result and what the implementation said; a text past the protocol's bound is cut at
+    /// the last character that fits.
+    pub fn with_detail(result: TmpResult, detail: &str) -> Self {
+        Failure {
+            result,
+            detail: Some(text(detail)),
+        }
+    }
+}
+
+/// `value` as a text of the protocol, cut at the last character that fits its bound.
+pub fn text(value: &str) -> Text {
+    let mut end = value.len().min(255);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    Text::from_text(&value[..end]).unwrap_or_default()
+}
+
+/// What the upper tester says of itself in a `hello-reply`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Identity {
+    /// The implementation under test, as its builder names it.
+    pub implementation: Text,
+    /// The ABI the upper tester calls the implementation through, when it calls one.
+    pub abi: Option<Text>,
+    /// The digest of the implementation's conformance statement, when the build states one.
+    pub statement_digest: Option<Text>,
+    /// The answers to the PICS the build gives.
+    pub pics: Option<TmpPicsPayload>,
+    /// Whether the build the upper tester runs on is the one its statement describes.
+    pub statement_holds: bool,
+}
+
+/// One API family's calls: what the executor asks of the implementation.
+///
+/// A request that makes an entity is given the handle the entity will have, so that what the
+/// adapter observes of it later (a sample, a query, a reply) names it. A request that ends an
+/// entity is given the entity, which is the adapter's to release whatever it answers. Every request but
+/// [`Adapter::identity`], [`Adapter::release`] and the clock is answered `unsupported` where
+/// the adapter does not implement it.
+pub trait Adapter {
+    /// What the adapter keeps of one entity the implementation made.
+    type Entity;
+
+    /// What the upper tester says of itself in a `hello-reply`.
+    fn identity(&self) -> Identity;
+
+    /// Returns an entity a `reset` or a new `hello` takes back, as its close or its
+    /// undeclaration would; the implementation keeps nothing of it.
+    fn release(&mut self, entity: Self::Entity);
+
+    /// The upper tester's monotonic clock, in nanoseconds.
+    fn now_ns(&self) -> u64;
+
+    /// Waits until [`Adapter::now_ns`] reads `instant` or later.
+    fn wait_until_ns(&mut self, instant: u64);
+
+    fn session_open(
+        &mut self,
+        _request: &TmpReqSessionOpenPayload<Heap>,
+        _handle: u64,
+    ) -> Result<Self::Entity, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn session_close(&mut self, session: Self::Entity) -> Result<(), Failure> {
+        self.release(session);
+        Err(Failure::unsupported())
+    }
+
+    /// The session's zenoh id, which the confirm carries as its answer.
+    fn session_zid(&mut self, _session: &mut Self::Entity) -> Result<Bytes, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn keyexpr_declare(
+        &mut self,
+        _session: &mut Self::Entity,
+        _request: &TmpReqKeyexprDeclarePayload<Heap>,
+        _handle: u64,
+    ) -> Result<Self::Entity, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn keyexpr_undeclare(&mut self, keyexpr: Self::Entity) -> Result<(), Failure> {
+        self.release(keyexpr);
+        Err(Failure::unsupported())
+    }
+
+    fn publisher_declare(
+        &mut self,
+        _session: &mut Self::Entity,
+        _request: &TmpReqPublisherDeclarePayload<Heap>,
+        _handle: u64,
+    ) -> Result<Self::Entity, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn publisher_undeclare(&mut self, publisher: Self::Entity) -> Result<(), Failure> {
+        self.release(publisher);
+        Err(Failure::unsupported())
+    }
+
+    fn publisher_put(
+        &mut self,
+        _publisher: &mut Self::Entity,
+        _request: &TmpReqPublisherPutPayload<Heap>,
+    ) -> Result<(), Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn publisher_delete(
+        &mut self,
+        _publisher: &mut Self::Entity,
+        _request: &TmpReqPublisherDeletePayload<Heap>,
+    ) -> Result<(), Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn session_put(
+        &mut self,
+        _session: &mut Self::Entity,
+        _request: &TmpReqSessionPutPayload<Heap>,
+    ) -> Result<(), Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn session_delete(
+        &mut self,
+        _session: &mut Self::Entity,
+        _request: &TmpReqSessionDeletePayload<Heap>,
+    ) -> Result<(), Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn subscriber_declare(
+        &mut self,
+        _session: &mut Self::Entity,
+        _request: &TmpReqSubscriberDeclarePayload<Heap>,
+        _handle: u64,
+    ) -> Result<Self::Entity, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn subscriber_undeclare(&mut self, subscriber: Self::Entity) -> Result<(), Failure> {
+        self.release(subscriber);
+        Err(Failure::unsupported())
+    }
+
+    fn queryable_declare(
+        &mut self,
+        _session: &mut Self::Entity,
+        _request: &TmpReqQueryableDeclarePayload<Heap>,
+        _handle: u64,
+    ) -> Result<Self::Entity, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn queryable_undeclare(&mut self, queryable: Self::Entity) -> Result<(), Failure> {
+        self.release(queryable);
+        Err(Failure::unsupported())
+    }
+
+    fn query_reply(
+        &mut self,
+        _query: &mut Self::Entity,
+        _request: &TmpReqQueryReplyPayload<Heap>,
+    ) -> Result<(), Failure> {
+        Err(Failure::unsupported())
+    }
+
+    /// Ends a query with its final reply; the query is gone after it.
+    fn query_end(&mut self, query: Self::Entity) -> Result<(), Failure> {
+        self.release(query);
+        Err(Failure::unsupported())
+    }
+
+    fn get(
+        &mut self,
+        _session: &mut Self::Entity,
+        _request: &TmpReqGetPayload<Heap>,
+        _handle: u64,
+    ) -> Result<Self::Entity, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn token_declare(
+        &mut self,
+        _session: &mut Self::Entity,
+        _request: &TmpReqTokenDeclarePayload<Heap>,
+        _handle: u64,
+    ) -> Result<Self::Entity, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    fn token_undeclare(&mut self, token: Self::Entity) -> Result<(), Failure> {
+        self.release(token);
+        Err(Failure::unsupported())
+    }
+}
+
+/// What the adapter saw the implementation do, which the executor indicates to the lower tester.
+#[derive(Debug)]
+pub enum Observation<E> {
+    /// A subscriber received a sample; `subscriber` is the handle it was declared with.
+    Sample(TmpIndSamplePayload<Heap>),
+    /// A queryable received a query, which the executor gives a handle.
+    Query {
+        queryable: u64,
+        query: E,
+        selector: Text,
+        payload: Option<Bytes>,
+    },
+    /// A query the upper tester sent received a reply.
+    Reply(TmpIndReplyPayload<Heap>),
+    /// A query the upper tester sent ended: the executor takes its entity back.
+    ReplyEnd { get: u64 },
+}
+
+/// The compound procedure `periodic-put`: the payload of the put numbered `index`, the
+/// number as 8 bytes big-endian and the rest zero, or why the procedure's parameters give none.
+pub fn periodic_put_payload(
+    procedure: &TmpProcPeriodicPutPayload,
+    index: u64,
+) -> Result<Bytes, Failure> {
+    let size = usize::try_from(procedure.payload_size)
+        .ok()
+        .filter(|size| (PERIODIC_PUT_NUMBER..=4096).contains(size))
+        .ok_or_else(|| {
+            Failure::with_detail(
+                TmpResult::InvalidArgument,
+                "payload-size is below 8 or above 4096",
+            )
+        })?;
+    let mut payload = Bytes::new();
+    payload
+        .extend_from_slice(&index.to_be_bytes())
+        .and_then(|()| (PERIODIC_PUT_NUMBER..size).try_for_each(|_| payload.push(0)))
+        .map_err(|_| Failure::new(TmpResult::ResourcesExhausted))?;
+    Ok(payload)
+}
+
+/// The bytes of a `periodic-put` payload its number takes.
+const PERIODIC_PUT_NUMBER: usize = 8;
+
+/// What a request carried out gives its confirm.
+#[derive(Debug, Default)]
+struct Done {
+    handle: Option<u64>,
+    answer: Option<Bytes>,
+}
+
+/// The upper tester's state between messages: whether a hello was accepted, the sequence
+/// numbers, and the entities alive.
+pub struct Executor<A: Adapter> {
+    adapter: A,
+    open: bool,
+    sequencer: Sequencer<Confirm>,
+    entities: Handles<(EntityKind, A::Entity)>,
+}
+
+impl<A: Adapter> Executor<A> {
+    /// No hello yet: every numbered message is answered `sequence` until one is accepted.
+    pub fn new(adapter: A) -> Self {
+        Executor {
+            adapter,
+            open: false,
+            sequencer: Sequencer::new(),
+            entities: Handles::new(),
+        }
+    }
+
+    /// The adapter, to drive what it observes.
+    pub fn adapter(&mut self) -> &mut A {
+        &mut self.adapter
+    }
+
+    /// The answer to one message of the lower tester: a `hello-reply` to a `hello`, and one
+    /// `confirm` to every other.
+    pub fn receive(&mut self, message: &Lower) -> Upper {
+        match message {
+            TmpLowerMessage::Hello(hello) => TmpUpperMessage::HelloReply(self.hello(hello)),
+            TmpLowerMessage::Command(command) => {
+                let request = &command.request;
+                TmpUpperMessage::Confirm(self.numbered(command.sequence_number, |executor| {
+                    executor.carry_out(request)
+                }))
+            }
+            TmpLowerMessage::Reset(reset) => {
+                TmpUpperMessage::Confirm(self.numbered(reset.sequence_number, |executor| {
+                    executor.release_all();
+                    Ok(Done::default())
+                }))
+            }
+            TmpLowerMessage::RunProcedure(run) => {
+                let compound = &run.compound;
+                TmpUpperMessage::Confirm(self.numbered(run.sequence_number, |executor| {
+                    executor.run_procedure(compound)
+                }))
+            }
+        }
+    }
+
+    /// The indication of what the adapter observed, stamped `at_ns`; none before a hello was
+    /// accepted, and none for a query no handle is left for, whose entity is released.
+    pub fn observed(&mut self, at_ns: u64, observation: Observation<A::Entity>) -> Option<Upper> {
+        if !self.open {
+            if let Observation::Query { query, .. } = observation {
+                self.adapter.release(query);
+            }
+            return None;
+        }
+        let report = match observation {
+            Observation::Sample(sample) => TmpReport::SAMPLE(sample),
+            Observation::Query {
+                queryable,
+                query,
+                selector,
+                payload,
+            } => TmpReport::QUERY(TmpIndQueryPayload {
+                queryable,
+                query: self.give(EntityKind::Query, query)?,
+                selector,
+                payload,
+            }),
+            Observation::Reply(reply) => TmpReport::REPLY(reply),
+            Observation::ReplyEnd { get } => {
+                if let Ok(entity) = take(&mut self.entities, get, EntityKind::Get) {
+                    self.adapter.release(entity);
+                }
+                TmpReport::REPLYEND(TmpIndReplyEndPayload { get })
+            }
+        };
+        Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+            at_ns,
+            report,
+        }))
+    }
+
+    fn hello(&mut self, hello: &TmpMsgHelloPayload<Heap>) -> TmpMsgHelloReplyPayload<Heap> {
+        // A hello starts a run: what the last one left is taken back and the numbers and the
+        // handles start again.
+        self.release_all();
+        self.entities = Handles::new();
+        self.sequencer.restart();
+        let identity = self.adapter.identity();
+        let refusal = if hello.tmp_version != TMP_VERSION {
+            Some(TmpResult::TmpVersion)
+        } else if !identity.statement_holds {
+            Some(TmpResult::StatementMismatch)
+        } else {
+            None
+        };
+        self.open = refusal.is_none();
+        TmpMsgHelloReplyPayload {
+            tmp_version: TMP_VERSION,
+            implementation: identity.implementation,
+            abi: identity.abi,
+            statement_digest: identity.statement_digest,
+            pics: identity.pics,
+            refusal,
+        }
+    }
+
+    /// The confirm of the message numbered `number`, carried out by `run` at most once.
+    fn numbered(
+        &mut self,
+        number: u64,
+        run: impl FnOnce(&mut Self) -> Result<Done, Failure>,
+    ) -> Confirm {
+        if !self.open {
+            return refusal(
+                number,
+                Failure::with_detail(TmpResult::Sequence, "no hello was accepted"),
+            );
+        }
+        match self.sequencer.admit(number) {
+            Admission::Replay(confirm) => return confirm.clone(),
+            Admission::Refuse { expected } => {
+                let mut detail = Text::new();
+                // The bound holds the sentence and every u64, so the write cannot fail.
+                let _ = write!(detail, "expected {expected}");
+                return refusal(
+                    number,
+                    Failure {
+                        result: TmpResult::Sequence,
+                        detail: Some(detail),
+                    },
+                );
+            }
+            Admission::Run => {}
+        }
+        let confirm = match run(self) {
+            Ok(done) => Confirm {
+                sequence_number: number,
+                result: TmpResult::Ok,
+                handle: done.handle,
+                detail: None,
+                answer: done.answer,
+            },
+            Err(failure) => refusal(number, failure),
+        };
+        // `admit` let the number run, so it is the next and the record holds.
+        let _ = self.sequencer.record(number, confirm.clone());
+        confirm
+    }
+
+    fn carry_out(&mut self, request: &TmpRequest<Heap>) -> Result<Done, Failure> {
+        use EntityKind as K;
+        let adapter = &mut self.adapter;
+        let entities = &mut self.entities;
+        match request {
+            TmpRequest::SESSIONOPEN(r) => {
+                let handle = entities.next().map_err(|_| exhausted())?;
+                let session = adapter.session_open(r, handle)?;
+                self.made(K::Session, session)
+            }
+            TmpRequest::SESSIONCLOSE(r) => {
+                adapter.session_close(take(entities, r.session, K::Session)?)?;
+                Ok(Done::default())
+            }
+            TmpRequest::SESSIONZID(r) => {
+                let answer = adapter.session_zid(entity(entities, r.session, K::Session)?)?;
+                Ok(Done {
+                    handle: None,
+                    answer: Some(answer),
+                })
+            }
+            TmpRequest::KEYEXPRDECLARE(r) => {
+                let handle = entities.next().map_err(|_| exhausted())?;
+                let made =
+                    adapter.keyexpr_declare(entity(entities, r.session, K::Session)?, r, handle)?;
+                self.made(K::Keyexpr, made)
+            }
+            TmpRequest::KEYEXPRUNDECLARE(r) => {
+                adapter.keyexpr_undeclare(take(entities, r.keyexpr, K::Keyexpr)?)?;
+                Ok(Done::default())
+            }
+            TmpRequest::PUBLISHERDECLARE(r) => {
+                let handle = entities.next().map_err(|_| exhausted())?;
+                let made = adapter.publisher_declare(
+                    entity(entities, r.session, K::Session)?,
+                    r,
+                    handle,
+                )?;
+                self.made(K::Publisher, made)
+            }
+            TmpRequest::PUBLISHERUNDECLARE(r) => {
+                adapter.publisher_undeclare(take(entities, r.publisher, K::Publisher)?)?;
+                Ok(Done::default())
+            }
+            TmpRequest::PUBLISHERPUT(r) => {
+                adapter.publisher_put(entity(entities, r.publisher, K::Publisher)?, r)?;
+                Ok(Done::default())
+            }
+            TmpRequest::PUBLISHERDELETE(r) => {
+                adapter.publisher_delete(entity(entities, r.publisher, K::Publisher)?, r)?;
+                Ok(Done::default())
+            }
+            TmpRequest::SESSIONPUT(r) => {
+                adapter.session_put(entity(entities, r.session, K::Session)?, r)?;
+                Ok(Done::default())
+            }
+            TmpRequest::SESSIONDELETE(r) => {
+                adapter.session_delete(entity(entities, r.session, K::Session)?, r)?;
+                Ok(Done::default())
+            }
+            TmpRequest::SUBSCRIBERDECLARE(r) => {
+                let handle = entities.next().map_err(|_| exhausted())?;
+                let made = adapter.subscriber_declare(
+                    entity(entities, r.session, K::Session)?,
+                    r,
+                    handle,
+                )?;
+                self.made(K::Subscriber, made)
+            }
+            TmpRequest::SUBSCRIBERUNDECLARE(r) => {
+                adapter.subscriber_undeclare(take(entities, r.subscriber, K::Subscriber)?)?;
+                Ok(Done::default())
+            }
+            TmpRequest::QUERYABLEDECLARE(r) => {
+                let handle = entities.next().map_err(|_| exhausted())?;
+                let made = adapter.queryable_declare(
+                    entity(entities, r.session, K::Session)?,
+                    r,
+                    handle,
+                )?;
+                self.made(K::Queryable, made)
+            }
+            TmpRequest::QUERYABLEUNDECLARE(r) => {
+                adapter.queryable_undeclare(take(entities, r.queryable, K::Queryable)?)?;
+                Ok(Done::default())
+            }
+            TmpRequest::QUERYREPLY(r) => {
+                adapter.query_reply(entity(entities, r.query, K::Query)?, r)?;
+                Ok(Done::default())
+            }
+            TmpRequest::QUERYEND(r) => {
+                adapter.query_end(take(entities, r.query, K::Query)?)?;
+                Ok(Done::default())
+            }
+            TmpRequest::GET(r) => {
+                let handle = entities.next().map_err(|_| exhausted())?;
+                let made = adapter.get(entity(entities, r.session, K::Session)?, r, handle)?;
+                self.made(K::Get, made)
+            }
+            TmpRequest::TOKENDECLARE(r) => {
+                let handle = entities.next().map_err(|_| exhausted())?;
+                let made =
+                    adapter.token_declare(entity(entities, r.session, K::Session)?, r, handle)?;
+                self.made(K::Token, made)
+            }
+            TmpRequest::TOKENUNDECLARE(r) => {
+                adapter.token_undeclare(take(entities, r.token, K::Token)?)?;
+                Ok(Done::default())
+            }
+        }
+    }
+
+    /// Runs a compound procedure to its end; its one confirm follows the last step it hands the
+    /// implementation, or the first that fails, which its detail names.
+    fn run_procedure(&mut self, compound: &TmpCompound) -> Result<Done, Failure> {
+        match compound {
+            TmpCompound::PeriodicPut(procedure) => {
+                if procedure.count == 0 {
+                    return Err(Failure::with_detail(
+                        TmpResult::InvalidArgument,
+                        "count is 0",
+                    ));
+                }
+                periodic_put_payload(procedure, 0)?;
+                entity(
+                    &mut self.entities,
+                    procedure.publisher,
+                    EntityKind::Publisher,
+                )?;
+                let period_ns = procedure.period_us.saturating_mul(1_000);
+                let start = self.adapter.now_ns();
+                for index in 0..procedure.count {
+                    let due = start.saturating_add(index.saturating_mul(period_ns));
+                    self.adapter.wait_until_ns(due);
+                    let put = TmpReqPublisherPutPayload {
+                        publisher: procedure.publisher,
+                        payload: periodic_put_payload(procedure, index)?,
+                        encoding: None,
+                        attachment: None,
+                        sample_timestamp: None,
+                    };
+                    let publisher = entity(
+                        &mut self.entities,
+                        procedure.publisher,
+                        EntityKind::Publisher,
+                    )?;
+                    if let Err(failure) = self.adapter.publisher_put(publisher, &put) {
+                        let mut detail = Text::new();
+                        let _ = write!(detail, "put {index}");
+                        if let Some(said) = &failure.detail {
+                            let _ = write!(detail, ": {said}");
+                        }
+                        return Err(Failure {
+                            result: failure.result,
+                            detail: Some(detail),
+                        });
+                    }
+                }
+                Ok(Done::default())
+            }
+        }
+    }
+
+    /// Gives a made entity its handle, which [`Handles::next`] named to the adapter.
+    fn made(&mut self, kind: EntityKind, made: A::Entity) -> Result<Done, Failure> {
+        let handle = self.give(kind, made).ok_or_else(exhausted)?;
+        Ok(Done {
+            handle: Some(handle),
+            answer: None,
+        })
+    }
+
+    fn give(&mut self, kind: EntityKind, made: A::Entity) -> Option<u64> {
+        match self.entities.next() {
+            Ok(_) => self.entities.give((kind, made)).ok(),
+            Err(_) => {
+                self.adapter.release(made);
+                None
+            }
+        }
+    }
+
+    /// Takes every entity back, the newest first.
+    fn release_all(&mut self) {
+        for (_, (_, made)) in self.entities.take_all() {
+            self.adapter.release(made);
+        }
+    }
+}
+
+fn exhausted() -> Failure {
+    Failure::with_detail(TmpResult::ResourcesExhausted, "no handle is left to give")
+}
+
+fn refusal(number: u64, failure: Failure) -> Confirm {
+    Confirm {
+        sequence_number: number,
+        result: failure.result,
+        handle: None,
+        detail: failure.detail,
+        answer: None,
+    }
+}
+
+/// The entity of `handle`, which must be of `kind`.
+fn entity<E>(
+    entities: &mut Handles<(EntityKind, E)>,
+    handle: u64,
+    kind: EntityKind,
+) -> Result<&mut E, Failure> {
+    match entities.get_mut(handle) {
+        Some((found, made)) if *found == kind => Ok(made),
+        _ => Err(unknown(handle, kind)),
+    }
+}
+
+/// The entity of `handle`, which must be of `kind`, taken out: its handle is gone.
+fn take<E>(
+    entities: &mut Handles<(EntityKind, E)>,
+    handle: u64,
+    kind: EntityKind,
+) -> Result<E, Failure> {
+    match entities.get(handle) {
+        Some((found, _)) if *found == kind => {}
+        _ => return Err(unknown(handle, kind)),
+    }
+    entities
+        .take(handle)
+        .map(|(_, made)| made)
+        .ok_or_else(|| unknown(handle, kind))
+}
+
+fn unknown(handle: u64, kind: EntityKind) -> Failure {
+    let mut detail = Text::new();
+    let _ = write!(detail, "no {kind:?} has the handle {handle}");
+    Failure {
+        result: TmpResult::UnknownHandle,
+        detail: Some(detail),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec;
+
+    use super::*;
+    use crate::tmp::tmp_msg_command::TmpMsgCommandPayload;
+    use crate::tmp::tmp_msg_reset::TmpMsgResetPayload;
+    use crate::tmp::tmp_msg_run_procedure::TmpMsgRunProcedurePayload;
+    use crate::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Made {
+        Session(u64),
+        Publisher(u64),
+        Query(u64),
+        Get(u64),
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        calls: Vec<&'static str>,
+        released: Vec<Made>,
+        statement_breaks: bool,
+        now: u64,
+        put_fails_at: Option<usize>,
+        puts: Vec<(Vec<u8>, u64)>,
+    }
+
+    impl Adapter for Fake {
+        type Entity = Made;
+
+        fn identity(&self) -> Identity {
+            Identity {
+                implementation: text("fake"),
+                abi: None,
+                statement_digest: None,
+                pics: None,
+                statement_holds: !self.statement_breaks,
+            }
+        }
+
+        fn release(&mut self, entity: Made) {
+            self.released.push(entity);
+        }
+
+        fn now_ns(&self) -> u64 {
+            self.now
+        }
+
+        fn wait_until_ns(&mut self, instant: u64) {
+            self.now = self.now.max(instant);
+        }
+
+        fn session_open(
+            &mut self,
+            _request: &TmpReqSessionOpenPayload<Heap>,
+            handle: u64,
+        ) -> Result<Made, Failure> {
+            self.calls.push("open");
+            Ok(Made::Session(handle))
+        }
+
+        fn publisher_declare(
+            &mut self,
+            session: &mut Made,
+            _request: &TmpReqPublisherDeclarePayload<Heap>,
+            handle: u64,
+        ) -> Result<Made, Failure> {
+            assert!(matches!(session, Made::Session(_)));
+            self.calls.push("publisher");
+            Ok(Made::Publisher(handle))
+        }
+
+        fn publisher_put(
+            &mut self,
+            publisher: &mut Made,
+            request: &TmpReqPublisherPutPayload<Heap>,
+        ) -> Result<(), Failure> {
+            assert!(matches!(publisher, Made::Publisher(_)));
+            if self.put_fails_at == Some(self.puts.len()) {
+                return Err(Failure::with_detail(TmpResult::Failed, "link down"));
+            }
+            self.puts
+                .push((request.payload.as_slice().to_vec(), self.now));
+            Ok(())
+        }
+
+        fn query_reply(
+            &mut self,
+            query: &mut Made,
+            _request: &TmpReqQueryReplyPayload<Heap>,
+        ) -> Result<(), Failure> {
+            assert!(matches!(query, Made::Query(_)));
+            self.calls.push("reply");
+            Ok(())
+        }
+
+        fn get(
+            &mut self,
+            _session: &mut Made,
+            _request: &TmpReqGetPayload<Heap>,
+            handle: u64,
+        ) -> Result<Made, Failure> {
+            self.calls.push("get");
+            Ok(Made::Get(handle))
+        }
+    }
+
+    fn hello(version: u64) -> Lower {
+        TmpLowerMessage::Hello(TmpMsgHelloPayload {
+            tmp_version: version,
+            suite: text("zenoh"),
+        })
+    }
+
+    fn command(number: u64, request: TmpRequest<Heap>) -> Lower {
+        TmpLowerMessage::Command(TmpMsgCommandPayload {
+            sequence_number: number,
+            request,
+        })
+    }
+
+    fn open() -> TmpRequest<Heap> {
+        TmpRequest::SESSIONOPEN(TmpReqSessionOpenPayload {
+            session_mode: TmpReqSessionOpenSessionMode::Peer,
+            connect_to: None,
+            listen_on: None,
+        })
+    }
+
+    fn publisher(session: u64) -> TmpRequest<Heap> {
+        TmpRequest::PUBLISHERDECLARE(TmpReqPublisherDeclarePayload {
+            session,
+            keyexpr: SceString::from_text("a/b").unwrap(),
+            priority: None,
+            congestion: None,
+            express: None,
+            reliability: None,
+        })
+    }
+
+    fn put(publisher: u64) -> TmpRequest<Heap> {
+        TmpRequest::PUBLISHERPUT(TmpReqPublisherPutPayload {
+            publisher,
+            payload: Bytes::from_slice(b"x").unwrap(),
+            encoding: None,
+            attachment: None,
+            sample_timestamp: None,
+        })
+    }
+
+    fn periodic(number: u64, publisher: u64, count: u64, size: u64) -> Lower {
+        TmpLowerMessage::RunProcedure(TmpMsgRunProcedurePayload {
+            sequence_number: number,
+            compound: TmpCompound::PeriodicPut(TmpProcPeriodicPutPayload {
+                publisher,
+                count,
+                period_us: 10,
+                payload_size: size,
+            }),
+        })
+    }
+
+    fn confirm(upper: Upper) -> Confirm {
+        match upper {
+            TmpUpperMessage::Confirm(confirm) => confirm,
+            other => panic!("not a confirm: {other:?}"),
+        }
+    }
+
+    fn reply(upper: Upper) -> TmpMsgHelloReplyPayload<Heap> {
+        match upper {
+            TmpUpperMessage::HelloReply(reply) => reply,
+            other => panic!("not a hello-reply: {other:?}"),
+        }
+    }
+
+    fn detail(confirm: &Confirm) -> String {
+        confirm
+            .detail
+            .as_ref()
+            .map(|d| d.as_str().into())
+            .unwrap_or_default()
+    }
+
+    /// An executor a hello was accepted by, a session opened (handle 1) and a publisher on it
+    /// declared (handle 2), numbers 1 and 2 used.
+    fn with_publisher() -> Executor<Fake> {
+        let mut executor = Executor::new(Fake::default());
+        reply(executor.receive(&hello(TMP_VERSION)));
+        assert_eq!(
+            confirm(executor.receive(&command(1, open()))).handle,
+            Some(1)
+        );
+        assert_eq!(
+            confirm(executor.receive(&command(2, publisher(1)))).handle,
+            Some(2)
+        );
+        executor
+    }
+
+    #[test]
+    fn a_hello_of_this_version_is_answered_with_the_identity() {
+        let mut executor = Executor::new(Fake::default());
+        let answer = reply(executor.receive(&hello(TMP_VERSION)));
+        assert_eq!(answer.refusal, None);
+        assert_eq!(answer.tmp_version, TMP_VERSION);
+        assert_eq!(answer.implementation.as_str(), "fake");
+        assert_eq!(
+            confirm(executor.receive(&command(1, open()))).result,
+            TmpResult::Ok
+        );
+    }
+
+    #[test]
+    fn a_hello_of_another_version_is_refused_and_opens_nothing() {
+        let mut executor = Executor::new(Fake::default());
+        let answer = reply(executor.receive(&hello(TMP_VERSION + 1)));
+        assert_eq!(answer.refusal, Some(TmpResult::TmpVersion));
+        let refused = confirm(executor.receive(&command(1, open())));
+        assert_eq!(refused.result, TmpResult::Sequence);
+        assert!(executor.adapter().calls.is_empty());
+    }
+
+    #[test]
+    fn a_build_its_statement_does_not_describe_is_refused() {
+        let mut executor = Executor::new(Fake {
+            statement_breaks: true,
+            ..Fake::default()
+        });
+        let answer = reply(executor.receive(&hello(TMP_VERSION)));
+        assert_eq!(answer.refusal, Some(TmpResult::StatementMismatch));
+        assert_eq!(
+            confirm(executor.receive(&command(1, open()))).result,
+            TmpResult::Sequence
+        );
+    }
+
+    #[test]
+    fn a_command_before_any_hello_is_not_run() {
+        let mut executor = Executor::new(Fake::default());
+        let refused = confirm(executor.receive(&command(1, open())));
+        assert_eq!(refused.result, TmpResult::Sequence);
+        assert_eq!(detail(&refused), "no hello was accepted");
+        assert!(executor.adapter().calls.is_empty());
+    }
+
+    #[test]
+    fn an_entity_has_the_handle_its_adapter_was_told() {
+        let mut executor = with_publisher();
+        assert_eq!(executor.adapter().calls, ["open", "publisher"]);
+        let done = confirm(executor.receive(&command(3, put(2))));
+        assert_eq!(done.result, TmpResult::Ok);
+        assert_eq!(executor.adapter().puts, vec![(b"x".to_vec(), 0)]);
+    }
+
+    #[test]
+    fn the_last_number_again_is_answered_with_its_confirm_and_not_run() {
+        let mut executor = Executor::new(Fake::default());
+        reply(executor.receive(&hello(TMP_VERSION)));
+        let first = confirm(executor.receive(&command(1, open())));
+        let again = confirm(executor.receive(&command(1, open())));
+        assert_eq!(first, again);
+        assert_eq!(executor.adapter().calls, ["open"]);
+    }
+
+    #[test]
+    fn a_number_out_of_turn_is_refused_and_not_run() {
+        let mut executor = Executor::new(Fake::default());
+        reply(executor.receive(&hello(TMP_VERSION)));
+        let refused = confirm(executor.receive(&command(2, open())));
+        assert_eq!(refused.result, TmpResult::Sequence);
+        assert_eq!(refused.sequence_number, 2);
+        assert_eq!(detail(&refused), "expected 1");
+        assert!(executor.adapter().calls.is_empty());
+        assert_eq!(
+            confirm(executor.receive(&command(1, open()))).result,
+            TmpResult::Ok
+        );
+    }
+
+    #[test]
+    fn a_handle_of_no_entity_or_of_another_kind_is_unknown() {
+        let mut executor = with_publisher();
+        let none = confirm(executor.receive(&command(3, publisher(9))));
+        assert_eq!(none.result, TmpResult::UnknownHandle);
+        let session = confirm(executor.receive(&command(4, put(1))));
+        assert_eq!(session.result, TmpResult::UnknownHandle);
+        assert_eq!(detail(&session), "no Publisher has the handle 1");
+        assert_eq!(executor.adapter().calls, ["open", "publisher"]);
+        assert!(executor.adapter().puts.is_empty());
+    }
+
+    #[test]
+    fn a_request_the_adapter_does_not_implement_is_unsupported() {
+        let mut executor = with_publisher();
+        let token = TmpRequest::TOKENDECLARE(TmpReqTokenDeclarePayload {
+            session: 1,
+            keyexpr: SceString::from_text("a/b").unwrap(),
+        });
+        let answer = confirm(executor.receive(&command(3, token)));
+        assert_eq!(answer.result, TmpResult::Unsupported);
+        assert_eq!(answer.handle, None);
+    }
+
+    #[test]
+    fn a_reset_takes_every_entity_back_and_the_handles_go_on() {
+        let mut executor = with_publisher();
+        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 3 });
+        assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
+        assert_eq!(
+            executor.adapter().released,
+            [Made::Publisher(2), Made::Session(1)]
+        );
+        assert_eq!(
+            confirm(executor.receive(&command(4, put(2)))).result,
+            TmpResult::UnknownHandle
+        );
+        assert_eq!(
+            confirm(executor.receive(&command(5, open()))).handle,
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn a_new_hello_takes_every_entity_back_and_starts_again() {
+        let mut executor = with_publisher();
+        reply(executor.receive(&hello(TMP_VERSION)));
+        assert_eq!(executor.adapter().released.len(), 2);
+        assert_eq!(
+            confirm(executor.receive(&command(1, open()))).handle,
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_periodic_put_sends_its_numbered_payloads_on_its_period() {
+        let mut executor = with_publisher();
+        executor.adapter().now = 1_000;
+        assert_eq!(
+            confirm(executor.receive(&periodic(3, 2, 3, 9))).result,
+            TmpResult::Ok
+        );
+        let numbered = |n: u8| vec![0, 0, 0, 0, 0, 0, 0, n, 0];
+        assert_eq!(
+            executor.adapter().puts,
+            vec![
+                (numbered(0), 1_000),
+                (numbered(1), 11_000),
+                (numbered(2), 21_000)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_periodic_put_out_of_its_bounds_sends_nothing() {
+        let mut executor = with_publisher();
+        for (number, count, size) in [(3, 0, 8), (4, 1, 7), (5, 1, 4097)] {
+            let refused = confirm(executor.receive(&periodic(number, 2, count, size)));
+            assert_eq!(refused.result, TmpResult::InvalidArgument, "{count} {size}");
+        }
+        let session = confirm(executor.receive(&periodic(6, 1, 1, 8)));
+        assert_eq!(session.result, TmpResult::UnknownHandle);
+        assert!(executor.adapter().puts.is_empty());
+    }
+
+    #[test]
+    fn a_periodic_put_stops_at_the_put_that_fails() {
+        let mut executor = with_publisher();
+        executor.adapter().put_fails_at = Some(1);
+        let failed = confirm(executor.receive(&periodic(3, 2, 3, 8)));
+        assert_eq!(failed.result, TmpResult::Failed);
+        assert_eq!(detail(&failed), "put 1: link down");
+        assert_eq!(executor.adapter().puts.len(), 1);
+    }
+
+    #[test]
+    fn a_query_is_indicated_under_a_handle_a_reply_names() {
+        let mut executor = with_publisher();
+        let query = Observation::Query {
+            queryable: 7,
+            query: Made::Query(0),
+            selector: text("a/b"),
+            payload: None,
+        };
+        let indicated = executor.observed(42, query).expect("an indication");
+        let TmpUpperMessage::Indication(indication) = indicated else {
+            panic!("not an indication");
+        };
+        assert_eq!(indication.at_ns, 42);
+        let TmpReport::QUERY(query) = indication.report else {
+            panic!("not a query");
+        };
+        assert_eq!((query.queryable, query.query), (7, 3));
+        let answer = TmpRequest::QUERYREPLY(TmpReqQueryReplyPayload {
+            query: 3,
+            keyexpr: None,
+            payload: Bytes::new(),
+            is_error: None,
+        });
+        assert_eq!(
+            confirm(executor.receive(&command(3, answer))).result,
+            TmpResult::Ok
+        );
+        assert_eq!(executor.adapter().calls, ["open", "publisher", "reply"]);
+    }
+
+    #[test]
+    fn nothing_is_indicated_before_a_hello_and_a_query_is_released() {
+        let mut executor = Executor::new(Fake::default());
+        let query = Observation::Query {
+            queryable: 1,
+            query: Made::Query(0),
+            selector: text("a/b"),
+            payload: None,
+        };
+        assert!(executor.observed(1, query).is_none());
+        assert_eq!(executor.adapter().released, [Made::Query(0)]);
+    }
+
+    #[test]
+    fn the_end_of_a_get_takes_its_entity_back() {
+        let mut executor = with_publisher();
+        let get = TmpRequest::GET(TmpReqGetPayload {
+            session: 1,
+            selector: text("a/b"),
+            target: None,
+            consolidation: None,
+            query_timeout: None,
+            payload: None,
+        });
+        assert_eq!(confirm(executor.receive(&command(3, get))).handle, Some(3));
+        let end = executor.observed(5, Observation::ReplyEnd { get: 3 });
+        assert!(matches!(
+            end,
+            Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+                report: TmpReport::REPLYEND(TmpIndReplyEndPayload { get: 3 }),
+                ..
+            }))
+        ));
+        assert_eq!(executor.adapter().released, [Made::Get(3)]);
+    }
+
+    #[test]
+    fn a_frame_is_read_and_its_answer_written() {
+        let frame = TmpLower {
+            pdu: hello(TMP_VERSION).into_storage(),
+        }
+        .encode_to_vec()
+        .expect("encode");
+        let mut executor = Executor::new(Fake::default());
+        let answer = write(executor.receive(&read(&frame).expect("read"))).expect("write");
+        let mut cursor = SceCursor::new(&answer);
+        let upper = TmpUpper::decode(&mut cursor).expect("decode");
+        let reply = upper.pdu.as_hello_reply().expect("a hello-reply");
+        assert_eq!((reply.tmp_version, reply.refusal), (TMP_VERSION, None));
+        assert_eq!(cursor.remaining(), 0);
+    }
+
+    #[test]
+    fn a_frame_with_bytes_past_its_message_is_unreadable() {
+        let mut frame = TmpLower {
+            pdu: hello(TMP_VERSION).into_storage(),
+        }
+        .encode_to_vec()
+        .expect("encode");
+        frame.push(0);
+        assert_eq!(read(&frame), Err(Unreadable::Trailing { bytes: 1 }));
+        assert_eq!(
+            read(&[0xa0]),
+            Err(Unreadable::Codec(CodecError::CborRequiredKeyMissing))
+        );
+    }
+
+    #[test]
+    fn a_text_past_its_bound_is_cut_at_a_character() {
+        let long = "é".repeat(200);
+        assert_eq!(text(&long).as_str().len(), 254);
+    }
+}

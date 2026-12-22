@@ -9,6 +9,8 @@
 //! what it must do is the same above every implementation, so it is written once here, and an
 //! adapter maps the abstract service primitives to one API family.
 //!
+//! - [`executor`]: the answer to each message of the lower tester, and an [`executor::Adapter`]
+//!   that calls one API family.
 //! - [`sequence`]: every command is carried out at most once, and one sent again is answered with
 //!   the confirm it had.
 //! - [`handle`]: the upper tester names the entities a command makes, and never names two alike.
@@ -18,6 +20,7 @@
 
 extern crate alloc;
 
+pub mod executor;
 pub mod handle;
 pub mod sequence;
 pub mod tmp;

@@ -39,6 +39,12 @@ impl<E> Handles<E> {
         }
     }
 
+    /// The handle [`Self::give`] gives next, which a request names to the implementation before
+    /// the entity it makes exists.
+    pub fn next(&self) -> Result<u64, Exhausted> {
+        self.next.ok_or(Exhausted)
+    }
+
     /// Gives `entity` a handle no entity had since the last `hello-reply`.
     pub fn give(&mut self, entity: E) -> Result<u64, Exhausted> {
         let handle = self.next.ok_or(Exhausted)?;
@@ -120,6 +126,11 @@ mod tests {
             vec![(3, "subscriber"), (2, "publisher"), (1, "session")]
         );
         assert!(h.is_empty());
+        assert_eq!(
+            h.next(),
+            Ok(4),
+            "the next handle is named before it is given"
+        );
         assert_eq!(h.give("again"), Ok(4), "no handle is given twice");
     }
 
@@ -131,6 +142,7 @@ mod tests {
         };
         assert_eq!(h.give("last"), Ok(u64::MAX));
         assert_eq!(h.give("more"), Err(Exhausted));
+        assert_eq!(h.next(), Err(Exhausted));
         assert_eq!(h.get(u64::MAX), Some(&"last"));
     }
 
