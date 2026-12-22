@@ -1762,7 +1762,10 @@ fn lend_left_request<
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         &mut admit,
     );
-    match crate::driver_loop::lend_request(walk, on_event) {
+    let lent = on_event.lend_request(walk);
+    // The frame's records end with the Request, as after any walk of them.
+    on_event.end_records();
+    match lent {
         Ok(read) => record_at.saturating_add(read),
         Err(parse_err) => {
             end_by(engine, UnitEnd::Unread(parse_err), on_event);

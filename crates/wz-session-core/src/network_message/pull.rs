@@ -69,9 +69,21 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
 /// ([`lend_view`]): a record a receive lends apart from the walk of its frame
 /// (`crate::driver_loop::lend_request`). How many bytes of `payload` it was.
 #[cfg(all(
-    feature = "session-unicast",
     feature = "codec-request",
-    feature = "rx-request"
+    feature = "rx-request",
+    any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                feature = "alloc"
+            )
+        )
+    )
 ))]
 #[inline(always)]
 pub(super) fn lend_request<'f, E: EachRecord<'f>>(
@@ -144,8 +156,12 @@ fn lend_next<'f, E: EachRecord<'f>>(
         // did not ask for is a MID with no decoder here, and ends the pull of its frame.
         #[cfg(all(feature = "codec-push", feature = "rx-push"))]
         wire_const::N_MID_PUSH => lend_view::<PushRead<'f>, E>(rules, cursor, each),
+        // A consumer that has each Request lent by the one lend of a Request stops its walk before
+        // each ([`EachRecord::READS_REQUESTS`]), and its walk is built with no read of one.
         #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-        wire_const::N_MID_REQUEST => lend_view::<super::RequestRead<'f>, E>(rules, cursor, each),
+        wire_const::N_MID_REQUEST if E::READS_REQUESTS => {
+            lend_view::<super::RequestRead<'f>, E>(rules, cursor, each)
+        }
         // A build that answers no query and hands no publication reads no Request: one that
         // arrives is refused by name and ends the walk of its frame, as a Put or a Del body is
         // refused where the build names neither (`CodecError::VariantArmNotBuilt`).

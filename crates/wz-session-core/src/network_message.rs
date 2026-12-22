@@ -2270,8 +2270,24 @@ pub(crate) fn walk_each_record<'f>(
 /// counts a record the walk lends, offered to `ingress`, and handed to `each` by the one read of
 /// a Request (`pull::lend_request`). How many bytes it was.
 #[cfg(all(
-    feature = "codec-frame",
-    feature = "session-unicast",
+    any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                feature = "alloc"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        )
+    ),
     feature = "codec-request",
     feature = "rx-request"
 ))]
@@ -2367,6 +2383,9 @@ struct Counting<'c, E> {
     ))
 ))]
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    const READS_REQUESTS: bool = E::READS_REQUESTS;
+
     // Inlined into the read of each kind, as the consumer it wraps is (`pull::hand_over`).
     #[inline(always)]
     fn take_record(
@@ -2458,6 +2477,9 @@ struct Admitting<'c, 'i, E> {
     )
 ))]
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    const READS_REQUESTS: bool = E::READS_REQUESTS;
+
     // Inlined into the read of each kind, as the consumer it wraps is (`pull::hand_over`).
     #[inline(always)]
     fn take_record(
@@ -2566,6 +2588,12 @@ fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass
     )
 ))]
 pub(crate) trait EachRecord<'f> {
+    /// Whether the walk reads a Request itself. A consumer that has each lent by the one lend of a
+    /// Request (`crate::driver_loop::lend_request`) answers `false` and stops the walk before
+    /// each ([`Self::takes`]): its walk is built with no read of a Request.
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    const READS_REQUESTS: bool = true;
+
     /// Take `one`; an `Err` ends the walk after it and is the walk's answer.
     fn take_record(
         &mut self,

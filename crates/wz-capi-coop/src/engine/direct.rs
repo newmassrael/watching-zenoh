@@ -2550,10 +2550,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owes_unkept()
     }
 
-    /// A link's Request is lent once the walk of its frame has returned
-    /// (`wz_session_core::drive`), so what its queryables and subscribers are called with runs on
-    /// none of the walk's frames. A group's walk lends none apart: it hands its members' Requests
-    /// as it reads them.
+    /// A link's Request, and a group member's, is lent once the walk of its frame has returned
+    /// (`wz_session_core::drive`, `wz_session_core::multicast_rx`), so what its queryables and
+    /// subscribers are called with runs on none of the walk's frames.
     #[cfg(any(feature = "queryable", feature = "push"))]
     fn hands_requests_apart(&self) -> bool {
         true
