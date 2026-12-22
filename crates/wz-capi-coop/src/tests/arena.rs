@@ -3313,8 +3313,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
             #[cfg(feature = "gossip")]
             whatami: wz_session_core::WhatAmI::Peer,
             #[cfg(feature = "gossip")]
-            gossip: Some(wz_router_core::gossip::GossipPolicy::shipped(
-                wz_session_core::WhatAmI::Peer,
+            gossip: Some(crate::GossipAsk::of(
+                wz_router_core::gossip::GossipPolicy::shipped(wz_session_core::WhatAmI::Peer),
             )),
             ..config
         })

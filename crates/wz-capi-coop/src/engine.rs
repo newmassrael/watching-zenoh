@@ -1630,9 +1630,32 @@ impl InterestTimeout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterestTimeout {}
 
-/// What [`CoopConfig::gossip`] holds: the policy the session gossips under (`gossip`).
+/// What [`CoopConfig::gossip`] holds: the policy the session gossips under, and how long its open
+/// waits for the nodes that gossip makes it dial (`gossip`).
 #[cfg(feature = "gossip")]
-pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GossipAsk {
+    /// The policy the session gossips under.
+    pub policy: wz_router_core::gossip::GossipPolicy,
+    /// How long the open waits for the faces it dials to the nodes its gossip names, in
+    /// milliseconds from when it begins to wait for its faces besides the dial role's: zenoh's
+    /// `scouting/delay`, past which the open returns with them still under way. Zero waits for
+    /// none, as zenoh's open where `open/return_conditions/connect_scouted` is off.
+    pub start_window_ms: u32,
+}
+
+#[cfg(feature = "gossip")]
+impl GossipAsk {
+    /// `policy`, its open waiting `scouting/delay`'s shipped default for the nodes the gossip
+    /// names ([`wz_router_core::gossip::SCOUTING_DELAY_MS`]): what an ABI that states no delay
+    /// asks.
+    pub const fn of(policy: wz_router_core::gossip::GossipPolicy) -> Self {
+        Self {
+            policy,
+            start_window_ms: wz_router_core::gossip::SCOUTING_DELAY_MS as u32,
+        }
+    }
+}
 
 #[cfg(wz_gossip_rows)]
 impl CoopConfig {
@@ -15214,10 +15237,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = beside;
         // The gossip over the rows the lend filled.
         #[cfg(wz_gossip_rows)]
-        let session_gossip = gossip
-            .and_then(|rows| gossip::SessionGossip::of(&wire, config.whatami, config.gossip, rows));
+        let session_gossip = gossip.and_then(|rows| {
+            gossip::SessionGossip::of(
+                &wire,
+                config.whatami,
+                config.gossip.map(|ask| ask.policy),
+                rows,
+            )
+        });
         #[cfg(all(feature = "gossip", not(wz_gossip_rows)))]
-        let session_gossip = gossip::SessionGossip::of(&wire, config.whatami, config.gossip);
+        let session_gossip =
+            gossip::SessionGossip::of(&wire, config.whatami, config.gossip.map(|ask| ask.policy));
         // The engine's place, claimed by the lend, its state's parts the lend wrote there, the links
         // among them. The rest of the state is written below where it stays, each field from the
         // local it was made in, so no part of it is moved whole on its way, and the lock is made

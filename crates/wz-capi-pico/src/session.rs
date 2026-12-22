@@ -5890,9 +5890,11 @@ unsafe fn place_session(
                 interest_timeout: None,
                 // zenoh-pico has no namespace.
                 namespace: None,
-                // How the session gossips, from its document's `scouting/gossip` keys.
+                // How the session gossips, from its document's `scouting/gossip` keys; its open waits
+                // for the nodes the gossip names for upstream's `scouting/delay`, which the
+                // document's door does not read.
                 #[cfg(feature = "gossip")]
-                gossip,
+                gossip: gossip.map(wz_capi_coop::GossipAsk::of),
                 // zenoh-pico has no gossip: its peers are introduced by scouting alone.
                 #[cfg(not(feature = "gossip"))]
                 gossip: None,
