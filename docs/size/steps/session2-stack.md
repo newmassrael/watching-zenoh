@@ -116,7 +116,10 @@ its reader to lend the Request where it lies (`UnitReader::lend_request`). For a
 (`drive::LinkUnits`) lends it by one out-of-line body, `drive::lend_left_request`: the frame's
 head read again at the unit, one record read by the Request's reader (`pull::lend_request`) and
 handed by the sink's hand of a Request (`DirectSink::request`). The walk goes on after it, in the
-same `Frame` once the host takes another record, or at the next transport message.
+same `Frame` once the host takes another record, or at the next transport message. The stop does
+not end the frame's records (`EventSink::end_records`): the lent Request does, as a record of its
+frame, so what a run of Pushes before it put off is done before its callback runs, as when the
+walk handed it.
 
 The lend happens inside the link's lend of its unit, not after it, because most links keep
 nothing they read (`SessionDatagramLink::keeps_input` is false by default: a memory link, the
