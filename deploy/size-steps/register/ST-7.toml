@@ -1,0 +1,17 @@
+title = "the open in stages, each stage's values alone on the stack"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "not-started"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Structural replacement of the open's chain: s1 8,968 B (bbacf34f5e) against the compared
+# library's 6,624 B in the same run; steps ST-7a to ST-7d in the design's section 5.
+estimate = [-300, 0]
+deletes = [
+    "endpoint_extent's whole LinkConfigRead on the judging and writing paths",
+    "the admission's call in the lend and the second reading of each text",
+    "the copy of the statements and the config's slot and copies in assemble_at",
+    "assemble_at's one frame of every branch",
+]
+after = ["ST-4b"]

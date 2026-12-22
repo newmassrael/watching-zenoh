@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The open path's stack (s1 8,968 B against the reference's 6,624 B) is answered by a structural replacement, ST-7, instead of further diets: a design note reads zenoh-pico's open chain with its frame bytes, names the wz bodies the replacement deletes, and orders four steps with their proof tables; ST-4c and ST-4d are folded into it.
+'''
+changes = '''
+- docs/size/steps/open-stages.md: pico's open chains (executor init 4,456, link and handshake 2,680), wz's chain, targets per form, the bodies deleted, steps ST-7a..ST-7d with proof tables.
+- deploy/size-steps/register/ST-7.toml: the replacement's row (not-started).
+- deploy/size-steps/register: ST-4c and ST-4d marked folded into ST-7.
+- deploy/size_register.toml: the note registered as a document.
+'''
+verification = '''
+- size_register_gate --check: rc 0.
+- Static gates (15 python gates, facade_forward, prose_feature, deterministic_test_layer, fact_owner --check): rc 0; fact_owner --entities rc 1 is the workspace baseline and names none of this change.
+- No code changes; images unchanged.
+'''
+carry = '''
+- ST-7a..ST-7d land as their steps are ready; each step's measured s1 goes into ST-7.toml.
+'''
