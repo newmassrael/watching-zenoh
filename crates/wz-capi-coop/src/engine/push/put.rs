@@ -481,8 +481,9 @@ struct UnheldLegs<'l, 'a> {
 }
 
 /// The leg a pass of a put sends each face it walks (`Session::unheld_pass`): the put's legs, how
-/// they are sent, the passes before it and the faces found with no room. Sent in the pass's own
-/// frame (`Session::leg_on_link`), where a closure's call would be left out of line.
+/// they are sent and the passes before it, each face found with no room put in the set the walk
+/// lends it. Sent in the pass's own frame (`Session::leg_on_link`), where a closure's call would
+/// be left out of line.
 #[cfg(wz_face_places)]
 struct PassLeg<
     'p,
@@ -496,17 +497,20 @@ struct PassLeg<
     legs: &'p UnheldLegs<'l, 'a>,
     how: FaceSend,
     again: Option<&'p Again>,
-    no_room: &'p mut DroppedOn,
 }
 
 #[cfg(wz_face_places)]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    direct::FaceLeg<C, SinkOf<L>> for PassLeg<'_, '_, '_, L, C, Abi>
+    direct::FaceLeg<C, SinkOf<L>, DroppedOn> for PassLeg<'_, '_, '_, L, C, Abi>
 {
     #[inline(always)]
-    fn send(&mut self, tx: LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> {
+    fn send(
+        &mut self,
+        tx: LinkTxOf<'_, C, L>,
+        no_room: &mut DroppedOn,
+    ) -> Result<usize, FanoutError> {
         self.session
-            .leg_on_link(self.legs, self.how, self.again, tx, self.no_room)
+            .leg_on_link(self.legs, self.how, self.again, tx, no_room)
     }
 }
 
@@ -3345,7 +3349,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             legs,
             how,
             again,
-            no_room,
         };
         // A droppable put's first pass is dropped where another holder has a face's place
         // or a wait stands ahead of it there, as its queue profile drops it
@@ -3358,6 +3361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             legs.reached,
             again.map(Again::faces),
             &mut on,
+            no_room,
         );
         if pass.is_err() {
             pass
