@@ -134,6 +134,16 @@ MEASURED = frozenset({"coverage", "tsan", "asan"})
 SAFETY = frozenset({"coverage", "asan"})
 SANITIZED = frozenset({"tsan", "asan"})
 MIRI = frozenset({"miri"})
+# The tests of rows a holder reaches past their table's borrows (units `row-holds`): each filter
+# names tests every form of the unit builds.
+ROW_HOLDS = ("slot_map::tests::two_rows_of_one_walk_",
+             "slot_map::tests::a_table_keeps_its_rows_apart_",
+             "_tables_head_kept_past_its_borrows_",
+             "session_tables::tests::a_hold_kept_across_",
+             "session_tables::tests::a_retracted_hold_",
+             "session_tables::tests::a_key_expression_declaration_names_its_row",
+             "session_tables::tests::a_declarations_facts_are_read_at_its_counts_address",
+             "session_tables::tests::one_declaration_puts_an_entity_of_every_kind_in_its_own_table")
 # Between a unit and its crate in a part's name, which neither holds; and the legs a sanitizer's lane
 # runs beside its units (`scripts/verify.sh`).
 PART_SEP = "."
@@ -201,6 +211,14 @@ UNITS: tuple[Unit, ...] = (
          filters=("slot_map::tests::a_paged_", "on_use::tests::a_page_holds_")),
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
+    # A row a holder reaches by its address past the table's borrows, two rows one walk hands held
+    # at once, and a hold whose declaration went read while its slot takes later ones on another
+    # thread: on the growable, on-use and region tables, and in the fixed form on the fixed tables
+    # too, whose rows lie in them.
+    Unit("row-holds", "wz-session-core", "args", (), lanes=MIRI, filters=ROW_HOLDS),
+    Unit("row-holds-fixed", "wz-session-core", "args",
+         ("--no-default-features", "--features", "alloc,bounded-heapless"), lanes=MIRI,
+         filters=ROW_HOLDS),
     Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::arena::",)),
     # The same tables in the one-lock form (`wz_one_lock`: a read task beside the program's calls,
     # no lock of a value's own), where every link's values lie under the session's one lock and a
@@ -604,6 +622,17 @@ def selftest() -> int:
         cases += 1
     else:
         raise AssertionError("a shard of no part was dealt")
+
+    # The aliasing model the interpreter's lane judges by is a variable of its caller's
+    # (`WZ_MIRI_BORROWS`, scripts/verify.sh), and bx gives a run, and keys its call and its kept
+    # verdict by, only the variables bx.toml's `[env] pass` names: one it did not name ran the
+    # default model under the other's key. Red if bx.toml stops passing it, or verify.sh reads the
+    # model by another name.
+    passed = re.search(r"^pass = \[(.*)\]$", (ROOT / "bx.toml").read_text(encoding="utf-8"), re.MULTILINE)
+    verify_text = (ROOT / "scripts" / "verify.sh").read_text(encoding="utf-8")
+    assert "${WZ_MIRI_BORROWS:-stacked}" in verify_text, "verify.sh reads the model by another name"
+    assert passed is not None and '"WZ_MIRI_BORROWS"' in passed.group(1).split(", "), passed and passed.group(1)
+    cases += 1
 
     # The profile's arguments: the shape wz_config prints, the engine, and the list without it.
     args = parse_profile_args("--no-default-features --features os-host,peer,query\n")
