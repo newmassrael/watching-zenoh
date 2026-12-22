@@ -1108,6 +1108,16 @@ impl LinkKeys {
     pub const fn has(self, key: LinkKey) -> bool {
         self.0 & (1 << key as u64) != 0
     }
+
+    /// How many keys the set holds.
+    pub const fn count(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// How many keys of the set come before `key`: its row among them ([`PickedWords`]).
+    const fn rank(self, key: LinkKey) -> usize {
+        (self.0 & ((1 << key as u64) - 1)).count_ones() as usize
+    }
 }
 
 /// The keys a link's statement reads of its endpoint (`link-settings`): its batch and whether it
@@ -1343,6 +1353,69 @@ impl<'a> LinkWords<'a> {
     }
 }
 
+/// The words a walk took of a few keys, each in its row among them ([`read_link_words`]): for a
+/// reader that reads no other key, which holds room for those alone, not for every key of the
+/// build ([`LinkWords`]). `N` is the count of the keys read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PickedWords<'a, const N: usize> {
+    keys: LinkKeys,
+    words: [Option<&'a str>; N],
+}
+
+impl<'a, const N: usize> PickedWords<'a, N> {
+    /// The value taken of `key`, `None` where the span states none or `key` was not read.
+    #[inline]
+    pub fn get(&self, key: LinkKey) -> Option<&'a str> {
+        if !self.keys.has(key) {
+            return None;
+        }
+        self.words.get(self.keys.rank(key)).copied().flatten()
+    }
+
+    /// The values of the keys read that have a row, as a reading of every key reads them
+    /// ([`LinkConfigRead::row`]): a value its row refuses states nothing.
+    pub fn row(&self) -> LinkConfigRow {
+        let mut row = LinkConfigRow::default();
+        for key in [
+            LinkKey::SoSndbuf,
+            LinkKey::SoRcvbuf,
+            LinkKey::BatchSize,
+            LinkKey::Batching,
+        ] {
+            if let Some(value) = self.get(key) {
+                let _ = key.read_into(&mut row, value);
+            }
+        }
+        row
+    }
+}
+
+/// The one walk of [`read_link_config`] over `config`, keeping the words of `keys` alone, each in
+/// its row among them, where `N` is their count: for a reader of a few keys of an endpoint (a
+/// link's statement of it), whose frame then holds those and not the reading of every key.
+#[inline]
+pub fn read_link_words<const N: usize>(
+    config: &str,
+    keys: LinkKeys,
+    rule: PairRule,
+) -> PickedWords<'_, N> {
+    debug_assert_eq!(keys.count(), N, "a row for each key read");
+    let mut picked = PickedWords {
+        keys,
+        words: [None; N],
+    };
+    walk_pairs(config, keys, rule, Some(WordsAt::Ranked(&mut picked.words)));
+    picked
+}
+
+/// Where a walk writes the words it takes ([`walk_pairs`]).
+enum WordsAt<'w, 'a> {
+    /// Each at its key's row of the build's table.
+    Table(&'w mut LinkWords<'a>),
+    /// Each at its key's row among the keys read ([`PickedWords`]).
+    Ranked(&'w mut [Option<&'a str>]),
+}
+
 /// What [`read_link_config`] read of a span.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LinkConfigRead<'a> {
@@ -1392,7 +1465,7 @@ pub fn read_link_config_in<'a, 'p>(
     place: &'p mut core::mem::MaybeUninit<LinkConfigRead<'a>>,
 ) -> &'p mut LinkConfigRead<'a> {
     let read = place.write(LinkConfigRead::default());
-    let extent = walk_pairs(config, keys, rule, Some(&mut read.words));
+    let extent = walk_pairs(config, keys, rule, Some(WordsAt::Table(&mut read.words)));
     read.left = extent.left;
     read.malformed = extent.malformed;
     read.taken = extent.taken;
@@ -1425,14 +1498,14 @@ pub fn config_extent(config: &str, keys: LinkKeys, rule: PairRule) -> ConfigExte
 }
 
 /// The one walk of a span's pairs by `rule`, the value taken of each key of `keys` written into
-/// `words` where there are any. Out of line: one body for the reader of the values and the reader
-/// of the extent alike.
+/// `words` where there are any. Out of line: one body for the readers of the values and the
+/// reader of the extent alike.
 #[inline(never)]
 fn walk_pairs<'a>(
     config: &'a str,
     keys: LinkKeys,
     rule: PairRule,
-    mut words: Option<&mut LinkWords<'a>>,
+    mut words: Option<WordsAt<'_, 'a>>,
 ) -> ConfigExtent {
     let mut extent = ConfigExtent::default();
     let stops = rule.unknown == UnknownKey::Stop;
@@ -1477,10 +1550,15 @@ fn walk_pairs<'a>(
             }
             continue;
         };
-        if let Some(word) = words
-            .as_deref_mut()
-            .and_then(|words| words.0.get_mut(at))
-            .filter(|word| word.is_none() || rule.repeated == RepeatedKey::Last)
+        let slot = match words.as_mut() {
+            Some(WordsAt::Table(words)) => words.0.get_mut(at),
+            Some(WordsAt::Ranked(words)) => match LinkKey::TABLE.get(at) {
+                Some(key) => words.get_mut(keys.rank(*key)),
+                None => None,
+            },
+            None => None,
+        };
+        if let Some(word) = slot.filter(|word| word.is_none() || rule.repeated == RepeatedKey::Last)
         {
             *word = Some(value);
         }
@@ -2327,6 +2405,43 @@ mod tests {
     /// The reader takes the path, the first `file_mask` of the config span (never of the
     /// metadata) and the metadata apart. Turned red by a reader that reads the mask out of the
     /// metadata, takes the last of two, or keeps a separator in the path.
+    /// A reading of a few keys keeps the word of each at its row among them, as a reading of every
+    /// key takes it (the last of a key given twice where the rule takes the last), none of a key
+    /// it was not asked for, and reads their row alike. Turned red by a word written at its key's
+    /// row of the build's table (`WordsAt::Ranked`), which the few rows have no room for.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_reading_of_a_few_keys_keeps_their_words_alone() {
+        use super::{read_link_config, read_link_words, LinkKey, PairRule, BATCH_KEYS, RETRY_KEYS};
+        let keys = BATCH_KEYS.and(RETRY_KEYS);
+        let config =
+            "batch_size=512;retry_period_max_ms=9;retry_period_init_ms=5;batching=off;batch_size=1024";
+        for rule in [PairRule::PICO, PairRule::ZENOH] {
+            let picked = read_link_words::<5>(config, keys, rule);
+            let whole = read_link_config(config, keys, rule);
+            for key in [
+                LinkKey::BatchSize,
+                LinkKey::Batching,
+                LinkKey::RetryPeriodInitMs,
+                LinkKey::RetryPeriodMaxMs,
+                LinkKey::RetryPeriodIncreaseFactor,
+            ] {
+                assert_eq!(picked.get(key), whole.words.get(key), "{key:?}");
+            }
+            assert_eq!(picked.get(LinkKey::SoSndbuf), None, "a key not asked for");
+            assert_eq!(picked.row(), whole.row);
+        }
+        let picked = read_link_words::<5>(config, keys, PairRule::PICO);
+        assert_eq!(
+            (
+                picked.get(LinkKey::BatchSize),
+                picked.get(LinkKey::RetryPeriodInitMs)
+            ),
+            (Some("1024"), Some("5")),
+            "CONTROL: the words were taken, the last of a key given twice"
+        );
+    }
+
     #[test]
     fn the_unixpipe_reader_takes_the_path_mask_and_metadata_apart() {
         assert_eq!(
