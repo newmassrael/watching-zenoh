@@ -51,11 +51,12 @@ They need no codec, because they never leave the LT's process.
 
 Out, from the LT to the adapter:
 
-- `split-next-write { at: uint16, gap-us: uint32 }`: the adapter writes the next message the
-  component sends on `link` as two writes. The first is the first `at` octets, counted from the
-  first octet of the length prefix. The second is the rest, `gap-us` microseconds later. Nagle's
-  algorithm is off, so the two writes leave as two segments. An `at` of 0, or one not less than
-  the message's octet count, sends nothing and is a dynamic error. A split still held when the
+- `split-next-write { first-octets: uint16, gap-us: uint32 }`: the adapter writes the next message
+  the component sends on `link` as two writes. The first is the first `first-octets` octets,
+  counted from the first octet of the length prefix. The second is the rest, `gap-us` microseconds later. Nagle's
+  algorithm is off, so the two writes leave as two segments. A `first-octets` of 0, or one not
+  less than the message's octet count, sends nothing and is a dynamic error. (`at` would be the
+  shorter name, but the TTCN-3 export reserves it.) A split still held when the
   link closes is dropped.
 
 In, from the adapter to the LT:
@@ -148,7 +149,7 @@ The branches are:
 - `wz-conformance-lt` adds no CI job and no leg. It is a workspace member, so the workspace test
   layer that already runs every member's tests runs its tests too.
 - The adapter's own tests write a split over loopback TCP and assert, byte by byte, that nothing
-  past octet `at` reaches the peer before the gap has passed. Other tests cover a link closed by
+  past octet `first-octets` reaches the peer before the gap has passed. Other tests cover a link closed by
   `eof` and one closed by `reset`.
 
 ## Steps
