@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  One declaration, chosen by the id in its header byte (B-DECL-2). An id no declaration has is
+  refused: nothing says where such a declaration ends.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="declaration">
+  <sce:import src="decl_keyexpr.scxml" kind="codec" as="decl_keyexpr"/>
+  <sce:import src="undecl_keyexpr.scxml" kind="codec" as="undecl_keyexpr"/>
+  <sce:import src="decl_subscriber.scxml" kind="codec" as="decl_subscriber"/>
+  <sce:import src="undecl_subscriber.scxml" kind="codec" as="undecl_subscriber"/>
+  <sce:import src="decl_queryable.scxml" kind="codec" as="decl_queryable"/>
+  <sce:import src="undecl_queryable.scxml" kind="codec" as="undecl_queryable"/>
+  <sce:import src="decl_token.scxml" kind="codec" as="decl_token"/>
+  <sce:import src="undecl_token.scxml" kind="codec" as="undecl_token"/>
+  <sce:import src="decl_final.scxml" kind="codec" as="decl_final"/>
+  <datamodel>
+    <sce:variant tag="peek.mid">
+      <sce:peek-byte id="peek" sce:type="uint8">
+        <sce:flag name="mid" bit="0" width="5"/>
+      </sce:peek-byte>
+      <sce:arm value="0x02" type="decl_subscriber" default="true"/>
+      <sce:arm value="0x00" type="decl_keyexpr"/>
+      <sce:arm value="0x01" type="undecl_keyexpr"/>
+      <sce:arm value="0x03" type="undecl_subscriber"/>
+      <sce:arm value="0x04" type="decl_queryable"/>
+      <sce:arm value="0x05" type="undecl_queryable"/>
+      <sce:arm value="0x06" type="decl_token"/>
+      <sce:arm value="0x07" type="undecl_token"/>
+      <sce:arm value="0x1a" type="decl_final"/>
+      <sce:refuse mask="0x00" value="0x00"/>
+    </sce:variant>
+  </datamodel>
+</scxml>
