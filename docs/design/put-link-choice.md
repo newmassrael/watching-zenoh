@@ -97,8 +97,8 @@ LC-3 it walks and passes as the kept put does, so no second walk stands beside t
 | layer | Ir | verdict | why |
 |---|---:|---|---|
 | `LinkLeg::send_as` | 84 | deleted (LC-4) | a put's alone: the form, the shm arm and the ask are the keep's; the leg calls `put_by` |
-| `TxRoute::push` | 55 | deleted for a sender that holds its face's place (LC-5) | the conduit's try is a second lock of the same face; the group's send keeps it |
-| `TxRoute::write` | 75 | merged into the place's push (LC-1, LC-5) | what it does per message is the link's settling (`frame_by`, `on_ring`) and the message's facts |
+| `TxRoute::push` | 55 | its take's match and try loop deleted where the conduit is the send place's (LC-5b) | the conduit's lock is a second lock of the same face (section 11) |
+| `TxRoute::write` | 75 (87 at the LC-4 tip) | merged into `push`'s body (LC-5a) | its one caller is `push`; the call and the copies across it are 54 (section 11) |
 | `PlaceState::push_within` | 92.5 | stays | the one body that joins or opens a frame |
 | `PlaceState::write_message` | 55.5 | stays out of line | kept apart for bytes (its comment): three callers inlining it cost more than the call |
 | `PushWire::write_wire` | 68.5 | stays | the encoder every kind of message is handed by, the codec's |
@@ -118,7 +118,7 @@ whole: the rest is the leg's way, LC-3's.
 | LC-2 | the faces of a put walked by the bits of its set, the row the walk holds handed to the leg | the walk of every row in `walk_face_legs` and `reached_by` asked of each; the set's bit asked again of a place read off its bits; the leg's `face_owes`, which read the face's row again by its place (LC-3's hand-off) | -50 to -70 |
 | LC-3 | a put's first pass called by it | `SendPass` and its `call`; `until_room`'s first-pass arm (its callers hand the first pass made); the per-leg naming of the sender; the rest of the leg's way through `face_leg` | -110 to -150 |
 | LC-4 | a kept put's riding facts read as kept, one put body from the door to `put_by`, with `ONE-put` | `prepared_body`'s rebuild, `drops_put` on a kept put, the form and size asked in `put_by` of a kept head, `send_as`, and `ONE-put`'s deletes (section 9) | -120 to -160, and A's share of `ONE-put` |
-| LC-5 | the conduit reached by the holder of its face's place | `TxRoute::push`'s try on that way, `SenderInside` there | -30 to -45 |
+| LC-5 | `write` as `push`'s body (LC-5a); the conduit a value of the face's send place (LC-5b) | `TxRoute::write`'s call and the copies across it; the conduit's own lock, the take's match and try loop, `SenderInside` on a unicast route (section 11) | -35 to -50 (5a), -25 to -30 (5b) |
 
 Together -350 to -485 a put in C: from 1,101 to some 615 to 750, against the reference's 597.
 
@@ -188,8 +188,8 @@ the base `d9c30d7c65` (2,137.1; 64 B moves every row by under 1), from the score
 | LC-2 | judged, in the landing queue | `97e43fad2e` | 2,109.9 | -27.0 | the walk of every row in `walk_face_legs`; `reached_by` asked of a row the take did not reach; `Session::face_owes` asked by a leg; `FaceSlots::contains` asked twice a face; `BlockRows::row` read again (10 to 0) |
 | LC-1 | on `link-pick-1221`, its last two commits measured next | `c7e04389be` | 2,091.9 | -45.1 | `session_actions::TxLimits` and `LinkState::tx_limits`; `SessionCore::max_reassembly_bytes`; `FrameEmit`'s `mtu`, `sn_mask`, `max_reassembly_bytes`; `mask_from_res` and `negotiated_tx_limits_for` a message; a second `select_link` a message of an aggregated session; the settled bit and `unsettle`; `from_reliable_bool` in `TxRoute::write` (`fbd6aaf064`) |
 | LC-3 | not started; taken into LC-4 | | | | |
-| LC-4 | next, on `lc4-1221` | | target 1,780 to 1,860 | -280 to -360 | below |
-| LC-5 | after LC-4 | | target 1,735 to 1,830 | -305 to -400 | `TxRoute::push`'s try on the way of a held place; `SenderInside` there |
+| LC-4 | judged, on `lc4g-1221` | `48e09d74af3` | 1,857.7 | -279.0 | below |
+| LC-5 | after LC-4 | | target 1,780 to 1,820 | -315 to -360 | section 11 |
 
 The estimates of section 7 ran about twice what LC-1 and LC-2 measured (LC-2 -27 against -50 to
 -70, LC-1 -18 against -40 to -60), so the targets above take the low end of each estimate.
@@ -232,53 +232,63 @@ What LC-4 deletes, by where each body lives today:
 2. Answered: the linked bytes of each body, by image (section 8).
 3. Answered: `ONE-put` is taken into LC-4's step (section 9).
 
-## 11. LC-5: the conduit reached by the holder of its face's place
+## 11. LC-5: one body from the conduit's take to the place, and one lock a send
 
-Where every value a link's session is lent is reached under one lock of the face's or the
-session's (`Confined<UnderFaceLocks>`, `Confined<UnderCoreLock>`, `crates/wz-capi-coop/src/form.rs`)
-and the conduit keeps no lock of its own (no `tx-conduit-lock`, which only `reader-never-waits`
-names and the zenoh-pico preset leaves off), the conduit is a value of the lock its sender already
-holds: `Confined::try_with` always runs its closure (`crates/wz-runtime-coop/src/sync.rs`, "No
-other thread reaches the value"). zenoh-pico takes one transmit lock a send
+Measured on the LC-4 tip `48e09d74af3` (8 B, the calling thread, 1,248,448 puts; the DLL's MT
+twin, whose conduit is taken by `wz_host_sync::RawLock`): `TxRoute::push` 55 Ir a put and
+`TxRoute::write` 87, each entered once a put. By instruction:
+
+| share | where | Ir a put |
+|---|---|---:|
+| the take's match (`ConduitTake`) | `push` @ `let held_drop = match take {` | 11 |
+| the try's answer matched (`taken`) | `push` @ `match taken {` | 7 |
+| `write` as a call of its own: the call, its prologue and epilogue, the arguments moved | `push` and `write` | 23 |
+| `FrameEmit` copied to `push_riding` | `write` @ `emit.deadline,` | 8 |
+| `PushOn` unpacked | `write` @ `reserved,` | 4 |
+| `Pushed` made and read again | `write` @ `match pushed {` and its `Pushed::Written`, `push`'s return | 19 |
+| `SenderInside`'s two stores | `write` | 2 |
+| the conduit's lock: `lock cmpxchg` and the call of `RawLock::unlock` | `push` | 7 |
+| `left`, `writer_gone`, `room_within` | not reached on this way | 0 |
+
+The rest, some 70, is the work itself: the windows read, the link's budget and ring set on the
+place, the place's call (`push_within`) and `push`'s own frame.
+
+Two steps, each a replacement of its own body:
+
+**LC-5a, every form: `write` is `push`'s body.** `write` has one caller, `push`'s closure,
+reached on three arms (the take that ends in its call, `Wait`, the try loop), which keeps it out
+of line. The take becomes one call of the conduit with the body inlined into it, the place's
+answer handed back as it is but for the chain put down (`Pushed::ChainPutDown`, the one case
+`write` reads, which stays as a test of that answer alone), and `FrameEmit` and `PushOn` read
+where they are, not copied into the place's arguments. Deleted: `TxRoute::write` as a symbol,
+its frame, the copy of `FrameEmit`, the unpacking of `PushOn`, the making of `Pushed` and its
+reading again in `push`. Estimate -35 to -50 Ir a put (the 54 of the call, the copies and
+`Pushed`, less what the chain's test and the one remaining take keep), in every form whatever its
+lock.
+
+**LC-5b, the threads form with `reader-never-waits`: the conduit a value of the face's send
+place.** Today the conduit keeps a lock of its own (`tx-conduit-lock`) because two takers share
+no lock: a publish's leg holds the face's send place, the read's own send (`judge_keepalive` ->
+`flush_open_batch` -> `drain_conduits`) holds the reader's seat and the face's read slot
+(`docs/design/one-lock.md` 4.3.2, the one value the check failed). zenoh-pico has one transmit
+lock a transport, which its lease task takes for a keep-alive as a send does
 (`vendor/zenoh-pico/src/transport/common/tx.c` @
-`ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`); the face's
-place is that lock in wz, and the conduit's take behind it is a second one that cannot fail.
+`ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). So the read's
+writes on a link try the face's send place, as they try the conduit now and leave a held conduit's
+frame to its holder; with every taker under the place, the conduit is a value of it
+(`OwnerHeld`), as every other value a link's session is lent already is. Deleted on that way: the
+conduit's own lock (its `cmpxchg` and `RawLock::unlock`), the take's match and the try loop
+(18), `SenderInside` on a unicast route (2), the conduit's entry in `OwnLocked`. Estimate -25
+to -30 Ir a put, before `RawLock::unlock`'s own body. What it must show first: each taker of a
+conduit in that form (the read's step: keep-alives, a handshake's answer, a window's flush; the
+life's look: the reset of a reopen; the stats' sums) holds the face's send place or tries it, read
+from the source and held by the owner check of `Confined<UnderFaceLocks>` over every suite.
 
-What `TxRoute::push` and `TxRoute::write` spend on that way, by the code at `9170b531147`:
+A form whose conduit lock is the session's one lock (no `reader-never-waits`) has no second lock to
+delete; LC-5a is its step.
 
-| body | what it does a message | read by | on the held way |
-|---|---|---|---|
-| `push`'s closure and `left` | wraps `write` with the deadline a wait behind a holder left (`tx-held-wait`) | the try loop's wait | deleted: no try fails, so nothing waits |
-| `push`'s match of `ConduitTake` and its loop | `Wait` takes, `Once` and `Try` try until free, `write.take()` through an `Option` | a lock that can be held | deleted: one take |
-| `push` as a call of its own | `inline(never)`, `write` its one callee, `FrameEmit`, `PushOn` and `Pushed` copied across both | the two callers sharing one body | merged: `write` is `push`'s body, one frame |
-| `SenderInside` in `write` | a relaxed store on take and on let go, the flag indexed by priority | a failed try (`push`), `GroupTx::sending` | kept for the group's route and the forms whose try can fail; not made on a unicast route whose try cannot |
-
-Deleted on that way: `TxRoute::push`'s try loop, its `ConduitTake` match and `left`;
-`TxRoute::write` as a symbol of its own (its one caller is `push`, which becomes its body);
-`SenderInside`'s two stores on a unicast route. Kept: the try for the forms whose conduit lock can
-be held (`tx-conduit-lock`, and a runtime whose `try_with` answers `None`), with `SenderInside`
-there; the group's marks, which `GroupTx::sending` reads to leave a group's input in its socket.
-
-How the build knows the way: the runtime states whether a conduit's try can fail, a constant of
-the lock kind beside `SENDS_END_IN_CALL` (`false` for `Confined`, `true` for the host's
-locks and for an own lock), and `push` takes the conduit once where it cannot, as it already does
-where `SENDS_END_IN_CALL` holds. No new body: the held way is the `Wait` arm `push` already has,
-made the only one there.
-
-Estimate, by the shares of section 6 (`push` 55, `write` 75 before LC-1): the closure, the take's
-match and loop and `left` some 15, the call and the copies of `FrameEmit`, `PushOn` and
-`Pushed` some 15 to 20, `SenderInside` some 5: -30 to -45 Ir a put, the low end the target as
-LC-1 and LC-2 measured half their estimates (section 8). Bytes: `push`'s loop and its wait
-(`writer_gone`, whose one caller it is, and its call of `room_within`) leave the images whose
-runtime is `Confined`;
-`TxRoute::push` 262 / 1,833 is the whole of section 8, less the one take that stays. RAM: none moves
-(`sending` stays for the group and the other forms).
-
-What the step must show besides its Ir and bytes: a test that a unicast send on a `Confined`
-runtime leaves the conduit's `sending` flag down while it writes, and one that a group's send
-raises it; the forms with `reader-never-waits` keep their try and its drop behind another sender
-(`bundle_tests::behind_a_holder_picos_profile_drops_at_once` and `tx_limits_tests`, run in a form
-whose try can fail).
-
-Asked of d9 before code: the per-line annotation of `TxRoute::push` and `TxRoute::write` on the
-LC-4 tip, to replace the shares above by measured lines.
+Tests: a sender on a route whose conduit try can fail marks the conduit while it writes and lets the
+mark go (`bundle_tests::conduit_sender_mark`), and a group's sender does
+(`group_tx_tests::a_group_reads_a_sender_inside_its_conduit`), both through LC-5a unchanged; under
+LC-5b, a read's keep-alive behind a sender that holds the face's send place leaves its frame to that
+sender and is not written twice.
