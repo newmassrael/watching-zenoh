@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The transfer endpoint's second step lands: the binding and three doors of the transfer endpoint on wz-capi-c, with a publish's statements carried in session-core's PublishOptions instead of a second struct, and a stale closure test paid.
+'''
+changes = '''
+- wz-capi-c transfer endpoint: the binding and three new doors (step 2 of TE).
+- wz-capi-c PublishStatement deleted: a door hands its body a PublishOptions<'static> holding only the statements; statement.rs::stated_on puts them on the call's options; "states nothing" is session-core's statement().is_none(); switch_doors' Stated Shape/Admitted is PublishOptions<'static>. A publisher row's Stated bytes are unchanged.
+- deploy/ssot_census.toml: the name:PublishStatement row removed; type_twin total 409/240163 to 408/239770.
+- wz-capi-c events test dropping_a_closure_runs_its_c_drop_once: a closure with a drop and a context and no call is checked as set, as zenoh-c 1.10.2's link-event closure does and as 583729ba768 made the door; the check is false after the first drop.
+'''
+verification = '''
+- ssot gates --no-new: type_twin OK (408 red, 239770 B), second_form, value_table, generated_twin, config_default OK; layer_direction OK; the door header check OK.
+- wz-capi-c --lib: 334 passed, 0 failed; wz-capi-pico --lib: 760 passed, 0 failed; forms: 17 compile.
+- The lane: clippy of wz-capi-c in four forms exit 0; switch-doors tests ran 23, transfer-endpoint tests ran 10, 0 failed; size-verdict nostd, pdef, api, ship +0, RAM +0.
+'''
+carry = '''
+- The consumer's checks C1cc and C1ch run after this landing.
+'''
