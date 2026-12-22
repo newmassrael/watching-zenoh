@@ -48,6 +48,8 @@ owner = "link-pick-1221"
 #   (rows_walked 1 a put, place_tries 1 a put); face form `plain_put:: put` 119 passed, group
 #   form 147; clippy default and face form rc 0. Ir against 7ec0dcdf686: pending (d9); the
 #   finish asks it at or under the one-face branch's.
+# 7c (design, section 12.6): one send place type, the link and the group told apart at the
+#   socket's write alone; steps 7c-1 (the leg's send in the pass) to 7c-5 (the link's layers).
 #   The send layers d9 read by line (get-lines3, Ir an op, compared stack in wz words): the put
 #   line's send 118 (wz dispatch_network_message_in 150 + push_within 115), append 65 (wz
 #   LinksLent 73 + TxRegion::lend 30 + tx_slot_send 120), encode+socket 53 (wz the write_face

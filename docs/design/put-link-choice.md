@@ -718,3 +718,92 @@ reaches the link at the face's turn, and one that fills the batch hands it over 
 **RAM**: none grows. The lead place lies in `Kept`'s room past the head, pinned by a const
 assertion on `Kept`'s size, and the form replaces the rows of `PlainPutParams` it is made from or
 lies in the same room; a step that would grow the slot does not land.
+
+### 12.6 LC-7c: one send place, its link told apart at the socket's write alone
+
+The target, as zenoh-pico holds it: one place (its state, its lender, its wire) is one concrete
+type, and a link and a group are told apart at one point, the socket's write. pico sends a network
+message of every transport through one body, `_z_transport_tx_send_n_msg`
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg(`),
+over one type, `_z_transport_common_t`: the unicast session calls it with its common part (same
+file @ `_z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, NULL);`) and the multicast
+session with its own (same file @ `_z_transport_tx_send_n_msg(&zn->_tp._transport._multicast._common,
+z_msg, reliability, cong_ctrl, NULL);`). The buffer (`_wbuf`), the numbers
+(`_z_transport_tx_get_sn`) and the batch state are fields of that one type; what differs per
+transport is reached under the batch's write alone (same file @
+`_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`), the link's write function.
+
+**What wz has.** Two places with one body, `PlaceState`, generic over its lender and numbers
+(`send_place.rs` `SendPlace<L, N>`). Where a build has both (`wz_place_one_body`, set by
+`wz-session-core/build.rs` where `session-multicast`, `session-unicast`, `storage-profile` and a
+data send are on: the pico DLL is such a build), the body is compiled once over `dyn` adapters
+(`as_body`, `as_numbers`) and kept out of line (`#[cfg_attr(wz_place_one_body, inline(never))]` on
+`PlaceState::push_within` and `PlaceState::push_lean`). In the measured put (put-lines3, lc6d4)
+the adapters were resolved to one type by LTO (`IoOf::claim`, `IoOf::keeps_open` and
+`ConduitTxSn::count` lie inlined in `push_within`), so the put pays no indirect call; it pays the
+frame the shared body was kept in: `push_within` 91.5 self, 15 of it its prologue and epilogue,
+240 B of stack. A build that sends to a group pays the indirect calls too.
+
+What each place asks of the body (one line a use):
+
+| use | the link's place (`wz-session-core`) | the group's place (`wz-session-mcu` `group_drive`) |
+|---|---|---|
+| the place | `SendPlace<PlaceLend, ConduitTxSn>` (`transport_tx.rs` `pub(crate) place:`) | `SendPlace<OwnBatch<GroupBatch>>`, numbers `MulticastTxConduits` (`tx_state.rs` `SendPlace::new(`) |
+| the lender | the link's ring record (`RingLend`, `wz_ring_place`) or a lent slot (`LinkLend`): bytes the link lends | bytes the place owns (`OwnBatch`), as pico's `_wbuf` |
+| the numbers | one conduit's (`ConduitTxSn`: the priority names the conduit, the ring is restated per send) | every conduit's (`MulticastTxConduits`: one `TxSn` a priority, or one) |
+| a push | `push_riding`, `push_lean` (`TxRoute::push`) | `push_riding` (`stage.rs`), `push_at_once` (`tx_state.rs`) |
+| a flush, a kept batch | `flush`, `offer_held` (`transport_tx.rs`) | `flush`, `offer_held` (`tx_state.rs`) |
+| a frame's limits | restated per send (`frame_by`, `numbers_mut().on_ring`, `lend_mut().size_next_frame`) | fixed at the open (`GroupTxLimits`) |
+| an unframed message | `TxRoute::send_unframed` (no place) | `send_unframed` (the JOIN) |
+| the JOIN's numbers | none | `advertise`, `start_at` |
+| the wire's offer (the socket's write) | `LinkWire::offer` (`link_place.rs`), or the lender's own offer of its record | `TxWire::offer` -> `GroupLinkDriver::offer` -> `GroupPort::send_now` |
+| the wait for room | none (`LinkWire::wait_room` answers at once) | `GroupLinkDriver::wait_room` (the host's tasks, then `wait_writable`) |
+| the frame's room | `LinkWire::frame_room` (the link's lanes) | none (the default: free at once) |
+| a chain's admission | `LinkWire::admit_chain`, `take_fragment` | the defaults |
+| loss | `TELLS_LOSS` true, `lost_messages`, `dropped_for_room` | `TELLS_LOSS` false, `lost_messages` counted in `GroupTxCounts` |
+| `KEEPS_CHAINS` | `!R::SENDS_END_IN_CALL` | `!R::SENDS_END_IN_CALL` (already said as the link says it) |
+
+**The structure.** One place type: one lender, one numbers type, and one wire whose only part that
+differs by transport is the socket's write and its wait for room, reached as pico reaches its link's
+write. `wz-session-core` cannot name `group_drive`'s socket (the group crate depends on it), so the
+group's write comes in as the one point of difference: a socket half the place holds (a function
+pair, or one `dyn` socket at the write alone), not an adapter around the whole body.
+
+- the lender: the group's batch lent from a one-record ring of the same type as the link's
+  (`RingLend` over a `TxRegion` the group owns), so the lender is one type and `OwnBatch` goes;
+- the numbers: one type that holds every conduit's (`MulticastTxConduits`' shape), the link's place
+  reading its one conduit's as a group reads the default's, so `ConduitTxSn` and the
+  `TxNumbers` trait go;
+- the wire: the link's room, admission and loss read from the place's facts (a group answers them as
+  the defaults do today), so `PlaceWire` shrinks to the socket half, and `TxWire`'s counting moves
+  to the group's socket half.
+
+**Bodies it deletes.** `PushIo`, `PlaceIo` and `Io` with their impls for `IoOf`; `as_body`,
+`as_numbers` and the `dyn` boundary; `IoOf`; the `TxNumbers` trait and its three impls (`TxSn`,
+`MulticastTxConduits`, `ConduitTxSn`) down to one type; `OwnBatch` and its `BatchLend`;
+`BatchLend`'s generic wire parameter; the `wz_place_one_body` cfg and its two
+`cfg_attr(.., inline(never))` (`push_within`, `push_lean`), whose reason (a body shared over
+`dyn` kept once) is gone with the `dyn`. `write_message` and `send_batch` are out of line for a
+reason of their own (each has several callers in the body, and the copies were measured larger than
+the call); each is kept or inlined as its callers count in the one type, measured.
+
+**The link's layers under the place** (`wz-runtime-coop` `stream_link.rs`: the record's lend
+`tx_lend` -> `lend_in`, the hand-over `tx_slot_send` / `tx_offer`, and the lock kind
+`LinksLent`): twelve `#[cfg_attr(all(feature = "alloc", not(feature = "session-slot")),
+inline(never))]` with no reason written at them. The cfg reads a heap build as one whose bodies
+have many callers; `b779936f799` already found that whether a build holds a heap says nothing of who
+calls a body, and inlined the close's turn where it has one caller. The same replacement asks each
+of the twelve who calls it in the one place type, inlines each with one caller and deletes the cfg.
+
+**Steps** (Ir a put at 8 B, against the step before; bytes of the pico DLL; d9 and c9 measure each):
+
+| step | what | deleted | Ir (estimate) | bytes (estimate) |
+|---|---|---|---:|---:|
+| 7c-1 | the leg's send inlined in the pass: `Leg::send_to` and the leg's closure one body under `send_on_place` | the closure's frame (69 self, 128 B), `Leg::send_to`'s frame (65 self, 64 B) | -60 to -90 | -100 to -300 |
+| 7c-2 | one numbers type | `TxNumbers`, `ConduitTxSn`'s impl, `as_numbers` | -5 to -15 | -200 to -600 |
+| 7c-3 | the group's batch lent from a ring record: one lender | `OwnBatch`, `BatchLend`'s wire parameter | 0 | -500 to +500 |
+| 7c-4 | the wire down to the socket half: one place type, no `dyn` | `PushIo`, `PlaceIo`, `Io`, `IoOf`, `as_body`, `wz_place_one_body` and its `inline(never)` | -40 to -70 (`push_within`'s frame, its spills) | -1,000 to -3,000 (the adapters, the vtables, the group's copy of the shims) |
+| 7c-5 | the link's layers under the place: the twelve `cfg_attr` asked by caller | the cfg; the frames of each body with one caller | -40 to -100 | -200 to +800 |
+
+The estimates are read from put-lines3 and the frames named there; the steps are judged by d9's runs,
+written in the register row as each lands. 7c-1 is apart from the rest and walks first.
