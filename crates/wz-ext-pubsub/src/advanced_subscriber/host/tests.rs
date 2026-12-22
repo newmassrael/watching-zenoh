@@ -1000,11 +1000,11 @@ static SCOPES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 static SCOPE_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A host's scope that counts its entries and marks the depth for the calls inside it.
-fn counting_scope(tell: &mut dyn FnMut()) {
+fn counting_scope(mut tell: wz_session_core::thin_call::Step<'_>) {
     use std::sync::atomic::Ordering::SeqCst;
     SCOPES.fetch_add(1, SeqCst);
     SCOPE_DEPTH.fetch_add(1, SeqCst);
-    tell();
+    tell.call();
     SCOPE_DEPTH.fetch_sub(1, SeqCst);
 }
 

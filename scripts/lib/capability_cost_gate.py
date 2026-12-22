@@ -378,17 +378,12 @@ RELR_VERSION_NEED = "GLIBC_ABI_DT_RELR"
 DISCARD_UNWIND_CONFIG = f".cargo/{capi_library_build.DISCARD_UNWIND}.toml"
 DISCARD_UNWIND_SCRIPT = capi_library_build.DISCARD_UNWIND_SCRIPT
 DISCARD_UNWIND_LINK = f"-Wl,-T,{DISCARD_UNWIND_SCRIPT}"
-# The library without `std` on Linux with the code a traced run of the perf matrix executed laid out
-# together ahead of the rest of its text (`crates/.cargo/capi-run-text.toml`,
-# docs/size/win-budget/rss.md section 5.4): where functions lie, not what they are, so a size reading
-# moves by alignment alone. The order is wz's own: its zenoh-pico reference is not linked with the
-# script (`reference_build` passes on no argument it does not name).
-RUN_TEXT_CONFIG = f".cargo/{capi_library_build.RUN_TEXT}.toml"
-RUN_TEXT_SCRIPT = "crates/wz-capi-pico/link/run-text.ld"
-RUN_TEXT_LINK = f"-Wl,-T,{RUN_TEXT_SCRIPT}"
-# The output section the script lays the run's code in, and a line of its list, one a function
-# (`run_text_lines`): a library linked with a list that places functions and holding no such
-# section placed none of them (`link_findings`).
+# A case laid out by a plan of its own trace (`case_build`'s `run_text_list`, docs/size/win-budget/rss.md
+# section 5.4) has the code its run executed together ahead of the rest of its text: where functions lie,
+# not what they are. The plan is wz's own: its zenoh-pico reference is not linked with it
+# (`reference_build` passes on no argument it does not name). The output section the plan lays the
+# run's code in, and a line of its list, one a function (`run_text_lines`): a library linked with a
+# plan that places functions and holding no such section placed none of them (`link_findings`).
 RUN_TEXT_SECTION = ".text.run"
 RUN_TEXT_LIST_LINE = re.compile(r"^    \*\(.+\)$", re.MULTILINE)
 # The profile of a host's C library without `std`: the profile of the host image's level
@@ -2840,6 +2835,16 @@ def run_text_lines(script: str) -> int:
     return 0 if found is None else len(RUN_TEXT_LIST_LINE.findall(script, found.end()))
 
 
+def run_text_plan(link: tuple[str, ...]) -> pathlib.Path | None:
+    """The plan linker arguments lay a library's run out by, named as `capi_library_build.laid_out_args`
+    names it, or None."""
+    for arg in link:
+        path = pathlib.Path(arg[len("-Wl,-T,"):]) if arg.startswith("-Wl,-T,") else None
+        if path is not None and capi_library_build.PLAN_NAME.fullmatch(path.name):
+            return path
+    return None
+
+
 def discards_unwind_tables(link: tuple[str, ...]) -> bool:
     """Whether linker arguments name the script that discards the unwind tables, by its path from
     the tree's root (a wz library) or by its absolute path (a reference)."""
@@ -2850,7 +2855,8 @@ def link_findings(subject: str, lib: Measured | Reference,
                   run_text_listed: int | None = None) -> list[str]:
     """What is wrong with how a library was linked, against the linker arguments it was linked
     with; empty when it was linked as asked. `run_text_listed` is the number of functions the
-    run-text list places, the committed script's (`run_text_lines`) when not given."""
+    plan it was linked by places (`run_text_plan`), that plan's own count (`run_text_lines`) when
+    not given."""
     findings: list[str] = []
     if lib.code_moved:
         findings.append(f"{subject}: taking its debug information off changed its executable "
@@ -2866,16 +2872,19 @@ def link_findings(subject: str, lib: Measured | Reference,
                         f"still has an `.eh_frame`: the linker ({lib.linker}) kept them, so its "
                         f"text is that of the form with tables. GNU ld honours the script's "
                         f"discard; lld keeps .eh_frame under it and mold refuses it.")
-    if RUN_TEXT_LINK in lib.link_args and not lib.run_text:
-        listed = (run_text_lines((ROOT / RUN_TEXT_SCRIPT).read_text(encoding="utf-8"))
-                  if run_text_listed is None else run_text_listed)
+    plan = run_text_plan(lib.link_args)
+    if plan is not None and not lib.run_text:
+        try:
+            listed = run_text_lines(plan.read_text(encoding="utf-8")) if run_text_listed is None else run_text_listed
+        except OSError as why:
+            findings.append(f"{subject}: linked with the plan {plan}, which cannot be read ({why.strerror}), and "
+                            f"holds no `{RUN_TEXT_SECTION}`")
+            listed = 0
         if listed:
-            findings.append(f"{subject}: linked with the run-text script, whose list places "
-                            f"{listed} function(s), and holds no `{RUN_TEXT_SECTION}`: no function "
-                            f"of this build matched a line of the list, so the list names another "
-                            f"build's functions (make it again: scripts/pico-compare.sh run-text) "
-                            f"or the linker ({lib.linker}) did not apply the script, and its text "
-                            f"lies in the linker's own order.")
+            findings.append(f"{subject}: linked with the plan {plan.name}, which places {listed} function(s), and "
+                            f"holds no `{RUN_TEXT_SECTION}`: no function of this build matched a line of the plan, "
+                            f"so the plan names another build's functions, or the linker ({lib.linker}) did not "
+                            f"apply it, and its text lies in the linker's own order.")
     if GNU_LD in lib.link_args and SORT_SECTIONS_LINK not in lib.link_args:
         findings.append(f"{subject}: linked by GNU ld without `{SORT_SECTIONS_LINK}`: its input "
                         f"sections lie in the order the compiler emitted them, which the crates' "
@@ -3044,20 +3053,6 @@ def case_lib(case: Case, triple: str, target_dir: pathlib.Path | None = None) ->
     library's build names it (`case_build`)."""
     target = case_target(case) if target_dir is None else target_dir
     return target / triple / case.profile / case.lib
-
-
-#: The configuration that lays a library's run out by wz's committed list (`capi_library_build.RUN_TEXT`), which a
-#: case's first link leaves out and a list of the case's own trace takes the place of (`first_link`, `case_build`).
-RUN_TEXT_CONFIG = f".cargo/{capi_library_build.RUN_TEXT}.toml"
-
-
-def first_link(case: Case) -> Case:
-    """`case` linked without a list, its RUN_TEXT_CONFIG left out: the link a trace of the case's own run is made on,
-    whose compilation the link by that trace's list keeps (`case_build`'s `run_text_list`). A case that lays out
-    no run is refused (ValueError)."""
-    if RUN_TEXT_CONFIG not in case.cargo_configs:
-        raise ValueError(f"case {case.id} lays no run out by a list ({RUN_TEXT_CONFIG})")
-    return replace(case, cargo_configs=tuple(c for c in case.cargo_configs if c != RUN_TEXT_CONFIG))
 
 
 def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
@@ -4603,25 +4598,24 @@ def cmd_selftest() -> int:
     expect("the script the discard names is in the tree, as the linker reads it from the root",
            (ROOT / DISCARD_UNWIND_SCRIPT).is_file()
            and DISCARD_UNWIND_LINK.split(",")[-1] == DISCARD_UNWIND_SCRIPT)
-    run_text = (CRATES / RUN_TEXT_CONFIG).read_text(encoding="utf-8")
-    expect("the run-text file links a Linux library with its script and nothing else, and the "
-           "script is in the tree",
-           config_rustflags(run_text, "x86_64-unknown-linux-gnu", linux_gnu)
-           == ["-C", f"link-arg={RUN_TEXT_LINK}"]
-           and config_rustflags(run_text, "x86_64-pc-windows-msvc", windows_msvc) == []
-           and (ROOT / RUN_TEXT_SCRIPT).is_file()
-           and RUN_TEXT_LINK.split(",")[-1] == RUN_TEXT_SCRIPT)
-    expect("a library linked with a run-text list that places functions and holding no laid-out "
-           "run is a finding; one that holds it, an empty list and a library linked without the "
-           "script are not",
-           len(found := link_findings("t", Measured(900, [], 3, link_args=(RUN_TEXT_LINK,),
+    plan_link = "-Wl,-T,/t/run-text-0123456789abcdef.ld"
+    expect("a plan is read from the linker arguments by the name a build keeps it under, and no other "
+           "script is one",
+           run_text_plan((GNU_LD, plan_link)) == pathlib.Path("/t/run-text-0123456789abcdef.ld")
+           and run_text_plan((DISCARD_UNWIND_LINK, "-Wl,-T,/t/run-text.ld")) is None
+           and run_text_plan(()) is None)
+    expect("a library linked with a plan that places functions and holding no laid-out run is a "
+           "finding; one that holds it, an empty plan, a plan that cannot be read and a library "
+           "linked without a plan are told apart",
+           len(found := link_findings("t", Measured(900, [], 3, link_args=(plan_link,),
                                                     linker="GNU ld 2.42"),
                                       run_text_listed=4)) == 1
            and RUN_TEXT_SECTION in found[0] and "4 function(s)" in found[0]
-           and link_findings("t", Measured(900, [], 3, link_args=(RUN_TEXT_LINK,), run_text=True),
+           and link_findings("t", Measured(900, [], 3, link_args=(plan_link,), run_text=True),
                              run_text_listed=4) == []
-           and link_findings("t", Measured(900, [], 3, link_args=(RUN_TEXT_LINK,)),
+           and link_findings("t", Measured(900, [], 3, link_args=(plan_link,)),
                              run_text_listed=0) == []
+           and "cannot be read" in " ".join(link_findings("t", Measured(900, [], 3, link_args=(plan_link,))))
            and link_findings("t", Measured(900, [], 3), run_text_listed=4) == [])
     expect("a run-text list is counted by the lines of its statement and not of its head",
            run_text_lines("/*\n    *(.text.head)\n */\nSECTIONS\n{\n  .text.run :\n  {\n"
@@ -4730,9 +4724,8 @@ def cmd_selftest() -> int:
         expect("a release case is its first link, no list laying it out, and the link by a list of its own is "
                "that link's build, its environment the same so no dependency is compiled again, with the list kept "
                "by its content and handed to the library's own compile alone",
-               str(CRATES / RUN_TEXT_CONFIG) not in first.cmd
-               and not any(arg.startswith("-Wl,-T,") and arg.endswith(".ld") and "run-text" in arg
-                           for arg in first.link_args)
+               not any("run-text" in word for word in first.cmd)
+               and run_text_plan(first.link_args) is None and run_text_plan(laid.link_args) == pathlib.Path(script)
                and laid.env == first.env and laid.lib == first.lib
                and laid.cmd[:2] == ("cargo", "rustc") and laid.cmd[2:-4] == first.cmd[2:]
                and laid.cmd[-4:-1] == ("--lib", "--", "-C")
@@ -4880,9 +4873,9 @@ def cmd_selftest() -> int:
            and not any(k.endswith("_LINKER") for k in bare_build.env))
     expect("the pico client without std is measured as its first link, no run-text script laying it out, "
            "as its reference is not",
-           RUN_TEXT_CONFIG not in by_case["pico-client-coop-nostd"].cargo_configs
-           and RUN_TEXT_LINK not in bare_build.link_args
-           and not any(RUN_TEXT_SCRIPT in arg for arg in reference_build(bare_build.link_args)[0])
+           not any("run-text" in path for path in by_case["pico-client-coop-nostd"].cargo_configs)
+           and run_text_plan(bare_build.link_args) is None
+           and run_text_plan(reference_build((*bare_build.link_args, plan_link))[0]) is None
            and discards_unwind_tables(reference_build(bare_build.link_args)[0]))
     win_build = built(by_case["pico-client-coop-nostd"],
                            {target_linker_env(win): "link.exe"}, win, windows_msvc, limits={})
@@ -4934,7 +4927,7 @@ def cmd_selftest() -> int:
            == ((GNU_LD, SORT_SECTIONS_LINK), LINE_TABLES_CFLAGS))
     release_link, release_cflags = capi_library_build.reference_form("x86_64-unknown-linux-gnu")
     gate_link, gate_cflags = reference_build((GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK,
-                                              DISCARD_UNWIND_LINK, RUN_TEXT_LINK))
+                                              DISCARD_UNWIND_LINK, plan_link))
     expect("the reference a pinning repository builds of the release form is the one this gate builds",
            set(release_link) == set(gate_link) and LINE_TABLES_CFLAGS + release_cflags == gate_cflags)
     expect("the discard is read by its path from crates/ and by its absolute path alike",

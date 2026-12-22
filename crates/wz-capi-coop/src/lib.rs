@@ -530,12 +530,12 @@ pub use engine::{
     AfterStart, BatchStepped, BlockedOwner, BuiltCallback, BuiltCallbacks, ClockMovesWord,
     CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt,
     EndpointRefusal, EngineHold, EngineWeak, GossipAsk, HeldWriteFilter, InitialFinal,
-    InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life, LivelinessToSelf, NodeAsk,
-    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule,
-    Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression, SessionHandshakeOffer,
-    SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion, SessionSampleJudge,
-    SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StartRefused,
-    StepReport,
+    InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf,
+    MadeLinks, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil,
+    PaceRule, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
+    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion,
+    SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
+    SessionUsrPwd, StartRefused, StepReport,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]
@@ -567,7 +567,7 @@ pub const LINK_PEER_CARRIED: bool = true;
 /// protocols a locator it reads names: what an ABI reads an endpoint with when it answers for an
 /// open of this engine without opening it.
 pub use wz_runtime_coop::locator_text;
-pub use wz_runtime_coop::session_drive::{LinkProto, LocatorKind};
+pub use wz_runtime_coop::session_drive::{LinkProto, LinksShape, LocatorKind};
 /// The entropy source of the platform a session's links run on, which its stack states as a type
 /// ([`CoopLinks`]), and whose cell the session's image holds.
 pub use wz_runtime_coop::session_runtime::LinksEntropy;
