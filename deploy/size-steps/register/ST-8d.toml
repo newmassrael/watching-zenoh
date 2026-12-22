@@ -1,0 +1,25 @@
+title = "a link's parameters made in its kernel's place"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-8d"
+change = "Ifee3af4954b50de083eaa759ebf424230a357bb9"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# The parameters (SessionInitParams, 1,088 B on the MT twin) went down as a value through
+# link_params, place_wire, build_wire, place_actions/write_actions and HalvesMaking into
+# init_core, and a group's join made its own of a link's by value (1,072 B on s2). Now the row's
+# kernel place is zeroed and lent to the making (kernel_params, SessionCore::params_place), the
+# parameters are written there once (link_params, JoinParams::write), the statements over them
+# in place, and the kernel is made around them (KernelParams). Frames: the link branch -1,088,
+# s2's open chain -1,072; code -150 to -300 (the moves' copies).
+estimate = [-1100, -900]
+deletes = [
+    "link_params' value in place_link_session's frame and its Result",
+    "SessionInitParams as an argument of place_wire, build_wire, place_actions and write_actions",
+    "init_core's params argument, its write of them and its zeroing of the kernel after them",
+    "the group join's value of the parameters (SessionInitParams { .. link_params()? })",
+]
+adds = ["KernelParams", "SessionCore::params_place", "kernel_params", "JoinParams", "link_key"]
+after = ["ST-8e1"]
