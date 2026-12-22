@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  One extension of an undeclaration: the wire expression (id 0xf, a byte sequence, M = 1) by its
+  form (B-DECL-5), every other by its encoding.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="undecl_ext_entry">
+  <sce:import src="ext_wire_expr.scxml" kind="codec" as="ext_wire_expr"/>
+  <sce:import src="body_by_enc.scxml" kind="codec" as="body_by_enc">
+    <sce:variant-dispatch flag="header.enc"/>
+  </sce:import>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="ext_id" bit="0" width="4"/>
+      <sce:flag name="M" bit="4"/>
+      <sce:flag name="enc" bit="5" width="2"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:variant tag="header" tag-except="header.Z">
+      <sce:arm value="0x5f" type="ext_wire_expr" default="true"/>
+      <sce:refuse mask="0x60" value="0x60"/>
+      <sce:default type="body_by_enc"/>
+    </sce:variant>
+  </datamodel>
+</scxml>

@@ -9966,6 +9966,41 @@
       "carry_forward_bullets": [
         "S0 is a measurement-only spike (not landing); S1 is the generator request drafted after S0's numbers."
       ]
+    },
+    "Round 6825": {
+      "decision_summary": "Land the conformance suite's Lower Tester wire codecs. Each zenoh transport and network message the suite exchanges gets an SCE codec under conformance/suite/codecs/wire/, and the base requirements for transport and zenoh bodies are filed, so test cases can be written against message types.",
+      "changes_bullets": [
+        "57 codec documents under conformance/suite/codecs/wire/ (transport: init, open, close, keep_alive, frame, fragment, join, oam; network: push, request, response, declare, interest, oam and their bodies and extensions). conformance/suite/requirements/base-transport.toml and base-zenoh.toml; crates/wz-conformance-suite/src/lib.rs reads them."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite (bx): 81 passed, 0 failed; land-forms: 1 form compiles (clippy -D warnings of wz-conformance-suite); relicense_spdx --check OK; nda-scan clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next: move the SCE pin past the step that generates codec message types, then the first transport INIT/OPEN cases and suite execution."
+      ]
+    },
+    "Round 6826": {
+      "decision_summary": "Land-forms keys a form unit by what a cold build reads. On a fresh build, cargo lists the repository from its root down to each package that has a build script. For a package inside a submodule it also reads .gitmodules. The cargo-read model (lane_graph.loaded) left those reads out. So every form unit read entries it did not declare, got no verdict, and ran again over the whole tree, which held every landing. The model now adds, for each built package with a build script: the package's whole tree, the directory listings from the root down to it, and .gitmodules. The packages come from the lock entries the unit builds, not from a hand-written list.",
+      "changes_bullets": [
+        "scripts/lib/lane_graph.py: loaded(tree, ws, built) adds a build-script package's tree, its ancestor listings and .gitmodules; runs_build_script reads the manifest's build key or build.rs; lock_entry is shared",
+        "scripts/lib/leg_forms.py: inputs() passes the record's lock lines to loaded; the root listing is spelled \"./\", as bx spells it"
+      ],
+      "verification_bullets": [
+        "lane_graph --selftest: 182 cases pass (4 new assertions)",
+        "leg_forms --selftest: OK",
+        "forms --judge: the change compiles no Rust source",
+        "nda-scan clean",
+        "a real unit (clippy -p wz-capi-coop) now lists ./, crates/, third-party/, .gitmodules, crates/wz-capi-coop/**, crates/wz-runtime-coop/** and third-party/ring/**"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Observe that the next land-forms run keeps verdicts on hkl001, now that the units no longer read undeclared entries."
+      ]
     }
   },
   "inventory_entries": {
