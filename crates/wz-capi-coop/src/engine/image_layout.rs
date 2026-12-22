@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The parts of a session's image where its tables take their memory on use, each by its offset
+//! from the block's first byte and the pages it lies on: what a reading of the pages a process
+//! wrote of the image (`/proc/<pid>/pagemap`) names its rows by
+//! (`docs/size/steps/listener-face-at-open.md`, section 8). Four levels: the image's head, the
+//! engine's fields, the fields of its state and those of the engine's half, then the transport's.
+//! A part's bytes run to the next part of its level, its padding included. Fields a test build
+//! alone has are named so, as they move what follows them. A measurement, read with
+//! `--ignored --nocapture`: it asserts only that each part lies inside its level.
+
+use super::*;
+use core::mem::{offset_of, size_of};
+use std::vec::Vec;
+
+type Links = crate::tests::HostLinks;
+type Clock = wz_runtime_posix::host::Clock;
+type Abi = wz_capi_port::PortCallbacks;
+type Engine = Session<Links, Clock, Abi>;
+type State = EngineState<Links, Clock, Abi>;
+type Half = EngineHalf<Links, Clock, Abi>;
+type Transport = TransportState<Links, Clock, Abi>;
+type Own = StateLayout<FaceRec<Clock, Links, Abi>, Abi>;
+
+/// The bytes of a page, as `/proc/<pid>/pagemap` counts them.
+const PAGE: usize = 4096;
+
+/// The fields of the engine and of its half a test build alone has.
+const TEST_ONLY: [&str; 13] = [
+    "sites",
+    "takes",
+    "reach",
+    "test_pool",
+    "let_go_runs",
+    "due_readings",
+    "services",
+    "clock_reads",
+    "link_polls",
+    "links_let_go",
+    "filter_rows",
+    "plan_links",
+    "group_places_made",
+];
+
+/// Print the parts of one level, which starts `start` bytes into the image and is `bytes` long,
+/// each at its offset into the level, in the order they lie.
+fn print_level(level: &str, start: usize, bytes: usize, mut parts: Vec<(&'static str, usize)>) {
+    parts.sort_by_key(|(_, at)| *at);
+    for (index, (name, at)) in parts.iter().enumerate() {
+        let end = parts.get(index + 1).map_or(bytes, |(_, next)| *next);
+        assert!(
+            *at <= end && end <= bytes,
+            "{level}.{name} lies inside its level"
+        );
+        let (from, to) = (start + at, start + end);
+        let only = if TEST_ONLY.contains(name) {
+            " (test build only)"
+        } else {
+            ""
+        };
+        std::println!(
+            "image-part: {level}.{name} at {from} bytes {} pages {}-{}{only}",
+            end - at,
+            from / PAGE,
+            to.saturating_sub(1) / PAGE,
+        );
+    }
+}
+
+/// The image of a session over the host's links, by part. Read with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: prints the parts of a session's image by offset and page"]
+fn print_the_parts_of_a_sessions_image() {
+    let (state_at, engine_at, bytes) = crate::image::parts_of::<Own, Engine>();
+    std::println!(
+        "image: {bytes} B, {} pages; its state at {state_at}, {} B; its engine at {engine_at}, {} B",
+        bytes.div_ceil(PAGE),
+        size_of::<Own>(),
+        size_of::<Engine>(),
+    );
+    print_level(
+        "image",
+        0,
+        bytes,
+        std::vec![("count", 0), ("state", state_at), ("engine", engine_at)],
+    );
+    let mut engine = Vec::new();
+    engine.push(("state", offset_of!(Engine, state)));
+    #[cfg(feature = "router")]
+    engine.push(("router", offset_of!(Engine, router)));
+    engine.push(("direct", offset_of!(Engine, direct)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    engine.push(("epoch_us", offset_of!(Engine, epoch_us)));
+    #[cfg(any(wz_face_places, wz_send_lock))]
+    engine.push(("put_takes", offset_of!(Engine, put_takes)));
+    #[cfg(feature = "threads")]
+    engine.push(("reader_wake", offset_of!(Engine, reader_wake)));
+    #[cfg(wz_tx_coalesce)]
+    engine.push(("readers_waiting", offset_of!(Engine, readers_waiting)));
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    engine.push(("ways", offset_of!(Engine, ways)));
+    #[cfg(wz_prepared_puts)]
+    engine.push(("prepared", offset_of!(Engine, prepared)));
+    #[cfg(all(wz_prepared_puts, wz_face_places))]
+    engine.push(("prepared_lock", offset_of!(Engine, prepared_lock)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    engine.push(("due", offset_of!(Engine, due)));
+    #[cfg(all(test, feature = "std"))]
+    engine.push(("sites", offset_of!(Engine, sites)));
+    engine.push((
+        "wait_before_drop_us",
+        offset_of!(Engine, wait_before_drop_us),
+    ));
+    #[cfg(not(wz_links_wait))]
+    engine.push(("chain_senders", offset_of!(Engine, chain_senders)));
+    #[cfg(feature = "interceptors")]
+    engine.push(("ingress", offset_of!(Engine, ingress)));
+    #[cfg(feature = "sample-verdict")]
+    engine.push(("sample_judge", offset_of!(Engine, sample_judge)));
+    engine.push(("sending_on", offset_of!(Engine, sending_on)));
+    #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
+    engine.push(("declares_run", offset_of!(Engine, declares_run)));
+    #[cfg(wz_send_lock)]
+    engine.push(("send_lock", offset_of!(Engine, send_lock)));
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    engine.push(("handed", offset_of!(Engine, handed)));
+    engine.push(("program_drive", offset_of!(Engine, program_drive)));
+    engine.push(("seat", offset_of!(Engine, seat)));
+    #[cfg(wz_plans)]
+    engine.push(("plans", offset_of!(Engine, plans)));
+    #[cfg(wz_leaders)]
+    engine.push(("returned", offset_of!(Engine, returned)));
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
+    #[cfg(wz_leaders)]
+    engine.push(("claim_room", offset_of!(Engine, claim_room)));
+    #[cfg(wz_owners)]
+    engine.push(("owners", offset_of!(Engine, owners)));
+    #[cfg(feature = "link-tasks")]
+    engine.push(("paths", offset_of!(Engine, paths)));
+    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
+    engine.push(("lead_clock", offset_of!(Engine, lead_clock)));
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
+    #[cfg(feature = "transport-stats")]
+    engine.push(("unsent_drops", offset_of!(Engine, unsent_drops)));
+    #[cfg(feature = "transport-stats")]
+    engine.push(("reassembly_drops", offset_of!(Engine, reassembly_drops)));
+    #[cfg(wz_owes_answers)]
+    engine.push(("answers_owed", offset_of!(Engine, answers_owed)));
+    #[cfg(wz_owes_answers)]
+    engine.push(("requests_kept", offset_of!(Engine, requests_kept)));
+    #[cfg(wz_owes_answers)]
+    engine.push(("owed_wait_us", offset_of!(Engine, owed_wait_us)));
+    #[cfg(feature = "node-clock")]
+    engine.push(("node_clock", offset_of!(Engine, node_clock)));
+    #[cfg(feature = "ticker")]
+    engine.push(("next_local", offset_of!(Engine, next_local)));
+    #[cfg(feature = "threads")]
+    engine.push(("reader", offset_of!(Engine, reader)));
+    #[cfg(feature = "threads")]
+    engine.push(("reader_run", offset_of!(Engine, reader_run)));
+    engine.push(("deliveries", offset_of!(Engine, deliveries)));
+    #[cfg(wz_pushes_apart)]
+    engine.push(("published", offset_of!(Engine, published)));
+    #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
+    engine.push(("rows_moved", offset_of!(Engine, rows_moved)));
+    #[cfg(test)]
+    engine.push(("takes", offset_of!(Engine, takes)));
+    #[cfg(any(feature = "engine-rows", test))]
+    engine.push(("reach", offset_of!(Engine, reach)));
+    #[cfg(wz_transmit_hold)]
+    engine.push(("transmit_holder", offset_of!(Engine, transmit_holder)));
+    engine.push(("rooms", offset_of!(Engine, rooms)));
+    engine.push(("held_back_puts", offset_of!(Engine, held_back_puts)));
+    #[cfg(feature = "link-history-gate")]
+    engine.push(("gated_once", offset_of!(Engine, gated_once)));
+    engine.push(("releases", offset_of!(Engine, releases)));
+    #[cfg(feature = "queryable")]
+    engine.push(("plane", offset_of!(Engine, plane)));
+    #[cfg(feature = "connectivity")]
+    engine.push(("faces", offset_of!(Engine, faces)));
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    engine.push(("decl_watches", offset_of!(Engine, decl_watches)));
+    #[cfg(all(test, wz_owners))]
+    engine.push(("test_pool", offset_of!(Engine, test_pool)));
+    engine.push(("longest_key", offset_of!(Engine, longest_key)));
+    #[cfg(not(wz_on_use))]
+    engine.push(("arena_bytes", offset_of!(Engine, arena_bytes)));
+    #[cfg(feature = "memory-rows")]
+    engine.push(("memory", offset_of!(Engine, memory)));
+    engine.push(("verdicts", offset_of!(Engine, verdicts)));
+    #[cfg(feature = "threads")]
+    engine.push(("changed", offset_of!(Engine, changed)));
+    engine.push(("lock", offset_of!(Engine, lock)));
+    #[cfg(feature = "threads")]
+    engine.push(("reader_ended", offset_of!(Engine, reader_ended)));
+    #[cfg(feature = "task-attributes")]
+    engine.push(("read_attributes", offset_of!(Engine, read_attributes)));
+    #[cfg(feature = "task-deadlines")]
+    engine.push(("read_timing", offset_of!(Engine, read_timing)));
+    #[cfg(feature = "task-deadlines")]
+    engine.push(("stop_state", offset_of!(Engine, stop_state)));
+    #[cfg(feature = "group")]
+    engine.push(("joins_groups", offset_of!(Engine, joins_groups)));
+    #[cfg(wz_window_waits)]
+    engine.push(("waits_written", offset_of!(Engine, waits_written)));
+    #[cfg(wz_window_waits)]
+    engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
+    #[cfg(feature = "group")]
+    engine.push(("groups_joined", offset_of!(Engine, groups_joined)));
+    #[cfg(feature = "group")]
+    engine.push(("groups_rest_owed", offset_of!(Engine, groups_rest_owed)));
+    engine.push(("batching", offset_of!(Engine, batching)));
+    engine.push(("held_drop", offset_of!(Engine, held_drop)));
+    #[cfg(feature = "push")]
+    engine.push(("droppable", offset_of!(Engine, droppable)));
+    #[cfg(wz_drops_whole)]
+    engine.push(("drops_whole", offset_of!(Engine, drops_whole)));
+    #[cfg(feature = "local-subscriber")]
+    engine.push(("local_subscribers", offset_of!(Engine, local_subscribers)));
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    #[cfg(feature = "local-queryable")]
+    engine.push(("local_queryables", offset_of!(Engine, local_queryables)));
+    #[cfg(feature = "interest-answer")]
+    engine.push((
+        "answers_link_interests",
+        offset_of!(Engine, answers_link_interests),
+    ));
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    engine.push((
+        "answers_current_once",
+        offset_of!(Engine, answers_current_once),
+    ));
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    engine.push(("reply_keys", offset_of!(Engine, reply_keys)));
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    engine.push(("wire_dialect", offset_of!(Engine, wire_dialect)));
+    #[cfg(feature = "query")]
+    engine.push(("query_form", offset_of!(Engine, query_form)));
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    engine.push(("owed", offset_of!(Engine, owed)));
+    #[cfg(wz_leaders)]
+    engine.push(("sole_reader", offset_of!(Engine, sole_reader)));
+    #[cfg(all(
+        wz_leaders,
+        feature = "read-team",
+        any(feature = "listen", feature = "group")
+    ))]
+    engine.push(("followers", offset_of!(Engine, followers)));
+    engine.push(("zid", offset_of!(Engine, zid)));
+    engine.push(("closed", offset_of!(Engine, closed)));
+    engine.push(("closing", offset_of!(Engine, closing)));
+    engine.push(("dial_opened", offset_of!(Engine, dial_opened)));
+    #[cfg(all(feature = "threads", feature = "udp-listen"))]
+    engine.push(("walk_at", offset_of!(Engine, walk_at)));
+    engine.push(("links_held", offset_of!(Engine, links_held)));
+    #[cfg(feature = "held-close")]
+    engine.push(("close_call", offset_of!(Engine, close_call)));
+    #[cfg(feature = "held-close")]
+    engine.push(("close_until_ms", offset_of!(Engine, close_until_ms)));
+    print_level("engine", engine_at, size_of::<Engine>(), engine);
+    let mut place = std::boxed::Box::<Engine>::new_uninit();
+    let at = NonNull::from(&mut *place).cast::<Engine>();
+    // SAFETY: the box is the place of an engine, aligned for one; nothing is read or written.
+    let state = unsafe { Engine::state_place(at) }.as_ptr() as usize - at.as_ptr() as usize;
+    let state_start = engine_at + state;
+    let mut parts = Vec::new();
+    parts.push(("engine", offset_of!(State, engine)));
+    parts.push(("faces", offset_of!(State, faces)));
+    parts.push(("app", offset_of!(State, app)));
+    parts.push(("departed", offset_of!(State, departed)));
+    parts.push(("watchers", offset_of!(State, watchers)));
+    parts.push(("decl_watches", offset_of!(State, decl_watches)));
+    parts.push(("delivery", offset_of!(State, delivery)));
+    parts.push(("entities", offset_of!(State, entities)));
+    parts.push(("keys", offset_of!(State, keys)));
+    parts.push(("key_ids", offset_of!(State, key_ids)));
+    parts.push(("local_requests", offset_of!(State, local_requests)));
+    parts.push(("matching", offset_of!(State, matching)));
+    parts.push(("replay_pacing", offset_of!(State, replay_pacing)));
+    parts.push(("plane", offset_of!(State, plane)));
+    parts.push(("gets", offset_of!(State, gets)));
+    parts.push(("holds", offset_of!(State, holds)));
+    print_level("engine.state", state_start, size_of::<State>(), parts);
+    let half_start = state_start + offset_of!(State, engine);
+    let mut half = Vec::new();
+    half.push(("clock", offset_of!(Half, clock)));
+    half.push(("session_time", offset_of!(Half, session_time)));
+    half.push(("ledger", offset_of!(Half, ledger)));
+    half.push(("ended_by", offset_of!(Half, ended_by)));
+    half.push(("config", offset_of!(Half, config)));
+    half.push(("limits", offset_of!(Half, limits)));
+    #[cfg(feature = "group")]
+    half.push(("group_redial_ms", offset_of!(Half, group_redial_ms)));
+    #[cfg(feature = "routing-namespace")]
+    half.push(("namespace", offset_of!(Half, namespace)));
+    #[cfg(feature = "router")]
+    half.push(("router_keys", offset_of!(Half, router_keys)));
+    half.push(("policy", offset_of!(Half, policy)));
+    #[cfg(feature = "key-set-closed")]
+    half.push(("key_set", offset_of!(Half, key_set)));
+    #[cfg(feature = "link-sets")]
+    half.push(("peer_slots", offset_of!(Half, peer_slots)));
+    #[cfg(feature = "entity-link-rules")]
+    half.push(("peer_table", offset_of!(Half, peer_table)));
+    #[cfg(feature = "open-plan")]
+    half.push(("aggregation", offset_of!(Half, aggregation)));
+    half.push(("released", offset_of!(Half, released)));
+    half.push(("link_came_up", offset_of!(Half, link_came_up)));
+    #[cfg(feature = "link-history-gate")]
+    half.push(("history_gates", offset_of!(Half, history_gates)));
+    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
+    #[cfg(not(wz_prepared_puts))]
+    half.push(("plans_at", offset_of!(Half, plans_at)));
+    half.push(("let_go_at", offset_of!(Half, let_go_at)));
+    #[cfg(all(test, feature = "std"))]
+    half.push(("let_go_runs", offset_of!(Half, let_go_runs)));
+    #[cfg(feature = "listen")]
+    half.push(("besides", offset_of!(Half, besides)));
+    #[cfg(feature = "lease-beside-read")]
+    half.push(("paced_wake", offset_of!(Half, paced_wake)));
+    #[cfg(all(test, any(feature = "listen", feature = "group")))]
+    half.push(("due_readings", offset_of!(Half, due_readings)));
+    #[cfg(test)]
+    half.push(("services", offset_of!(Half, services)));
+    #[cfg(test)]
+    half.push(("clock_reads", offset_of!(Half, clock_reads)));
+    #[cfg(test)]
+    half.push(("link_polls", offset_of!(Half, link_polls)));
+    #[cfg(test)]
+    half.push(("links_let_go", offset_of!(Half, links_let_go)));
+    #[cfg(test)]
+    half.push(("filter_rows", offset_of!(Half, filter_rows)));
+    #[cfg(all(test, feature = "std"))]
+    half.push(("plan_links", offset_of!(Half, plan_links)));
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        not(feature = "threads")
+    ))]
+    half.push(("group_places_made", offset_of!(Half, group_places_made)));
+    #[cfg(all(
+        feature = "threads",
+        any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    ))]
+    half.push(("port_wake", offset_of!(Half, port_wake)));
+    #[cfg(any(feature = "time-base", feature = "threads"))]
+    half.push(("wake", offset_of!(Half, wake)));
+    half.push(("local", offset_of!(Half, local)));
+    #[cfg(feature = "group")]
+    half.push(("groups", offset_of!(Half, groups)));
+    half.push(("transport", offset_of!(Half, transport)));
+    #[cfg(not(wz_on_use))]
+    half.push(("rooms", offset_of!(Half, rooms)));
+    #[cfg(wz_on_use)]
+    half.push(("rooms", offset_of!(Half, rooms)));
+    #[cfg(wz_links_lent)]
+    half.push(("rx_shares", offset_of!(Half, rx_shares)));
+    half.push(("entropy", offset_of!(Half, entropy)));
+    #[cfg(all(feature = "resource-snapshot", feature = "group"))]
+    half.push(("retired_groups", offset_of!(Half, retired_groups)));
+    #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+    half.push(("face_stats", offset_of!(Half, face_stats)));
+    #[cfg(feature = "link-facts")]
+    half.push(("links_lost", offset_of!(Half, links_lost)));
+    #[cfg(all(feature = "session-counts", feature = "group"))]
+    half.push((
+        "retired_group_totals",
+        offset_of!(Half, retired_group_totals),
+    ));
+    #[cfg(feature = "link-loss-detail")]
+    half.push(("declared_links_lost", offset_of!(Half, declared_links_lost)));
+    #[cfg(feature = "ticker")]
+    half.push(("tickers", offset_of!(Half, tickers)));
+    half.push(("face_chains", offset_of!(Half, face_chains)));
+    #[cfg(feature = "gossip")]
+    half.push(("gossip", offset_of!(Half, gossip)));
+    #[cfg(feature = "router")]
+    half.push(("router_tick_us", offset_of!(Half, router_tick_us)));
+    #[cfg(feature = "router")]
+    half.push(("routed_matches", offset_of!(Half, routed_matches)));
+    #[cfg(feature = "scout-answer")]
+    half.push(("scout_answer", offset_of!(Half, scout_answer)));
+    #[cfg(feature = "lookup-walk")]
+    half.push(("lookup", offset_of!(Half, lookup)));
+    half.push(("replays_under_way", offset_of!(Half, replays_under_way)));
+    half.push(("lives", offset_of!(Half, lives)));
+    half.push(("standing", offset_of!(Half, standing)));
+    print_level("engine.state.engine", half_start, size_of::<Half>(), half);
+    print_level(
+        "engine.state.engine.transport",
+        half_start + offset_of!(Half, transport),
+        size_of::<Transport>(),
+        std::vec![
+            ("links", offset_of!(Transport, links)),
+            ("endpoints", offset_of!(Transport, endpoints)),
+            ("wire_zid", offset_of!(Transport, wire_zid)),
+            ("router", offset_of!(Transport, router)),
+        ],
+    );
+}

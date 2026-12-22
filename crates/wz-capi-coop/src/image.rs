@@ -176,6 +176,22 @@ pub(crate) fn take<S: ZeroEmpty, E: RetiresFirst>(
     Ok(unsafe { taken(base.cast()) })
 }
 
+/// Where the state and the engine lie in an image of `S` and `E`, in bytes from the block's first
+/// byte, and the image's bytes: read off an image taken of the allocator and given back, so the
+/// engine's place is the one its claim names. What a measurement of the image's parts starts from
+/// (`engine::image_layout`).
+#[cfg(all(test, feature = "std", wz_on_use))]
+pub(crate) fn parts_of<S: ZeroEmpty, E: RetiresFirst>() -> (usize, usize, usize) {
+    let Taken { state, engine } =
+        take::<S, E>(&crate::arena::AllocatorMemory).expect("the allocator answers");
+    let block = state.as_ptr().as_ptr() as usize - core::mem::offset_of!(ImageHead<S, E>, state);
+    (
+        state.as_ptr().as_ptr() as usize - block,
+        engine.value().as_ptr() as usize - block,
+        core::mem::size_of::<ImageHead<S, E>>(),
+    )
+}
+
 /// The image of the state `S` and the engine `E`, `rows` bytes of rows after its head and an
 /// arena of `bytes` after them, taken from `memory` as one block: the one block of a session whose
 /// shape the build fixes, and where its rows start ([`with_rows`]). The rows are the bytes the
