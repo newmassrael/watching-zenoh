@@ -807,3 +807,16 @@ of the twelve who calls it in the one place type, inlines each with one caller a
 
 The estimates are read from put-lines3 and the frames named there; the steps are judged by d9's runs,
 written in the register row as each lands. 7c-1 is apart from the rest and walks first.
+
+**Completion.** 7c is complete when a put's send is one body over one place type as above, every
+body named deleted is gone, RAM does not grow, and a stream of 8 B puts goes at least as fast as the
+compared stack's. d9 measured main at `fc4d44604c0` (pc6, seven randomized blocks; LC-7a and 7b not
+in it) at 0.725 of the compared stack at 8 B, 0.944 at 64 B and 1.050 at 1 KiB. Where the sending
+thread is what saturates, a message's time is its Ir at the thread's rate plus the kernel's share of
+the batch's write (`s`, in Ir of the same time), and the target asks
+`I_new <= 0.725 * I_main - 0.275 * s`. With `I_main` the put's 1,599.3 Ir at 8 B (`f4deaa53ae1`,
+whose put path main carries), a put must cost at most 1,159 Ir at 8 B where the kernel's share is
+nothing, and 0.275 Ir less for each Ir of it; at 64 B, at most 1,532 (`0.944 * 1,623.4`). LC-7b
+stands at 1,479.1 and 1,503.4: 320 over at 8 B, under at 64 B. LC-7's target of 880 meets the 8 B
+bound for a kernel share up to 1,016 Ir a message. Which side saturates (the send, the receive or
+the batch) is d9's to tell; where it is not the send, the 8 B cell is judged by the side that is.
