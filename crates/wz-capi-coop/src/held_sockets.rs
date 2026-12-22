@@ -10,8 +10,7 @@
 use core::any::TypeId;
 
 pub use wz_runtime_coop::erased_socket::{Flow, PlacedSockets};
-use wz_runtime_coop::ip_stack::IpLinks;
-use wz_runtime_coop::link_cells::CountKind;
+use wz_runtime_coop::ip_stack::{HeldDatagram, IpLinks};
 use wz_runtime_coop::stream_link::StreamDial;
 use wz_runtime_coop::udp_link::DatagramSocket;
 
@@ -57,8 +56,8 @@ pub trait HeldSockets {
     fn held() -> impl AsRef<[Held]>;
 }
 
-/// The IP stack's links hold their datagram socket and the streams their `tcp/` and `tls/`
-/// dials open.
+/// The IP stack's links hold their datagram socket (the socket itself, or the link socket a build
+/// that listens on `udp/` holds it as) and the streams their `tcp/` and `tls/` dials open.
 impl<U, D, L, G, N, X, P, E> HeldSockets for IpLinks<U, D, L, G, N, X, P, E>
 where
     U: DatagramSocket + 'static,
@@ -66,11 +65,15 @@ where
     D::Stream: 'static,
     L: StreamDial,
     L::Stream: 'static,
-    N: CountKind,
+    N: HeldDatagram<U>,
+    <N as HeldDatagram<U>>::Socket: 'static,
 {
     fn held() -> impl AsRef<[Held]> {
         [
-            Held::of::<U>("the stack's datagram socket", Flow::Datagram),
+            Held::of::<<N as HeldDatagram<U>>::Socket>(
+                "the stack's datagram socket",
+                Flow::Datagram,
+            ),
             Held::of::<D::Stream>("the stream of the stack's tcp/ dial", Flow::Stream),
             Held::of::<L::Stream>("the stream of the stack's tls/ dial", Flow::Stream),
         ]
