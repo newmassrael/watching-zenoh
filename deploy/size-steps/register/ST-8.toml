@@ -16,7 +16,7 @@ owner = "stack-paths-1221"
 # init_core's copy of its 1,072 B to the heap, so that thread goes from 3 pages to 2.
 estimate = [-2800, 0]
 deletes = [
-    "OpenInput handed by value, and the input's pass through OpenSource::open_with",
+    "the reading inlined into place_session, and the input's second move",
     "assemble_unpublished's laid_out plan, and the lend's second judgement of rows",
     "Lent, LentBeside, OpenPlaces and TransportTables handed back, and EngineParts",
     "link_params' per-link SessionInitParams and build_wire's struct updates",

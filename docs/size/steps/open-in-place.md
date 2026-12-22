@@ -1,3 +1,4 @@
+| ST-8b | the reading a stage of its own, the input moved once (section 4.1) | `read_open`, the scout's lookup and the TLS material inlined into `place_session`; `assemble_timed`'s second move of the input | `place_session` -1,350 |
 # The open built in place: every value written where the session keeps it (replacement ST-8)
 
 Status: design, 2026-12-22, lane `stack-paths-1221`. Replacement ST-8
@@ -110,20 +111,20 @@ no variable names are temporaries (moves, spills), "unnamed" below.
 | 0-416 | 416 | spills and pointers of the reading, 226 unnamed | ST-8f | 200 |
 | 416-576 | 160 | the policy 76, `reconnect` 32, the groups' `Vec` 24 | ST-8b | 0 |
 | 576-992 | 416 | the connect list's iterator 152, two `Vec`s 88, 168 unnamed | ST-8b (the config read where it lies) | 100 |
-| 992-1808 | 816 | the open's input (`OpenInput` 816), before it the reading's: the scouting locator's `Result` 448, an endpoint's TLS 184, the dials 136 | ST-8b | 184 |
+| 992-1808 | 816 | the open's input (`OpenInput` 816), before it the reading's: the scouting locator's `Result` 448, an endpoint's TLS 184, the dials 136 | kept (4.1) | 816 |
 | 1808-2032 | 224 | `OpenConfig` 64, a `Result` 88, the keyed `Option` 64, 72 unnamed | ST-8b | 64 |
 | 2032-2296 | 264 | the links' parts (`MaybeUninit` 264), before them the endpoints' iterator 80 and an endpoint's TLS 184 | ST-8c (the parts written at their place) | 0 |
-| 2296-2704 | 408 | the drive thread 32, `OpenEndpoints` 48, the listen text 16, 312 unnamed | ST-8b, ST-8f | 32 |
-| 2704-3040 | 336 | the dial views (`BoundedVec` 136), `LinkStatements` 72, the locator 16, 112 unnamed | ST-8b | 0 |
+| 2296-2704 | 408 | the drive thread 32, `OpenEndpoints` 48, the listen text 16, 312 unnamed | ST-8b, ST-8f | 96 |
+| 2704-3040 | 336 | the dial views (`BoundedVec` 136), `LinkStatements` 72, the locator 16, 112 unnamed | ST-8b | 136 |
 | 3040-3376 | 336 | the policy again 76, `OpenKeyIds` 32, `OpenStorage` 32, a `Result` 32, 164 unnamed | ST-8b, ST-8f | 32 |
-| 3376-4008 | 632 | the reading's statements (`Stated`, copied at entry and held to the end) | ST-8b | 0 |
+| 3376-4008 | 632 | the reading's statements (`Stated`, copied at entry and held to the end) | kept (4.1) | 632 |
 | saved | 56 | registers and return address | | 56 |
-| sum | 4,064 | named 2,926, unnamed 1,082 | | 668 |
+| sum | 4,064 | named 2,926, unnamed 1,082 | | 2,132 |
 
-The open's chain after ST-8f, summed: `place_session` about 670 + the stage that lends a part
-(its one layer, at most 230, and its tables, in place of `assemble_unpublished`'s 2,448) about
-400 + the walk under it, 632 today (the walk's bodies kept) = about 1,700 **E**, under the target
-of 2,400 and under zenoh-pico's 4,456. Then s1 is the larger of the open's chain, a link's session
+The open's chain after ST-8f, summed, as section 4.1 reads it again at de13ea3bdb0:
+`place_session` about 2,220 (the input and `Stated` kept) + the stage that lends a part, about
+450 + the walk under it, 632 today (the walk's bodies kept) = about 3,302 **E**, under s1's
+target of 4,400 and under zenoh-pico's 4,456. Then s1 is the larger of the open's chain, a link's session
 (ST-8d and ST-8e, about 6,600 to 2,600) and the read paths (section 8 for session 2, and session
 1's own); its target, at most 4,400, holds where those reach theirs. The link chain's frames are
 asked of the measuring session in the same form as these.
@@ -135,17 +136,16 @@ maker writes there**. A stage is handed the places it fills (`*mut T` or `&mut M
 of the session's image or a row) and returns a refusal or nothing; no stage returns, or hands
 on, a value the session keeps. Concretely:
 
-1. **The open's input is read into the engine.** Measured, then written, as the plan is
-   (section 2.1): the ABI's reading is a source the engine reads twice, each time in a frame of
-   the source's own that returns before the engine goes on. The first read measures: every
-   refusal of the config and of the plan, the plan's size, and what the open draws before it
-   takes anything (the zid), a few words carried on. The image is taken, one block. The second
-   read writes the config, the limits, the statements and the endpoints' texts into the engine's
-   fields and rows where they are kept, and refuses nothing. What has effects (a scout's lookup,
-   a drive thread bound, a region claimed, the links' material made) runs once, in the driver,
-   and the source is handed its small answers. `OpenInput` stays the input's form, built in the
-   source's frame each time; it is no value of `place_session`'s frame or of any frame the lend
-   runs under, and neither is the reading's `Stated`. Section 4.1.
+1. **The open's reading is a stage of its own.** `place_session` reads the config
+   (`read_open`, the scout's lookup, the TLS material) in a frame that returns before the
+   engine is assembled, and hands the engine one input, made once and read by the assembly where
+   it lies; no frame moves it a second time. The input (`OpenInput` 816) and the reading's
+   statements (`Stated`, whose limits the input names) stay in the driver's frame through the
+   assembly: the chain reaches its target with them there (section 4.1). The input read twice,
+   measured before the take and written after it, was ST-8b1 and is withdrawn: while the plan is
+   measured, the chain's deepest point, it holds the same bytes in a frame above the assembly,
+   and it cost 1,414 B of the assembly's code (d9 at de13ea3bdb0: s1 +80 B, the MT twin's
+   `.text` +1,600 B).
 2. **The plan is laid out in the image.** `ArenaPlan` is a field of the fixed part; `from_config`
    lays it out there and the lend reads it there. The rows of each kind and of each table
    (`KindRows`, `TableRows`) are judged once, by the walk, and kept by the plan; the lend reads
@@ -238,49 +238,78 @@ Each step lands as it is ready and is measured by d9 at its tip; its tests are t
 `open-stages.md` section 5 (each ABI's `open`, `region` and `on_use` refusals giving back
 what was taken, `arena`'s plan against the build's, a link's handshake tests).
 
-### 4.1 ST-8b: the input measured, then written
+### 4.1 ST-8b, and the proof that the chain reaches its target
 
-What `place_session` holds while the engine is assembled (section 1.1): the input (`OpenInput`
-816), the reading's statements (`Stated` 632, whose limits the input names by reference), the dial
-views 136 the input's endpoints name, the policy twice, the statements, the key ids, the storage,
-the endpoints, and the reading's temporaries, about 3,000 B of its 4,008. They are held because
-the engine reads them from the start of its assembly to the end of its lend.
+Read at de13ea3bdb0, the run of the withdrawn ST-8b1 (d9's slot table: each frame's DWARF locals,
+and the instructions that address the rest by `rsp`, with their source lines **M**). ST-8b1's
+withdrawal gives `place_session` back its 80 B. A slot reached by no instruction through `rsp`
+is reached through a register (an out-pointer a callee writes, or the source of a `memcpy`).
 
-The engine asks for them twice instead (`OpenSource`, whose `open_with` already hands the input
-to one closure): `measure` (the refusals that cost nothing, `admit_config`, the key ids, the
-plan's walk and size, the zid drawn) under the first read, in that read's frame; then the take;
-then `write` under the second read, which writes `CoopConfig`, the limits, the link statements
-and the texts at the engine's place and returns. The lend after it reads them there. An input a
-caller holds already (`OpenInput::of`, the tests, the other ABIs until their step) is its own
-source, read twice where it lies; the pico ABI's source runs its reading (`read_open`) in each
-read's frame, deterministic, and is handed what the driver's effects answered.
+`place_session`, 4,144 B with its pushes (2,114 named, 2,030 unnamed):
+
+| slots | B | what lies there | deleted by | the body deleted |
+|---|---:|---|---|---|
+| the reading's statements | 680 | `Stated` 632, its slot shared with `admit_held` (`process_pool.rs:1285`) and `assemble_at`'s arguments | kept | |
+| the input | 816 | `OpenInput`, read by the assembly by pointer; the reading's temporaries share its slot (the lookup's `Result` 448, an endpoint's TLS 184, the dials 136) | kept | |
+| the input's second move | 208 | `session_time.rs:268` `let mut input = input`, to set the clock's word | ST-8b2 | the move: the word written where the input lies |
+| the reading's own | about 1,150 | `refused_open`'s iterators 200 + 168 (`app_transport.rs:641-642`), `OpenSnapshots` 224 (`session.rs:5521-5580`), the TLS material 152 twice, the policy's copies, the key ids, the groups' `Vec`s, the register-only part | ST-8b2 | `read_open`, `look_ask` and `resolve_session_tls` inlined into `place_session`: a stage out of line |
+| the links' parts | 264 | `LinkParts` | ST-8c | the parts made where the engine keeps them |
+| the stage's words | about 300 | `DialFrom` 120, the policy as an argument 76, the key ids, the storage and the drive thread 32 each, the assembly's `Result` 88 | ST-8f | what of them a stage hands on by value |
+| left | about 2,220 | the input 816, `Stated` 680, the views the rows are written from 264 (`dial_views`, the listen text, the groups), about 460 | | |
+
+`assemble_unpublished`, 2,448 B (1,619 named, 829 unnamed):
+
+| slots | B | what lies there | deleted by |
+|---|---:|---|---|
+| the plan | 512 | `laid_out` 448, `PlanShape` 64 | ST-8a2 |
+| the lend's values | about 1,150 | `Result<Lent>` 320, `KindRows` 128, `TableRows` 112, `TransportTables` 120, `PicoPlaces` 64, `EngineParts { .. paths }` 168 (`engine.rs:15970-15989`), the queues 112 (`region.rs:116`, `:410`), the waits 72, and of the 453 reached through registers the lend's out-pointers | ST-8c |
+| the measure's link statements and path tasks | 160 | `LinkSettings::admit_under` (`link_settings.rs:693`), `PathTasks` | ST-8c |
+| the dial's lease | 112 | `dial_life` | ST-8d |
+| left | about 450 | the stage's words | |
+
+The open's chain after: 2,220 + 450 + the walk 632 = 3,302 B **E**, under s1's target of 4,400.
+s1 is the larger of this chain, a link's session (ST-8d, ST-8e) and the read paths (ST-1 to
+ST-3, and S2 for session 2), so the target holds when those reach theirs too.
+
+The TLS material is the second branch under `place_session` (d9 at de13ea3bdb0): `look_ask` and
+`resolve_session_tls` are inlined into it, the first writing its answer into the input's slot
+and adding a few words, the second calling two bodies out of line, `GenericShunt::next` 320 and
+the endpoints' filter closure 1,808, so the branch is 4,016 + 320 + 1,808 = 6,144 B of static
+frames **M**. The closure's frame holds one endpoint's link words three times: the out-pointer of
+`read_link_config` 480 (`tls_config.rs:109`), `LocatorTls` 416 as the filter reads it, and the
+`(role, row, LocatorTls)` 432 the map moves on (`own_endpoints`), beside the locator's text
+being written, 272 (`LocatorText`, `tls_config.rs:585`), and the material's `Result` 128.
+ST-8b2 moves this branch out of `place_session` into the reading's stage and does not shrink it;
+ST-8b4 does:
+
+| slots | B | deleted by | the body deleted |
+|---|---:|---|---|
+| the link words' second and third copies | 848 | ST-8b4 | `own_endpoints`' filter and map that carry `LocatorTls` by value: each endpoint's words read once, where its material is resolved |
+| `GenericShunt::next` | 320 | ST-8b4 | the `collect` of `Result`s: a loop that pushes each endpoint's material and returns the first refusal |
+| left | about 980 | | the words once 480, the text 272, the `Result` 128, a few words |
+
+The branch after: `place_session` about 2,220 + the reading's stage about 600 + about 980 =
+about 3,800 B **E**, under 4,400.
+
+The input read twice deletes the input and `Stated` from `place_session` (to about 820) but
+measures in a read's frame above the assembly that holds them again with the measure's own values
+(`Measured` 336): 820 + 450 + about 1,900 + 632 = 3,802 B with the walk under the measure, 3,170 B
+with it after, 132 B under the chain above for 1,414 B of code and a config read three times.
 
 | step | change | deletes | estimate |
 |---|---|---|---|
-| ST-8b1 | the engine's assembly measured and written by a source read twice: `measure` before the take, `write` after it into the engine's fields, the lend reading the engine's place | `assemble_unpublished`'s by-value input and its destructuring; the config, statements and endpoints held across the lend | `assemble_unpublished` -200 to -300 |
-| ST-8b2 | the pico ABI's `place_session` a driver: its effects in turn, then the engine with a source of its reading | `place_session`'s input, `Stated`, dial views, the policy's second copy and the reading's values held through the assembly | `place_session` 4,064 to about 1,100 |
-| ST-8b3 | the other ABIs' opens (`wz-capi-c`, `wz-zenoh`) the same | their inputs held through the assembly | their opens' frames |
+| ST-8b2 | the pico ABI's reading a stage out of line, returning what the assembly and the driver's effects read; the clock's word written where the input lies | `read_open`, `look_ask` and `resolve_session_tls` inlined into `place_session`; `assemble_timed`'s `let mut input = input` | `place_session` -1,350 |
+| ST-8b3 | the other ABIs' opens (`wz-capi-c`, `wz-zenoh`) the same | their readings inlined into their opens | their opens' frames |
+| ST-8b4 | each `tls/` endpoint's material resolved in a loop, its words read once where they are used | `own_endpoints`' filter and map of `LocatorTls` by value, the `collect` through `GenericShunt` | the TLS branch -1,150 |
 
-Two conditions make the two reads one input. First, a source's read is pure: it reads, and
-every effect of the open (the scout's look, the thread's bind, the region's claim, the TLS and
-link parts, the entropy) runs once, in the driver or in the engine outside the reads; the pico
-ABI's `read_open` is held to that by a source that counts its reads (ST-8b2), each effect seen
-once. Second, the config the ABI reads is not changed by its caller for the open's call: a C
-program's `z_owned_config_t` is the caller's, borrowed by `z_open` until it returns, so both
-reads see the same bytes. In a build with debug assertions the second read gives again the words
-the first kept (the plan's shape, the zid the config states, whether `admit_config` admits it)
-and the open asserts they agree (`ReadWitness`); a release build has none of it.
-
-Tests: an open refused by its config takes nothing (the measure refuses before the take), for
-each refusal the reading and `admit_config` give; the input measured once and written once (a
-source that counts its reads); a source whose reads answer apart stops at its second read in a
-build with debug assertions; an open by a region and by a config end with the same engine fields;
-each ABI's open tests unchanged.
+Tests: each refusal of the reading answered before anything is acted on, as before (the reading
+tests of `session.rs`); an open's engine fields the same whether the clock's word is set before
+or by the assembly; each ABI's open tests unchanged.
 
 ## 5. What the replacement deletes
 
-`OpenInput` handed by value and `OpenSource::open_with`; `assemble_unpublished`'s `laid_out` and
-its place handed to `from_config`;
+The reading inlined into `place_session` and the input's second move; `assemble_unpublished`'s
+`laid_out` and its place handed to `from_config`;
 the lend's re-judging of rows (`of_limits!` of `abi_rows`, `table_rows`, `held_queries`);
 `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables` as values handed back, in `open.rs`,
 `region.rs` and `on_use.rs`; `EngineParts` and `engine_of`'s parts argument;
