@@ -139,6 +139,7 @@ impl<'k> Reach<'k> {
     /// Asked by the walk of every face that is up (`EngineState::up_wires_at`), built where it is.
     #[cfg(any(
         wz_walks_up_wires,
+        wz_prepared_puts,
         all(test, feature = "std"),
         all(
             test,

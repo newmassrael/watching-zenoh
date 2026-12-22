@@ -12,7 +12,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use super::*;
 use crate::handed::FaceSlots;
-use crate::lent_push::PutHead;
+use crate::lent_push::KeptHead;
 use crate::named_key::NamedKey;
 use crate::publish_options::PlainPutParams;
 
@@ -20,7 +20,7 @@ use crate::publish_options::PlainPutParams;
 /// groups, its key named by a declaration.
 #[derive(Clone, Copy)]
 enum Goes {
-    Faces(PutHead),
+    Faces(KeptHead),
     Groups(crate::wire_id::ExprId),
 }
 
@@ -61,12 +61,12 @@ impl<const WORDS: usize> Kept<WORDS> {
     #[inline(always)]
     pub unsafe fn named<'k>(&self) -> Option<NamedKey<'k>> {
         // SAFETY: the caller's contract.
-        NamedKey::by_head(unsafe { self.text() }, &self.head()?)
+        NamedKey::by_head(unsafe { self.text() }, &self.head()?.0)
     }
 
-    /// The Put's head, `None` for a put of the groups.
+    /// The Put's head, as a link judged it, `None` for a put of the groups.
     #[inline(always)]
-    pub fn head(&self) -> Option<PutHead> {
+    pub fn head(&self) -> Option<KeptHead> {
         match self.goes {
             Goes::Faces(head) => Some(head),
             Goes::Groups(_) => None,
@@ -201,7 +201,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         &self,
         filter: WriteFilterHandle,
         key: &str,
-        head: PutHead,
+        head: KeptHead,
         params: PlainPutParams,
         reached: &FaceSlots<WORDS>,
     ) {
@@ -305,8 +305,11 @@ mod tests {
         }
     }
 
-    fn head(id: crate::wire_id::ExprId) -> PutHead {
-        PutHead::new(id, QosLevel::DEFAULT).expect("a head of a declared key")
+    fn head(id: crate::wire_id::ExprId) -> KeptHead {
+        KeptHead(
+            crate::lent_push::PutHead::new(id, QosLevel::DEFAULT)
+                .expect("a head of a declared key"),
+        )
     }
 
     /// The faces a take read at the mark `as_of` reached: the places `at`.
@@ -340,7 +343,7 @@ mod tests {
         keep(7, None, &[0, 64 + 3]);
         let put = read(row).expect("the put kept");
         assert_eq!(named(&put).text(), key);
-        assert!(head(7).names(named(&put).wire()), "named by the head");
+        assert!(head(7).0.names(named(&put).wire()), "named by the head");
         assert_eq!((put.head(), *put.params()), (Some(head(7)), params(None)));
         assert!(*put.reached() == reached(5, &[0, 64 + 3]));
         assert!(
