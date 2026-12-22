@@ -268,6 +268,63 @@ straight reads added in their place are S0's to measure: zenoh-pico's per-site s
 | S3 | delete the hook from the lent reads and the second readers (section 7, wz rows) | yes | section 6 |
 | S4 | the views read in place on the batch, the frames of section 3.3 | yes, with S2 | section 6, frames |
 
+### 8.1 S4, the borrowed view
+
+S4 is wz's step after the pin (S2). The generated read then fills each kept slot with its entry's
+body, read once (S1, and R3 of the SCE requests). S4 makes the consumers read those bodies and
+deletes wz's second readers. The figures are d9's S0 measurement (spike `59f6684b516` against
+`76754640715`, a get of 8 B over TCP, self Ir an op).
+
+What each kept entry is now, who reads it again, and what replaces it:
+
+| site, id | kept now | read again by (wz) | kept after R3 | S4 reads | wz body S4 deletes |
+|---|---|---|---|---|---|
+| Request `0x21` qos | `Maybe<ExtEntryView>` | `query/in_place.rs` @ `fn read_envelope_extensions(`: `ext.zint()`, `qos_of_raw` | the ZInt | the value | none (inlined) |
+| Request `0x24` target (M) | `Maybe<ExtEntryView>` | the same function, `target_of_raw` | the ZInt, refused past 2 in the read (S1) | the value | `ChainAdmission::show`'s test (S3) |
+| Request `0x47` ts_stack | `Maybe<ExtEntryView>` | `network_message.rs` @ `pub(crate) fn ts_stack(self)`: `is_some()` | the ZBuf's bytes | the slice | nothing: a test of presence stays |
+| Query `0x41` source_info | `Maybe<QueryExtEntryView>` | `sample.rs` @ `pub fn extract_source_info_in<`, then `decode_source_info_payload` (320 B) | `SourceInfoView` | zid, eid, sn | the lent call of the 320 B body |
+| Query `0x43` value, `0x45` attachment | `Maybe<QueryExtEntryView>` | `decode_query_value_ext_parts_in`, `decode_attachment_ext_in` | unchanged: no body codec is named | | none |
+| Response `0x21` qos | `Maybe<ExtEntryView>` | `reply/in_place.rs`: `extract_qos_in(view.qos.as_option())` | the ZInt | the value | none (inlined) |
+| Response `0x43` responder | `Maybe<ExtEntryView>` | `reply/in_place.rs`: `response_responder`, `last_by_eid_in`, `plain_zbuf_in`, `decode_responder_ext_body` (154 B, 40 Ir a get) | `ResponderExtView` | zid, eid | the lent call of the 154 B body and `response_responder`'s lent instance |
+| Response `0x47` ts_stack | `Maybe<ExtEntryView>` | `is_some()` | the ZBuf's bytes | the slice | nothing |
+| Put/Del `0x41` source_info | `Maybe<ExtEntryView>` | `reply/in_place.rs` @ `fn kept_source_info(`, then the 320 B body | `SourceInfoView` | zid, eid, sn | the lent call |
+
+- **The body goes when its last caller in the DLL goes.** `decode_responder_ext_body` and
+  `decode_source_info_payload` have a second caller, the owned decode (`reply.rs` @
+  `responder: response_responder(extensions)`, `sample.rs` @ `pub fn extract_source_info(`). S4
+  reads `nm` of the DLL after the lent callers go. Where the owned caller is still linked, it
+  reads the same generated body read that R3 prints, so one reader stays: the generated one.
+- **A slot holds a body, not an entry.** A `Maybe<ExtEntryView>` is `repr(C)`: a tag, the
+  header and an arm that holds a ZBuf (a length and a slice), each padded to 8. That is at least
+  48 B a slot on x86-64. The body after R3 is a ZInt (8 B and a tag) or a slice (16 B), a
+  `ResponderExtView` is a zid slice and an eid, and a `SourceInfoView` adds sn. A Request keeps
+  three slots and its Query three more. A Response keeps three slots and its Put or Del two.
+  S4 adds a test that holds `size_of::<RequestRead>()` and `size_of::<ResponseRead>()` to
+  what S4 measures. It turns red when a slot of a whole entry comes back.
+- **No slot is filled by rank.** Section 3.1's step 6 (`W::advance`, `keep.ended`,
+  `keep.counted`) goes with S1: the straight read writes an entry's body where its slot stands,
+  and a repeated identity overwrites it, so the last one stays, as the generated read keeps it.
+- **The Query is read where it stands.** R2 (views read in place) deletes the temporary
+  `QueryView` and its copy, `memcpy` 154 Ir on the answering side (section 1).
+
+The order of the walk:
+
+| step | whose | removes, asking side Ir | removes, answering side Ir | frames |
+|---|---|---:|---:|---|
+| VLE inline, reads of at most 2 bytes | SCE | `SceCursor::read_vle_inner` 262 to at most 75 (5 calls of at most 15): -187 | 111 (about 2 calls of 52) to at most 30: about -81 | none |
+| R1 or S1, the straight read | SCE | measured by S0: -528 (2,087 to 1,559) | measured by S0: -446 (1,477 to 1,031) | S0 grew them +232 / +200; S1 prints the read in the view's body, no frame over `read_frame` |
+| R2, views read in place | SCE | | the Query's copy: -154 | the temporary `QueryView` leaves `read_request`'s frame |
+| R3, a keep slot holds the body view | SCE | the second read, `decode_responder_ext_body`: -40; the ZBuf read (`ExtZbufIn::read_into` 32) becomes the body's (`EntityGlobalIdIn::read_into`, 31 in arm B): about 0 | none: a ZInt is read once either way | the slots of the first table |
+| S2, the pin and regeneration | the pin's lane | | | |
+| S3, the hook and `show` out of the lent reads | wz | the per-entry call | the per-entry call | |
+| S4, the consumers read the bodies | wz | the second reads of the table above | | `lend_view`'s record frame to at most 256 B |
+| **sum after S0** | | **-227 of the gap of 259, 1,559 to 1,300** | **-235 of the gap of 251, 1,031 to 780** | |
+
+The VLE figures are its target, not a measurement. The rest, 32 Ir asking and 16 answering, is
+where the entry's read lies: S0 calls it out of line (`ExtEntryView::read_into`, 62 Ir on each
+side), and S1 prints it in the site's body. Whether that closes the rest is not claimed here:
+every row is read again at S4 by the measuring lane, on the same get and the same arms.
+
 ## 9. What this note does not claim
 
 - No image's bytes: none were read for this note.
