@@ -32,21 +32,16 @@ pub const PICO_NAMED_SYSTEM_LIBRARIES: &[SystemLibrary] = &[
     },
 ];
 
-/// The linker scripts a link of the library may read (`crates/.cargo/capi-discard-unwind-tables.toml`,
-/// `crates/.cargo/capi-run-text.toml`), by their path in the checkout this crate is compiled from,
-/// which holds the ABI crate they link: the compiler hands a script to the linker by its path and
-/// cargo tracks no file it did not compile, so a script written again, a new run-text list, would
-/// leave the library linked by the old one.
-pub const PICO_LINK_SCRIPTS: &[&str] = &[
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../wz-capi-pico/link/discard-unwind-tables.ld"
-    ),
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../wz-capi-pico/link/run-text.ld"
-    ),
-];
+/// The linker scripts a link of the library may read by a fixed path
+/// (`crates/.cargo/capi-discard-unwind-tables.toml`), by their path in the checkout this crate is
+/// compiled from, which holds the ABI crate they link: the compiler hands a script to the linker by
+/// its path and cargo tracks no file it did not compile, so a script written again would leave the
+/// library linked by the old one. A run-text plan is named by its content, so a new plan is a new
+/// link argument and needs no entry here.
+pub const PICO_LINK_SCRIPTS: &[&str] = &[concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../wz-capi-pico/link/discard-unwind-tables.ld"
+)];
 
 /// The ABI crate's statement of its ABI major and contract revision
 /// (`WZ_CAPI_PICO_ABI_MAJOR`, `WZ_CAPI_PICO_ABI_REVISION`), by its path in the checkout this crate

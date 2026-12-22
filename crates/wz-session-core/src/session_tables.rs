@@ -1382,8 +1382,8 @@ pub struct KeyexprHeld<'a, Key, Len = caps::KeyLen> {
 }
 
 impl<'a, Key: KeyBacking, Len> KeyexprHeld<'a, Key, Len> {
-    /// What the slot keeps for its holders ([`KeyexprHead`]): its parts but the count are those of
-    /// the declaration the slot held last, and the count is written only atomically.
+    /// What the slot keeps for its holders ([`KeyexprHead`]): the held declaration's own, retracted
+    /// or not, since its slot is freed only by its last hold, and the count written only atomically.
     pub fn head(&self) -> &'a KeyexprHead<Len> {
         // SAFETY: the head of a slot of tables that stand for `'a` (`row_held`'s contract).
         unsafe { self.head.as_ref() }
@@ -1410,24 +1410,18 @@ impl<'a, Key: KeyBacking, Len> KeyexprHeld<'a, Key, Len> {
 /// on every policy: a table placed in a region or lent at the open keeps its rows where they are,
 /// and a growable one keeps them in chunks that are only ever added (`Chunked`).
 ///
-/// The count is written only atomically, from the slot's making on: the parts beside it are written
-/// as each declaration is put in the slot, apart from the count's bytes, so a hold kept past a
-/// retraction gives its own back there while the table puts a later declaration in the slot.
+/// The count is written only atomically, from the slot's making on, and the parts beside it only as
+/// a declaration is put in the slot, apart from the count's bytes. A declaration is put only in a
+/// slot no hold counts: a retraction that takes a declaration whatever holds it marks its count and
+/// keeps its slot, row and all, out of every lookup until its last hold is given back
+/// ([`SessionTables::retract_keyexpr`]), so what a holder reads at the row is its own
+/// declaration's, which no one writes while it holds it.
 ///
 /// The count is the declaration's one count: the table's own declarations and entities take and
 /// give back holds of it under the session's lock, and a holder that keeps the row's address takes
-/// and gives back its own at its count ([`KeyexprCount`]), by the row it holds. The last hold is let go of only by the table
-/// ([`SessionTables::let_go_of_keyexpr`]), which removes the row and has the declaration retracted.
-///
-/// A holder names the row by its address, so the count's word carries only what tells the row's
-/// declarations apart: the generation of the row's slot, which moves each time a row leaves it.
-/// A hold kept past a retraction that took the declaration whatever held it is then told from
-/// every declaration that takes the row after it: the slot is spent before the 16 bits the word
-/// keeps name one of its generations again (`slot_map`'s `Core::next_generation`), so a stale
-/// hold never reads as a later declaration's. A slot spent leaves a bounded table one row short
-/// for the rest of its session, and a table all of whose slots are spent refuses every later
-/// declaration as full; the slots wear evenly (its free list is first in, first out), so that
-/// takes as many declarations as the table has rows, each taken 65536 times.
+/// and gives back its own at its count ([`KeyexprCount`]), by the row it holds. The last hold is
+/// let go of only by the table ([`SessionTables::let_go_of_keyexpr`]), which removes the row and
+/// has the declaration retracted, or frees the slot of one retracted already.
 #[derive(Debug)]
 #[repr(C)]
 pub struct KeyexprHead<Len = caps::KeyLen> {
@@ -1470,9 +1464,9 @@ impl KeyexprFacts {
         &self.count
     }
 
-    /// The count at `at`, reached by its own place alone: what a holder that may hold a declaration
-    /// retracted since reads, as the facts beside the count are written again for each declaration
-    /// put in the slot after it.
+    /// The count at `at`, reached by its own place alone, apart from the facts beside it: what a
+    /// hold reads as it gives itself back, past which its slot may be freed and a later
+    /// declaration's facts written beside the count, which is written only atomically.
     ///
     /// # Safety
     /// `at` is where a declaration's facts lie ([`KeyexprRow::held_at`]), in tables that stand
@@ -1483,7 +1477,8 @@ impl KeyexprFacts {
         unsafe { &*core::ptr::addr_of!((*at.as_ptr()).count) }
     }
 
-    /// The id the wire names the declaration by.
+    /// The id the wire names the declaration by, retracted or not: one a retraction or the
+    /// session's close marked names nothing on the wire ([`KeyHold::mapping_id`]).
     pub fn id(&self) -> ExprId {
         self.id
     }
@@ -1540,8 +1535,9 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
         table: usize,
     ) {
         let head = head.as_ptr();
-        // SAFETY: the caller's: the head of a slot that holds no row, whose parts but the count no
-        // one reads meanwhile; each is written where it lies, apart from the count's bytes.
+        // SAFETY: the caller's: the head of a slot that holds no row, and that no hold counts, since
+        // a retracted declaration's slot is freed by its last hold alone, so its parts but the count
+        // no one reads meanwhile; each is written where it lies, apart from the count's bytes.
         unsafe {
             core::ptr::addr_of_mut!((*head).id).write(id);
             core::ptr::addr_of_mut!((*head).links).write(links);
@@ -1585,9 +1581,14 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
     }
 }
 
-/// A declaration's count of holders at its row's address ([`KeyexprHead`]): the generation of
-/// the row's slot in the upper half of one word of the machine's atomic width and the count in
-/// the lower, so a hold taken or given back here is of the declaration its holder took it of.
+/// A declaration's count of holders at its row's address ([`KeyexprHead`]), in one word of the
+/// machine's atomic width: the mark of a retraction in its top bit, the low 15 bits of the
+/// generation of the row's slot below it, and the count in the lower half. A hold taken or given
+/// back here is of the declaration its holder took it of, and none is taken of one marked.
+///
+/// A counted hold meets no other declaration in its slot, which only its last hold frees; the
+/// generation tells apart the handle of an earlier declaration of the slot, which a holder that
+/// gave its hold back may still name, through the 32768 declarations the slot takes after it.
 #[derive(Debug)]
 pub struct KeyexprCount(AtomicU32);
 
@@ -1596,13 +1597,20 @@ pub struct KeyexprCount(AtomicU32);
 pub enum RowHoldRefused {
     /// The count holds as many holders as it can.
     Full,
-    /// The row holds no declaration at the generation asked: its last holder let go of it, or a
-    /// retraction took it whatever held it, whatever took the row's place since.
+    /// The row holds no declaration at the generation asked, or one marked: its last holder let go
+    /// of it, or a retraction or the session's close took it whatever held it.
     Released,
 }
 
 impl KeyexprCount {
-    /// The table's first hold of the declaration it put in `row`, at `row`'s generation.
+    /// The bit of a word whose declaration a retraction or the session's close took whatever held
+    /// it.
+    const RETRACTED: u32 = 1 << 31;
+
+    /// The bits of the generation a word keeps, below its mark.
+    const GENERATION: u16 = 0x7fff;
+
+    /// The table's first hold of the declaration it put in `row`, at `row`'s generation, unmarked.
     fn first_hold(&self, row: KeyexprHandle) {
         self.0.store(
             Self::word(Self::generation_of(row), 1),
@@ -1610,29 +1618,47 @@ impl KeyexprCount {
         );
     }
 
-    /// No holder of the declaration in `row` from here on, whatever held it: a holder at the
-    /// address takes no more hold of it and gives its own back to the table, which finds the row
-    /// gone.
-    fn retract(&self, row: KeyexprHandle) {
+    /// Mark the declaration retracted whatever holds it, the holds counted left as they are: a
+    /// holder at the address takes no more hold of it and reads no id of it, and gives its own back
+    /// as before, the last to the table. Whether its slot is to stay for them: a hold is counted,
+    /// or the session's close emptied the count of holders it counts no more ([`Self::close`]). A
+    /// count that holds none stays so, since no holder at the address takes the first.
+    fn retract(&self) -> bool {
+        let was = self
+            .0
+            .fetch_or(Self::RETRACTED, core::sync::atomic::Ordering::AcqRel);
+        Self::holds_of(was) > 0 || Self::retracted(was)
+    }
+
+    /// No holder of the declaration in `row` counted from here on, at the session's close: a
+    /// holder at the address takes no more hold of it and reads no id of it, and gives its own back
+    /// to the table, which finds no count to take it from, so the row stays where it lies for every
+    /// holder, a later retraction's included ([`Self::retract`]).
+    fn close(&self, row: KeyexprHandle) {
         self.0.store(
-            Self::word(Self::generation_of(row), 0),
+            Self::word(Self::generation_of(row), 0) | Self::RETRACTED,
             core::sync::atomic::Ordering::Release,
         );
     }
 
-    /// The count's word of `holds` holders at `generation`.
+    /// The count's word of `holds` holders at `generation`, unmarked.
     fn word(generation: u16, holds: KeyexprHolds) -> u32 {
-        (u32::from(generation) << 16) | u32::from(holds)
+        (u32::from(generation & Self::GENERATION) << 16) | u32::from(holds)
     }
 
-    /// The generation `row` was taken at.
+    /// The generation `row` was taken at, as a word keeps it.
     fn generation_of(row: KeyexprHandle) -> u16 {
-        (row.to_bits().get() >> 16) as u16
+        (row.to_bits().get() >> 16) as u16 & Self::GENERATION
     }
 
     /// The generation in `word`.
     fn generation_in(word: u32) -> u16 {
-        (word >> 16) as u16
+        (word >> 16) as u16 & Self::GENERATION
+    }
+
+    /// Whether `word` is marked ([`Self::retract`], [`Self::close`]).
+    fn retracted(word: u32) -> bool {
+        word & Self::RETRACTED != 0
     }
 
     /// The count of holders in `word`.
@@ -1645,11 +1671,21 @@ impl KeyexprCount {
         Self::holds_of(self.0.load(core::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Whether the declaration in `row` is named on the wire still: a holder counted at `row`'s
+    /// generation, and no mark. Acquire: the parts its head was put with are written before its
+    /// first hold is stored ([`Self::first_hold`]).
+    fn names(&self, row: KeyexprHandle) -> bool {
+        let now = self.0.load(core::sync::atomic::Ordering::Acquire);
+        !Self::retracted(now)
+            && Self::generation_in(now) == Self::generation_of(row)
+            && Self::holds_of(now) > 0
+    }
+
     /// One more hold of the declaration in `row`, for a holder that already holds one, where it
     /// holds no lock of the session: refused, taking none, when the count holds as many as such a
-    /// holder may take, and when the row holds no declaration at `row`'s generation (its last
-    /// holder let go of it, or a retraction took it, whatever took the row's place since). The
-    /// count's last hold is left to the tables ([`Self::hold`]).
+    /// holder may take, and when the row holds no declaration at `row`'s generation or one marked
+    /// (its last holder let go of it, or a retraction or the session's close took it). The count's
+    /// last hold is left to the tables ([`Self::hold`]).
     pub fn retain(&self, row: KeyexprHandle) -> Result<(), RowHoldRefused> {
         self.take_one(row, KeyexprHolds::MAX - 1)
     }
@@ -1666,7 +1702,7 @@ impl KeyexprCount {
         let mut now = self.0.load(core::sync::atomic::Ordering::Relaxed);
         loop {
             let holds = Self::holds_of(now);
-            if Self::generation_in(now) != generation || holds == 0 {
+            if Self::generation_in(now) != generation || holds == 0 || Self::retracted(now) {
                 return Err(RowHoldRefused::Released);
             }
             if holds >= bound {
@@ -1685,11 +1721,11 @@ impl KeyexprCount {
         }
     }
 
-    /// Let go of one hold of the declaration in `row` when it is not the last: `false`, taking
-    /// nothing, when it is the last, or the row holds no declaration at `row`'s generation. The
-    /// last is let go of by the table, under the session's lock
-    /// ([`SessionTables::let_go_of_keyexpr`]), which removes the row: a count that reached none
-    /// here would leave a row no one removes.
+    /// Let go of one hold of the declaration in `row` when it is not the last, marked or not:
+    /// `false`, taking nothing, when it is the last, or the row holds no declaration at `row`'s
+    /// generation. The last is let go of by the table, under the session's lock
+    /// ([`SessionTables::let_go_of_keyexpr`]), which removes the row, or frees the slot of one
+    /// retracted: a count that reached none here would leave a row no one removes.
     pub fn release_shared(&self, row: KeyexprHandle) -> bool {
         let generation = Self::generation_of(row);
         let mut now = self.0.load(core::sync::atomic::Ordering::Relaxed);
@@ -1710,8 +1746,8 @@ impl KeyexprCount {
     }
 
     /// Let go of one hold, for the table that holds the row: `true` when it was the last, and the
-    /// row is to go. A count of none, which a row the table still holds never has, lets go of
-    /// nothing.
+    /// row is to go, or the slot of a retracted one to be freed. A count of none, which only a row
+    /// retired with no holder or one the session's close emptied has, lets go of nothing.
     fn release(&self) -> bool {
         let mut now = self.0.load(core::sync::atomic::Ordering::Relaxed);
         loop {
@@ -1806,7 +1842,8 @@ pub trait KeyHolds: Send + Sync {
 /// these two words and nothing else of it.
 ///
 /// It names no session and lets nothing go when it is dropped, so the object that keeps it names
-/// its session beside it and gives it back to that session ([`Self::release`]); it is neither
+/// its session beside it and gives it back to that session ([`Self::release`]), or, borrowing that
+/// session, keeps it on it, given back as it goes ([`Self::on`]); it is neither
 /// copied nor cloned, so each hold is given back once, and one dropped unused is warned of where
 /// it is made. What a session records holds its declarations in the same count itself, and takes
 /// no hold.
@@ -1843,9 +1880,10 @@ impl KeyHold {
     ///
     /// # Safety
     /// `at` is where `row` lies ([`KeyexprRow::held_at`]), and the row stays there while it
-    /// stands and the session's tables do: the engine's table keeps its rows in place (a region,
-    /// what it was lent, or the growable policy's chunks,
-    /// [`Chunked`](crate::slot_map::Chunked)).
+    /// stands and the session's tables do: the engine's table keeps its rows apart from itself (a
+    /// region, what it was lent, or the on-use and the growable policies' pages, [`Keyexprs`]'
+    /// [`ROWS_STAY_APART`](crate::slot_map::SlotMap::ROWS_STAY_APART)), so no borrow of the tables
+    /// reaches the row but through where it lies.
     pub unsafe fn taken(row: KeyexprHandle, at: core::ptr::NonNull<KeyexprFacts>) -> Self {
         Self {
             row: Some(row),
@@ -1860,25 +1898,36 @@ impl KeyHold {
     }
 
     /// What the row keeps for its holders, its count first, reached with no lock of the session
-    /// ([`Self::taken`]); `None` for a hold that names none, which holds nothing.
+    /// ([`Self::taken`]) for as long as the hold is borrowed; `None` for a hold that names none,
+    /// which holds nothing. They are its own declaration's, retracted or not, as the slot is freed
+    /// only by its last hold; its id names it on the wire only while no mark says it went
+    /// ([`Self::mapping_id`]). A count read past the hold's own release is reached by its address
+    /// ([`KeyexprFacts::count_at`]).
     ///
     /// # Safety
     /// The session this hold was taken of stands (the caller holds it), so its tables, and the
     /// row this hold counts, are where they were.
-    pub unsafe fn head<'a>(&self) -> Option<&'a KeyexprFacts> {
+    pub unsafe fn head(&self) -> Option<&KeyexprFacts> {
         // SAFETY: the pointer is the one `taken` was given, to a row that stays where it is while
         // it stands, and it stands while this hold counts it in tables the caller keeps standing.
         self.at.map(|at| unsafe { at.as_ref() })
     }
 
-    /// The id of the declaration held, read where its row keeps it ([`KeyexprFacts`]): `0` for a
-    /// hold that names no row, which holds nothing.
+    /// The id of the declaration held, read where its row keeps it with no lock of the session
+    /// ([`KeyexprFacts`]): `0` for a hold that names no row, which holds nothing, and for one
+    /// whose declaration went whatever held it (retracted, or its session closed), whose id names
+    /// no declaration on the wire, or a later one once the ids wrap.
     ///
     /// # Safety
     /// As [`Self::head`]: the session this hold was taken of stands.
     pub unsafe fn mapping_id(&self) -> ExprId {
+        let Some(row) = self.row else {
+            return 0;
+        };
         // SAFETY: the caller's.
-        unsafe { self.head() }.map_or(0, KeyexprFacts::id)
+        unsafe { self.head() }
+            .filter(|facts| facts.count().names(row))
+            .map_or(0, KeyexprFacts::id)
     }
 
     /// The hold as an object of an ABI keeps it in words of its own: the row it was taken in and
@@ -1918,8 +1967,8 @@ impl KeyHold {
         let Some(row) = self.row else {
             return;
         };
-        // SAFETY: `session` is the session this hold was taken of, standing for the call. The
-        // hold may be of a declaration retracted since, so the count alone is read.
+        // SAFETY: `session` is the session this hold was taken of, standing for the call. The count
+        // alone is read, by its place, where the hold is given back.
         let shared = self
             .at
             .is_some_and(|at| unsafe { KeyexprFacts::count_at(at) }.release_shared(row));
@@ -1933,6 +1982,39 @@ impl KeyHold {
     /// there is nothing to give it back to.
     pub fn outlived_its_session(self) {
         let Self { row: _, at: _ } = self;
+    }
+
+    /// This hold, given back to `session`, the session it was taken of, as it goes
+    /// ([`KeyHoldOn`]).
+    pub fn on<H: KeyHolds + ?Sized>(self, session: &H) -> KeyHoldOn<'_, H> {
+        KeyHoldOn {
+            hold: self,
+            session,
+        }
+    }
+}
+
+/// A hold given back to its session as it goes: what a holder that keeps a borrow of the session
+/// the hold was taken of keeps ([`KeyHold::on`]). A hold alone names no session, so it lets nothing
+/// go when it is dropped: an ABI's object keeps it in words of its own with no borrow of its
+/// session, and gives it back as that ABI's drop of a key says, pico's at the key's drop and
+/// zenoh-c's at its undeclaration alone.
+#[must_use = "dropped, the hold is given back at once"]
+pub struct KeyHoldOn<'s, H: KeyHolds + ?Sized> {
+    hold: KeyHold,
+    session: &'s H,
+}
+
+impl<H: KeyHolds + ?Sized> KeyHoldOn<'_, H> {
+    /// The hold, to read its declaration by ([`KeyHold::mapping_id`], [`KeyHold::row`]).
+    pub fn hold(&self) -> &KeyHold {
+        &self.hold
+    }
+}
+
+impl<H: KeyHolds + ?Sized> Drop for KeyHoldOn<'_, H> {
+    fn drop(&mut self) {
+        core::mem::replace(&mut self.hold, KeyHold::NONE).release(self.session);
     }
 }
 
@@ -3977,7 +4059,10 @@ pub struct KeyexprDeclared {
     /// Whether it is new, and so to be declared on every link.
     pub new: bool,
     /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
-    /// names its row with no second look at the table ([`KeyHold::taken`]).
+    /// names its row with no second look at the table ([`KeyHold::taken`]). It reaches the row past
+    /// the tables' borrow only where they keep their rows apart from themselves ([`Keyexprs`]'
+    /// [`ROWS_STAY_APART`](crate::slot_map::SlotMap::ROWS_STAY_APART)); a fixed table's row lies in
+    /// the tables, and the address reaches it only until they are next borrowed to change.
     pub at: core::ptr::NonNull<KeyexprFacts>,
 }
 
@@ -5519,8 +5604,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut lookup = KeyMaker::lookup(&self.keys, key);
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
-        // and a retraction removes the row it emptied, and a count that holds none even so takes no
-        // hold, so the key is declared apart.
+        // and a retraction takes the row out of every lookup, and a count that holds none even so
+        // takes no hold, so the key is declared apart.
         let found = if apart || lookup.held_by_none() {
             None
         } else {
@@ -5611,10 +5696,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         goes: KeyGoes,
     ) -> Option<KeyexprGone> {
         let retires = goes == KeyGoes::AsRuled && self.retires_keyexprs();
-        let entry = self.keyexprs_mut().into_entry(handle)?;
-        let gone = give_back_hold(handle, entry, retires)?;
+        let gone = match self.keyexprs_mut().into_entry(handle) {
+            Some(entry) => give_back_hold(handle, entry, retires)?,
+            None => {
+                self.give_back_retracted(handle);
+                return None;
+            }
+        };
         self.owe_keyexpr_retraction(&gone);
         Some(gone)
+    }
+
+    /// Give back a hold of the declaration `handle` names that a retraction took whatever held it
+    /// ([`Self::retract_keyexpr`]), with nothing told, as its retraction went already: the last
+    /// frees its slot and drops its row. Nothing for a handle of no retracted declaration.
+    // Out of line: a holder's release and an entity's going give a retracted hold back by this one
+    // body.
+    #[inline(never)]
+    fn give_back_retracted(&mut self, handle: KeyexprHandle) {
+        let mut keyexprs = self.keyexprs_mut();
+        let Some(head) = keyexprs.read().retired_head(handle) else {
+            return;
+        };
+        // SAFETY: the head of a row of the table borrowed here, retired and held in its slot by
+        // its pin; only its count, an atomic word, is reached.
+        let last = unsafe { head.as_ref() }.count().release();
+        if last {
+            let _ = keyexprs.release(handle);
+        }
     }
 
     /// Whether the last hold of a told declaration leaves it standing, `Retired`
@@ -5718,6 +5827,60 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// key and its head are written as it is put and never again while it stands, and a counted
     /// hold keeps it standing where it is.
     ///
+    /// Tables that keep their rows in themselves ([`Keyexprs`]'
+    /// [`ROWS_STAY_APART`](crate::slot_map::SlotMap::ROWS_STAY_APART) false), where a borrow of the
+    /// tables to change reaches every row, are refused by the compiler where this is named:
+    ///
+    /// ```compile_fail,E0080
+    /// # use wz_session_core::session_tables::{Absent, RowCallbacks, SessionTables, Unpublished};
+    /// # enum NoCalls {}
+    /// # impl RowCallbacks for NoCalls {
+    /// #     type Subscriber = ();
+    /// #     type Queryable = ();
+    /// #     type LivelinessSubscriber = ();
+    /// #     type Matching = ();
+    /// #     type Reply = ();
+    /// #     type Latch = wz_session_core::row_callback::NoCalls;
+    /// #     type QueryablePresence = Absent;
+    /// #     type LivelinessPresence = Absent;
+    /// #     type FilterPresence = Absent;
+    /// #     type GetPresence = Absent;
+    /// #     type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    /// #     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
+    /// #     type Published<Row> = Unpublished;
+    /// # }
+    /// use wz_session_core::bounded::Static;
+    /// let at = core::ptr::NonNull::dangling();
+    /// // SAFETY: none is needed: the build is refused before anything runs.
+    /// let _ = unsafe { SessionTables::<NoCalls, Static>::row_held(at) };
+    /// ```
+    ///
+    /// where tables whose rows lie apart from them are not:
+    ///
+    /// ```no_run
+    /// # use wz_session_core::session_tables::{Absent, RowCallbacks, SessionTables, Unpublished};
+    /// # enum NoCalls {}
+    /// # impl RowCallbacks for NoCalls {
+    /// #     type Subscriber = ();
+    /// #     type Queryable = ();
+    /// #     type LivelinessSubscriber = ();
+    /// #     type Matching = ();
+    /// #     type Reply = ();
+    /// #     type Latch = wz_session_core::row_callback::NoCalls;
+    /// #     type QueryablePresence = Absent;
+    /// #     type LivelinessPresence = Absent;
+    /// #     type FilterPresence = Absent;
+    /// #     type GetPresence = Absent;
+    /// #     type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    /// #     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
+    /// #     type Published<Row> = Unpublished;
+    /// # }
+    /// use wz_session_core::bounded::Region;
+    /// let at = core::ptr::NonNull::dangling();
+    /// // SAFETY: none is needed: the example is built and not run.
+    /// let _ = unsafe { SessionTables::<NoCalls, Region>::row_held(at) };
+    /// ```
+    ///
     /// # Safety
     /// `at` is where a slot of tables of this policy `P` lies ([`KeyexprRow::held_at`]), and a
     /// hold counted there is not given back, nor the tables let go of, for `'c`; the row's stage,
@@ -5725,6 +5888,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub unsafe fn row_held<'c>(
         at: core::ptr::NonNull<KeyexprFacts>,
     ) -> KeyexprHeld<'c, P::Key, P::KeyLen> {
+        const {
+            assert!(
+                Keyexprs::<P>::ROWS_STAY_APART,
+                "a declaration's row read at its address with no lock of the session lies out of every &mut of the tables: apart from them"
+            );
+        }
         KeyexprHeld {
             head: at.cast(),
             kind: core::marker::PhantomData,
@@ -5752,15 +5921,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Retract the declaration `handle` names whatever holds it: its id when the peers were told
     /// it, for its retraction to go on the wire. An entity that named its key by it names it whole from here on
-    /// ([`Self::wire_of`]).
+    /// ([`Self::wire_of`]). The row leaves every lookup now, and a declaration of its key takes a
+    /// slot of its own; the holds counted of it stay counted, the row kept in its slot for them,
+    /// which the last frees ([`Self::let_go_of_keyexpr`]), so a holder reads its own declaration's
+    /// key and length where the row lies, with no lock of the session, while no later declaration
+    /// is put there. One no hold counts leaves its slot now.
     pub fn retract_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
-        let entry = self.keyexprs_mut().into_entry(handle)?;
-        let row = entry.declared()?;
-        let id = row.told().then_some(row.id());
-        // Its count goes to none first: a holder at the slot's address takes no more hold of it and
-        // gives its own back to the table, which finds the row gone.
-        row.count().retract(handle);
+        let mut entry = self.keyexprs_mut().into_entry(handle)?;
+        let id = entry.declared().map(|row| row.told().then_some(row.id()))?;
+        // The pin keeps the row in its slot once it is retired, until its last hold is given back.
+        // Nothing else pins a declaration's row, so its pins are never at their end here.
+        if !entry.pin() {
+            return None;
+        }
+        // Marked first: a holder at the slot's address takes no more hold of it and reads no id of
+        // it, whatever it reads before the row leaves the lookups.
+        let held = entry.declared().is_some_and(|row| row.count().retract());
         let _ = entry.discard();
+        if !held {
+            let _ = self.keyexprs_mut().release(handle);
+        }
         if let Some(id) = id {
             self.owe_retraction(DeclaredRow::of(handle), EntityId::from(id), Quota::Table);
         }
@@ -5774,7 +5954,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// rows are not removed: a holder past the close still reads its count where it was.
     pub fn close_keyexpr_counts(&self) {
         for (handle, row) in self.keyexpr_rows() {
-            row.count().retract(handle);
+            row.count().close(handle);
         }
     }
 
@@ -6514,6 +6694,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             retraction_key(wire_form_under(prefix, text(&found.key.key)))
         });
         let held = holds.and_then(|held| Some((held, keyexprs.into_entry(held)?)));
+        // A held declaration that stands no more was retracted whatever held it: the hold goes back
+        // to its retired row.
+        let retracted = holds.filter(|_| held.is_none());
         let own = retraction_key(wire_form_under(
             held.as_ref().and_then(|(_, held)| held.declared()),
             text(&found.key.key),
@@ -6575,6 +6758,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         gone.key = held
             .filter(|_| !keeps)
             .and_then(|(held, entry)| give_back_hold(held, entry, retires));
+        if let Some(retracted) = retracted.filter(|_| !keeps) {
+            self.give_back_retracted(retracted);
+        }
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         move_plans::<P>(&mut self.plan_epoch);

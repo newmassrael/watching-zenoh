@@ -15,8 +15,10 @@
 
 use sce_forge_runtime::codec::{CodecError, SceSink};
 
-/// What a layout in turn writes each store to: the store's bytes, after the ones before it.
-type InTurn<'w> = dyn FnMut(&[u8]) -> Result<(), CodecError> + 'w;
+crate::thin_fn_mut! {
+    /// What a layout in turn writes each store to: the store's bytes, after the ones before it.
+    pub struct InTurn: FnMut(bytes: &[u8]) -> Result<(), CodecError>;
+}
 
 /// A message's bytes laid out front to back: into a window ([`Layout::window`]), into a sink in
 /// turn ([`Layout::in_turn`]), or counted ([`Layout::count`]).
@@ -35,7 +37,7 @@ pub struct Layout<'w> {
     /// in turn and of a count. Saturated: a count past `usize` is a window no buffer lends.
     beyond: usize,
     /// The sink a store past the window is written to, in turn.
-    sink: Option<&'w mut InTurn<'w>>,
+    sink: Option<InTurn<'w>>,
     /// The first refusal of the sink: nothing is written to it after one.
     refused: Option<CodecError>,
 }
@@ -54,7 +56,7 @@ impl<'w> Layout<'w> {
     }
 
     /// A layout written into `sink` in turn.
-    pub fn in_turn(sink: &'w mut InTurn<'w>) -> Self {
+    pub fn in_turn(sink: InTurn<'w>) -> Self {
         Self {
             rest: Default::default(),
             overflow: Self::past_into_sink,
@@ -180,7 +182,9 @@ impl<'w> Layout<'w> {
     ))]
     pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::RunRef<'_>) {
         self.vle(len_of(run.len()));
-        run.each(&mut |slice| self.bytes(slice));
+        run.each(crate::thin_call::OnBytes::new(&mut |slice| {
+            self.bytes(slice)
+        }));
     }
 
     /// The body of an identity extension, after its length: the nibble of the zid's length, the
@@ -236,7 +240,7 @@ impl<'w> Layout<'w> {
             return;
         };
         if self.refused.is_none() {
-            self.refused = sink(value).err();
+            self.refused = sink.call(value).err();
         }
     }
 }
@@ -399,7 +403,7 @@ mod tests {
         let mut written = [0u8; 256];
         let mut sink = SliceSink::new(&mut written);
         let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
-        let mut out = Layout::in_turn(&mut turn);
+        let mut out = Layout::in_turn(crate::tx_buf::InTurn::new(&mut turn));
         lay(&mut out);
         out.finish().expect("the sink holds it");
         assert_eq!(sink.position(), counted, "the sink is written the count");
@@ -526,7 +530,7 @@ mod tests {
         let mut room = [0u8; 2];
         let mut sink = SliceSink::new(&mut room);
         let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
-        let mut out = Layout::in_turn(&mut turn);
+        let mut out = Layout::in_turn(crate::tx_buf::InTurn::new(&mut turn));
         out.vle(0x1000_0005);
         assert_eq!(out.counted(), 5, "counted whole");
         assert_eq!(out.finish(), Err(CodecError::BufferOverflow));
@@ -540,7 +544,7 @@ mod tests {
         let mut room = [0u8; 3];
         let mut sink = SliceSink::new(&mut room);
         let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
-        let mut out = Layout::in_turn(&mut turn);
+        let mut out = Layout::in_turn(crate::tx_buf::InTurn::new(&mut turn));
         out.bytes(&[1, 2]);
         out.bytes(&[3, 4]);
         out.byte(5);

@@ -2372,7 +2372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// before it turns to its other tasks: the send that holds the lock may wait for room only this
     /// session's read makes.
     #[cfg(all(wz_send_lock, wz_in_place))]
-    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+    fn sends(&mut self, waits: bool, mut step: wz_session_core::thin_call::Step<'_>) -> bool {
         self.let_go();
         let send = if waits {
             Some(self.engine.send_held())
@@ -2382,7 +2382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         };
         if send.is_some() {
-            step();
+            step.call();
         }
         send.is_some()
     }
@@ -9324,17 +9324,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hold the walk of a pass in the seat after its turn of `face`, a quiet face, while a test
-    /// holds such walks (`Takes::walk_holds`), told as held (`Takes::walk_held`): what the test
-    /// sends then lies on the socket before the walk turns the rows after `face`.
+    /// Run the hold a test set for the walk of a pass after its turn of `face`, a quiet face
+    /// (`hold_walk_with`), told as held (`Takes::walk_held`): what the test sends from it lies on
+    /// the socket before the walk turns the rows after `face`.
     #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
     fn hold_walk(&self, face: &DirectFace<L, C, Abi>) {
-        if !self.takes.walk_holds.load(Ordering::SeqCst) || !Self::face_quiet(face) {
+        if !Self::face_quiet(face) {
             return;
         }
-        self.takes.walk_held.store(true, Ordering::SeqCst);
-        while self.takes.walk_holds.load(Ordering::SeqCst) {
-            std::thread::sleep(core::time::Duration::from_millis(1));
+        if let Some(hold) = walk_hold() {
+            self.takes.walk_held.store(true, Ordering::SeqCst);
+            hold();
         }
     }
 
@@ -10579,7 +10579,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rows.clear();
         let put = put_face_entries(rows, wz_runtime_coop::faces::row_wait(face, face.at()));
         #[cfg(test)]
-        let put = put.filter(|_| !self.takes.input_held.load(Ordering::Relaxed));
+        let put = put.filter(|_| !self.takes.finds_input_held());
         let Some((look, stack_us)) = put else {
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
@@ -11746,7 +11746,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         let put = put_face_entries(&mut own.room, faces);
         #[cfg(test)]
-        let put = put.filter(|_| !self.takes.input_held.load(Ordering::Relaxed));
+        let put = put.filter(|_| !self.takes.finds_input_held());
         let Some((faces_look, faces_stack_us)) = put else {
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);

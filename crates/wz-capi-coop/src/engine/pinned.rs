@@ -201,8 +201,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// they are named, under `held` once its rows are pinned (`Session::note_repeat`), so a
     /// link's read that hands runs hands each Push it reads otherwise by this same body.
     // Out of line: every producer that pins under its own hold (a Push, a put of the session's
-    // own, a peer token, a verdict) goes through this one body, which the running text places by
-    // its name (`crates/wz-capi-pico/link/run-text.ld`).
+    // own, a peer token, a verdict) goes through this one body, which a run-text plan places by
+    // its name.
     #[inline(never)]
     pub(super) fn pin_and_call(
         &self,

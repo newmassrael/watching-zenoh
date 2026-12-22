@@ -2098,7 +2098,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             .into_subscribers(),
             messages,
             peer_table,
-            &own,
+            crate::declare::remote::LocalMatch::new(&own),
         );
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_messages_of_kind(
@@ -2109,7 +2109,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             .into_queryables(),
             messages,
             peer_table,
-            &own,
+            crate::declare::remote::LocalMatch::new(&own),
         );
         #[cfg(all(feature = "liveliness-token", feature = "liveliness-get"))]
         self.liveliness
@@ -2450,7 +2450,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 declare,
                 peer_table,
                 crate::declare::remote::Reads {
-                    local: &own,
+                    local: crate::declare::remote::LocalMatch::new(&own),
                     watches: crate::declare::remote::Watches::new(
                         crate::declare::remote::KeyMeets::new(&meets),
                         own_tables.filter_moves(),
@@ -2669,14 +2669,20 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         {
             dropped = dropped.saturating_add(
                 self.remote_subscribers
-                    .flush_declarations_on_link_loss_of_kind(peers.remote_subscribers_mut(), &own),
+                    .flush_declarations_on_link_loss_of_kind(
+                        peers.remote_subscribers_mut(),
+                        crate::declare::remote::LocalMatch::new(&own),
+                    ),
             );
         }
         #[cfg(feature = "declare-queryable")]
         {
             dropped = dropped.saturating_add(
                 self.remote_queryables
-                    .flush_declarations_on_link_loss_of_kind(peers.remote_queryables_mut(), &own),
+                    .flush_declarations_on_link_loss_of_kind(
+                        peers.remote_queryables_mut(),
+                        crate::declare::remote::LocalMatch::new(&own),
+                    ),
             );
         }
         let _ = (&peers, others);

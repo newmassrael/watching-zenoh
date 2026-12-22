@@ -3252,7 +3252,7 @@ impl<T> PortRow<T> {
     }
 }
 
-/// The rows a session's ports are kept in ([`LinkSupervisor::init_at`]), one for each port the
+/// The rows a session's ports are kept in ([`LinkSupervisor::init_beside_links`]), one for each port the
 /// configuration lists, at its place in the list (`PortRow`): of the storage `P` of the
 /// session's own state, as its endpoints' texts are ([`EndpointTexts`]). Rows the open lent
 /// ([`Lent`], `Self::lent`), laid out with its plan, so a port the session listens on takes
@@ -3715,6 +3715,19 @@ pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Stor
     retired_totals: LinkTotals,
 }
 
+impl<L: SessionLinks<N>, K, N: CountKind, S: Storage> LinkSupervisor<L, K, N, S> {
+    /// The place of the links of the supervisor at `place` ([`Self::init_beside_links`]): the
+    /// open makes them there, where they stay, so they are no value of its frame.
+    ///
+    /// # Safety
+    /// `place` is aligned and valid for a supervisor.
+    #[inline(always)]
+    pub unsafe fn links_at(place: *mut Self) -> *mut L {
+        // SAFETY: the caller's; no reference is made.
+        unsafe { addr_of_mut!((*place).links) }
+    }
+}
+
 impl<L: SessionLinks<N>, K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>, N: CountKind>
     LinkSupervisor<L, K, N, OnUse>
 {
@@ -3736,22 +3749,19 @@ impl<
         S: SeqsGrow,
     > LinkSupervisor<L, K, N, S>
 {
-    /// The supervisor of a session's faces over `links`, written at `place`, where it stays, each
-    /// part once, so no supervisor is a value of the open's frame. The faces are the session's
-    /// table's, handed to each method that reads them; the ports' rows are `ports`, those the open
-    /// lent, or counted to the ports it lists (`listen`); the rows a read puts its waits in are the
-    /// reader's ([`WaitRows`]). Faces taken after the dial role's are numbered from 1.
-    ///
-    /// Inlined into the open, its one caller: a call would take `links` by value, a copy of what
-    /// the open already holds.
+    /// The supervisor of a session's faces over the links written at its place
+    /// ([`Self::links_at`]), its other parts written at `place`, where it stays, each once, so no
+    /// supervisor is a value of the open's frame. The faces are the session's table's, handed to
+    /// each method that reads them; the ports' rows are `ports`, those the open lent, or counted to
+    /// the ports it lists (`listen`); the rows a read puts its waits in are the reader's
+    /// ([`WaitRows`]). Faces taken after the dial role's are numbered from 1.
     ///
     /// # Safety
-    /// `place` is aligned and valid for writes of a supervisor, and reached by nothing else during
-    /// the call.
+    /// `place` is aligned and valid for writes of a supervisor, its links are written whole at
+    /// [`Self::links_at`], and it is reached by nothing else during the call.
     #[inline(always)]
-    pub unsafe fn init_at(
+    pub unsafe fn init_beside_links(
         place: *mut Self,
-        links: L,
         #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>,
     ) {
         // Every part named, no rest: a part the supervisor gains fails the build here until it is
@@ -3784,10 +3794,9 @@ impl<
                      #[cfg(feature = "lifetime-counts")]
                          retired_totals: _,
                  }: &Self| {};
-        // SAFETY: the caller's contract: each write is of one part of the place, aligned and valid
-        // for it, written once; the two markers hold no byte.
+        // SAFETY: the caller's contract: each write is of one part of the place beside the links,
+        // aligned and valid for it, written once; the two markers hold no byte.
         unsafe {
-            addr_of_mut!((*place).links).write(links);
             #[cfg(feature = "listen")]
             addr_of_mut!((*place).ports).write(Ports::over(ports.0));
             #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
@@ -5357,7 +5366,10 @@ impl<
     /// runs. Out of line, one body for every caller of a link supervisor.
     #[inline(never)]
     fn drain_closes<P: FacePlaces<K, N>, W: LinkWaits>(faces: &P, drain: CloseDrain<'_, W>) {
-        let CloseDrain { waits, sleep_us } = drain;
+        let CloseDrain {
+            waits,
+            mut sleep_us,
+        } = drain;
         let mut clock = CloseClock::default();
         loop {
             let now = clock.now_us();
@@ -5397,13 +5409,18 @@ impl<
             let left_us = step_us.map_or(left_us, |us| left_us.min(us));
             let bound = left_us.min(CloseClock::TICK_US);
             if on.is_empty() {
-                sleep_us(bound);
+                sleep_us.call(bound);
             } else {
                 waits.wait(&on, bound);
             }
             clock.waited(bound);
         }
     }
+}
+
+wz_session_core::thin_fn_mut! {
+    /// A sleep of the given microseconds, as a session's close drains its links with it.
+    pub struct SleepUs: FnMut(us: u64);
 }
 
 /// What the end of a session drains its links' closes with (`LinkSupervisor::end_faces`): the
@@ -5414,7 +5431,7 @@ pub struct CloseDrain<'a, W> {
     /// The waits of the session's stack.
     pub waits: &'a W,
     /// A sleep of the given microseconds.
-    pub sleep_us: &'a mut dyn FnMut(u64),
+    pub sleep_us: SleepUs<'a>,
 }
 
 #[cfg(test)]
@@ -5676,7 +5693,7 @@ mod tests {
     }
 
     /// A supervisor over `links`, its ports kept in `ports`, made where the open makes one
-    /// ([`LinkSupervisor::init_at`]) and handed to the test.
+    /// ([`LinkSupervisor::init_beside_links`]) and handed to the test.
     fn made_at_its_place<
         L: SessionLinks<N>,
         K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>,
@@ -5686,13 +5703,13 @@ mod tests {
         links: L,
         #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>,
     ) -> LinkSupervisor<L, K, N, S> {
-        let mut place = MaybeUninit::uninit();
+        let mut place = MaybeUninit::<LinkSupervisor<L, K, N, S>>::uninit();
         // SAFETY: the place is this frame's, aligned for a supervisor, reached by nothing else,
         // and read once written whole.
         unsafe {
-            LinkSupervisor::init_at(
+            LinkSupervisor::links_at(place.as_mut_ptr()).write(links);
+            LinkSupervisor::init_beside_links(
                 place.as_mut_ptr(),
-                links,
                 #[cfg(feature = "listen")]
                 ports,
             );
@@ -6029,9 +6046,10 @@ mod tests {
         /// clock that stands: a test whose links owe at their close drains them through
         /// [`Self::end_faces_draining`].
         fn end_faces(&mut self, _: &mut ()) {
+            let mut sleep = |_: u64| {};
             let drain = CloseDrain {
                 waits: &crate::session_drive::NoWaits,
-                sleep_us: &mut |_| {},
+                sleep_us: SleepUs::new(&mut sleep),
             };
             self.end(drain);
         }
@@ -8524,7 +8542,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("the link names its waits"),
+            sleep_us: SleepUs::new(&mut |_| panic!("the link names its waits")),
         });
         assert_eq!(
             seen.ended_at_us.get(),
@@ -8572,7 +8590,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("every link names its room"),
+            sleep_us: SleepUs::new(&mut |_| panic!("every link names its room")),
         });
         assert_eq!(
             fast_seen.ended_at_us.get(),
@@ -8618,7 +8636,7 @@ mod tests {
         let slept = Rc::new(core::cell::RefCell::new(Vec::new()));
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |us| slept.borrow_mut().push(us),
+            sleep_us: SleepUs::new(&mut |us| slept.borrow_mut().push(us)),
         });
         assert_eq!(seen.ended_at_us.get(), Some(3_000));
         assert_eq!(seen.ended.get(), 1);
@@ -8664,7 +8682,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("the slower link names its room"),
+            sleep_us: SleepUs::new(&mut |_| panic!("the slower link names its room")),
         });
         assert_eq!(
             held_seen.held_turns.get(),
@@ -8702,7 +8720,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("nothing reached owes"),
+            sleep_us: SleepUs::new(&mut |_| panic!("nothing reached owes")),
         });
         assert_eq!(
             seen.held_turns.get(),
@@ -8772,7 +8790,7 @@ mod tests {
         let still = StillWaits::default();
         faces.end_faces_draining(CloseDrain {
             waits: &still,
-            sleep_us: &mut |_| panic!("the link names its input"),
+            sleep_us: SleepUs::new(&mut |_| panic!("the link names its input")),
         });
         assert_eq!(
             seen.ended_at_us.get(),
@@ -8814,7 +8832,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("the link names its room"),
+            sleep_us: SleepUs::new(&mut |_| panic!("the link names its room")),
         });
         assert_eq!(seen.told.get(), 1, "CONTROL: told apart");
         assert_eq!(
@@ -8840,7 +8858,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("no drain sleeps"),
+            sleep_us: SleepUs::new(&mut |_| panic!("no drain sleeps")),
         });
         assert_eq!(
             seen.told.get(),
@@ -11461,9 +11479,10 @@ mod tests {
         );
         assert_eq!(input, LinkInput::DialMade);
         assert_eq!(gone.get(), 1, "held until the end");
+        let mut sleep = |_: u64| {};
         let drain = CloseDrain {
             waits: &crate::session_drive::NoWaits,
-            sleep_us: &mut |_| {},
+            sleep_us: SleepUs::new(&mut sleep),
         };
         faces.links.tell_end(&mut faces.table, drain);
         assert_eq!(gone.get(), 2, "let go of at the end");
@@ -15247,9 +15266,9 @@ mod tests {
         let mut place = MaybeUninit::<LinkSupervisor<Net, TestFace>>::uninit();
         // SAFETY: the place is this frame's, aligned for a supervisor and reached by nothing else.
         unsafe {
-            LinkSupervisor::init_at(
+            LinkSupervisor::links_at(place.as_mut_ptr()).write(Net);
+            LinkSupervisor::init_beside_links(
                 place.as_mut_ptr(),
-                Net,
                 #[cfg(feature = "listen")]
                 ListenRows::counted(1),
             )

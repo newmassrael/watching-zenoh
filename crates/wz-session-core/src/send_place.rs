@@ -52,7 +52,7 @@ use crate::transport_tx::GroupTxLimits;
 #[cfg(wz_data_send)]
 use crate::transport_tx::Outbound;
 #[cfg(wz_data_send)]
-use crate::tx_buf::{Layout, WireWrite};
+use crate::tx_buf::{Layout, WireWriter};
 #[cfg(wz_data_send)]
 use crate::tx_deadline::{PushDeadline, PushOutcome};
 use crate::tx_ring::{Reservation, TxRing};
@@ -866,13 +866,13 @@ struct KeptChain {
 // Out of line: the chain that keeps its message and the return that asks for it each take the
 // digest, and the encode inlined at both cost more than the call.
 #[inline(never)]
-fn message_digest(body: &dyn WireWrite) -> u64 {
+fn message_digest(body: WireWriter<'_>) -> u64 {
     let mut digest = DIGEST_START;
     let mut on = |bytes: &[u8]| {
         digest = digest_on(digest, bytes);
         Ok(())
     };
-    match body.write_body(&mut Layout::in_turn(&mut on)) {
+    match body.call(&mut Layout::in_turn(crate::tx_buf::InTurn::new(&mut on))) {
         Ok(()) => digest,
         Err(_) => 0,
     }
@@ -1741,7 +1741,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         &mut self,
         wire: &W,
         message: PlaceMessage,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
         tx_queue: &crate::session_init_params::TxQueueConf,
     ) -> Result<PushOutcome, SendWireError>
     where
@@ -1763,7 +1763,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         &mut self,
         wire: &W,
         message: PlaceMessage,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
         ride: PlaceRide,
         deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError>
@@ -1795,7 +1795,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         &mut self,
         wire: &W,
         message: PlaceMessage,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
         reserved: bool,
         deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError>
@@ -1818,7 +1818,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         &mut self,
         wire: &W,
         message: PlaceMessage,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
         tx_queue: &crate::session_init_params::TxQueueConf,
     ) -> Result<PushOutcome, SendWireError>
     where
@@ -1885,7 +1885,7 @@ impl PlaceState {
         io: &mut I,
         sns: &mut S,
         message: PlaceMessage,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
         ride: PlaceRide,
         mut deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
@@ -2031,7 +2031,7 @@ impl PlaceState {
         io: &mut I,
         sns: &mut S,
         lane: Lane,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
         deadline: &mut PushDeadline,
     ) -> core::ops::ControlFlow<Result<PushOutcome, SendWireError>, bool> {
         use core::ops::ControlFlow::{Break, Continue};
@@ -2048,7 +2048,7 @@ impl PlaceState {
         let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
             crate::tx_buf::over_slice(room, |out| {
                 head.open(out);
-                body.write_body(out)
+                body.call(out)
             })
         };
         match io.send_whole(lane.priority, lane.reliable, want, deadline, &mut frame) {
@@ -2203,7 +2203,7 @@ impl PlaceState {
         &mut self,
         io: &mut I,
         message: PlaceMessage,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
         reserved: bool,
         mut deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
@@ -2379,13 +2379,13 @@ impl PlaceState {
         io: &mut I,
         at: usize,
         head: Option<FrameHead>,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
     ) -> Result<usize, CodecError> {
         self.write_at(io, at, |out| {
             if let Some(head) = head {
                 head.open(out);
             }
-            body.write_body(out)
+            body.call(out)
         })
     }
 
@@ -2408,7 +2408,7 @@ impl PlaceState {
         sns: &mut S,
         lane: Lane,
         deadline: PushDeadline,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
     ) -> Result<PushOutcome, SendWireError> {
         let plan = crate::frame_encode::FragmentPlan::measured_by_first(
             self.batch(io),
@@ -2447,7 +2447,7 @@ impl PlaceState {
         lane: Lane,
         ride: PlaceRide,
         deadline: &mut PushDeadline,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
@@ -2499,7 +2499,7 @@ impl PlaceState {
         sns: &mut S,
         lane: Lane,
         mut deadline: PushDeadline,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
         mut plan: crate::frame_encode::FragmentPlan,
     ) -> Result<PushOutcome, SendWireError> {
         use crate::frame_encode::FragmentBody;
@@ -2827,7 +2827,7 @@ impl PlaceState {
         sns: &mut S,
         lane: Lane,
         deadline: PushDeadline,
-        body: &dyn WireWrite,
+        body: WireWriter<'_>,
     ) -> Result<PushOutcome, SendWireError> {
         let _ = (sns, lane, deadline, body);
         self.release(io);
@@ -2959,7 +2959,7 @@ mod tests {
     use crate::session_init_params::TxQueueConf;
     use crate::sn::{mask_from_res, MulticastTxConduits, TxNumbers, TxSn};
     use crate::transport_tx::GroupTxLimits;
-    use crate::tx_buf::{Layout, WireWrite};
+    use crate::tx_buf::{Layout, WireWriter};
     use crate::tx_deadline::PushDeadline;
     use crate::tx_deadline::PushOutcome;
     use crate::tx_ring::TxRing;
@@ -3149,7 +3149,7 @@ mod tests {
     ) -> PushOutcome {
         let body = body(bytes);
         place
-            .push(socket, message, &body as &dyn WireWrite, tx_queue)
+            .push(socket, message, WireWriter::new(&body), tx_queue)
             .expect("no chain is refused")
     }
 
@@ -3175,7 +3175,7 @@ mod tests {
     ) -> Result<PushOutcome, SendWireError> {
         let body = body(bytes);
         let deadline = PushDeadline::new(message.droppable, tx_queue);
-        place.push_riding(socket, message, &body as &dyn WireWrite, ride, deadline)
+        place.push_riding(socket, message, WireWriter::new(&body), ride, deadline)
     }
 
     /// A ride outside any window, the link's room asked.
@@ -3334,7 +3334,7 @@ mod tests {
             place.push(
                 &socket,
                 message(true, false),
-                &refuses as &dyn WireWrite,
+                WireWriter::new(&refuses),
                 &waits(0)
             ),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
@@ -3641,7 +3641,7 @@ mod tests {
                 .push(
                     &untelling,
                     message(true, false),
-                    &body as &dyn WireWrite,
+                    WireWriter::new(&body),
                     &waits(0)
                 )
                 .expect("no chain is refused"),
@@ -3657,7 +3657,7 @@ mod tests {
                     .push(
                         &untelling,
                         message(true, false),
-                        &body as &dyn WireWrite,
+                        WireWriter::new(&body),
                         &waits(0)
                     )
                     .expect("no chain is refused"),
@@ -3686,12 +3686,7 @@ mod tests {
         let b = body(b"b");
         let no_wait = waits(0);
         assert_eq!(
-            kept.push_at_once(
-                &socket,
-                message(true, false),
-                &b as &dyn WireWrite,
-                &no_wait
-            ),
+            kept.push_at_once(&socket, message(true, false), WireWriter::new(&b), &no_wait),
             Ok(PushOutcome::Congested)
         );
         assert_eq!(socket.waits.get(), 0);
@@ -3700,12 +3695,7 @@ mod tests {
         socket.frees.set(1);
         let mut waits = place(64, false);
         assert_eq!(
-            waits.push_at_once(
-                &socket,
-                message(true, false),
-                &b as &dyn WireWrite,
-                &no_wait
-            ),
+            waits.push_at_once(&socket, message(true, false), WireWriter::new(&b), &no_wait),
             Ok(PushOutcome::Congested)
         );
         assert_eq!((socket.waits.get(), socket.given_up.get()), (0, 1));
@@ -3871,7 +3861,7 @@ mod tests {
             let pushed = place.push(
                 &socket,
                 message(true, false),
-                &body as &dyn WireWrite,
+                WireWriter::new(&body),
                 &waits(0),
             );
             assert_eq!(pushed.expect("no chain is refused"), PushOutcome::Pushed);
@@ -3896,7 +3886,7 @@ mod tests {
             let pushed = place.push(
                 &socket,
                 message(true, false),
-                &body as &dyn WireWrite,
+                WireWriter::new(&body),
                 &waits(0),
             );
             assert_eq!(pushed.expect("no chain is refused"), PushOutcome::Pushed);
@@ -4055,7 +4045,7 @@ mod tests {
                 place.push_riding(
                     &socket,
                     message(true, droppable),
-                    &body as &dyn WireWrite,
+                    WireWriter::new(&body),
                     ALONE,
                     deadline
                 ),
@@ -4089,7 +4079,7 @@ mod tests {
             place.push_riding(
                 socket,
                 message(true, false),
-                &long as &dyn WireWrite,
+                WireWriter::new(&long),
                 ALONE,
                 deadline
             ),
@@ -4118,7 +4108,7 @@ mod tests {
         deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
         let body = body(bytes);
-        place.push_riding(socket, message, &body as &dyn WireWrite, ALONE, deadline)
+        place.push_riding(socket, message, WireWriter::new(&body), ALONE, deadline)
     }
 
     /// A blocking chain whose fragment past its first finds no room is kept for the sender that
@@ -4270,7 +4260,7 @@ mod tests {
             let socket = Socket::with_room(64);
             let mut place = place(24, false);
             let (body, deadline) = (body(LONG), PushDeadline::new(true, &conf));
-            let body = &body as &dyn WireWrite;
+            let body = WireWriter::new(&body);
             let sent = if in_call {
                 place.push_riding(
                     &EndsInCall(&socket),
@@ -4336,7 +4326,7 @@ mod tests {
             place.push_riding(
                 &wire,
                 message(true, false),
-                &body as &dyn WireWrite,
+                WireWriter::new(&body),
                 ALONE,
                 deadline,
             )
@@ -4488,7 +4478,7 @@ mod tests {
             place.push_riding(
                 &socket,
                 message(true, false),
-                &other as &dyn WireWrite,
+                WireWriter::new(&other),
                 ALONE,
                 PushDeadline::new(false, &conf)
             ),
@@ -4503,7 +4493,7 @@ mod tests {
             place.push_riding(
                 &socket,
                 message(true, false),
-                &other as &dyn WireWrite,
+                WireWriter::new(&other),
                 reserved,
                 PushDeadline::new(false, &conf)
             ),
@@ -4587,7 +4577,7 @@ mod tests {
                 place.push_riding(
                     &socket,
                     message(true, false),
-                    &other as &dyn WireWrite,
+                    WireWriter::new(&other),
                     ride,
                     deadline
                 ),
@@ -4784,10 +4774,10 @@ mod tests {
         let refused =
             |_: &mut Layout<'_>| -> Result<(), CodecError> { Err(CodecError::BufferOverflow) };
         let want = digest_on(DIGEST_START, b"0123456789");
-        assert_eq!(message_digest(&whole as &dyn WireWrite), want);
-        assert_eq!(message_digest(&pieces as &dyn WireWrite), want);
-        assert_ne!(message_digest(&other as &dyn WireWrite), want);
-        assert_eq!(message_digest(&refused as &dyn WireWrite), 0);
+        assert_eq!(message_digest(WireWriter::new(&whole)), want);
+        assert_eq!(message_digest(WireWriter::new(&pieces)), want);
+        assert_ne!(message_digest(WireWriter::new(&other)), want);
+        assert_eq!(message_digest(WireWriter::new(&refused)), 0);
     }
 
     /// The sender of a kept chain that comes back with another message, here one of the same
@@ -5073,7 +5063,7 @@ mod tests {
                 place.push_riding(
                     &socket,
                     message(reliable, !reliable),
-                    &body as &dyn WireWrite,
+                    WireWriter::new(&body),
                     windowed,
                     deadline
                 ),
@@ -5164,7 +5154,7 @@ mod tests {
                     place.push_riding(
                         &socket,
                         message(true, false),
-                        &body as &dyn WireWrite,
+                        WireWriter::new(&body),
                         ride,
                         deadline
                     ),
@@ -5315,7 +5305,7 @@ mod tests {
         ) -> Result<PushOutcome, SendWireError> {
             let body = body(bytes);
             let deadline = PushDeadline::new(message.droppable, &waits(0));
-            place.push_riding(socket, message, &body as &dyn WireWrite, ride, deadline)
+            place.push_riding(socket, message, WireWriter::new(&body), ride, deadline)
         }
 
         /// A frame sent whole is written behind its numbered header and handed over in the one
@@ -5546,7 +5536,7 @@ mod tests {
             place.push_riding(
                 &socket,
                 message(false, true),
-                &body as &dyn WireWrite,
+                WireWriter::new(&body),
                 windowed,
                 deadline
             ),
@@ -5618,7 +5608,7 @@ mod tests {
             place.push_riding(
                 &socket,
                 message(true, false),
-                &body as &dyn WireWrite,
+                WireWriter::new(&body),
                 reserved,
                 PushDeadline::covered(false, &waits(0))
             ),
@@ -5746,7 +5736,7 @@ mod tests {
             place.push(
                 &socket,
                 message(true, false),
-                &refuses as &dyn WireWrite,
+                WireWriter::new(&refuses),
                 &waits(0)
             ),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
@@ -6086,7 +6076,7 @@ mod tests {
             place.push_riding(
                 &socket,
                 message(true, false),
-                &body as &dyn WireWrite,
+                WireWriter::new(&body),
                 reserved,
                 covered
             ),
@@ -6317,7 +6307,7 @@ mod tests {
             let pushed = place.push_riding(
                 &socket,
                 message,
-                &body(LONG) as &dyn WireWrite,
+                WireWriter::new(&body(LONG)),
                 ALONE,
                 deadline,
             );
@@ -6465,7 +6455,7 @@ mod tests {
             let pushed = place.push_riding(
                 &socket,
                 message,
-                &body(LONG) as &dyn WireWrite,
+                WireWriter::new(&body(LONG)),
                 ALONE,
                 deadline,
             );

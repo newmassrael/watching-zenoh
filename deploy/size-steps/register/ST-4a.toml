@@ -1,0 +1,18 @@
+title = "the joined groups' ports kept in the session's rows of groups, out of the links"
+design = "docs/size/steps/stack-paths.md"
+section = "4.4"
+status = "branch"
+branch = "st-4-open"
+change = "I79d15f0759c6791da1c8178e48a004d0589d58af"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Replacement ST, step 4 (stack-paths.md 4.4): the open's values made where the session keeps
+# them; place_session 6,624 B in the multi-threaded form, the open the session's deepest call.
+estimate = [-2200, 0]
+# Measured at 0edf3aa40d over 5ea8a32532: nostd +0, pdef +0, api +0, ship +0; RAM +0. None of the
+# four images holds a joiner that keeps a port; the tables left the links of the builds that do.
+deletes = [
+    "the two inline JoinedPorts tables in the links (HostGroups::ports, AppLinks::joined)",
+    "the tables' lookup and keep bodies (JoinedPorts::port_of, keep_in, each_of_many)",
+]
