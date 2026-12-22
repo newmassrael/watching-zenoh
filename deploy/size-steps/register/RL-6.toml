@@ -14,6 +14,9 @@ owner = "one-owner"
 # face in the session's rows alone. The heap pool of the first form was withdrawn (3.8). Step 3
 # (3.8.3, after RL-3) takes off the pool's allocations after the open, against the ruling of
 # 2026-12-19: each a place the build states, made at the open, a growth past it refused there.
+# Four steps (3.8.3): the reach, the register in the sessions, the owner's faces in the run
+# places, the owners at the open. Each records its deleted bodies, images, RAM and the RSS of
+# the listening host's test.
 estimate = [384, 1420]
 deletes = [
     "Face",
@@ -30,5 +33,15 @@ deletes = [
     "the owner's set boxed after the open in spawn",
     "the owner's thread start boxed after the open in spawn",
     "the growth of an owner's entries after the open at a take-in",
+    "Arc::new of the session's hold in reached",
+    "PooledSession's table and every Arc<dyn PooledSession>",
+    "State::register, State::owed and seat",
+    "the unheld lists of sync and reclaim and the owed's partition",
+    "OwnerLoop::entries, Entry and OwnedRun::faces",
+    "the path tasks' given and faces lists",
+    "the linger: LINGER_MS, the lingered reading and the end at a linger",
+    "the owner made in choose, turn_begins, owe_held and block_here",
+    "spawn outside the open",
+    "the driver's box in drive_owners and each owner's box in start_made",
 ]
 after = ["RL-1"]

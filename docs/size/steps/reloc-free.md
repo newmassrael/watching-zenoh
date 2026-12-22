@@ -411,23 +411,69 @@ owner's share. zenoh-pico keeps one list, its transport's `_peers`
 
 #### 3.8.3 No allocation of the pool after the open (RL-6, step 3)
 
-Read off `crates/wz-capi-coop/src/engine/owners.rs` against the owner's ruling of 2026-12-19
-(allocation only at the open), as the BSS lane found them (`docs/size/steps/bss.md` section 7):
+Read off `crates/wz-capi-coop/src/engine/owners.rs` and its callers against the owner's rulings of
+2026-12-19 (every byte reserved at the open; a host takes from its OS at the open only) and
+2026-12-22 (a receive width of two, apart from the capacity, a width past the capacity refused at
+the open). The coordinator gave this step the lines `docs/c-abi-no-heap-pools.md` section 10 had
+classed P for the pool (`engine/owners.rs`, the reach in `engine/direct.rs`, the ready set and the
+driver's box in `engine.rs`); section 10 marks them as repaid here. Line numbers are of this
+branch's base.
 
-- the register of runs grows (`seat`, :1915, `register.push`, :1927, from `give_held`, :1214) at
-  a give of a session's run, after the open for every face accepted or redialed after it;
-- the calls owed grow (`state.owed.push`, :1118, in `owe_held`, :1093) at each call a seat's pass
-  leaves owed;
-- an owner's set is made and boxed (`Box::new(set)`, :1306, in `spawn`, :1286) at the owner's
-  first thread, whenever that owner is first made for a face or a call that came after the open,
-  and kept for the process.
+| where | what is allocated | when | form after | step |
+|---|---|---|---|---|
+| `direct.rs` `reached` :9786 | `Arc::new` of a hold of the engine, as `Arc<dyn PooledSession>` | every give and owe whose run is not registered | the session's counted hold (`KeptHold` of its `Shared`) beside the engine's address and one function of the pool's calls, a thin callee as 3.2 | 1 |
+| `owners.rs` `seat` :1927, `owe_held` :1118 | `register.push`, `state.owed.push` | a give of a run not registered; a seat's owe | two run places and an owed word in each session's engine, made at its open and linked into the pool's list under its lock | 2 |
+| `owners.rs` `sync` :1475, `reclaim` :1784, :1812 | the `unheld` lists and the two lists of the owed's partition | every change of an owner's share; every stop | none: a run taken off is let go of after the lock, one at a time; the owed word cleared in place | 2 |
+| `owners.rs` `sync` :1506, :1520 | `entries.push`, `entry.mine.faces.push` | a row taken in | each row's own record (`Owned`) in its run place, the owner's by its mark; the owner walks the pool's list | 3 |
+| `owners.rs` `spawn` :1303, :1306; `engine.rs` `ready_set` | the stack's set (`Box<dyn ReadySet>`) and the box of it | an owner's first thread, after the open | made with the owner, by the open | 4 |
+| `owners.rs` `spawn` :1318 | the owner's thread | a give or an owe that found every owner holding a face, a blocked owner, a turn while every other is in one; again after each linger | the width's owners made by the open that first needs them, kept while a session is in the pool | 4 |
+| `owners.rs` `start_made` :831, `drive_owners` :801 | a box of each owner handed to the driver; a box of the driver | each owner made; the program's call | handed by the open that makes them; the driver kept by value in the pool's place | 4 |
 
-This lane's reading adds two of the same shape, to be confirmed in the step: an owner's thread start
-is boxed at its spawn (:801, :831), and an owner's entries grow at a take-in (`entries.push`,
-:1506, `faces.push`, :1520). The form: each is a place the build states (`MOST_RECEIVE_OWNERS`
-places, as 3.8.1 sized the per-owner arrays), made with the pool, or at the open that first needs
-it, and a growth past it refused at the open rather than made after it. Deleted: the five
-allocations above. Ordered after RL-3 (section 5).
+`owners_waker` (`direct.rs` :9958) is made once, by the open (`engine.rs` :14739), so it is within
+the rulings and stays.
+
+The steps, each landed as it is ready with its tests green:
+
+1. **The reach.** `PooledSession` stays the trait a session answers the pool by, called by its type:
+   `Reach::of::<S>(hold)` keeps the hold and the one function `calls::<S>` that matches the pool's
+   call (`PoolCall`) onto the trait's method. Deleted: `Arc::new` in `reached`, every
+   `Arc<dyn PooledSession>` (`Registered::reach`, `Owed::reach`, `Entry::reach`,
+   `SessionReach::reach`'s result) and `PooledSession`'s table.
+2. **The register in the sessions.** A session's `PoolSeat` in its engine: two run places (the run
+   that gives and one on its way back; a give of a third run is refused and the face stays with
+   the seat, as a give that finds no owner does now) and the owed word (`by`), linked into the
+   pool's list at the session's first give or owe and unlinked by its last reclaim. Deleted:
+   `State::register`, `State::owed`, `seat`, the `Option<Registered>` returns of `given_back` and
+   `unmarked` with the `unheld` lists, the owed's partition.
+3. **The owner's faces in the run places.** An owner walks the list and the rows marked its own;
+   what it kept of a face (`Owned`: the entry its set holds it by, room, owed) is the row's in its
+   run place, written only by the row's owner, as the mark says. Deleted: `OwnerLoop::entries`,
+   `Entry`, `OwnedRun::faces`, the path tasks' `given` and `faces` lists
+   (`path_tasks/reads.rs` :43, :46).
+4. **The owners at the open.** The open of a session whose faces go to the pool makes the owners
+   the width names that do not run, each with its set made by that session's stack (threads, or
+   owners handed to the driver), and refuses a width past the capacity (the 2026-12-22 ruling). An
+   owner holding no face waits until it is told; the owners end when the last session leaves the
+   pool, under its lock, so an open meanwhile keeps them. Deleted: the linger (`LINGER_MS`, the
+   `lingered` reading, `end` at a linger), the owner made where every owner holds a face
+   (`choose`), where every owner is in a turn (`turn_begins`, `owe_held`) and beside a blocked one
+   (`block_here`), and `spawn` outside the open.
+
+What step 4 changes in the tests, each rewritten to the new rule and none deleted:
+`owners_are_made_as_faces_come_and_never_past_the_width` (owners are the width's from the open,
+never past it), `a_call_owed_while_every_owner_is_in_a_turn_is_made_by_another` (by the second
+owner the open made, not one made for it), `an_owe_with_no_owner_to_be_had_is_refused` and
+`a_thread_the_host_refuses_leaves_the_face_with_an_owner_or_its_seat` (the host refuses at the
+open), `a_callback_that_marks_its_owner_blocked_has_its_other_faces_taken_at_once` (taken by an
+owner not in a turn, no owner made beside it),
+`a_driven_pools_owners_are_its_drivers_and_turn_their_faces` and
+`an_owner_its_driver_drops_gives_its_faces_back` (handed at the open). A blocked callback while
+every other owner is in a turn now waits for one of those turns to end, where it had a new thread:
+upstream's `block_in_place` makes one after the start, which the rulings refuse. The cost in a
+process: the width's threads (two by default) stand from the first open of a pooled session to the
+close of the last, idle where no face is given, where they were made at the first face and ended a
+second after the last; each step's register row records the RSS of the listening host's test
+beside the images.
 
 ## 4. What does not change
 

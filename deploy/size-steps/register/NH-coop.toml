@@ -10,3 +10,5 @@ deletes = ["CoopConfig::counted", "EndpointList for Vec<String>", "EndpointTextL
 # Steps, in order (docs/c-abi-no-heap-pools.md section 10.7): 2 D, 3 F, 4 P of wz-capi-coop,
 # 5 P below it (wz-runtime-coop's five modules built without alloc, then the three stores' heap
 # forms deleted), 6 A and extern crate alloc off. Each measured step's deltas are its landing's.
+# The owner pool's P lines (engine.rs ready_set and the driver's box, direct.rs reached,
+# owners.rs, path_tasks/reads.rs) are RL-6 step 3's, given it by the coordinator.
