@@ -311,3 +311,43 @@ mark go (`bundle_tests::conduit_sender_mark`), and a group's sender does
 (`group_tx_tests::a_group_reads_a_sender_inside_its_conduit`), both through LC-5a unchanged; under
 LC-5b, a read's keep-alive behind a sender that holds the face's send place leaves its frame to that
 sender and is not written twice.
+
+## 12. LC-6: the bytes LC-4 grew, paid back
+
+LC-4 merged with main (`c9-lc4`, `87562d09781`) measured nostd +272 and pdef +1,568 with no RAM
+change; the replacement is judged finished only where all four images are at or below their base.
+The pdef symbol diff, by the body that owns each line:
+
+| body | bytes | whose |
+|---|---:|---|
+| `LinkLeg::send_as` +661, `LinkLeg`'s `LegAfterTake::send_on` -673, `Leg`'s `send_on` +49 | +37 | LC-4: the take's leg renamed and wrapped |
+| `KeptLeg::send_as` | +451 | LC-4: the kept put's leg |
+| `kept_head_on`'s closure as `SendTo::send_to` | +141 | LC-4: the head asked of the first link |
+| `OwedSend::send_to` | +177 | not read yet: a callee inlined into it |
+| `Session::put_on_faces` +411, `put_on_links` -69 | +342 | LC-4: the first pass inlined, the kept put asked first |
+| `SendParts::take_moved` +232, `stated_levels` +108, `release` +55, `write_family` +95, `send_reply` +186, `SendParts::of` -167, its drop -55 | +454 | `e6a85c0310c` on the lane's base: the options read only where a write has some |
+| `class_budget` +103, `settle_class` -141, `enter_established` +25 | -13 | LC-2/LC-3: the class words |
+| `lend_on` -192, `TxRoute::push` -7, `at_once::send` +7 | -192 | LC-4 |
+
+`put_on_links` and `put_on_faces` are not an old way beside a new one: `put_on_links` is the doors'
+body and calls `put_on_faces` once in each form (`wz_face_places`, `wz_send_lock`), so the one put
+walks both. Each is out of line for the same reason (every door's put goes through it), so the second
+frame is the cost of the split alone.
+
+The merge of the two legs' sends into one body (`b7e19613467`, `cfd6c70eb97`) was measured and
+reverted: one body cost the kept put +10.8 Ir (six callee-saved registers for the take's arm), and a
+cold take's arm +5.9 Ir and +67 B. The two legs keep a body each.
+
+Steps, each its own landing, each measured on the four images and on Ir:
+
+| step | what | deletes | bytes (pdef) | Ir a put |
+|---|---|---|---:|---:|
+| LC-6a | the head a put's take wrote is kept from that write: the take's leg returns the head `send_put` judged, and no first link is asked again | `kept_head_on`, its closure's `SendTo::send_to`, `SessionLinkActions::kept_head` | -250 to -350 | 0 (once a way) |
+| LC-6b | `put_on_faces` is `put_on_links`'s body in each form | the second frame and the `PutOn`, `droppable` and `remote` passed across it | -80 to -150 | -8 to -15 |
+| LC-6c | a write's options read once, as `SendParts` takes them: `stated_levels` and `release` folded into `take_moved`, `write_family` the one reader | `SendParts::stated_levels`, `SendParts::release` as bodies of their own | -150 to -300 | 0 to -5 |
+| LC-6d | `OwedSend::send_to` read against its base, and what LC-4 inlined into it put back | as read | -100 to -177 | 0 |
+| LC-5a | `TxRoute::write` is `push`'s body (section 11) | `TxRoute::write`, its frame, the `FrameEmit` / `PushOn` copies, `Pushed` made and read again | -100 to -250 | -35 to -50 |
+
+Together -680 to -1,227 against +1,568: short by 340 at the best. What is left is `KeptLeg::send_as`
+(+451), the body the kept put is: its share is read once LC-6a returns the head from the take, when the
+kept leg's arguments are the head and the payload alone.

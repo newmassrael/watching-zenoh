@@ -1,0 +1,14 @@
+title = "the bytes LC-4 grew on the put path, paid back"
+design = "docs/design/put-link-choice.md"
+section = "12"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# LC-4 merged with main measured pdef +1,568 and nostd +272 (note 12). Steps: 6a the head kept
+# from the take's own write (-250 to -350 B), 6b put_on_faces as put_on_links' body (-80 to -150),
+# 6c a write's options read once in SendParts (-150 to -300), 6d OwedSend::send_to read against its
+# base (-100 to -177); with LC-5a (-100 to -250) -680 to -1,227 against +1,568.
+estimate = [680, 1227]
+deletes = ["Session::kept_head_on and its closure's SendTo::send_to", "SessionLinkActions::kept_head", "put_on_faces as a frame of its own", "SendParts::stated_levels and SendParts::release as bodies of their own"]
+after = ["LC-4"]
