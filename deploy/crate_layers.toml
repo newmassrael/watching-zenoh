@@ -224,6 +224,7 @@ members = [
   "wz-conformance-suite",
   "wz-conformance-ut",
   "wz-conformance-ut-c",
+  "wz-conformance-lt",
 ]
 chooses = true
 

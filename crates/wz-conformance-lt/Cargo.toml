@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-conformance-lt — the lower tester's system adapter of the zenoh conformance test suite
+# (ISO/IEC 9646-2, the coordinated method): the side of the test system that owns the test link
+# and the test management protocol's channel, and carries out what the lower tester's components
+# tell it on their adapter control port (docs/design/conformance-adapter-control.md). It links
+# nothing of any implementation: the implementation under test is reached only over the link.
+#
+# A host crate with `std`: a lower tester runs on the test system, never beside the implementation.
+
+[package]
+name = "wz-conformance-lt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The conformance suite's lower tester system adapter: the test link, split writes and the link's close, apart from any implementation."
+
+[lib]
+name = "wz_conformance_lt"
+path = "src/lib.rs"
+
+[dev-dependencies]
+# A peer that ends its connection with a reset, which `std` cannot ask for (SO_LINGER of zero).
+socket2 = { version = "0.6", features = ["all"] }
+
+[lints]
+workspace = true
