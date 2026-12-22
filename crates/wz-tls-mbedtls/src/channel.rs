@@ -68,9 +68,25 @@ fn check(rc: c_int) -> Result<c_int, TlsError> {
 /// Start the library: every Mbed TLS allocation from here on comes from `arena`, and PSA Crypto
 /// is initialised. Once per program; a second call is [`TlsError::State`].
 pub fn start(arena: &'static mut [u8]) -> Result<(), TlsError> {
-    // SAFETY: `arena` is writable for its length and lives for the program, and the library
-    // keeps the only reference to it from here on (the slice is consumed).
-    check(unsafe { ffi::wz_tls_start(arena.as_mut_ptr(), arena.len()) }).map(drop)
+    #[cfg(feature = "vendored")]
+    {
+        // Laid only where the library will take it, so the memory a started library refuses is
+        // handed back as it came.
+        // SAFETY: no argument; the library's own state.
+        if unsafe { ffi::wz_tls_started() } != 0 {
+            return Err(TlsError::State);
+        }
+        let head = crate::arena::lay(arena).ok_or(TlsError::OutOfMemory)?;
+        // SAFETY: the head laid at the arena's start, which lives for the program and which the
+        // library keeps the only reference to from here on (the slice is consumed).
+        check(unsafe { ffi::wz_tls_start(head.as_ptr().cast(), 0) }).map(drop)
+    }
+    #[cfg(not(feature = "vendored"))]
+    {
+        // SAFETY: `arena` is writable for its length and lives for the program, and the library
+        // keeps the only reference to it from here on (the slice is consumed).
+        check(unsafe { ffi::wz_tls_start(arena.as_mut_ptr(), arena.len()) }).map(drop)
+    }
 }
 
 /// The static memory every Mbed TLS allocation of a program comes from. An image declares one
