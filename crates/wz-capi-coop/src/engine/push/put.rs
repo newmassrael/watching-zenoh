@@ -467,8 +467,9 @@ pub(in crate::engine) enum PutFacts<'p> {
     Options(&'p PublishOptions<'p>),
 }
 
-/// What every pass of a put's legs sent with nothing held reads (`Session::legs_unheld`), held by
-/// value: the first pass reads it where it was made, and only the passes after it hold it.
+/// What every pass of a put's legs sent with nothing held reads (`Session::legs_unheld`): made
+/// once in the frame of the put's passes and lent to each pass and to each face's leg, so the
+/// first pass makes no copy of it for the passes of the wait.
 #[cfg(wz_face_places)]
 #[derive(Clone, Copy)]
 struct UnheldLegs<'l, 'a> {
@@ -492,7 +493,7 @@ struct PassLeg<
     Abi: EngineCallbacks,
 > {
     session: &'p Session<L, C, Abi>,
-    legs: UnheldLegs<'l, 'a>,
+    legs: &'p UnheldLegs<'l, 'a>,
     how: FaceSend,
     again: Option<&'p Again>,
     no_room: &'p mut DroppedOn,
@@ -3197,11 +3198,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // waits for nothing and goes through no pass of the wait. Every pass is the one body
         // (`Self::unheld_pass`), which walks the faces and sends each its leg in its own frame.
         let mut no_room = DroppedOn::none(reached.as_of());
-        let first = self.unheld_pass(legs, Ok(0), false, None, whole, &mut no_room);
+        let first = self.unheld_pass(&legs, Ok(0), false, None, whole, &mut no_room);
         if no_room.is_empty() {
             return first;
         }
-        self.legs_until_room(legs, first, no_room)
+        self.legs_until_room(&legs, first, no_room)
     }
 
     /// Whether the first pass of a put's legs (`Self::legs_unheld`) is judged on all of its faces
@@ -3247,7 +3248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn legs_until_room(
         &self,
-        legs: UnheldLegs<'_, '_>,
+        legs: &UnheldLegs<'_, '_>,
         first: Result<usize, FanoutError>,
         no_room: DroppedOn,
     ) -> Result<usize, FanoutError> {
@@ -3276,7 +3277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn leg_on_link(
         &self,
-        legs: UnheldLegs<'_, '_>,
+        legs: &UnheldLegs<'_, '_>,
         how: FaceSend,
         again: Option<&Again>,
         tx: LinkTxOf<'_, C, L>,
@@ -3327,7 +3328,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn unheld_pass(
         &self,
-        legs: UnheldLegs<'_, '_>,
+        legs: &UnheldLegs<'_, '_>,
         outcome: Result<usize, FanoutError>,
         spent: bool,
         again: Option<&Again>,

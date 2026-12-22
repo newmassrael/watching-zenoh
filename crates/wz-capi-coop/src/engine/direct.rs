@@ -204,6 +204,27 @@ struct SetPlaces<'s> {
 }
 
 #[cfg(wz_face_writes)]
+impl<'s> SetPlaces<'s> {
+    /// The places of `words`, the set's bits, and past them every place below `every_to`, the
+    /// end of a set of every face (none of a set named by its bits). The first word is taken here,
+    /// so a set of one word is walked by its bits alone and ends at the first look past them.
+    #[inline(always)]
+    fn over(words: &'s [u64], every_to: usize) -> Self {
+        let (word, rest) = match words.split_first() {
+            Some((first, rest)) => (*first, rest),
+            None => (places_below(every_to), &[][..]),
+        };
+        Self {
+            words: rest.iter(),
+            word,
+            base: 0,
+            next: u64::BITS as usize,
+            every_to,
+        }
+    }
+}
+
+#[cfg(wz_face_writes)]
 impl Iterator for SetPlaces<'_> {
     type Item = usize;
 
@@ -219,13 +240,24 @@ impl Iterator for SetPlaces<'_> {
                 Some(word) => *word,
                 None => match self.every_to.saturating_sub(self.next) {
                     0 => return None,
-                    left if left < 64 => !u64::MAX.wrapping_shl(left as u32),
-                    _ => u64::MAX,
+                    left => places_below(left),
                 },
             };
             self.base = self.next;
             self.next = self.next.wrapping_add(64);
         }
+    }
+}
+
+/// The word of a set of every face whose first `left` places are rows of the walk, past the words
+/// of the set: every bit where `left` is a word's width or more.
+#[cfg(wz_face_writes)]
+#[inline(always)]
+fn places_below(left: usize) -> u64 {
+    if left >= u64::BITS as usize {
+        u64::MAX
+    } else {
+        !u64::MAX.wrapping_shl(left as u32)
     }
 }
 
@@ -16296,22 +16328,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_face_writes)]
     #[inline(always)]
     fn set_places<'s>(&self, walked: &'s DroppedOn) -> SetPlaces<'s> {
-        let (words, every_to): (&[u64], usize) = if walked.is_every() {
+        if walked.is_every() {
             let to = self
                 .direct
                 .walked_at()
                 .last()
                 .map_or(0, |(at, _)| at.wrapping_add(1));
-            (&[], to)
+            SetPlaces::over(&[], to)
         } else {
-            (walked.held(), 0)
-        };
-        SetPlaces {
-            words: words.iter(),
-            word: 0,
-            base: 0,
-            next: 0,
-            every_to,
+            SetPlaces::over(walked.held(), 0)
         }
     }
 
@@ -19251,5 +19276,72 @@ mod took_tests {
         assert_eq!(Took::of_step(0, || true).read(), ReadTook::NoDatagram);
         assert_eq!(Took::of_step(0, || false).read(), ReadTook::Nothing);
         assert_eq!(Took::NONE.read(), ReadTook::Nothing, "a read of no step");
+    }
+}
+
+#[cfg(all(test, wz_face_writes))]
+mod set_places_walk {
+    use super::SetPlaces;
+
+    /// The places a walk of `words` and of every place below `every_to` names, in order, and
+    /// how many: at most eight are kept.
+    fn walked(words: &[u64], every_to: usize) -> ([usize; 8], usize) {
+        let mut at = [usize::MAX; 8];
+        let mut n = 0;
+        for place in SetPlaces::over(words, every_to) {
+            if let Some(slot) = at.get_mut(n) {
+                *slot = place;
+            }
+            n += 1;
+        }
+        (at, n)
+    }
+
+    /// A set of one word names its places by its bits and nothing past them. Turned red by a
+    /// walk that drops the first word's bits, that takes a word past the set, or that reads a
+    /// place of a set of every face into a set named by its bits.
+    #[test]
+    fn a_set_of_one_word_walks_its_bits_alone() {
+        assert_eq!(
+            walked(&[0b100], 0),
+            (
+                [
+                    2,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX
+                ],
+                1
+            )
+        );
+        let (at, n) = walked(&[(1 << 0) | (1 << 63)], 0);
+        assert_eq!((n, at[0], at[1]), (2, 0, 63));
+        assert_eq!(walked(&[0], 0).1, 0, "an empty word names no place");
+        assert_eq!(walked(&[], 0).1, 0, "a set of no word names no place");
+    }
+
+    /// The places of a word past the first stand past its width. Turned red by a base that does
+    /// not step a word's width from one word to the next.
+    #[test]
+    fn a_set_of_two_words_walks_the_second_past_the_first() {
+        let (at, n) = walked(&[1 << 5, 1 << 1], 0);
+        assert_eq!((n, at[0], at[1]), (2, 5, 65));
+        let (at, n) = walked(&[0, 1], 0);
+        assert_eq!((n, at[0]), (1, 64));
+    }
+
+    /// A set of every face names every place below its end, past a word's width too. Turned red
+    /// by a mask that names a place at or past the end, or one that stops at the first word.
+    #[test]
+    fn a_set_of_every_face_walks_every_place_below_its_end() {
+        let (at, n) = walked(&[], 3);
+        assert_eq!((n, at[0], at[1], at[2]), (3, 0, 1, 2));
+        assert_eq!(walked(&[], 70).1, 70);
+        assert_eq!(walked(&[], 64).1, 64);
+        assert_eq!(walked(&[], 0).1, 0, "a table with no row made names none");
     }
 }
