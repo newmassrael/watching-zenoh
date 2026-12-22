@@ -9864,6 +9864,63 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6819": {
+      "decision_summary": "Replacement AO steps A6 to A8 land with a fix main needs: the prepared puts lie last in the engine and the held puts' marks before their slots, so the open writes fewer pages of the image head, and the extension entry is built where a multicast beacon's chain uses it too.",
+      "changes_bullets": [
+        "A6/A7: the open's writes read in the pico form; the prepared puts are laid last in the engine (1c6dc897081); the held puts' marks are laid before their slots (683663f0d2c); a test prints where the open's writes lie in the image head.",
+        "A8: the head's fields step (register row AO).",
+        "Fix: wz-session-core lent_layout's Entry, EntryBody and their impl are built for both their users, the handshake encoder and multicast_join's beacon chain (25fb5dc57f1 left out the second, so a multicast form without the Init/Open body codecs failed E0432).",
+        "docs/size: AO's target set by the two references' anonymous memory; its steps ordered by the table."
+      ],
+      "verification_bullets": [
+        "size-verdict against the merge base: nostd +240, pdef -144, api +128, ship +224 flash; RAM +0 in all four. A structural step: its delta is the register row's (TransportRows::laid +202 the largest).",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 30 compile, wz-session-mcu's multicast form among them.",
+        "The lane: the_prepared_puts_lie_last_in_the_engine ran 1 ok; filter_verdicts::held:: ran 6 ok; the multicast form's clippy exit 0 after the fix, E0432 before."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The receive owner's stack (15 pages against 3) is AO's next, by the frame chain d9 measures."
+      ]
+    },
+    "Round 6820": {
+      "decision_summary": "The transfer endpoint's second step lands: the binding and three doors of the transfer endpoint on wz-capi-c, with a publish's statements carried in session-core's PublishOptions instead of a second struct, and a stale closure test paid.",
+      "changes_bullets": [
+        "wz-capi-c transfer endpoint: the binding and three new doors (step 2 of TE).",
+        "wz-capi-c PublishStatement deleted: a door hands its body a PublishOptions<'static> holding only the statements; statement.rs::stated_on puts them on the call's options; \"states nothing\" is session-core's statement().is_none(); switch_doors' Stated Shape/Admitted is PublishOptions<'static>. A publisher row's Stated bytes are unchanged.",
+        "deploy/ssot_census.toml: the name:PublishStatement row removed; type_twin total 409/240163 to 408/239770.",
+        "wz-capi-c events test dropping_a_closure_runs_its_c_drop_once: a closure with a drop and a context and no call is checked as set, as zenoh-c 1.10.2's link-event closure does and as 583729ba768 made the door; the check is false after the first drop."
+      ],
+      "verification_bullets": [
+        "ssot gates --no-new: type_twin OK (408 red, 239770 B), second_form, value_table, generated_twin, config_default OK; layer_direction OK; the door header check OK.",
+        "wz-capi-c --lib: 334 passed, 0 failed; wz-capi-pico --lib: 760 passed, 0 failed; forms: 17 compile.",
+        "The lane: clippy of wz-capi-c in four forms exit 0; switch-doors tests ran 23, transfer-endpoint tests ran 10, 0 failed; size-verdict nostd, pdef, api, ship +0, RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The consumer's checks C1cc and C1ch run after this landing."
+      ]
+    },
+    "Round 6821": {
+      "decision_summary": "The open waits for gossip-dialled faces only up to the scouting delay, as upstream's orchestrator does, so a gossip dial that does not come up no longer holds the open to the connect timeout.",
+      "changes_bullets": [
+        "wz-router-core gossip: SCOUTING_DELAY_MS 500, the default upstream's configuration gives scouting.delay.",
+        "wz-capi-coop: an open's wait for the faces its gossip dialled ends at the scouting delay; faces that come up later join as attached faces."
+      ],
+      "verification_bullets": [
+        "size-verdict against the merge base: nostd, pdef, api, ship +0 flash, RAM +0.",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 18 compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
