@@ -539,9 +539,17 @@ wz, as GET-4 left it:
 | `Session::issue_order` (`ask_legs` inlined) | 6,506 | 950 | reads the `GetOrder` into a `GetAsked`, the `GetAsked` into a `PendingGetAsk` and a `GetSend` of eleven cells, reserves the row from the `PendingGetAsk`, and writes the Request from the `GetSend` |
 | `Session::faces_reached` | 399 | 167 | the faces the get reaches; zenoh-pico asks its one transport |
 
-The get is described four times (`QueryAsk`, `GetOrder`, `GetAsked`, `PendingGetAsk` with
-`GetSend`) and written once into its row. zenoh-pico describes it once (its arguments) and writes it
-once (its pending record).
+The get passes through four records (`QueryAsk`, `GetOrder`, `GetAsked`, `PendingGetAsk` with
+`GetSend`) before its row is written; zenoh-pico passes its arguments and writes its pending record
+once. The records mostly borrow (`GetOrder` holds `&QueryAsk`, `GetAsked` holds it again), so they
+are not copies of the get's values, and by Ir they are not where the door's cost lies: in the
+measuring session's per-line reading of `order_get` (274 a get, before GET-4) no line is above 14,
+and the lines this structure deletes are the `GetOrder`'s build (`get.rs` 1673 and 1686, 23),
+`QueryAsk::PLAIN` (4) and the three `GetFrom` matches (13): about 40 of the entry's 536.
+`stated_by` (46) is the refusal of six enum values at the door (the owner's ruling of 2026-12-21),
+which zenoh-pico does not make; it stays wherever the options are written. What of
+`issue_order`'s 950 the records cost is not measured (section 10.7), and the register's target
+waits on that reading. Section 10.2.1 reads the door line by line.
 
 **The structure: one door, one row.** As a declaration is (`docs/design/one-decl-body.md`, the row
 filled by its door): the door is one body that reads the options once and searches the parameters,
@@ -579,6 +587,102 @@ What it deletes (wz bodies):
 
 Kept: the walk of the faces a get reaches (`Reach`, the leg columns), which zenoh-pico does not
 have; the leg columns are the row's, not a copy.
+
+### 10.2.1 The door, line by line, by what zenoh-pico does at that place
+
+The measuring session's per-line reading of `order_get` (274 Ir a get, at `eb32b96fd58`, whose code
+is `4727cc1049c`'s, before GET-4; lines of `crates/wz-capi-pico/src/get.rs` there). Each line is
+read by what zenoh-pico does at that place in `z_get_with_parameters_substr` (its API's get door):
+
+- **S**, the same work, which zenoh-pico's door does too;
+- **E**, work zenoh-pico does elsewhere, in a body the rules count as register (`_z_query`) or as
+  entry under another name;
+- **R**, the refusal at the door the owner ruled (enum values, 2026-12-21), which zenoh-pico does not
+  make: kept, and counted in the target;
+- **B**, a wz feature zenoh-pico has not;
+- **F**, form: none of zenoh-pico's lines does it, and no event needs it.
+
+| line | what | Ir | kind | zenoh-pico at that place |
+|---|---|---:|---|---|
+| get.rs:0 | the frame | 6 | F | boundary and compiler code of the frame |
+| 1205 | state_defaults: timeout default | 2 | S | `opt.timeout_ms == 0` made the default |
+| 1230 | state_query!: the call of `stated_by` | 7 | R | none: the options are copied whole, no enum judged |
+| 1270 | write_query: parameters | 3 | S | the parameters handed to `_z_query` |
+| 1275 | write_query: `_anyke` searched | 6 | E | `_z_parameters_has_anyke` in `_z_query` (entry by the rules) |
+| 1307 | lend_value: a moved value as one slice | 11 | S | `_z_bytes_from_moved(opt.payload)` |
+| 1319 | lend_value: value and encoding | 7 | S | the payload and encoding handed to `_z_query` |
+| 1321 | lend_value: attachment | 2 | S | `_z_bytes_from_moved(opt.attachment)` |
+| 1341 | adopted: a moved value with no room refused | 4 | F | none: a moved value is the caller's, never copied |
+| 1425 | adopt_reply_closure: the closure read | 3 | S | `closure = callback->_this._val` |
+| 1426 | adopt_reply_closure: the source nulled | 3 | S | `z_internal_closure_reply_null` |
+| 1433 | or_answer!: a refusal matched | 5 | F | none: its door returns `_z_query`'s code once |
+| 1434 | or_answer!: the value taken | 6 | F | as above |
+| 1473 | order_get's prologue | 11 | F | a prologue of 6 arguments; wz's frame holds the order |
+| 1489 | QueryAsk::PLAIN | 4 | F | `z_get_options_t opt` (the copy is pico's line 1789, counted in its 90) |
+| 1496 | match on GetFrom: the options | 4 | F | none: one door a kind |
+| 1498 | options null test | 2 | S | `if (options != NULL)` |
+| 1517 | take_moved_bytes: payload, encoding | 9 | S | `_z_bytes_from_moved`, `_z_encoding_from_moved` |
+| 1520 | take_moved_bytes: attachment | 2 | S | as above |
+| 1526 | source info, cancellation token | 5 | S | `opt.source_info`, `opt.cancellation_token` |
+| 1549 | tokens: the kind tested | 5 | F | none: one door a kind |
+| 1553 | match on GetFrom: where asked | 4 | F | none: one door a kind |
+| 1576 | open_session_handle (GET-4 inlined it) | 3 | E | `_z_session_is_closed` in `_z_query` (register) |
+| 1579 | keyexpr_str: the key as text | 3 | E | the key copied in `_z_query` (register) |
+| 1582 | wire_key_of: the wire form | 13 | E | `_z_declared_keyexpr_alias_to_wire` in `_z_query` (register, 16) |
+| 1632 | the querier as the get's owner | 2 | B | none: a querier's release in zenoh-pico ends no get |
+| 1673 | GetOrder written | 13 | F | none: `_z_query` takes 18 arguments |
+| 1686 | order_get's epilogue and the issue's answer | 10 | F | `return ret` and the three drops (null tests) |
+| inlined | core::ptr (moves of the order and the closure) | 25 | F | |
+| inlined | core::option (the Option combinators) | 16 | F | |
+| inlined | other inlined files, not matched to a name | 26 | F | |
+
+| kind | Ir |
+|---|---:|
+| S | 49 |
+| E | 25 |
+| R | 7 (and `stated_by`'s own 46) |
+| B | 2 |
+| F | 139 |
+| lines under 2 Ir each, not listed by the reading | 52 |
+| **sum** | **274** |
+
+The rest of the entry, by function (the GET-4 run): `z_get` 37 and `c_str_len` 17 against zenoh-pico's
+`z_get` 43 (S); the program's `z_get_options_default` as `write_defaults` 71 against 21 (S, its 50
+over zenoh-pico's are the image's copy and its two library calls, F); `stated_by` 46 (R);
+`from_parameter_bytes_in` 16 against zenoh-pico's search of the parameters, 80 (S, wz under it).
+
+**What one door, one row reaches.** It deletes `GetOrder`'s build (1673, 23), `QueryAsk::PLAIN` (4)
+and the matches on `GetFrom` (1496, 1549, 1553, 13): about 40, the entry at about 496 against the
+target of 200. It does not reach it.
+
+**What reaches it: the door as zenoh-pico's, one a kind, its work handed to the engine in one call.**
+Counted from the table, the entry keeps its S and R and its parameters' search, and loses its F:
+
+| part | Ir |
+|---|---:|
+| `z_get` with `strlen`, at zenoh-pico's | 43 |
+| the defaults as stores, at zenoh-pico's | 21 |
+| the door's S lines | 49 |
+| the door's R: the call and `stated_by` | 53 |
+| the door's B | 2 |
+| the parameters' search: `from_parameter_bytes_in` and the `_anyke` test | 22 |
+| a prologue and an epilogue of one call | 10 |
+| **entry** | **200** |
+
+So the target is reached only where:
+
+1. every F line goes: one door a kind with no `GetFrom` dispatch, the options read typed into the
+   arguments of the engine's one call (no `QueryAsk` image written over by its defaults, no
+   `GetOrder`), one refusal answer for the door (no `or_answer!` a line), no moved value refused for
+   room (a moved value borrowed as it lies), and no struct moved through the frame;
+2. the E lines (the key as text, its wire form, the session's handle, 19) are made where zenoh-pico
+   makes them, in the engine's hold that writes the get's row: they leave the entry and are counted
+   in the register;
+3. the 52 Ir of lines under 2 Ir each are F in the same proportion as the listed lines; if they are S,
+   the entry is about 230, over the target by about 30, and the target is read again.
+
+The register's share, and so the form of the engine's one call (section 10.6, GET-S1), is set by
+`issue_order`'s per-line reading, which this section does not have yet.
 
 ### 10.3 The executor: a wake runs the row its wait found
 
