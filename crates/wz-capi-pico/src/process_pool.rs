@@ -857,15 +857,19 @@ const fn mark_bytes(slots: usize) -> usize {
 /// so the one object an open writes in the pools shares their page; the rest in the order of their
 /// numbers.
 const LAID: [usize; POOLS] = {
-    let mut order = [0; POOLS];
-    order[0] = Kind::Config as usize;
-    let (mut at, mut number) = (1, 0);
-    while number < POOLS {
-        if number != Kind::Config as usize {
-            order[at] = number;
-            at += 1;
+    let mut order = [Kind::Config as usize; POOLS];
+    let mut rest: &mut [usize] = &mut order;
+    if let [_, tail @ ..] = rest {
+        rest = tail;
+    }
+    let mut number = 0;
+    while let [slot, tail @ ..] = rest {
+        if number == Kind::Config as usize {
+            number += 1;
         }
+        *slot = number;
         number += 1;
+        rest = tail;
     }
     order
 };
@@ -1147,7 +1151,11 @@ impl Pools {
             // SAFETY: the caller's: the plan's bytes from `base` are the control's, the table's
             // span and the arena's blocks after it, the pools' alone while they live.
             self.arena = unsafe {
-                PayloadArena::new(base, table.add(self.table.bytes()), arena_bytes - control)
+                PayloadArena::new(
+                    base,
+                    table.add(self.table.bytes()),
+                    arena_bytes.saturating_sub(control),
+                )
             };
         }
         if !zeroed {
