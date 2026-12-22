@@ -989,6 +989,10 @@ def cmd_selftest() -> int:
     expect("the committed rules: the query's Final the link is handed is the peer's reply-encode",
            on_peer.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>::send_response_final"),
            "reply-encode")
+    expect("the committed rules: a bounded row's removal is handed to its caller on the peer",
+           on_peer.stage("wz_session_core::bounded::remove_erased"), CALLER)
+    expect("the committed rules: a queryable's call ended is the peer's trigger",
+           on_peer.stage("<wz_capi_coop::engine::Session<L, C, A>>::entity_call_ended"), "trigger")
     on_pico_peer = Classifier(committed, "get-peer", "P")
     expect("the committed rules: zenoh-pico's counts are handed to their callers on the peer",
            on_pico_peer.stage("_z_rc_decrease_weak"), CALLER)

@@ -693,3 +693,15 @@ get-peer	W	@caller	wz_session_core::bounded::remove_row_at
 get-peer	W	@caller	<wz_session_core::byte_cells::CountedByteCells<*>::claim
 get-peer	W	@caller	* as wz_runtime_coop::pump_rows::RowStore>::row
 get-peer	W	@caller	<wz_heap::*
+get-peer	W	@caller	wz_session_core::bounded::remove_erased
+get-peer	W	@caller	wz_session_core::bounded::take_row_at*
+get-peer	W	@caller	<wz_own::count::DynCount>::retain_live
+get-peer	W	@caller	<wz_own::count::DynCount>::release
+get-peer	W	@caller	*faces::FaceSite<*>::let_go_called
+get-peer	W	@caller	*faces::FaceSite<*>::taken_called
+get-peer	W	@caller	<wz_session_core::key_arena::ArenaBytes>::as_bytes
+get-peer	W	trigger	*ReplyKeyExpr>::from_parameter_bytes_in
+get-peer	W	trigger	core::ptr::drop_glue::<*QueryProjection*
+get-peer	W	trigger	*engine::Session<*>::entity_call_ended
+get-peer	W	reply-encode	*WireWriter*::new::call*response_final*
+get-peer	W	reply-encode	*FinalDue*::new::call*send_reply*
