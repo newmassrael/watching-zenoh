@@ -476,3 +476,34 @@ frames are the receive owner's read of a face (`region_pages` writes the stack's
 point), and the step that takes them is the next of this replacement, before the head (A8's two
 commits, 4 pages to 3 measured, kept on their branch) and the pools (A9). The frames themselves are
 also the stack lane's subject (`ST-*`): the step names which of its frames it takes.
+
+**The steps the table gives, in the order of the pages each frees** (the coordinator, 2026-12-22):
+
+1. The receive owner's stack once a face is up, 15 pages to 3 (section 8.10). Its frames are
+   measured before a step is written.
+2. The image head's written fields together, 4 pages to 3: the prepared puts last in the engine
+   and their marks before their slots, measured (one page off the block at the open, images +0,
+   -16, -16, -16 against A7, RAM +0). Lands after A6 and A7.
+3. The session keys' 12,064 B of blocks out of the image head, 3 pages to 2: the keys' state stays
+   in the session state, its blocks lie past every field the open writes (the state's own pointer
+   to its blocks, `KeyStore::blocks`, already names them apart).
+4. The process pools' heads together (A9), 6 pages to 2.
+
+### 8.10 The receive owner's stack once a face is up
+
+`region_pages` in the pico form reads the stack of the listener's read task: 3 pages written at the
+open (2,268 B), 15 once a second session has dialled it (pages 2,033 to 2,047, 18,008 B), and 15
+with ten faces; a dialling session alone writes 6 at its open. The reference product's receive
+thread writes 2 dialling and 3 listening at R4, zenoh-pico's executor 3.
+
+Which frames write those pages is measured, not read off the bodies: the measurement session is
+asked for the chain of frames at the read task's deepest point (each frame's function, its bytes
+and its largest locals), whether one chain or several make the depth, and the same chain of
+zenoh-pico's executor thread over the same scene. A step is written from that chain, frame by
+frame against zenoh-pico's, whose receive path is, from the thread down:
+`_zp_unicast_read_task_fn` (`src/transport/unicast/read.c:379`), `_zp_unicast_process_peer_event`
+(`:300`), `_z_unicast_peer_read` (`:209`) and `_z_unicast_process_messages` (`:40`),
+`_z_unicast_handle_transport_message` (`src/transport/unicast/rx.c:276`), `_z_unicast_handle_frame`
+(`:100`, its one network message a local at `:135`), then the session's handler of that message.
+The main thread's open (`place_session`, `assemble_at`, `from_config`, `lay_out`) is the stack
+lane's and no part of this step.
