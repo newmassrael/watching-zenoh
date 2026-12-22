@@ -11,7 +11,8 @@ owner = "stack-paths-1221"
 # SessionLinks::lend_program_queues 752, Link::over 32, new_machine 8. The lend is inlined down
 # to Rows::lend, which held the link Link::over returned before moving it into its row; each
 # row is now written field by field in its place. About -550 B on that branch; s1 then the
-# plan's branch, about 7,016.
+# plan's branch, about 7,016. Measured at 401462115c3: lend_program_queues 752 to 192, s1
+# 7,016 (-160), MT .text -80; the peak back on the plan's branch, which ST-8 takes over.
 estimate = [-700, -400]
 deletes = [
     "Link::over and Link::with_storage, the two bodies that made a link by value",

@@ -12,7 +12,8 @@ code, **R** read from the source at `st-7d` 9d210a20ef6, **E** estimated.
 ## 0. The cell
 
 s1, session 1's stack peak in the deterministic run of the multi-threaded form (`tls/`, a time
-base), is 7,176 B **M** at aa9b6caa731. The compared library peaks at 6,624 B in the same run
+base), is 7,016 B **M** at 401462115c3 (`place_session` 3,936, `assemble_unpublished` 2,448). The
+compared library peaks at 6,624 B in the same run
 **M** (`open-stages.md` section 0); its program thread alone at 2,952 B (s1) and 3,720 B (s2)
 **M** (`stack-paths.md` section 4). zenoh-pico's open is 4,456 B on its program thread (the
 executor's chain) and 2,680 B on its link's chain **M** (`open-stages.md` section 2); its read
@@ -20,10 +21,22 @@ task, a second thread, adds its own peak, 2,176 B for a reply read and 3,376 B f
 answered **M** (`stack-paths.md` section 2), so its sum of the two threads is 6,632 B to
 7,832 B **E**. wz does in one thread what pico does in two.
 
+The same run (the package's cost gate, its scene `DETSIM_STACK`) measures each session **M**:
+
+| session | wz | compared | over | zenoh-pico |
+|---|---:|---:|---:|---|
+| session 1 (its peak the open) | 7,016 | 6,624 | 392 | not measured in this scene |
+| session 2 (its peak a query read and answered) | 11,720 | 9,776 | 1,944 | not measured in this scene |
+
+zenoh-pico's figures above are of another scene (a listener and a client, its executor
+7,944 B **M**); its measure in this scene is asked of the measuring session. Session 2's chain
+and its structure are section 8.
+
 Replacement OP (`open-placement.md`) places the open's heap in the session's image and has
 its own stack steps; its OP-S1 (the links and limits made once and moved once into the engine,
 branch `open-links-once-1221`) is the first half of ST-8b below. ST-8 takes no step OP holds:
-ST-8b starts from OP-S1 landed, and the heap's rows (OP-1 to OP-10) stay OP's.
+ST-8b starts from OP-S1 landed (its change is on main, 2cd61258a5c), and the heap's rows (OP-1
+to OP-10) stay OP's.
 
 ## 1. How each side builds its session
 
@@ -96,25 +109,65 @@ on, a value the session keeps. Concretely:
    engine; lay out the plan; take the arena; lend and write; make the links. Each stage's frame
    holds its own few words and the pointers it was handed.
 
+### 2.1 Measured, then built in place: one walk, no plan kept
+
+The image stays one block and the plan is walked twice by one body, and nothing of the plan is
+kept: the walk is deterministic (the same shape and limits lay out the same rows) and a `const fn`,
+so what the open needs of a row is computed again where the row is written, rather than stored
+in a plan and read back.
+
+The walk becomes a cursor over the image's rows (`PlanWalk`, `const`): its state is the shape,
+the limits, the open's holds, the step it is at, the running offset and the first refusal, a few
+words; each `next` answers the next row, its part, its count and entry bytes, its offset, and the
+values its maker needs, computed from the shape and the limits at that step. It is drained by
+sinks, each a loop over `next`, so every judgement is made by the one body:
+
+1. the sizing sink, before the image is taken: the sum of the rows' spans and the first
+   refusal. It alone refuses, so a refused open has taken nothing. Out of line, its frame holds
+   the cursor and the sum.
+2. the lend, once the block of that sum is taken: the same walk again, which cannot refuse (a
+   refusal there is a defect, asserted); each row, as it comes, is handed to its maker, which
+   makes its table at the row's offset in the image. Where the lend read a plan's offset it is
+   handed the row instead, so no frame of the open holds a plan, and the image holds none.
+3. a region laid out when the build is compiled (`ShapeRegion`, `ArenaPlan::planned`), drained
+   by a `const` loop into the rows the region keeps in static memory, read by the open as the
+   lend reads the walk's rows; and the memory report (`memory-rows`), whose copy of the plan's
+   parts (`HeldMemory`'s `TransportRows` and `KindRows`) is kept only if a reader after the
+   open needs it (ST-8a3).
+
+Why this form: it is the textbook's measure-then-build (a serializer's sizing pass and writing
+pass are one walk over the value), and it keeps nothing it can compute again. The two other forms
+each cost memory for the session's life: the image taken in two parts of one reservation needs
+the arena's bytes before they are known, so a reservation that grows, which a memory of fixed
+blocks (`StaticBlocks`) does not give; a plan kept in the image costs its bytes (`OpenPlan`,
+448 B **M**) in every session of a build that lays its plans out at the open. The cost of this
+form is the second walk, run once at the open, cold.
+
+The walk is not generic over a sink trait: a `const fn` cannot call a trait's method on a type
+parameter on stable Rust. A sink is a loop over the cursor, and the cursor is the one body.
+
 ## 3. Targets
 
 | chain | now **M** | after **E** | pico **M** | compared **M** |
 |---|---:|---:|---:|---:|
 | the open (program thread) | 7,176 | 2,400 | 4,456 | 2,952 (program thread) |
 | a link's session (`row_turn` down) | about 6,600 | 2,600 | 2,680 | |
-| s1 (the run's peak, one thread) | 7,176 | at most 4,400 | 6,632 to 7,832 (two threads) | 6,624 |
+| s1 (the run's peak, one thread) | 7,016 | at most 4,400 | 6,632 to 7,832 (two threads, another scene) | 6,624 |
+| s2, a query read and answered (section 8) | 11,720 | at most 6,800 | 3,376 (its read task, another scene) | 9,776 |
 
 s1 after is the larger of the open, a link's session and the read paths, the last owned by ST-1
 to ST-3 (`stack-paths.md`; a query answered 7,616 B **M** today, target 3,376 B). The target
 of this replacement is its two chains under pico's (2,400 under 4,456, 2,600 under 2,680) and s1
 at most 4,400 B, under pico's sum of two threads and under the compared library's 6,624 B in the
-same run.
+same run, and s2 under the compared library's 9,776 B in the same run (section 8).
 
 ## 4. The steps
 
 | step | change | deletes | estimate |
 |---|---|---|---|
-| ST-8a | the plan a field of the image's fixed part, the fixed part taken first and the arena sized after; the kinds' and tables' rows kept by the plan | `laid_out`, `from_config`'s place argument, the lend's second judgement of `abi_rows`, `table_rows`, `held_queries` | the open -700 |
+| ST-8a1 | the walk as a cursor over the image's rows (`PlanWalk`), its state a few words; `lay_out_open` the sink that keeps a plan (regions, tests, the report) and a sizing sink of its own; the open sized by the sizing sink, before the image is taken | the walk's writes into a plan's layers as its only form | the open's sizing branch -448; the plan still read by the lend until ST-8a2 |
+| ST-8a2 | the lend a sink of the walk: each row handed to its maker as it comes, after the block is taken; a region's rows read the same way | `assemble_unpublished`'s `laid_out`, `from_config`'s place, the lend's reads of a plan (`plan.transport()`, `plan.places()`, `plan.session()`), the lend's second judgement of `abi_rows`, `table_rows`, `held_queries` | every branch under the assembly -448 to -700 |
+| ST-8a3 | the memory report's copy of the plan's parts kept only where a reader after the open needs it | `HeldMemory`'s `TransportRows` and `KindRows` where no reader needs them | RAM of a reporting session -200 |
 | ST-8b | the ABI's input read into the engine's fields | `OpenInput` by value, `OpenSource::open_with`'s pass, `place_session`'s input slot and its `Result<OpenReading>` | the open -1,800 |
 | ST-8c | the lend writes every part at the engine's place | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables` as returned values, `EngineParts`, `engine_of`'s parts | the open -1,400 |
 | ST-8d | the session's parameters made once at the open; a link's kernel written from them in place | `link_params`'s per-link value, `build_wire`'s struct updates, `HalvesMaking` | a link -1,100 |
@@ -127,7 +180,8 @@ what was taken, `arena`'s plan against the build's, a link's handshake tests).
 
 ## 5. What the replacement deletes
 
-`OpenInput` handed by value and `OpenSource::open_with`; `assemble_unpublished`'s `laid_out`;
+`OpenInput` handed by value and `OpenSource::open_with`; `assemble_unpublished`'s `laid_out` and
+its place handed to `from_config`;
 the lend's re-judging of rows (`of_limits!` of `abi_rows`, `table_rows`, `held_queries`);
 `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables` as values handed back, in `open.rs`,
 `region.rs` and `on_use.rs`; `EngineParts` and `engine_of`'s parts argument;
@@ -138,7 +192,8 @@ ST-7d12.
 
 ## 6. Completion
 
-Judged at ST-8f: both chains at or under their targets, s1 at most 4,400 B, no value of the
+Judged at ST-8f and ST-8i: both chains at or under their targets, s1 at most 4,400 B, s2 at
+most 6,800 B (under the compared library's 9,776 B), no value of the
 list in section 1 built in one frame and moved through another, no old body beside its
 replacement, the four images not grown over the replacement, RAM not grown.
 
@@ -146,5 +201,64 @@ replacement, the four images not grown over the replacement, RAM not grown.
 
 - **Q1** (d9): pico's two threads and the compared library's threads read in the same run as
   s1, so the targets compare like with like; the figures above are from two readings.
-- **Q2** (owner, through c9): the image taken in two parts of one reservation (ST-8a) or kept
-  one block with the plan laid out twice (a sizing walk, then the walk into the image).
+- **Q2**, decided by the main session (2026-12-22), within the owner's ruling of 2026-12-19 (one
+  engine, memory taken at the open alone): the image stays one block, and the plan is walked
+  twice by one body: once to size the block, which is taken once of that size, and once as the
+  lend, each row computed again where it is written, so no plan is kept (section 2.1).
+
+## 8. Session 2: a query read and answered
+
+s2's peak, 11,720 B **M** at 401462115c3 (d9's stack sites of that run, scene `DETSIM_STACK`),
+is a query read and answered in its own callback: the receive's chain down to the queryable's
+callback, about 6,190 B, and on it the reply's chain down to the socket, about 4,900 B. The
+compared library peaks at 9,776 B in the same run. It is `stack-paths.md`'s path "a query read
+and answered" (7,616 B **M** there, in another run; zenoh-pico's read task 3,376 B).
+
+- The receive: `row_turn` 992 > `walk_read` 608 > `StreamFlow::receive` > `OnUnit` >
+  `walk_lent` 960 > `lend_view` 1,312 (`pull.rs:183`) > `DirectSink::request` 1,520
+  (`direct.rs:2215`) > `call_pinned` 592 > `run_peer_queryable` 704 > the callback.
+- The reply, on it: `send_reply` 480 > `reply_query` 816 (`query.rs:433`) >
+  `write_at_query_place` > `write_plan` > `write_leg` > `Answer::send_to` >
+  `dispatch_reply_parts` > `dispatch` > `TxRoute::push` > `push_within` > `send_batch` >
+  `commit_record` > `hand_over` > `stream_write` > `send_once`.
+
+zenoh-pico answers on its read task too, but each layer holds what it reads where it lies:
+`_z_unicast_handle_frame` 408 (the message decoded in it), `_z_handle_request` 584,
+`_z_trigger_queryables` 216, the callback, `z_query_reply` 104, `_z_send_reply` 456, then
+`_z_send_n_msg` 72 and the send (`stack-paths.md` section 2).
+
+Who owns what: the record's view and its decode (`lend_view`, `walk_lent`) are the receive
+lane's (`docs/c-abi-migration/one-receive-walk.md`); the send's layers from `Answer::send_to`
+down are LC-7's (`send_on_place`), which takes over `stack-paths.md`'s ST-3. This
+replacement owns the frames of `DirectSink::request`, `call_pinned`, `run_peer_queryable` and
+`reply_query`, and the structure that keeps the reply's send off the receive's frames; it takes
+in `stack-paths.md`'s ST-1 and ST-2.
+
+The structure, two moves:
+
+1. What the receive hands the callback is lent where it lies, not built in the delivery's frame.
+   `DirectSink::request` holds a key's room (`KeyexprBuf`), the arrival and the pinned query,
+   and the pin's room of every row a record reaches (`PinnedRoom`, 808 B, `stack-paths.md`
+   section 4.1); the room becomes a chunk with the walk fenced at its first pin (ST-1), the key
+   read from the record where it lies, and each kind's call its own body (ST-2), so the
+   queryable's call carries its kind's room alone.
+2. The reply is written, not sent, under the callback. A reply written in a callback is encoded
+   into its face's open batch at its place (`write_at_query_place` down to the row's open
+   frame), and the batch is handed to the link by the row's turn once the receive's walk has
+   returned, as the replies held for a query's Final already leave after the calls
+   (`run_peer_queryable`, `query-replies-with-final`). The link's write (`send_batch` to
+   `send_once`) then runs on `row_turn`'s frame, not on the receive's. A batch filled under
+   the callback is handed over there by the same body, the one case it runs deeper.
+
+| step | change | deletes | estimate |
+|---|---|---|---|
+| ST-8g | the pin's room a chunk, the walk fenced at its first pin; the query's key read where the record holds it | `PinnedRoom`'s bound by the kinds of rows; the key's room in `DirectSink::request` | `request` 1,520 to at most 584 |
+| ST-8h | each kind's call by its own body | the kinds' arms inlined in `call_pinned`; the query's marshal in `run_peer_queryable`'s frame | `call_pinned` 592 and `run_peer_queryable` 704 each to at most 216 |
+| ST-8i | the reply written into the face's open batch under the callback, handed to the link after the receive returns | the link's write under the callback; what `reply_query` and `send_reply` stage beside the batch | s2 by the reply's link chain, about -1,500 |
+
+Target: s2 at most 6,800 B **E**, under the compared library's 9,776 B; with the receive lane's
+`lend_view` at zenoh-pico's decode (408), about 5,900 B **E**. Each step's frames are read by d9
+at its tip. Tests: those of `stack-paths.md` sections 4.1 and 4.2, and for ST-8i a reply written
+in a callback reaches the peer after the receive returns, in order with the Final; a reply that
+fills the batch under the callback is handed over there and the next one is written into a new
+batch; a callback that writes no reply hands no batch.
