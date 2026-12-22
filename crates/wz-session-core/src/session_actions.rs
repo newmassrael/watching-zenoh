@@ -11088,7 +11088,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and advances THAT channel's counter by one — zenoh-pico
     /// `_z_sn_increment` parity, closing the R121e explicit-modulo carry.
     /// R311y214 — the reliable and best-effort channels are independent
-    /// rings ([`ConduitTxSn`](crate::transport_tx::ConduitTxSn)); `reliable` picks which.
+    /// rings ([`ConduitSn`](crate::sn::ConduitSn)); `reliable` picks which.
     ///
     /// The first call on each channel returns `params.initial_sn & sn_mask`
     /// (both channels are seeded by `new_session_actions`; a conforming

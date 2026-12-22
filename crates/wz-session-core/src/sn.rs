@@ -355,37 +355,106 @@ impl TxSn {
     }
 }
 
-/// The next numbers a transport's sender numbers its frames from, of each conduit it sends on and
-/// each channel: one conduit's two ([`TxSn`], where a sender sends on one conduit), or every
-/// conduit's ([`MulticastTxConduits`]). A number is read before the frame is written and taken
-/// once it is, so a frame refused before then takes none.
-pub trait TxNumbers {
-    /// The number the next frame of `(priority, reliable)` takes, read and not taken.
-    fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn;
-    /// Take the number the next frame of `(priority, reliable)` takes: it is the one after.
-    fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn;
-    /// Start every conduit and channel at `sn`, the origin the transport states, on the ring.
-    fn start_at(&mut self, sn: Sn);
+/// How many conduits a group's send place numbers frames on: one for each priority where the build
+/// carries priorities, the one conduit otherwise, which is a link's place's count too.
+pub const GROUP_SN_CONDUITS: usize = if cfg!(feature = "transport-qos") {
+    crate::qos::Priority::NUM
+} else {
+    1
+};
+
+/// The next numbers a send place numbers its frames from (`crate::send_place::SendPlace`): the ring
+/// its sender stated last, and for each conduit the place sends on (`T`, a row a conduit) the
+/// counts of its two channels, best effort and reliable, each read as its position on the ring.
+/// One type for a link's place, which sends on its one conduit, and a group's, which sends on each
+/// conduit the group carries ([`GROUP_SN_CONDUITS`]), so where the build carries no priorities the
+/// two places number their frames from the same type.
+///
+/// A count is held in the build's word ([`Sn`]) and steps by one, and is masked to the ring where it
+/// is read: masking a count is the ring walk, across the word's own wrap too, and a ring the sender
+/// states later reads the same counts. Both channels are kept apart as zenoh-pico keeps them
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_get_sn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceSn<T: ?Sized = [[Sn; 2]]> {
+    ring: Sn,
+    counts: T,
 }
 
-/// One conduit's numbers: the conduit a sender sends on is its own, so the priority names it and
-/// reads nothing.
-impl TxNumbers for TxSn {
-    fn next(&self, _priority: crate::qos::Priority, reliable: bool) -> Sn {
-        if reliable {
-            self.next_reliable
+/// The numbers of a place that sends on one conduit: a link's, and a group's where the build
+/// carries no priorities.
+pub type ConduitSn = PlaceSn<[[Sn; 2]; 1]>;
+
+impl<const C: usize> PlaceSn<[[Sn; 2]; C]> {
+    /// Every conduit and channel's next count `start`, read on the ring of `ring`.
+    pub const fn new(start: Sn, ring: Sn) -> Self {
+        Self {
+            ring,
+            counts: [[start; 2]; C],
+        }
+    }
+}
+
+impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
+    /// The row of `priority`'s conduit among `conduits` rows: the one row of a place that sends on
+    /// one conduit, whatever the priority.
+    #[inline(always)]
+    fn row(conduits: usize, priority: crate::qos::Priority) -> usize {
+        if conduits == 1 {
+            0
         } else {
-            self.next_best_effort
+            usize::from(priority.wire_byte())
         }
     }
 
-    fn mint(&mut self, _priority: crate::qos::Priority, reliable: bool) -> Sn {
-        TxSn::mint(self, reliable)
+    /// The count of `(priority, reliable)`'s channel, not masked: what the next frame there takes,
+    /// on whatever ring it is read.
+    #[inline(always)]
+    pub fn count(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        let counts = self.counts.as_ref();
+        counts
+            .get(Self::row(counts.len(), priority))
+            .map_or(0, |row| row[usize::from(reliable)])
     }
 
-    fn start_at(&mut self, sn: Sn) {
-        self.next_reliable = sn & self.mask;
-        self.next_best_effort = sn & self.mask;
+    /// The number the next frame of `(priority, reliable)` takes, read and not taken.
+    #[inline(always)]
+    pub fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        self.count(priority, reliable) & self.ring
+    }
+
+    /// Take the number the next frame of `(priority, reliable)` takes on the ring of `ring`: the
+    /// one after it is the channel's next.
+    #[inline(always)]
+    pub fn mint_on(&mut self, priority: crate::qos::Priority, reliable: bool, ring: Sn) -> Sn {
+        let counts = self.counts.as_mut();
+        let row = Self::row(counts.len(), priority);
+        counts.get_mut(row).map_or(0, |row| {
+            let count = &mut row[usize::from(reliable)];
+            let sn = *count & ring;
+            *count = count.wrapping_add(1);
+            sn
+        })
+    }
+
+    /// Take the number the next frame of `(priority, reliable)` takes, on the ring the sender
+    /// stated last.
+    #[inline(always)]
+    pub fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        let ring = self.ring;
+        self.mint_on(priority, reliable, ring)
+    }
+
+    /// Every conduit and channel's next frame numbered `sn`, read on the ring.
+    pub fn start_at(&mut self, sn: Sn) {
+        for row in self.counts.as_mut() {
+            *row = [sn; 2];
+        }
+    }
+
+    /// Read the counts on the ring of `ring` from now on; the counts are kept.
+    #[inline(always)]
+    pub fn on_ring(&mut self, ring: Sn) {
+        self.ring = ring;
     }
 }
 
@@ -1072,25 +1141,6 @@ impl MulticastTxConduits {
     }
 }
 
-impl TxNumbers for MulticastTxConduits {
-    fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
-        MulticastTxConduits::next(self, priority, reliable)
-    }
-
-    fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn {
-        MulticastTxConduits::mint(self, priority, reliable)
-    }
-
-    fn start_at(&mut self, sn: Sn) {
-        for wire in 0..crate::qos::Priority::NUM {
-            let priority = crate::qos::Priority::from_wire(u8::try_from(wire).unwrap_or(u8::MAX));
-            for reliable in [true, false] {
-                self.set_next(priority, reliable, sn);
-            }
-        }
-    }
-}
-
 /// The next numbers a member's JOIN states for one conduit's two channels: a qos JOIN's
 /// extension states one pair for each priority, from which
 /// `RxConduitWords::seed_join_per_priority` seeds the member's gates.
@@ -1104,35 +1154,66 @@ pub struct MulticastRxPair {
 mod tests {
     use super::*;
 
-    /// One conduit's numbers read and take a frame's number on its channel whatever the priority
-    /// named, and start both channels at the origin on the ring; every conduit's numbers keep each
-    /// conduit's apart. Turned red by a channel the other's mint moves, an origin left unmasked,
-    /// or a start that misses a conduit.
+    /// A place's numbers are taken on their channel and their conduit, read on the ring stated last,
+    /// and all started at the origin: a place of one conduit whatever the priority named, a group's
+    /// of every priority each conduit apart where the build carries priorities. Turned red by a
+    /// channel the other's mint moves, a count read unmasked, a start that misses a conduit or a
+    /// channel, or a place of one conduit that reads the priority.
     #[test]
-    fn a_senders_numbers_are_taken_on_its_channel_and_start_at_the_origin() {
+    fn a_places_numbers_are_taken_on_their_channel_and_start_at_the_origin() {
         use crate::qos::Priority;
-        let mut one = TxSn::new(0x7F);
-        TxNumbers::start_at(&mut one, 0x7F + 6);
-        assert_eq!(TxNumbers::next(&one, Priority::DEFAULT, true), 5);
-        assert_eq!(TxNumbers::mint(&mut one, Priority::RealTime, true), 5);
-        assert_eq!(TxNumbers::next(&one, Priority::Background, true), 6);
+        let mut one = ConduitSn::new(0, 0x7F);
+        one.start_at(0x7F + 6);
+        assert_eq!(one.next(Priority::DEFAULT, true), 5);
+        assert_eq!(one.mint(Priority::RealTime, true), 5);
+        assert_eq!(one.next(Priority::Background, true), 6);
+        assert_eq!(one.next(Priority::DEFAULT, false), 5, "the other channel");
+        one.on_ring(0x3FFF);
         assert_eq!(
-            TxNumbers::next(&one, Priority::DEFAULT, false),
-            5,
-            "the other channel"
+            one.next(Priority::DEFAULT, true),
+            0x7F + 7,
+            "the count kept, read on the new ring"
         );
 
-        let mut every = MulticastTxConduits::new(0x7F);
-        TxNumbers::start_at(&mut every, 9);
-        assert_eq!(TxNumbers::mint(&mut every, Priority::DEFAULT, false), 9);
-        assert_eq!(TxNumbers::next(&every, Priority::DEFAULT, false), 10);
+        let mut every = PlaceSn::<[[Sn; 2]; GROUP_SN_CONDUITS]>::new(0, 0x7F);
+        every.start_at(9);
+        assert_eq!(every.mint(Priority::DEFAULT, false), 9);
+        assert_eq!(every.next(Priority::DEFAULT, false), 10);
         #[cfg(feature = "transport-qos")]
         assert_eq!(
-            TxNumbers::next(&every, Priority::Background, false),
+            every.next(Priority::Background, false),
             9,
             "another conduit"
         );
-        assert_eq!(TxNumbers::next(&every, Priority::DEFAULT, true), 9);
+        assert_eq!(every.next(Priority::DEFAULT, true), 9);
+        let unsized_form: &mut PlaceSn = &mut every;
+        assert_eq!(unsized_form.mint(Priority::DEFAULT, false), 10);
+        assert_eq!(every.count(Priority::DEFAULT, false), 11);
+    }
+
+    /// A count steps past its word and what it takes is still its position on the ring: a 28-bit
+    /// ring wraps to 0 where the count crosses 2^32, and the channel steps on from there. Turned
+    /// red by a take that masks after stepping, or one that moves the other channel.
+    #[test]
+    fn a_count_past_32_bits_takes_its_ring_position() {
+        use crate::qos::Priority;
+        let mask = mask_from_res(0x02);
+        let mut tx = ConduitSn::new(from_wire(u64::from(u32::MAX)), Sn::MAX);
+        assert_eq!(
+            to_wire(tx.mint_on(Priority::DEFAULT, true, mask)),
+            0x0FFF_FFFF
+        );
+        assert_eq!(
+            to_wire(tx.mint_on(Priority::DEFAULT, true, mask)),
+            0,
+            "the count crossed 2^32 at the seam"
+        );
+        assert_eq!(to_wire(tx.mint_on(Priority::DEFAULT, true, mask)), 1);
+        assert_eq!(
+            to_wire(tx.mint_on(Priority::DEFAULT, false, mask)),
+            0x0FFF_FFFF,
+            "the other channel did not move"
+        );
     }
 
     /// The 2-bit wire codes map to the zenoh-pico `_z_sn_max` masks

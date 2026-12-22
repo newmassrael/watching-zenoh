@@ -15,7 +15,7 @@
 //! walk borrows it with the state for each send ([`TxRoute`]).
 //!
 //! The conduits' own types are defined here with the state that holds them: the stage of each
-//! conduit ([`BatchTx`]), the windows over them, each conduit's frame numbers ([`ConduitTxSn`]), the
+//! conduit ([`BatchTx`]), the windows over them, each conduit's frame numbers ([`crate::sn::ConduitSn`]), the
 //! counts of where frames were written, and the values the walk hands between its steps.
 
 use crate::link::SessionRuntime;
@@ -202,8 +202,9 @@ impl<R: SessionRuntime> TransportTx<R> {
         reliable: bool,
         mask: crate::sn::Sn,
     ) -> crate::sn::Sn {
-        self.conduits
-            .with_conduit(priority, |batch| batch.numbers_mut().mint(reliable, mask))
+        self.conduits.with_conduit(priority, |batch| {
+            batch.numbers_mut().mint_on(priority, reliable, mask)
+        })
     }
 
     /// Declare how many more fragments this transport may send, or `usize::MAX` for no bound;
@@ -2171,7 +2172,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     #[cfg(feature = "transport-batching")]
                     let _ = self.flush_conduit(priority, batch);
                     for reliable in [true, false] {
-                        let next = crate::sn::from_wire(batch.numbers().count(reliable));
+                        let next = batch.numbers().count(priority, reliable);
                         on.set_next(priority, reliable, next & sn_mask);
                     }
                 });
@@ -3543,13 +3544,13 @@ impl<R: SessionRuntime> GroupTx<R> {
     pub fn next_sn(&self, priority: Priority, reliable: bool) -> crate::sn::Sn {
         self.tx
             .conduits
-            .with_conduit(priority, |batch| self.sn_of(batch, reliable))
+            .with_conduit(priority, |batch| self.sn_of(batch, priority, reliable))
     }
 
-    /// The number the next frame of `reliable`'s channel on the conduit `batch` takes, in the
-    /// group's ring, read by the holder of the conduit's lock.
-    fn sn_of(&self, batch: &BatchTx, reliable: bool) -> crate::sn::Sn {
-        crate::sn::from_wire(batch.numbers().count(reliable)) & self.limits.sn_mask
+    /// The number the next frame of `(priority, reliable)`'s channel on the conduit `batch` takes,
+    /// in the group's ring, read by the holder of the conduit's lock.
+    fn sn_of(&self, batch: &BatchTx, priority: Priority, reliable: bool) -> crate::sn::Sn {
+        batch.numbers().count(priority, reliable) & self.limits.sn_mask
     }
 
     /// Start every conduit and channel at `initial_sn`, the origin stated for the group's link, in
@@ -3866,11 +3867,11 @@ impl<R: SessionRuntime> core::fmt::Debug for TransportTx<R> {
 pub struct BatchTx {
     /// This conduit's send place: its batch, written where its link lends, and its numbers.
     #[cfg(wz_data_send)]
-    pub(crate) place: crate::send_place::SendPlace<PlaceLend, ConduitTxSn>,
+    pub(crate) place: crate::send_place::SendPlace<PlaceLend, 1>,
     /// This conduit's next number on each channel, in a build that sends no network message: a
     /// sender's door to them is all that numbers its frames.
     #[cfg(not(wz_data_send))]
-    sn: ConduitTxSn,
+    sn: crate::sn::ConduitSn,
 }
 
 /// A conduit with nothing staged, whose first frame on either channel is numbered zero: what a
@@ -3890,7 +3891,7 @@ impl BatchTx {
             #[cfg(wz_data_send)]
             place: crate::send_place::SendPlace::numbered(
                 PlaceLend::new(),
-                ConduitTxSn::new(initial_sn),
+                crate::sn::ConduitSn::new(crate::sn::from_wire(initial_sn), crate::sn::Sn::MAX),
                 GroupTxLimits {
                     frame_budget: 0,
                     sn_mask: crate::sn::Sn::MAX,
@@ -3905,12 +3906,12 @@ impl BatchTx {
                 cfg!(wz_link_keeps),
             ),
             #[cfg(not(wz_data_send))]
-            sn: ConduitTxSn::new(initial_sn),
+            sn: crate::sn::ConduitSn::new(crate::sn::from_wire(initial_sn), crate::sn::Sn::MAX),
         }
     }
 
     /// This conduit's next number on each channel.
-    pub(crate) fn numbers(&self) -> &ConduitTxSn {
+    pub(crate) fn numbers(&self) -> &crate::sn::ConduitSn {
         #[cfg(wz_data_send)]
         {
             self.place.numbers()
@@ -3922,7 +3923,7 @@ impl BatchTx {
     }
 
     /// This conduit's next number on each channel, to take one or start them again.
-    pub(crate) fn numbers_mut(&mut self) -> &mut ConduitTxSn {
+    pub(crate) fn numbers_mut(&mut self) -> &mut crate::sn::ConduitSn {
         #[cfg(wz_data_send)]
         {
             self.place.numbers_mut()
@@ -3937,7 +3938,8 @@ impl BatchTx {
     /// The reopen path's, and gated as it is: a slot the batch held was given back first.
     #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
     fn reset(&mut self, initial_sn: u64) {
-        self.numbers_mut().reset(initial_sn);
+        self.numbers_mut()
+            .start_at(crate::sn::from_wire(initial_sn));
         #[cfg(wz_data_send)]
         self.place.lose_batch();
     }
@@ -5114,7 +5116,11 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// Every conduit and channel's next frame numbered `initial_sn`, each under its lock.
     fn start_at(&self, initial_sn: u64) {
         for conduit in &self.conduits {
-            hold_conduit::<R, _>(conduit, |batch| batch.numbers_mut().reset(initial_sn));
+            hold_conduit::<R, _>(conduit, |batch| {
+                batch
+                    .numbers_mut()
+                    .start_at(crate::sn::from_wire(initial_sn))
+            });
         }
     }
 
@@ -5191,103 +5197,6 @@ impl<R: SessionRuntime> core::fmt::Debug for TxConduits<R> {
         f.debug_struct("TxConduits")
             .field("conduits", &self.conduits.len())
             .finish_non_exhaustive()
-    }
-}
-
-/// R311y214 — one conduit's outbound Frame SN generator, SPLIT per reliability channel, held
-/// under the conduit's lock (`BatchTx::sn`). Both zenoh and zenoh-pico split the TX SN by
-/// reliability even at one priority conduit: zenoh's non-QoS `TransportPriorityTx { reliable,
-/// best_effort }` still holds two generators (`io/zenoh-transport/src/common/priority.rs`), and
-/// pico's `_z_transport_tx_get_sn(ztc, reliability)` mints from `_sn_tx_reliable` /
-/// `_sn_tx_best_effort` (`src/transport/common/tx.c:52-59`), so each channel is a contiguous ring
-/// from `initial_sn`. Both channels seed from the one `params.initial_sn` (the OpenSyn/OpenAck
-/// origin) and share the negotiated ring mask.
-///
-/// The counts are raw and monotonic: the wire value is masked to the ring where it is minted, so
-/// the count's own wrap is the ring's successor too, and a mask the session settles later reads
-/// the same counts. Every mint, give-back and reseed is made by the holder of the conduit's lock,
-/// which orders them; with the lock taken per conduit, one conduit per `(priority, reliability)`
-/// is what makes a multilink priority-select safe (R311y216): `select_link` pins one conduit to
-/// one link, so two priorities ride separate rings gated on separate RX conduits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConduitTxSn {
-    /// Next count for the reliable channel (pico `_sn_tx_reliable`).
-    reliable: u64,
-    /// Next count for the best-effort channel (pico `_sn_tx_best_effort`).
-    best_effort: u64,
-    /// The ring the conduit's send place numbers its frames on, which its sender states with
-    /// each message; the whole count's low half until one does.
-    ring: crate::sn::Sn,
-}
-
-impl ConduitTxSn {
-    /// Seed both channels at `initial_sn` (the OpenSyn/OpenAck origin) so the first Frame on
-    /// either channel is exactly `initial_sn`, which the peer seeds its per-channel RX gate one
-    /// before ([`crate::sn::RxSn::seed`]).
-    pub fn new(initial_sn: u64) -> Self {
-        Self {
-            reliable: initial_sn,
-            best_effort: initial_sn,
-            ring: crate::sn::Sn::MAX,
-        }
-    }
-
-    fn channel(&mut self, reliable: bool) -> &mut u64 {
-        if reliable {
-            &mut self.reliable
-        } else {
-            &mut self.best_effort
-        }
-    }
-
-    /// Mint the next SN on `reliable`'s channel as a ring position of `mask`, advancing that
-    /// channel one step (the twin of [`crate::sn::TxSn::mint`]). Masking a monotonic count IS
-    /// the ring walk: `(n + 1) & mask` is the ring successor of `n & mask` across the `u64`
-    /// boundary too, and the low bits of the count ([`crate::sn::from_wire`]) hold every ring
-    /// the build runs.
-    pub fn mint(&mut self, reliable: bool, mask: crate::sn::Sn) -> crate::sn::Sn {
-        let slot = self.channel(reliable);
-        let sn = crate::sn::from_wire(*slot) & mask;
-        *slot = slot.wrapping_add(1);
-        sn
-    }
-
-    /// The count the next mint on `reliable`'s channel masks.
-    pub fn count(&self, reliable: bool) -> u64 {
-        if reliable {
-            self.reliable
-        } else {
-            self.best_effort
-        }
-    }
-
-    /// Number the conduit's frames on the ring of `mask` from now on; the counts are kept.
-    pub fn on_ring(&mut self, mask: crate::sn::Sn) {
-        self.ring = mask;
-    }
-
-    /// Re-seed both channels to `initial_sn`, on the ring they are numbered on.
-    pub fn reset(&mut self, initial_sn: u64) {
-        self.reliable = initial_sn;
-        self.best_effort = initial_sn;
-    }
-}
-
-/// One conduit's numbers, as its send place takes them: the conduit is the place's own, so the
-/// priority names it and reads nothing, and each number is its count's position on the ring the
-/// sender stated last.
-impl crate::sn::TxNumbers for ConduitTxSn {
-    fn next(&self, _priority: Priority, reliable: bool) -> crate::sn::Sn {
-        crate::sn::from_wire(self.count(reliable)) & self.ring
-    }
-
-    fn mint(&mut self, _priority: Priority, reliable: bool) -> crate::sn::Sn {
-        let ring = self.ring;
-        ConduitTxSn::mint(self, reliable, ring)
-    }
-
-    fn start_at(&mut self, sn: crate::sn::Sn) {
-        self.reset(crate::sn::to_wire(sn));
     }
 }
 
@@ -5536,63 +5445,6 @@ impl FrameClass {
     #[inline(always)]
     const fn index(self) -> usize {
         self as usize
-    }
-}
-
-#[cfg(test)]
-mod conduit_tx_sn_tests {
-    use super::ConduitTxSn;
-    use crate::sn::{mask_from_res, to_wire};
-
-    /// A channel's count runs past 32 bits on a long session, and what it mints is still the
-    /// count's position on the ring: the 28-bit ring wraps to 0 where the count crosses 2^32, and
-    /// the channel steps on from there.
-    #[test]
-    fn a_count_past_32_bits_mints_its_ring_position() {
-        let mask = mask_from_res(0x02);
-        let mut tx = ConduitTxSn::new(u64::from(u32::MAX));
-        assert_eq!(to_wire(tx.mint(true, mask)), 0x0FFF_FFFF);
-        assert_eq!(
-            to_wire(tx.mint(true, mask)),
-            0,
-            "the count crossed 2^32 at the seam"
-        );
-        assert_eq!(to_wire(tx.mint(true, mask)), 1);
-        assert_eq!(
-            to_wire(tx.mint(false, mask)),
-            0x0FFF_FFFF,
-            "the other channel did not move"
-        );
-    }
-
-    /// A send place reads and takes the conduit's numbers on the ring its sender stated last: a
-    /// count past the ring reads as its position there, a mint moves only its own channel, and a
-    /// start puts both channels at the origin. Turned red by a read that ignores the stated ring,
-    /// a mint that moves the other channel, or a start that keeps one channel's count.
-    #[test]
-    fn a_place_takes_the_conduits_numbers_on_the_ring_its_sender_stated() {
-        use crate::qos::Priority;
-        use crate::sn::TxNumbers;
-        let mut tx = ConduitTxSn::new(u64::from(u32::MAX) + 3);
-        assert_eq!(
-            TxNumbers::next(&tx, Priority::DEFAULT, true),
-            crate::sn::from_wire(u64::from(u32::MAX) + 3),
-            "CONTROL: no ring stated, the count as the build's word holds it"
-        );
-        tx.on_ring(mask_from_res(0x02));
-        assert_eq!(to_wire(TxNumbers::next(&tx, Priority::DEFAULT, true)), 2);
-        assert_eq!(
-            to_wire(TxNumbers::mint(&mut tx, Priority::DEFAULT, true)),
-            2
-        );
-        assert_eq!(to_wire(TxNumbers::next(&tx, Priority::DEFAULT, true)), 3);
-        assert_eq!(
-            to_wire(TxNumbers::next(&tx, Priority::DEFAULT, false)),
-            2,
-            "the best-effort channel did not move"
-        );
-        TxNumbers::start_at(&mut tx, 40);
-        assert_eq!((tx.count(true), tx.count(false)), (40, 40));
     }
 }
 
