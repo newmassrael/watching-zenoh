@@ -15,6 +15,12 @@ owner = "stack-paths-1221"
 # answer's copy, the tuple and the shunt go. About -1,150 on that branch, which then falls under
 # the assemble branch's 6,504; s1 about 6,504 (-336). MT .text: the closure's three moves of the
 # words and the shunt's body leave; ST-8b2's +784 is read_open's outline, which this keeps.
+# Measured at d622fcb3bd8 against ST-8b2: the 1,808 and 320 frames gone, read_open 1,168 to
+# 1,728 (+560: the LocatorTls place 488 and the material's Result 128 moved in from the
+# closure, as each_own_endpoint is inlined there); the TLS branch 6,840 to 5,272. s1 6,840 to
+# 6,824 (-16): the peak is now the engine's turn opening a link, row_turn 992 > look 480 >
+# begin_handshake 784 > place_link_session 3,792 > with_endpoint_config 608 > 160 > 8. s2
+# 11,720 unchanged. MT .text -928, more than ST-8b2's +784 paid back.
 estimate = [-400, -300]
 deletes = [
     "own_endpoints' iterator chain and the (role, row, LocatorTls) tuple it handed on",

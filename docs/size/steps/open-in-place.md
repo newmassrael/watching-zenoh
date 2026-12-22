@@ -291,6 +291,30 @@ ST-8b4 does:
 The branch after: `place_session` about 2,220 + the reading's stage about 600 + about 980 =
 about 3,800 B **E**, under 4,400.
 
+Measured at ST-8b4 (d622fcb3bd8, d9's slot table **M**): the 1,808 and 320 frames are gone and
+the branch is `place_session` 3,424 + `read_open` 1,728 + 112 + 8 = 5,272 B. `read_open` grew
+by 560: the place each endpoint is read into (`MaybeUninit<LocatorTls>` 488) and the
+material's `Result` 128 moved from the closure into it, as `each_own_endpoint` is inlined
+there; the iterator 88 and the `Vec` 24 left. The place leaves the reading's stage with
+ST-8b5, the loop out of line under it, or with ST-8f where the stage's words go.
+
+s1's peak is then a third branch, the engine's turn opening a link, which never passes
+`place_session`: `row_turn` 992 > `look` 480 > `begin_handshake` 784 > `place_link_session`
+3,792 > `LinkSettings::with_endpoint_config` 608 > `read_link_config_in` 160 > 8 = 6,824 B **M**.
+
+| slots | B | deleted by | the body deleted |
+|---|---:|---|---|
+| `place_link_session`'s `dispatch` (`FaceRecords`) | 1,672 | ST-8e | the records made as a value of the frame: written at the session's slot they are kept in |
+| `place_link_session`'s `params` (`SessionInitParams`, `LinkMaking`'s one copy) | 1,088 | ST-8d | the parameters made in the frame and copied to the link's place: read where they lie |
+| `with_endpoint_config`'s reading of every key (`LinkConfigRead`, `link_settings.rs:603`) | 496 | ST-8d1 | the place of a reading of every key of the build: the words of the statement's own keys alone, 8 rows |
+| `read_link_config_in`'s frame | 160 | ST-8d1 | the reading of every key's rows and its refusals, which the statement does not read |
+| `stated` (`LinkSettings`) 176, `stage` 136, `fields` 128 | 440 | ST-8d, ST-8e | the statement and the pump's fields as values of the frame |
+| left | about 1,500 | | `row_turn`, `look`, `begin_handshake`, the rest of `place_link_session` |
+
+ST-8d1 alone takes about 500 off this branch, to about 6,330, under the assemble branch's 6,504:
+s1 is then that branch's, 6,504, under the compared library's 6,624. ST-8d and ST-8e take the
+branch to about 4,000 **E**.
+
 The input read twice deletes the input and `Stated` from `place_session` (to about 820) but
 measures in a read's frame above the assembly that holds them again with the measure's own values
 (`Measured` 336): 820 + 450 + about 1,900 + 632 = 3,802 B with the walk under the measure, 3,170 B
@@ -301,6 +325,8 @@ with it after, 132 B under the chain above for 1,414 B of code and a config read
 | ST-8b2 | the pico ABI's reading a stage out of line, returning what the assembly and the driver's effects read; the clock's word written where the input lies | `read_open`, `look_ask` and `resolve_session_tls` inlined into `place_session`; `assemble_timed`'s `let mut input = input` | `place_session` -1,350 |
 | ST-8b3 | the other ABIs' opens (`wz-capi-c`, `wz-zenoh`) the same | their readings inlined into their opens | their opens' frames |
 | ST-8b4 | each `tls/` endpoint's material resolved in a loop, its words read once where they are used | `own_endpoints`' filter and map of `LocatorTls` by value, the `collect` through `GenericShunt` | the TLS branch -1,150 |
+| ST-8b5 | the loop of ST-8b4 out of line under the reading's stage | `read_open`'s place of a `LocatorTls` | `read_open` -560 |
+| ST-8d1 | a link's statement reads the words of its own keys alone (`PickedWords`) | `with_endpoint_config`'s place of a reading of every key, and its call of `read_link_config_in` | the link branch -500 |
 
 Tests: each refusal of the reading answered before anything is acted on, as before (the reading
 tests of `session.rs`); an open's engine fields the same whether the clock's word is set before
