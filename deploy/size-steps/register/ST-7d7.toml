@@ -11,6 +11,9 @@ owner = "stack-paths-1221"
 # LinkSettings::with_endpoint_config 608 B and read_link_config 656 B each held a 472 B
 # LinkConfigRead, the reading made in the reader's frame and copied out (d9's reading).
 # read_link_config_in writes it where its caller keeps it: -472 B estimated, 6,864 B.
+# Measured by d9 at 68ec7c124ea: the link's branch about 6,872 (-464); MT .text +2,528, the
+# inlined wrapper's start and copy of the reading at each of eight callers. Kept out of line
+# since 9522f63bf77 (the wrapper too), the reading written into a MaybeUninit place.
 estimate = [-472, 0]
 deletes = [
     "read_link_config's own LinkConfigRead, made in its frame and copied to its caller",
