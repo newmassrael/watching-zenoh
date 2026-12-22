@@ -5,4 +5,4 @@ status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
-reason = "folded into GET (section 10.3): its deletions are GET-D1's, once SCE emits one read a message"
+reason = "handed to the receive-decode lane (section 10.5): its bodies are that lane's decoder's to delete"
