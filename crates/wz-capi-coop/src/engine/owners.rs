@@ -23,8 +23,9 @@
 //! process's static holds the settings and a word. The owners are made by the start of a session's read
 //! task that gives its faces to the pool ([`OwnerPool::open_owners`]), as many as the width and
 //! none past it, and a thread the host does not give refuses that start, as zenoh-pico's start of
-//! its read task is refused; no owner is made after it. An owner holding no face waits until it
-//! is told, and the owners end once the last session that started its read in the pool closed
+//! its read task is refused; no owner is made after it. An owner holding no face looks at the
+//! others' turns now and then ([`IDLE_LOOK_MS`]), and the owners end once the last session that
+//! started its read in the pool closed
 //! ([`OwnerPool::close_owners`]).
 //!
 //! One record says who owns what: each session's ([`Owners`]), the owner of each of its rows and
@@ -95,6 +96,11 @@ const OWNED_KEYS: usize = 16;
 /// How long the owners not in a turn wait at most while another owner is in one: a turn seen at
 /// three of these looks in a row is stuck, and its owner's other faces are taken.
 const STALL_MS: u32 = 10;
+
+/// How long an owner holding no face waits before it looks at the turns of the others again, as
+/// one holding faces looks at every wait: a turn that begins after it looked and sticks is seen at
+/// its next look, and the faces the stuck owner holds of other sessions are taken by it.
+const IDLE_LOOK_MS: u32 = 1_000;
 
 /// How long a turn runs, seen by another owner, before it is stuck: one of the watchers' waits
 /// past the look that first read the clock for it, which is the second look that saw it, so two
@@ -1689,7 +1695,7 @@ impl OwnerPool {
     /// One turn of the owner `owner` with its set `set`: its share read again at every change of
     /// it, a turn of each session's faces it holds, a look for stuck turns. Answers how long its
     /// next wait may be: the earliest of what each turn asked; holding no face, [`STALL_MS`] while
-    /// another owner is in a turn and until it is told otherwise; nothing where it took a stuck
+    /// another owner is in a turn and [`IDLE_LOOK_MS`] otherwise; nothing where it took a stuck
     /// owner's faces. `None` once it holds no face and the pool's last session closed, which ended
     /// it (`Self::end`).
     fn owner_turn(&'static self, owner: &mut OwnerLoop, set: &dyn ReadySet) -> Option<u32> {
@@ -1771,10 +1777,10 @@ impl OwnerPool {
         }
         // An owner holding faces waits for them alone, so a stuck turn costs its waits
         // nothing; one holding none watches the turns of the others while there are any, and
-        // else waits until it is told.
+        // else looks again after `IDLE_LOOK_MS`, so a turn that sticks after this look is seen.
         let others = (0..self.places().len()).any(|member| member != me && self.in_turn(member));
         Some(match (owner.entries.is_empty(), others) {
-            (true, false) => u32::MAX,
+            (true, false) => IDLE_LOOK_MS,
             (true, true) => STALL_MS,
             (false, _) => ms,
         })
@@ -2401,7 +2407,8 @@ mod tests {
     /// A pool of zero bytes is a pool no one used: none laid, so no lock and no place, and its
     /// runtime variable read by its first configuration, once, before the first start lays it as
     /// wide as the variable named. So the process's pool, whose initial value is that, lies in
-    /// `.bss`. CONTROL: the first start lays it, empty. Turned red by a
+    /// `.bss`. CONTROL: the first start lays it, empty. The order is the contract's: the variable
+    /// is read at the first open, and the start lays the pool by it. Turned red by a
     /// pool or a reading of the variable that zero bytes do not hold as not yet made.
     #[test]
     fn a_pool_of_zero_bytes_is_one_no_one_used() {
@@ -3189,6 +3196,51 @@ mod tests {
         stop_all(pool, &[&stuck, &other, &starter]);
     }
 
+    /// An owner that came to hold no face looks at the turns of the others again within
+    /// [`IDLE_LOOK_MS`]: a turn that sticks after it went idle has its owner's faces of other
+    /// sessions taken by it. CONTROL: the faces left on one owner are turned on one thread before
+    /// the block. Turned red by an idle owner that waits until it is told, which no stuck turn
+    /// tells.
+    #[test]
+    fn an_owner_that_came_to_hold_no_face_takes_from_a_turn_that_sticks_later() {
+        let pool = pool(2);
+        let (stuck, gone, other, starter) = (Fake::new(), Fake::new(), Fake::new(), Fake::new());
+        assert!(starter.open(pool));
+        // The fewest first, the first of equals: the stuck face and the other to the first owner,
+        // the face of the session that goes to the second.
+        assert!(stuck.give(pool, 0, RUN));
+        assert!(gone.give(pool, 0, RUN));
+        assert!(other.give(pool, 0, RUN));
+        until("all turned", || {
+            other.passes.load(Ordering::SeqCst) > 0 && gone.passes.load(Ordering::SeqCst) > 0
+        });
+        assert_eq!(
+            stuck.threads(),
+            other.threads(),
+            "CONTROL: one thread turns both"
+        );
+        let first = stuck.threads();
+        stop_all(pool, &[&gone]);
+        until("the second owner holds no face", || {
+            gone.owners.owner_of(0).is_none()
+        });
+        stuck.block_at.store(0, Ordering::SeqCst);
+        stuck.block.store(true, Ordering::SeqCst);
+        until("the callback blocks", || {
+            stuck.in_turn.load(Ordering::SeqCst) == 0
+        });
+        until("the other face moved", || {
+            other.owners.owner_of(0).is_some_and(|owner| owner != 0)
+        });
+        assert_eq!(
+            stuck.threads(),
+            first,
+            "the stuck session stays on its thread"
+        );
+        stuck.block.store(false, Ordering::SeqCst);
+        stop_all(pool, &[&stuck, &other, &starter]);
+    }
+
     /// A turn is stuck once it has been seen at one count for two of the watchers' waits, on the
     /// clock and not by how many looks saw it: an owner holding faces looks at every wake of its
     /// own, and two such looks within a short turn judge nothing. A count that moved is seen
@@ -3661,6 +3713,7 @@ mod tests {
             assert_eq!(fake.owners.owner_of(0), None, "the stop took the face back");
         }
         pool.name(None).expect("no width named is past the places");
+        // The contract's `ReadTeamRefused::most`: once laid, the most is the places laid.
         assert_eq!(
             pool.width(),
             2,
@@ -4114,8 +4167,8 @@ mod tests {
             pool.refuse_threads(true);
             let sets: [&'static ModelSet; 2] =
                 [Box::leak(Box::default()), Box::leak(Box::default())];
-            // A session's start counted, as `OwnerPool::open_owners` counts it, so an owner holding
-            // no face does not end at its first turn.
+            // A session's start counted, as `OwnerPool::open_owners` counts it: the owners end only
+            // once the last session that started its read closed (`OwnerPool::end`).
             pool.lay().lock().opened = 1;
             for (member, set) in sets.iter().enumerate() {
                 let set: Box<dyn ReadySet> = Box::new(*set);
