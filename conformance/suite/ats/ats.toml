@@ -6,12 +6,14 @@
 # field, holds the file to the purposes, and writes pics_features.scxml and
 # zenoh_conformance.scxml from it and the proformas.
 #
-# `parts` names the parts of the purposes (purposes/<part>.toml) the suite realises: each of
-# their purposes has its test case, cases/<id in lower case, hyphens as underscores>.scxml, and
-# an execution in the suite. `guard` is the time limit of a test case (SCE test profile P11);
-# `guards` gives a purpose of a realised part a limit of its own.
+# `parts` names the parts of the purposes (purposes/<part>.toml) the suite realises whole, and
+# `purposes` the purposes, by id, it realises one by one from parts it does not realise whole.
+# Each purpose realised has its test case, cases/<id in lower case, hyphens as underscores>.scxml,
+# and an execution in the suite. `guard` is the time limit of a test case (SCE test profile P11);
+# `guards` gives a realised purpose a limit of its own.
 
 format = "wz-conformance-ats"
-format_version = 1
+format_version = 2
 parts = []
+purposes = ["TP-INIT-1"]
 guard = "60s"
