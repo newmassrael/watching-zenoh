@@ -1,0 +1,19 @@
+title = "a link's endpoint config read where its caller keeps it"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7d"
+change = "Id3703896565fd72af26e6dc98488ad2de783da67"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# A step of ST-7d on the link's branch, s1's peak since ST-7d2 (7,336 B at 18cf09001c5):
+# LinkSettings::with_endpoint_config 608 B and read_link_config 656 B each held a 472 B
+# LinkConfigRead, the reading made in the reader's frame and copied out (d9's reading).
+# read_link_config_in writes it where its caller keeps it: -472 B estimated, 6,864 B.
+estimate = [-472, 0]
+deletes = [
+    "read_link_config's own LinkConfigRead, made in its frame and copied to its caller",
+]
+adds = ["read_link_config_in"]
+after = ["ST-7d2"]
