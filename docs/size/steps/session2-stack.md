@@ -1,9 +1,10 @@
 # Session 2's stack: a query answered by the turn, not under the receive (replacement S2)
 
-Status: design, 2026-12-22, lane `s2stack-1222` (S2). Register row
+Status: S2Q-1 written, 2026-12-22, lane `s2stack-1222` (S2). Its steps are S2Q-0 to S2Q-3, as
+S2-0 to S2-4 name the steps of an earlier replacement, landed. Register row
 `deploy/size-steps/register/S2.toml`. Kind: a structural replacement, judged at its completion
 (section 7). It takes over ST-8g, ST-8h and ST-8i of `open-in-place.md` section 8 from the ST lane
-(2026-12-22): ST-8g and ST-8h become S2-2 and S2-3 here, ST-8i is withdrawn (section 5.4).
+(2026-12-22): ST-8g and ST-8h become S2Q-2 and S2Q-3 here, ST-8i is withdrawn (section 5.4).
 Figures are **M** for a reading of a measured run or of a library's machine code, **R** read from
 the source at origin/main `ab5793386fe` (zenoh-pico at its pinned 1.10.2), **E** estimated.
 
@@ -103,155 +104,192 @@ receive off the callback's stack.
 
 ## 3. The structure
 
-**A Request is handed by its face's turn, never inside the receive's walk.**
+**A Request is handed once the walk that found it has returned, by one out-of-line body, in the
+lend of the link that holds it.**
 
-The walk reads records as it does; at a Request it stops before reading it, and the Request stays
-where its unit lies (the link keeps the unit and notes where the walk stopped, as it does today for
-a Request a link that owes answers leaves, `DirectSink::leaves_request`). The walk returns. The
-face's turn (`Session::row_turn`) then lends that Request where it lies, by one out-of-line body
-that reads one record with its frame's reliability and priority, hands it (`DirectSink::request`:
-the key resolved and the rows pinned under the session's lock, the calls made with it let go of),
-moves the walk's place past it, and reads on. A Request kept while its link owes answers it had no
-room for (`parked`, the store that exists for that case) is lent by the same body from the store:
-two places a Request lies, one hand, and the hand runs on the turn's frame alone.
+The walk of a link's `Frame` reads its records as it does; at a Request it stops before reading it
+(`LentRecords::takes`, where the walk is lent apart, `LentWalk::with_requests_apart`, and the
+sink hands Requests apart, `EventSink::hands_requests_apart`) and returns: its frames
+(`frame_in_place`, `walk_lent`, the run of Pushes' hand) leave the stack. The walk of the
+datagram's transport messages (`unit_walk::walk_units`, one body for a link and a group) then asks
+its reader to lend the Request where it lies (`UnitReader::lend_request`). For a link that reader
+(`drive::LinkUnits`) lends it by one out-of-line body, `drive::lend_left_request`: the frame's
+head read again at the unit, one record read by the Request's reader (`pull::lend_request`) and
+handed by the sink's hand of a Request (`DirectSink::request`). The walk goes on after it, in the
+same `Frame` once the host takes another record, or at the next transport message.
 
-Under the callback lie only the turn and the hand: `row_turn`, the lend of one Request,
-`request`, `call_pinned`, `run_peer_queryable`. The reply leaves at once on that stack, as zenoh-pico's
+The lend happens inside the link's lend of its unit, not after it, because most links keep
+nothing they read (`SessionDatagramLink::keeps_input` is false by default: a memory link, the
+acceptor of a board, a fuzz feed, the simulator's links that keep nothing): once the link's lend
+returned, no turn can borrow their bytes again. Lending in the link's lend is one body for every
+link and every build, with no copy and no RAM.
+
+A link that keeps its unit and owes answers it has no room for (`DirectSink::leaves_request`)
+still keeps the unit at the Request: the stop stands, the reader keeps its place
+(`DatagramResume`), and the Request is lent from there by the same body once the link owes none.
+
+Under the callback lie the turn, the link's lend and the lend: `row_turn`, `walk_read`,
+`take_held`, `receive`, `OnUnit`, `lend_left_request`, `lend_view`, `request`,
+`call_pinned`, `run_peer_queryable`. The reply leaves at once on that stack, as zenoh-pico's
 leaves under its callback: what reaches the wire, and when, does not change, and the
 `query-replies-with-final` policy keeps its meaning.
 
 What stays as it is:
 
 - **Order.** A record after a Request in its batch (a Push, a Declare, another Request) is handed
-  after that Request's callbacks returned, as today and as zenoh-pico hands them: the walk stops
-  before the Request and goes on after the turn handed it.
-- **A link that owes answers.** Its read goes on and keeps its Requests in the store, as
-  `docs/design/reader-stops-for-room.md` says; they are lent by the turn as before.
-- **A Request with a Put or Del body.** It is a Request: lent by the turn like the rest, its
-  subscribers handed it there (`publish_request`).
+  after that Request's callbacks returned, as today and as zenoh-pico hands them.
+- **A link that owes answers.** A stream's read goes on and keeps its Requests in the store
+  (`parked`), as `docs/design/reader-stops-for-room.md` says. The store cannot be deleted: a
+  stream session has to read on while it owes answers, so that its peer's stream drains and the
+  peer finds room to read what it owes in turn (section 5 there), and a unit kept cannot be read
+  past. A session of datagrams alone keeps no store and keeps its datagram instead. The store's
+  Request is lent by `hand_kept` (`lend_kept_request`), taken out of `row_turn`'s frame
+  (`Session::hand_kept_of`).
+- **A Request with a Put or Del body.** It is a Request: lent like the rest.
 - **Samples.** A Push is handed in the walk, as zenoh-pico hands it under its read: no reply is
-  made under a subscriber's callback by the protocol, and moving every Push to the turn would cost
-  the traffic's path a stop each. Out of this replacement.
+  made under a subscriber's callback by the protocol, and moving every Push out of the walk would
+  cost the traffic's path a stop each. Out of this replacement.
 
 Why this form: it is the event loop's textbook split of a read from its work, parse until a unit of
-work is found, return, run the work at the loop's level, then parse on, made with no queue and no
-copy (the unit's bytes are the queue's entry, and the link already keeps them). The compared
-library makes the same separation with a second task and its stack; zenoh-pico does not make it.
-This form costs no thread, no RAM and no copy of a Request.
+work is found, unwind, run the work, then parse on, made with no queue and no copy (the unit's
+bytes are the entry, lent where the link holds them). The compared library makes the same
+separation with a second task and its stack; zenoh-pico does not make it. This form costs no
+thread, no RAM and no copy of a Request.
 
 ### 3.1 What it takes from the receive
 
-- The walk's stop before a record in every build. Today the place a walk stopped at
-  (`DatagramResume`, two words a link's reader holds in every build) is read only where the build has
-  an allocator (`DatagramReader::resumes`), so a build without one cannot stop mid-unit. The field
-  is there in every build; S2-0 reads it in every build, and the links that lend their unit again
-  (a stream's buffer, a kept datagram) keep it there too.
-- One body that reads the Request the walk stopped before: the frame's head at the noted unit,
-  the record at the noted place, read by the reader `lend_kept_request` uses (a Request's view, its
-  key left in its wire form for `request` to resolve, as the walk's hand resolves it), the place
-  moved past the record. `lend_kept_request` and it become one body over the bytes and the key's form.
+- The walk's place (`DatagramResume`) where a link keeps its unit. Every build the coop engine
+  makes has an allocator (`wz-capi-coop` turns on `wz-runtime-coop/alloc`, which turns on
+  `wz-session-core/alloc`), so the place is read in every build of the engine; the step once named
+  S2Q-0 has nothing to do and is withdrawn.
+- One body that reads the one Request the walk stopped before: `lend_left_request` over
+  `driver_loop::lend_request`, `network_message::lend_one_request` (the same admission and count
+  wrappers as the walk's) and `pull::lend_request`, which reads the record by `lend_view` with the
+  Request's reader, the same one the walk uses.
+- `keep_request` out of line, so its key room (`KeyexprBuf`, 264) leaves `lend_view`'s frame.
 
 ## 4. The bytes
 
-| chain | today **M** | after S2-1 **E** | after S2-2 **E** | after S2-3 **E** |
+| chain | today **M** | after S2Q-1 **E** | after S2Q-2 **E** | after S2Q-3 **E** |
 |---|---:|---:|---:|---:|
 | the turn: `row_turn` | 992 | 320 | 320 | 320 |
-| the lend of one Request (out of line; today inlined in `row_turn`) | (672) | 900 | 900 | 900 |
+| the link's lend: `walk_read`, `take_held`, `receive`, `OnUnit` | 1,408 | 1,408 | 1,408 | 1,408 |
+| the walk of the run: `walk_lent` | 960 | 0 | 0 | 0 |
+| the lend of one Request: `lend_left_request`, `lend_request` (out of line) | 0 | 150 | 150 | 150 |
+| `lend_view` | 1,312 | 1,048 | 1,048 | 1,048 |
 | `request` | 1,520 | 1,520 | 584 | 584 |
 | `call_pinned` | 592 | 592 | 592 | 216 |
 | `run_peer_queryable` | 704 | 704 | 704 | 480 |
 | the callback | 80 | 80 | 80 | 80 |
 | the reply to the socket, the simulator | 4,152 | 4,152 | 4,152 | 4,152 |
-| **a query answered (the turn's chain)** | **11,720** | **8,268** | **7,332** | **6,732** |
-| the receive to the stop (`row_turn` to `lend_view`, no callback) | (under the above) | 4,000 | 4,000 | 4,000 |
+| **a query answered** | **11,720** | **about 10,200** | **about 9,300** | **about 8,700** |
 
-- S2-1 takes the receive's frames from under the callback: `walk_read` 608, `take_held` 160,
-  `receive` 272, `OnUnit` 368, `walk_lent` 960, `lend_view` 1,312, 3,680 B, and the 672 B of a
-  kept Request's view out of `row_turn`'s frame, which every read carries today. It adds the lend's
-  own frame, about 900 B with the view, and, where the Request lies in a unit, the link's lend of
-  that unit (`take_held`, 160): 8,268 to 8,428 B **E**, under 8,900 at this step.
-- S2-2 (ST-8g): the pin's room a chunk of rows, the walk fenced at its first pin
-  (`stack-paths.md` section 4.1), and the query's key read where the record holds it, which the
-  turn's lend hands resolved: `request` 1,520 to at most 584 B, -936.
-- S2-3 (ST-8h): each kind's call by its own body (`stack-paths.md` section 4.2), `call_pinned` to
+- S2Q-1 takes `walk_lent` (960) from under the callback, the 672 B of a kept Request's view out of
+  `row_turn`'s frame, which every read carries today, and `keep_request`'s key room (264) out of
+  `lend_view`; it adds the lend's own frames, about 150 B. About -1,500.
+- S2Q-2 (ST-8g): the pin's room a chunk of rows, the walk fenced at its first pin
+  (`stack-paths.md` section 4.1), and the query's key read where the record holds it:
+  `request` 1,520 to at most 584 B, -936.
+- S2Q-3 (ST-8h): each kind's call by its own body (`stack-paths.md` section 4.2), `call_pinned` to
   at most 216 B; the queryable's record lent, not copied with its link's peer (`QueryRef` 160), so
   `run_peer_queryable` holds the program's query object (408) and its words, at most 480 B.
-- Session 2 is then the deepest of its chains: a query answered, about 6,700 B **E**; its open, which
-  session 1 reads at 7,016 B **M** (ST-8's, target at most 4,400); a link's session, about 6,600 B **E**
-  (ST-8d, ST-8e). The target holds at S2-1 whatever the other replacements reach; at completion
-  session 2 is at most 7,100 B **E** until ST-8 lands, under zenoh-pico's 8,960 and the compared
-  library's 9,776.
-- The reply's 4,152 B is LC-7's (`Session::send_on_place`, the one send body) and the decode's frames
-  are DEC's; whatever they take comes off the turn's chain too, measured in their rows.
+- The target holds at S2Q-3 with about 200 B to spare, an estimate. The link's lend (1,408 B) is the
+  next share (section 9); the reply's 4,152 B is LC-7's (`Session::send_on_place`) and the decode's
+  frames are DEC's; whatever they take comes off this chain too, measured in their rows.
 
-Images: S2-1 adds the lend of one Request where a unit holds it and deletes the Request's hand from
-the walk's arms; about 0 **E** in the four images, read at the step's build. RAM: 0, the store and
-the reader's place exist; nothing is added to a row or to the session's image. Instructions: a
-Request followed by another record in its unit costs one stop and one walk entered again; a
-Request last in its unit costs nothing more. Read on the query speed run at S2-1's tip (Q3).
+Images: S2Q-1 adds the lend of one Request (`lend_left_request`, `lend_request` and a
+`lend_view` of the Request's reader for the lend's records); the walk's Request arm stays for the
+group's walk, a rejoined chain and the lean path until S2Q-1b and S2Q-1c. Read at the step's build.
+RAM: 0; nothing is added to a row or to the session's image. Instructions: a Request followed by
+another record in its `Frame` costs one stop, the frame's head read again and one walk entered
+again; a Request last in its unit costs the head read again. Read on the query speed run at S2Q-1's
+tip (Q3).
 
 ## 5. The steps
 
 | step | change | deletes | estimate |
 |---|---|---|---|
-| S2-0 | the walk's place read in every build: the walk stops before a record and goes on from it where the build has no allocator too, its links keeping the unit lent | the allocator's gate on `DatagramReader::resumes` and on `dispatch_units`' place | stack 0, images +0 to +100 |
-| S2-1 | a Request handed by its face's turn: the walk stops before every Request; the turn lends it from its unit or from the store by one out-of-line body and hands it, then reads on | the Request's hand inside the walk (`DirectSink::record`'s Request arm handing to `request`, `keep_request`'s handing back for a hand now); `hand_kept` and `lend_kept_request`'s view inlined in `row_turn`; the stop's gate to a link that owes (`owes_unkept` as the condition of `leaves_request`) | s2 11,720 to about 8,300 |
-| S2-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
-| S2-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
+| S2Q-0 | withdrawn: the walk's place is read in every build of the engine (section 3.1) | | |
+| S2Q-1 | a link's Request handed apart: the walk of a link's `Frame` stops before each Request and returns; the walk of the datagram lends it by `lend_left_request` in the link's lend and goes on | the Request's hand under the walk of a link's `Frame` (`walk_lent` and the run of Pushes' hand under the callback); `hand_kept` and `lend_kept_request`'s view inlined in `row_turn`; `keep_request`'s key room in `lend_view`'s frame | s2 11,720 to about 10,200 |
+| S2Q-1b | a rejoined chain's Request handed apart by the same body, and the store's lend read by it | the walk's Request arm under a rejoined chain | about 0 |
+| S2Q-1c | a group's Request handed apart: `multicast_rx`'s reader of `walk_units` lends by the same body | the walk's Request arm (`DirectSink::record` handing a Request from a walk) in every build | images down |
+| S2Q-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
+| S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
 
 Each step lands as it is ready and is read by the measuring session at its tip; its deltas go in
-the row. S2-0 is the receive's file (`wz-session-core`'s `drive.rs`, `unit_walk.rs`): its owner is
-told before it is touched.
+the row.
 
 ### 5.4 ST-8i withdrawn
 
 ST-8i kept the link's write off the receive's frames by writing the reply into the face's open
-batch under the callback and writing the link after the receive returned. Under S2-1 no receive
-frame lies under the callback, so it would take 496 B of the turn's chain at the cost of a reply
-reaching the wire only once the callback returned, where it now leaves as it is made, as
-zenoh-pico's does. The send's layers are LC-7's; S2 writes no send path.
+batch under the callback and writing the link after the receive returned. It would take 496 B of
+the chain at the cost of a reply reaching the wire only once the callback returned, where it now
+leaves as it is made, as zenoh-pico's does. The send's layers are LC-7's; S2 writes no send path.
 
 ## 6. What the replacement deletes
 
-- the hand of a Request inside the receive's walk: `DirectSink::record`'s Request arm calling
-  `DirectSink::request`, and `keep_request` handing the session back for a hand now (S2-1);
-- `hand_kept` inlined in `Session::walk` with `lend_kept_request`'s view in `row_turn`'s frame (S2-1);
-- the stop before a Request gated on a link owing answers in a session that keeps none
-  (`owes_unkept` as `leaves_request`'s condition) (S2-1);
-- the allocator's gate on the walk's place (`DatagramReader::resumes`, `dispatch_units`) (S2-0);
+- the hand of a Request under the walk of a link's `Frame`, with `walk_lent`'s frame under the
+  callback (S2Q-1); under a rejoined chain (S2Q-1b); under a group's walk, and with it the walk's
+  Request arm in every build (S2Q-1c);
+- `hand_kept` inlined in `Session::walk` with `lend_kept_request`'s view in `row_turn`'s frame (S2Q-1);
+- `keep_request`'s key room (`KeyexprBuf`) in `lend_view`'s frame (S2Q-1);
 - `PinnedRoom`'s bound read off the kinds of rows, and the key's `KeyexprBuf` room in
-  `DirectSink::request` (S2-2);
-- the kinds' arms inlined in `call_pinned`, and `run_peer_queryable`'s `QueryRef` copy (S2-3).
+  `DirectSink::request` (S2Q-2);
+- the kinds' arms inlined in `call_pinned`, and `run_peer_queryable`'s `QueryRef` copy (S2Q-3).
+
+The store (`parked`) and `leaves_request` stay: the store for a stream that owes answers (section
+3), `leaves_request` as what decides whether a link that keeps its unit lends the Request now or
+keeps the unit at it.
 
 ## 7. Completion
 
-Judged at S2-3: session 2's query chain, read the same way, at most 6,800 B and session 2 at most
-8,900 B in the scene, under zenoh-pico's 8,960 B and the compared library's 9,776 B; no Request
-handed inside the walk in any build; no old body beside its replacement; the four images not
-grown over the replacement; RAM not grown; every step's tests green.
+Judged at S2Q-3: session 2 at most 8,900 B in the scene, under zenoh-pico's 8,960 B and the
+compared library's 9,776 B; no Request handed under a walk in any build; no old body beside its
+replacement; the four images not grown over the replacement; RAM not grown; every step's tests
+green.
 
 ### 7.1 Tests
 
-- S2-0: a unit stopped before its second record in a build with no allocator goes on from that
-  record on the next step and hands each record once, in order.
-- S2-1: a batch of a Request and a Push hands the queryable's callback before the subscriber's;
-  a Push, a Request and a Push hand in wire order; two Requests in one batch are handed in order,
-  each by the turn; a Request handed counts on the turn's hand and never on the walk's (a test
-  count); a Request whose key does not resolve is answered with its Final and calls nothing; a
-  callback that closes the session hands no record after its Request; a Request of a datagram link
-  is lent where the datagram lies and the walk goes on after it; a link that owes answers keeps
-  its Requests and the turn hands them once it owes none (the tests of
-  `reader-stops-for-room.md` unchanged); a reply made in the callback reaches the peer before
-  the Final, as today.
-- S2-2 and S2-3: `stack-paths.md` sections 4.1 and 4.2.
+- S2Q-1, `wz-session-core`, `a_request_handed_apart_is_lent_after_its_walk_and_the_walk_goes_on`:
+  a Push, a Request and a Push in one `Frame` are handed in that order, the Request after the
+  walk's end; two Requests in one `Frame` are each lent after a walk, in order; a Request last in
+  its `Frame` is lent before the next `Frame`'s Push; a link that keeps its unit and owes answers
+  keeps it at the Request, and lends it on the next read once it owes none; a link that keeps
+  nothing lends it even while it owes; a walk not lent apart hands the Request in the walk.
+- S2Q-1, `wz-capi-coop`, `a_push_between_two_queries_of_one_frame_keeps_the_frames_order`: a
+  query, a Push and a query in one batch reach the first query's callback, the subscriber and the
+  second query's callback in that order, each query's reply before its Final, the first query's
+  answers before the second's. The tests of `reader-stops-for-room.md`, of a fragmented query and
+  of a query between Pushes run unchanged.
+- S2Q-1b: a fragmented query rejoined is lent apart and answered once, in order with what follows it.
+- S2Q-1c: a group's Request and Push in one `Frame` are handed in order, the Request apart.
+- S2Q-2 and S2Q-3: `stack-paths.md` sections 4.1 and 4.2.
 
 ## 8. Questions
 
 - **Q1** (measuring session): zenoh-pico's executor chain at its peak in this scene, frame by
   frame, so section 1's "asked" rows and its 2,840 B are one reading.
 - **Q2** (measuring session): session 2's second and third deepest chains in this scene (its
-  open, a link's session), which bound it once S2-1 lands.
-- **Q3** (main session): the query speed run at S2-1's tip, the instructions a query takes beside
+  open, a link's session), which bound it once S2Q-1 lands.
+- **Q3** (main session): the query speed run at S2Q-1's tip, the instructions a query takes beside
   zenoh-pico's.
-- **Q4** (receive and decode lanes): S2-0 moves the walk's place to every build; S2-1 adds the
-  one lend of a Request where its unit lies, which reads a Request by the decode's reader.
+- **Q4** (measuring session): S2Q-1's tip read in the scene, which replaces section 4's estimates.
+
+## 9. The next share: the link's lend under the callback
+
+The frames of the link's lend stay under the callback after S2Q-3, 1,408 B **M** (401462115c3),
+read value by value where the run's debug information names them:
+
+| frame | B | values |
+|---|---:|---|
+| `Session::walk_read` | 608 | `Option<(Walked, DirectSink)>` 184; a second slot of the sink's type, `DirectSink` 176; `RecordsLent` 96; 152 not named (spills, the calls' arguments) |
+| `RowRx::take_held` | 160 | the link's lend; no value of 64 B or more named |
+| `StreamFlow::receive` | 272 | no value of 64 B or more named |
+| `OnUnit::call` (`dispatch_unit` inlined) | 368 | no value of 64 B or more named; `frame_in_place` now leaves it at a Request |
+
+What a structure takes of it, each an estimate to be read: the sink built once and lent to the
+walk, not held by value in the walk's answer beside a second slot of its type (-176 to -360); the four frames'
+unnamed bytes are spills and arguments, which only a read of the three frames' code by the
+measuring session can attribute. The share is about 1,000 B at most, which the turn could take only
+by lending a kept unit after the link's lend returned, a second path for links that keep their
+unit beside the one for links that keep none; the replacement does not make it.

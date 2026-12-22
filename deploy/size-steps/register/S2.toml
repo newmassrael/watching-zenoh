@@ -7,13 +7,13 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
 # Structural replacement of the stack of a query answered: session 2 of the package's cost scene,
 # 11,720 B (401462115c3) against zenoh-pico's 8,960 B and the compared library's 9,776 B, both of two
-# threads. Target at most 8,900 B. Takes over ST-8g and ST-8h as S2-2 and S2-3; ST-8i withdrawn.
+# threads. Target at most 8,900 B. Takes over ST-8g and ST-8h as S2Q-2 and S2Q-3; ST-8i withdrawn.
+# S2Q-0 withdrawn: every build of the engine has an allocator, so the walk's place is read in every
+# build. S2Q-1 is its own row; this row holds S2Q-1b to S2Q-3.
 estimate = [-100, 100]
 deletes = [
-    "the hand of a Request inside the receive's walk: DirectSink::record's Request arm calling request, keep_request handing the session back",
-    "hand_kept inlined in Session::walk, with lend_kept_request's view in row_turn's frame",
-    "owes_unkept as the condition of leaves_request",
-    "the allocator's gate on DatagramReader::resumes and dispatch_units' place",
+    "the walk's Request arm, DirectSink::record handing a Request from a walk, in every build",
     "PinnedRoom's bound by the kinds of rows, and the key's KeyexprBuf room in DirectSink::request",
     "the kinds' arms inlined in call_pinned, and run_peer_queryable's QueryRef copy",
 ]
+after = ["S2Q-1"]

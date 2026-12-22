@@ -1,0 +1,20 @@
+title = "a link's Request handed apart: lent once its frame's walk returned"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2stack-1222"
+change = "Iac4c31bb2370b1a8e701d66b8ffe4e9f77e420ce"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 1 of S2: session 2 11,720 B (401462115c3) to about 10,200 B estimated: walk_lent 960 off the
+# callback's chain, a kept Request's view 672 out of row_turn, keep_request's key room 264 out of
+# lend_view, the lend's own frames about 150 B on. To be read in the scene at this step's tip.
+# The walk's Request arm stays for a group's walk, a rejoined chain and the lean path (S2Q-1b, S2Q-1c).
+estimate = [-100, 100]
+deletes = [
+    "the hand of a Request under the walk of a link's Frame, with walk_lent's frame under the callback",
+    "hand_kept inlined in Session::walk, with lend_kept_request's view in row_turn's frame",
+    "keep_request's KeyexprBuf room in lend_view's frame",
+]
+adds = ["lend_left_request"]
