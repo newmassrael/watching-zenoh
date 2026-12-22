@@ -6187,36 +6187,49 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
         clock: &SessionClockOf,
         place: &mut core::mem::MaybeUninit<LinkParts<'a>>,
     ) -> Result<(), ZResult> {
+        // Each part is written where the parts lie: no frame holds a copy of it on its way.
+        let at = place.as_mut_ptr();
         // The `tls/` link's secure channel over the host's streams, for the dial and the listen,
         // made from the material the config's keys named. A config whose material cannot make a
         // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
         // value does at the keys, and never degrades to a session without the protection asked
         // for. An inbound handshake is timed on the session's clock, as the session's own is.
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        let tls = wz_capi_coop::tls::HostTls::from_session(
+        wz_capi_coop::tls::HostTls::from_session_in(
             crate::coop_host::tcp_dial(self.policy),
             self.tls,
             self.limits.pico_accept_timeout_ms() as u64,
             clock,
+            // SAFETY: the place of the parts' channel, valid for its write, aligned for it and
+            // reached by nothing else; a `MaybeUninit` is laid out as the value it holds.
+            unsafe { &mut *core::ptr::addr_of_mut!((*at).tls).cast() },
         )
         .map_err(|_| crate::result::Z_EINVAL)?;
         // The sessions of the `dtls/` links, each of the key its endpoint states: a key the
-        // library refuses fails the open, as a `tls/` link's does.
+        // library refuses fails the open, as a `tls/` link's does, and the channel written above
+        // is let go of where it lies.
         #[cfg(feature = "link-dtls")]
-        let dtls = crate::coop_host::dtls(self.tls, clock).ok_or(crate::result::Z_EINVAL)?;
+        let Some(dtls) = crate::coop_host::dtls(self.tls, clock) else {
+            // SAFETY: written whole above, reached by nothing else, and read by nothing after.
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            unsafe {
+                core::ptr::drop_in_place(core::ptr::addr_of_mut!((*at).tls))
+            };
+            return Err(crate::result::Z_EINVAL);
+        };
         #[cfg(not(any(
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
             feature = "link-dtls"
         )))]
         let _ = clock;
-        place.write(LinkParts {
-            stage: self,
-            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-            tls,
+        // SAFETY: the places of the parts' other fields, valid for their writes and reached by
+        // nothing else: the parts lie whole once they are written.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).stage).write(self);
             #[cfg(feature = "link-dtls")]
-            dtls,
-        });
+            core::ptr::addr_of_mut!((*at).dtls).write(dtls);
+        }
         Ok(())
     }
 

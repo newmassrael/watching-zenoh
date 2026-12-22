@@ -19,6 +19,7 @@
 use core::cell::Cell;
 use core::convert::Infallible;
 use core::fmt::{Debug, Display};
+use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 
 use alloc::string::String;
@@ -354,20 +355,35 @@ where
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Self, ChannelError<H>> {
+        let mut place = MaybeUninit::uninit();
+        Self::from_config_in(inner, config, accept_timeout_ms, clock, &mut place)?;
+        // SAFETY: written whole by the `Ok` above.
+        Ok(unsafe { place.assume_init() })
+    }
+
+    /// [`Self::from_config`] written at `place`, where its maker keeps it, and answered there:
+    /// nothing is written where it is refused.
+    fn from_config_in<'p>(
+        inner: D,
+        config: &CapiTlsConfig,
+        accept_timeout_ms: u64,
+        clock: &C,
+        place: &'p mut MaybeUninit<Self>,
+    ) -> Result<&'p mut Self, ChannelError<H>> {
         if has_material(config) {
             ensure_started::<H>()?;
         }
         let (dialer, dial_roots) = Self::dial_of(inner.clone(), config)?;
         let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
             .map_or((None, None), |(l, r)| (Some(l), r));
-        Ok(Self {
+        Ok(place.write(Self {
             dialer,
             dial_roots,
             listener,
             listen_roots,
             own_dials: Vec::new(),
             own_listens: Vec::new(),
-        })
+        }))
     }
 
     /// [`Self::from_config`] for links that read their material where each is made, as zenoh's
@@ -417,13 +433,33 @@ where
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Self, ChannelError<H>> {
-        Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?.with_endpoints(
-            inner,
-            &tls.endpoints,
-            accept_timeout_ms,
-            clock,
-            false,
-        )
+        let mut place = MaybeUninit::uninit();
+        Self::from_session_in(inner, tls, accept_timeout_ms, clock, &mut place)?;
+        // SAFETY: written whole by the `Ok` above.
+        Ok(unsafe { place.assume_init() })
+    }
+
+    /// [`Self::from_session`] written at `place`, where its maker keeps it, so no frame holds a
+    /// copy of it on its way there: `Ok` once it lies there whole, and `Err` with nothing left
+    /// there.
+    pub fn from_session_in(
+        inner: D,
+        tls: &SessionTls,
+        accept_timeout_ms: u64,
+        clock: &C,
+        place: &mut MaybeUninit<Self>,
+    ) -> Result<(), ChannelError<H>> {
+        let made =
+            Self::from_config_in(inner.clone(), &tls.session, accept_timeout_ms, clock, place)?;
+        if let Err(refused) =
+            made.add_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, false)
+        {
+            // SAFETY: written whole above, reached through nothing else, and read by nothing
+            // after.
+            unsafe { place.assume_init_drop() };
+            return Err(refused);
+        }
+        Ok(())
     }
 
     /// [`Self::from_session`] for links that read their material where each is made: the
@@ -437,20 +473,27 @@ where
         clock: &C,
         dials: bool,
     ) -> Result<Self, ChannelError<H>> {
-        Self::from_config_at_link(inner.clone(), &tls.session, accept_timeout_ms, clock, dials)?
-            .with_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, true)
+        let mut made = Self::from_config_at_link(
+            inner.clone(),
+            &tls.session,
+            accept_timeout_ms,
+            clock,
+            dials,
+        )?;
+        made.add_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, true)?;
+        Ok(made)
     }
 
-    /// This value with the dial or the listener of each of `endpoints`, as
+    /// The dial or the listener of each of `endpoints` added to this value, as
     /// [`Self::from_session`] makes them, or [`Self::from_session_at_link`] where `at_link`.
-    fn with_endpoints(
-        mut self,
+    fn add_endpoints(
+        &mut self,
         inner: D,
         endpoints: &[EndpointTls],
         accept_timeout_ms: u64,
         clock: &C,
         at_link: bool,
-    ) -> Result<Self, ChannelError<H>> {
+    ) -> Result<(), ChannelError<H>> {
         for own in endpoints {
             // A `dtls/` endpoint's key is its own link's (`dtls::HostDtls`): no `tls/` dial or
             // listener takes it, as none of another scheme's address would.
@@ -493,7 +536,7 @@ where
                 }
             }
         }
-        Ok(self)
+        Ok(())
     }
 
     /// The dial `config` states and the roots it verifies against; none without roots.
