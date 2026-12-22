@@ -3264,7 +3264,7 @@ impl<'a> OutboundMessage<'a> {
         outbound: Outbound,
         class: crate::stats::NetworkStatsClass,
         told: bool,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self {
             outbound,
