@@ -1,0 +1,19 @@
+title = "the open built in place, every value written where the session keeps it"
+design = "docs/size/steps/open-in-place.md"
+section = "4"
+status = "not-started"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Structural replacement of the open's and a link's making: s1 7,176 B (aa9b6caa731) against
+# the compared library's 6,624 B and zenoh-pico's two threads, 6,632 B to 7,832 B. Each stage
+# writes into the place it is handed; steps ST-8a to ST-8f in the design's section 4.
+estimate = [-2800, 0]
+deletes = [
+    "OpenInput handed by value, and the input's pass through OpenSource::open_with",
+    "assemble_unpublished's laid_out plan, and the lend's second judgement of rows",
+    "Lent, LentBeside, OpenPlaces and TransportTables handed back, and EngineParts",
+    "link_params' per-link SessionInitParams and build_wire's struct updates",
+    "HalvesMaking, WireMaking, WireBuilt and PlacedWire",
+]
+after = ["ST-7"]
