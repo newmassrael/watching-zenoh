@@ -284,6 +284,25 @@ conduit in that form (the read's step: keep-alives, a handshake's answer, a wind
 life's look: the reset of a reopen; the stats' sums) holds the face's send place or tries it, read
 from the source and held by the owner check of `Confined<UnderFaceLocks>` over every suite.
 
+The takers of a conduit in session-core, each by the body that takes it (`TxConduits::with_conduit`
+/ `try_with_conduit`, `hold_conduit` / `try_conduit`), and what each must hold under LC-5b. The
+column "today" is what one-lock 4.3.2a says of its kind and is read again, taker by taker, before
+the step's code:
+
+| kind | taker (`transport_tx.rs` / `session_actions.rs`) | reached from | today | under LC-5b |
+|---|---|---|---|---|
+| a send | `TxRoute::push`, `room_within`, `writer_gone` | `dispatch_network_message_in`, `wait_for_wire_room` | the face's send place | the place's hold, no take |
+| a send | `dispatch_network_message_in`'s two drains (`drain_conduits` of the control band and the rest) | the send itself | the face's send place | as above |
+| a send | `promise_frames` (`room_is_owed`), `try_reserve_wire_room` / `_frames` (`with_conduit_link`) | a promised send | the face's send place | as above |
+| a send | `keeps_chain_for`, `kept_chain_sent` | coop's passes of a put | the face's send place | as above |
+| a send | `next_sn`, `mint`, `advertise` | a fragment chain's numbers, a group's join (`send_join`) | the face's send place; the group's own | as above; the group keeps its own |
+| the read's step | `flush_open_batch` (`drain_conduits`, every band, waiting) | `end_burst`, `batch_flush`, `batch_stop`, `end_behind`, `release_replies`, `end_auto_batching`, `end_paced_window`, `close_and_take_down` | the reader's seat and read slot | a try of the face's send place; held: the holder's frame, left to it |
+| the read's step | `try_flush_open_batch`, `flush_express` | the keep-alive's judgement, an express send | as above | as above |
+| the read's step | `offer_kept` (`send_open_lent_batches`) | `offer_kept_under`, `carry_link_intents`, `end_link`; coop's `write_owed_now`, `close_turn` | the place where the face's wire says so; the read's otherwise | as above |
+| a link's life | `reset`, `start_at` | `reset_for_reopen`, the establishment | the session's owner, no sender live | the place's hold, taken |
+| a link's life | `abort_lent_batches`, `move_lent_batches_off`, `write_close_on_this_link` | `reset_for_reopen`, `vacate_link`, `del_link` | the session's owner | as above |
+| the stats | `batch_lend_counts`, `fragment_lend_counts`, `frame_lend_counts`, `batch_staged_messages` | coop's stats read (`engine.rs` @ `(actions.batch_lend_counts(), actions.frame_lend_counts())`) | any | a try of the place, or the counts kept outside the conduit |
+
 A form whose conduit lock is the session's one lock (no `reader-never-waits`) has no second lock to
 delete; LC-5a is its step.
 
