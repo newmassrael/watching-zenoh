@@ -5038,6 +5038,53 @@ mod preset_region_tests {
         assert_eq!(Some(opened), region.reserved_bytes());
     }
 
+    /// The block each shape of session the build opens takes, by part: the engine's bytes, the
+    /// head and the application's rows ahead of the arena, and the arena's tables and the places
+    /// the engine and this ABI keep beside them; each part by where it starts in the block and the
+    /// page it starts on. What names the pages a process wrote of a session's block
+    /// (`docs/size/steps/listener-face-at-open.md`, section 8). Run with `cargo test -p
+    /// wz-capi-pico --lib the_block_of_each_shape_by_part_measured -- --ignored --nocapture` under
+    /// the features and limits of the build to read.
+    #[cfg(not(feature = "tables-on-use"))]
+    #[test]
+    #[ignore = "a measurement printed for reading, not a check"]
+    fn the_block_of_each_shape_by_part_measured() {
+        const PAGE: usize = 4096;
+        let limits = opening_limits();
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
+        std::println!(
+            "block-part: engine {} B",
+            core::mem::size_of::<super::Engine>()
+        );
+        for (region, shape) in regions
+            .regions()
+            .iter()
+            .zip(preset_shapes(&limits, &opening_policy()))
+        {
+            let (Ok(region), Ok(shape)) = (region, shape) else {
+                continue;
+            };
+            let block = super::Engine::image_block_layout(region)
+                .expect("the image lies in memory")
+                .size();
+            let reserved = region.reserved_bytes().expect("the region's bytes");
+            let tables = wz_capi_coop::arena::ArenaPlan::planned(shape, &limits)
+                .expect("the shape's tables lay out")
+                .reserved_bytes()
+                .expect("the tables' bytes");
+            let arena_at = block - reserved;
+            std::println!(
+                "block-part: {shape:?}: block {block} B, {} pages; head and application rows \
+                 {arena_at} B, pages 0-{}; arena {reserved} B from page {}, its tables {tables} B \
+                 and its places {} B",
+                block.div_ceil(PAGE),
+                arena_at.saturating_sub(1) / PAGE,
+                arena_at / PAGE,
+                reserved - tables,
+            );
+        }
+    }
+
     /// What one pending get more takes of the arena of each shape the build opens: the regions laid
     /// out under the opening limits against the same with one pending get fewer, so the difference is
     /// every row a pending get takes (its row in each table of gets and of legs, the place of this
