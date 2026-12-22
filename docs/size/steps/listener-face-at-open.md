@@ -415,3 +415,64 @@ steps reach, so the retirement is AO's next step and not a lane beside it:
 What does not overlap: the payload arena (A6, A9) and the image head's fields (A8) are the same in
 both forms. The images move by the retirement (the pico default's tables are then laid at the
 open), which is that step's verdict, not A7's.
+
+### 8.9 The target, by how the two references take their anonymous memory
+
+The coordinator turned this replacement (2026-12-22): the target is set by how the two references
+take anonymous memory, cell by cell, and each step is chosen from the table below, not by the page
+the last reading freed. The two references are the reference product's multi-threaded form, the
+same form as wz's, and zenoh-pico 1.10.2 (`vendor/zenoh-pico`). The reference product's figures are
+d9's R4 (section 8.6) and `docs/design/rss-parity.md` section 9.1; zenoh-pico's open is read line by
+line below, its resident figures those of `docs/design/rss-parity.md` section 1 (its `P` column,
+the TCP round trip). wz's are `region_pages` in the pico form (section 8.5.1) on A7, at the open and
+with faces, and d9's R4 of the twin where a role ran.
+
+**zenoh-pico's open, in the order it takes memory** (all of it the C library's allocator):
+
+1. `src/api/api.c:896`: the session, `z_malloc(sizeof(_z_session_t))`; `_z_session_init`
+   (`src/session/utils.c:57`) writes its locks and counters and leaves every table a null list
+   (`:98` to `:122`): a table takes a block at each declaration, none at the open.
+2. `src/transport/manager.c:71` (client) or `:128` (peer): the link, `z_malloc(sizeof(_z_link_t))`.
+3. `src/transport/common/rx.c:76`: the handshake's receive buffer, `Z_BATCH_UNICAST_SIZE` (65,535 B,
+   `GNUmakefile:80`), given back when the handshake ends.
+4. `src/transport/unicast/transport.c:51`, `:52`: the transport's send buffer of the link's MTU and its
+   receive buffer of the batch size, 65,535 B each, taken once; a page of each is written by the
+   first batch sent or read, the rest as batches grow.
+5. `src/transport/peer.c:200`: a peer's node; `src/transport/unicast/read.c:197`: in a peer's
+   stream, a buffer of each message's size; `src/transport/unicast/rx.c:208`: a defragmentation
+   buffer of `Z_FRAG_MAX_SIZE` (300,000 B, `GNUmakefile:79`) only when a fragment arrives.
+6. `src/runtime/background_executor.c:188`: the executor's state; `src/net/session.c:765`: each of
+   the transport's tasks (keep-alive, lease, read, adding peers; joins on multicast) a future in it,
+   no thread of its own.
+7. `src/api/api.c:961`, `src/runtime/background_executor.c:173`, `src/system/unix/system.c:110`: one
+   thread, `pthread_create` with the open's `executor_task_attributes`, null by default
+   (`src/api/api.c:876`): its stack is the host's default, the soft stack limit, 8 MiB reserved.
+   What that thread allocates (5) comes from an arena the allocator makes for it.
+
+Measured (`docs/design/rss-parity.md` section 1): the heap 28 KiB resident, the executor's stack
+12 KiB, the main thread's stack 24 to 28 KiB, 52 KiB anonymous in all.
+
+**The reference product**: no heap block in a run (peak 0) and its session in `.bss`
+(`docs/design/rss-parity.md` section 9.1); its receive thread's stack 8 MiB reserved, 8 KiB written
+dialling and 12 listening; anonymous `Rss` 148, 168, 148, 168 KiB (pub, sub, ping, pong).
+
+**The cells** (pages of 4 KiB; "now" is A7 in the pico form unless named):
+
+| cell | the reference product | zenoh-pico | wz now | target (pub, sub, ping, pong) |
+|------|-----------------------|------------|--------|-------------------------------|
+| second thread's stack, reserved | 8 MiB | 8 MiB (7) | 8 MiB, the host's default | the same |
+| its pages written | 2 dialling, 3 listening (R4) | 3 (12 KiB) | open: 3 listening, 6 dialling; with faces up, 15 (60 KiB, `second-session`, `max-faces`); twin R4 3, 4, 4, 5 | 2, 3, 2, 3 |
+| session state | `.bss` | the heap: session, link, executor (1, 2, 6) | the image head, 27,552 B: 4 pages written at the open (0, 3, 4, 6) | 2 |
+| transport buffers | `.bss` | 2 x 65,535 B at the open, a page each written (4); 300,000 B on the first fragment (5) | the arena's rows: receive 2 x 2,048, transmit 11 x 2,048, reassembly 3 x 300,000; written at the open: 4 pages listening (537, 545, 546, 560), 6 dialling | 2 at the open, 1 a face more |
+| tables | `.bss` | none at the open, a block each declaration (1) | the application rows, none written at the open; a page of each table a role first uses | a page of each table used |
+| process pools | none | none | the region, 6 pages at the open (A6) | 2 (A9) |
+| the session's block in all | | | open: 8 listening, 10 dialling; one face 11, ten 28 | with the pools, at R4: 7, 10, 6, 10 (section 8.6) |
+| `.bss` past the file | | | +4 KiB (d9) | the reloc-free lane's (`docs/size/steps/reloc-free.md`, rows `RL-*`) |
+| main thread's stack | | 24 to 28 KiB | +4 to +12 KiB over the reference product's (d9) | the stack lane's (rows `ST-*`) |
+
+Read against the target, the largest gap is the second thread's stack once a face is up: 15 pages
+written against 3, 48 KiB, more than the block and the pools together hold over their target. Its
+frames are the receive owner's read of a face (`region_pages` writes the stack's pages at each
+point), and the step that takes them is the next of this replacement, before the head (A8's two
+commits, 4 pages to 3 measured, kept on their branch) and the pools (A9). The frames themselves are
+also the stack lane's subject (`ST-*`): the step names which of its frames it takes.
