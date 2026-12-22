@@ -580,7 +580,10 @@ enum WindowOverlap {
 /// a `DeclareSubscriber` re-sent after traffic it was already receiving —
 /// which is why this returns `Outside` rather than something that reads as an
 /// error.
-fn window_overlap(interest: &DeclaredInterest, row: &crate::agg::KeyexprRow) -> WindowOverlap {
+fn window_overlap(
+    interest: &DeclaredInterest,
+    row: &crate::agg::KeyexprAggregate,
+) -> WindowOverlap {
     if row.space != interest.space || !row.anchors_exact {
         return WindowOverlap::Undecidable;
     }

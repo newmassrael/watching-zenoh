@@ -731,8 +731,13 @@ where
     type Links = ();
     type Refused = core::convert::Infallible;
 
-    fn parts(self, _clock: &SessionClock) -> Result<Self, core::convert::Infallible> {
-        Ok(self)
+    fn parts(
+        self,
+        _clock: &SessionClock,
+        place: &mut core::mem::MaybeUninit<Self>,
+    ) -> Result<(), core::convert::Infallible> {
+        place.write(self);
+        Ok(())
     }
 
     fn links(survey: Self, clock: &SessionClock, _place: &mut core::mem::MaybeUninit<()>) {
@@ -1245,7 +1250,20 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
         place.write(links);
     }
 
-    fn parts(self, clock: &SessionClock) -> Result<Links, NotOpened> {
+    fn parts(
+        self,
+        clock: &SessionClock,
+        place: &mut core::mem::MaybeUninit<Links>,
+    ) -> Result<(), NotOpened> {
+        place.write(self.made(clock)?);
+        Ok(())
+    }
+}
+
+impl HostMade<'_> {
+    /// The links of the session over `clock`, made whole with their parts
+    /// (`MakeLinks::parts`).
+    fn made(self, clock: &SessionClock) -> Result<Links, NotOpened> {
         let HostMade {
             policy,
             link_socket_buffers,
@@ -1580,6 +1598,8 @@ fn open_planned(
         .iter()
         .map(|join| join.with_endpoint(String::as_str))
         .collect();
+    // The parts of the session's links, where the open keeps them until it makes the links.
+    let mut parts = core::mem::MaybeUninit::uninit();
     let engine = Engine::assemble_timed(
         (wz_capi_coop::session_time::TimedLinks {
             time_base,
@@ -1610,7 +1630,7 @@ fn open_planned(
                 app_limits: &limits,
             },
         })
-        .clocked()?,
+        .clocked(&mut parts)?,
         host::entropy(),
         wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
             .joining(&group_views),

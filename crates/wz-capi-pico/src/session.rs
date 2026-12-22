@@ -5790,7 +5790,9 @@ unsafe fn place_session(
     #[cfg(not(feature = "time-base"))]
     let time_base = None;
     // The session's clock and the parts of its links made over it, those a config may be refused
-    // for among them: the links themselves are made as the engine is assembled.
+    // for among them, kept at `parts` until the links themselves are made of them as the engine
+    // is assembled.
+    let mut parts = core::mem::MaybeUninit::uninit();
     let clocked = match (wz_capi_coop::session_time::TimedLinks {
         time_base,
         host: crate::coop_host::clock(),
@@ -5813,12 +5815,19 @@ unsafe fn place_session(
             both_stacks: stacks == crate::link_settings::SessionStacks::Both,
         },
     })
-    .clocked()
+    .clocked(&mut parts)
     {
         Ok(clocked) => clocked,
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
         Err(code) => return Err(code),
     };
+    // The endpoints' texts judged here, before the assembly's frame, by the batch the config
+    // states below.
+    let endpoints = unicast_endpoints(&dial_views, &listen_text, groups);
+    let judged = endpoints.judge(
+        #[cfg(feature = "link-settings")]
+        pico_unicast_batch(limits),
+    );
     let assembled = Engine::assemble_timed(
         clocked,
         entropy,
@@ -5938,11 +5947,12 @@ unsafe fn place_session(
             // The session limits the config states, which the engine's tables are held to, where
             // the reading stated them: the open writes them once, into the session.
             limits,
-            endpoints: unicast_endpoints(&dial_views, &listen_text, groups),
+            endpoints,
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
             #[cfg(feature = "link-settings")]
             link_settings,
+            judged,
         },
         policy,
         key_ids,
@@ -6226,39 +6236,58 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
     type Links = PicoLinks;
     type Refused = ZResult;
 
-    // Inlined into the open, its one caller, where these parts were made before.
+    // Inlined into the open, its one caller, where these parts were made before: they are written
+    // at the place the open keeps them.
     #[inline(always)]
-    fn parts(self, clock: &SessionClockOf) -> Result<LinkParts<'a>, ZResult> {
+    fn parts(
+        self,
+        clock: &SessionClockOf,
+        place: &mut core::mem::MaybeUninit<LinkParts<'a>>,
+    ) -> Result<(), ZResult> {
+        // Each part is written where the parts lie: no frame holds a copy of it on its way.
+        let at = place.as_mut_ptr();
         // The `tls/` link's secure channel over the host's streams, for the dial and the listen,
         // made from the material the config's keys named. A config whose material cannot make a
         // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
         // value does at the keys, and never degrades to a session without the protection asked
         // for. An inbound handshake is timed on the session's clock, as the session's own is.
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        let tls = wz_capi_coop::tls::HostTls::from_session(
+        wz_capi_coop::tls::HostTls::<crate::coop_host::TcpDial, SessionClockOf>::from_session_in(
             crate::coop_host::tcp_dial(self.policy),
             self.tls,
             self.limits.pico_accept_timeout_ms() as u64,
             clock,
+            // SAFETY: the place of the parts' channel, valid for its write, aligned for it and
+            // reached by nothing else; a `MaybeUninit` is laid out as the value it holds.
+            unsafe { &mut *core::ptr::addr_of_mut!((*at).tls).cast() },
         )
         .map_err(|_| crate::result::Z_EINVAL)?;
         // The sessions of the `dtls/` links, each of the key its endpoint states: a key the
-        // library refuses fails the open, as a `tls/` link's does.
+        // library refuses fails the open, as a `tls/` link's does, and the channel written above
+        // is let go of where it lies.
         #[cfg(feature = "link-dtls")]
-        let dtls = crate::coop_host::dtls(self.tls, clock).ok_or(crate::result::Z_EINVAL)?;
+        let Some(dtls) = crate::coop_host::dtls(self.tls, clock) else {
+            // SAFETY: written whole above, reached by nothing else, and read by nothing after.
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            unsafe {
+                core::ptr::drop_in_place(core::ptr::addr_of_mut!((*at).tls))
+            };
+            return Err(crate::result::Z_EINVAL);
+        };
         #[cfg(not(any(
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
             feature = "link-dtls"
         )))]
         let _ = clock;
-        Ok(LinkParts {
-            stage: self,
-            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-            tls,
+        // SAFETY: the places of the parts' other fields, valid for their writes and reached by
+        // nothing else: the parts lie whole once they are written.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).stage).write(self);
             #[cfg(feature = "link-dtls")]
-            dtls,
-        })
+            core::ptr::addr_of_mut!((*at).dtls).write(dtls);
+        }
+        Ok(())
     }
 
     #[inline(always)]

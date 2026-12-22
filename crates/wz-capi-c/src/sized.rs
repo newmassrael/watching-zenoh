@@ -20,6 +20,7 @@ use core::ptr;
 
 #[cfg(any(
     feature = "app-transport",
+    feature = "transfer-endpoint",
     all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
 ))]
 use crate::result::WZ_CAPI_C_E_UNSUPPORTED;
@@ -32,6 +33,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL};
 /// zero bytes is a valid one, each field's absent value.
 #[cfg(any(
     feature = "app-transport",
+    feature = "transfer-endpoint",
     all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
 ))]
 pub(crate) unsafe trait SizedIn: Sized {
@@ -50,6 +52,7 @@ pub(crate) unsafe trait SizedIn: Sized {
 /// readable. No alignment is assumed.
 #[cfg(any(
     feature = "app-transport",
+    feature = "transfer-endpoint",
     all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
 ))]
 pub(crate) unsafe fn read_in<T: SizedIn>(at: *const T) -> Result<T, ZResult> {
@@ -89,7 +92,7 @@ pub(crate) unsafe fn read_in<T: SizedIn>(at: *const T) -> Result<T, ZResult> {
 ///
 /// # Safety
 /// The implementor is `#[repr(C)]` and its first field is `struct_size: usize`.
-#[cfg(feature = "session-step")]
+#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
 pub(crate) unsafe trait SizedOut: Copy {
     /// The bytes of the fields every program of this struct has: its size when it took
     /// `struct_size`. A field added later lies past them, and leaves this as it is.
@@ -97,14 +100,14 @@ pub(crate) unsafe trait SizedOut: Copy {
 }
 
 /// The program's struct a door writes, its `struct_size` read and found long enough.
-#[cfg(feature = "session-step")]
+#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
 pub(crate) struct Out<T> {
     at: *mut T,
     /// The bytes the door writes: the program's `struct_size`, at most this build's struct.
     room: usize,
 }
 
-#[cfg(feature = "session-step")]
+#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
 impl<T: SizedOut> Out<T> {
     /// The program's struct at `at`: `Z_ENULL` for a null `at`, `Z_EINVAL` for a `struct_size`
     /// under [`SizedOut::BASE`]; nothing is written either way.
@@ -162,6 +165,7 @@ mod tests {
     // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a `Grown`.
     #[cfg(any(
         feature = "app-transport",
+        feature = "transfer-endpoint",
         all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
     ))]
     unsafe impl SizedIn for Grown {
@@ -169,7 +173,7 @@ mod tests {
     }
 
     // SAFETY: `#[repr(C)]`, `struct_size` first.
-    #[cfg(feature = "session-step")]
+    #[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
     unsafe impl SizedOut for Grown {
         const BASE: usize = BASE;
     }
@@ -178,6 +182,7 @@ mod tests {
     /// past this build's struct `tail`.
     #[cfg(any(
         feature = "app-transport",
+        feature = "transfer-endpoint",
         all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
     ))]
     fn bytes_of(size: usize, len: usize, tail: u8) -> Vec<u8> {
@@ -195,6 +200,7 @@ mod tests {
     /// buffer, or by a tail left unchecked.
     #[cfg(any(
         feature = "app-transport",
+        feature = "transfer-endpoint",
         all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
     ))]
     #[test]
@@ -237,7 +243,7 @@ mod tests {
     /// A program compiled before `added` has its `first` written and not a byte past its size,
     /// and is told the bytes written; one short of the base is refused untouched. Turned red by a
     /// write of the whole of this build's struct, or a write before the size is read.
-    #[cfg(feature = "session-step")]
+    #[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
     #[test]
     fn an_older_struct_has_only_its_own_fields_written() {
         let value = Grown {

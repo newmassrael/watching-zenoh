@@ -16,7 +16,7 @@
 //! The danger a third rendering brings is a third opinion about WHAT A ROW IS,
 //! which is open-debt item 253's family. It is avoided the only way it can be:
 //! this module reads [`crate::agg::ThroughputTable`] and
-//! [`crate::agg::KeyexprRow`], the same types
+//! [`crate::agg::KeyexprAggregate`], the same types
 //! `census_json` reads, and derives its columns from the same accessors. A row
 //! here is a row there by construction, and the test that pins it compares the
 //! two renderings of one table rather than comparing either to a transcript.
@@ -39,7 +39,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use crate::agg::{KeyexprCounts, KeyexprRow, ThroughputTable};
+use crate::agg::{KeyexprAggregate, KeyexprCounts, ThroughputTable};
 
 /// The column header this module's rows are under, in emit order.
 ///
@@ -69,7 +69,7 @@ pub fn keyexprs_csv(t: &ThroughputTable) -> String {
     out
 }
 
-fn push_row(row: &KeyexprRow, t: &ThroughputTable, out: &mut String) {
+fn push_row(row: &KeyexprAggregate, t: &ThroughputTable, out: &mut String) {
     push_field(&row.keyexpr, out);
     for counts in [&row.per_direction[0], &row.per_direction[1], &row.totals()] {
         push_counts(counts, out);

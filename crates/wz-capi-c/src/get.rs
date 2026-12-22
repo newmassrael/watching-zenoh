@@ -1245,55 +1245,59 @@ unsafe fn get_options(
     if let Some(info) = taken_source_info {
         opts = opts.with_source_info(info);
     }
-    let stated = QueryFields {
-        timeout_ms: o.timeout_ms,
-        target: o.target,
-        consolidation: o.consolidation.mode,
-        priority: o.priority,
-        congestion_control: o.congestion_control,
-        is_express: o.is_express,
-        allowed_destination: o.allowed_destination,
-    }
-    .stated(opts);
+    let stated =
+        reach_stated(opts, o.timeout_ms, o.target, o.consolidation.mode).and_then(|opts| {
+            levels_stated(
+                opts,
+                o.priority,
+                o.congestion_control,
+                o.is_express,
+                o.allowed_destination,
+            )
+        });
     (stated, value_chunk)
 }
 
-/// The fields of a get's or a querier's options that state the query, as their C values.
-pub(crate) struct QueryFields {
-    pub(crate) timeout_ms: u64,
-    pub(crate) target: c_int,
-    pub(crate) consolidation: c_int,
-    pub(crate) priority: crate::publisher::z_priority_t,
-    pub(crate) congestion_control: crate::publisher::z_congestion_control_t,
-    pub(crate) is_express: bool,
-    pub(crate) allowed_destination: crate::publisher::zc_locality_t,
+/// `opts` with the timeout, the target and the consolidation a get's or a querier's options state
+/// as their C values, each enum value read into the one it names, or `Z_EINVAL` for one the enum
+/// does not name: what both doors read those fields through, straight into the core's options.
+pub(crate) fn reach_stated(
+    opts: QueryOptions,
+    timeout_ms: u64,
+    target: c_int,
+    consolidation: c_int,
+) -> Result<QueryOptions, ZResult> {
+    // wz's timeout field is a `u32`; SATURATE rather than wrap, because a
+    // wrapped huge timeout becomes a tiny one and expires the get immediately.
+    let mut opts = opts.with_timeout_ms(timeout_ms.min(u32::MAX as u64) as u32);
+    if let Some(target) = query_target_of(target)? {
+        opts = opts.with_target(target);
+    }
+    if let Some(mode) = consolidation_of(consolidation)? {
+        opts = opts.with_consolidation(mode);
+    }
+    Ok(opts)
 }
 
-impl QueryFields {
-    /// `opts` with what the fields state, each enum field read once into the value it names, or
-    /// `Z_EINVAL` for one the enum does not name: the one body a get's and a querier's options
-    /// are read through.
-    pub(crate) fn stated(self, opts: QueryOptions) -> Result<QueryOptions, ZResult> {
-        // wz's timeout field is a `u32`; SATURATE rather than wrap, because a
-        // wrapped huge timeout becomes a tiny one and expires the get immediately.
-        let mut opts = opts.with_timeout_ms(self.timeout_ms.min(u32::MAX as u64) as u32);
-        if let Some(target) = query_target_of(self.target)? {
-            opts = opts.with_target(target);
-        }
-        if let Some(mode) = consolidation_of(self.consolidation)? {
-            opts = opts.with_consolidation(mode);
-        }
-        // The request-side QoS trio rides ONE packed byte (the Request outer ext
-        // `_Z_MSG_EXT_ENC_ZINT | 0x01`), so all three are set unconditionally rather than each
-        // behind an is-it-non-default test: the suppression of a fully-default byte belongs at
-        // the single wire seam in `build_request_query_with_meta`. The destination keeps the
-        // local half of `fan_get` from running when a caller wrote REMOTE.
-        Ok(opts
-            .with_priority(crate::publisher::priority_of(self.priority)?)
-            .with_congestion_control(crate::publisher::congestion_of(self.congestion_control)?)
-            .with_express(self.is_express)
-            .with_allowed_destination(crate::put::locality_of(self.allowed_destination)?))
-    }
+/// `opts` with the levels and the destination a get's or a querier's options state as their C
+/// values, or `Z_EINVAL` for a value its enum does not name, as [`reach_stated`] reads the rest.
+pub(crate) fn levels_stated(
+    opts: QueryOptions,
+    priority: crate::publisher::z_priority_t,
+    congestion_control: crate::publisher::z_congestion_control_t,
+    is_express: bool,
+    allowed_destination: crate::publisher::zc_locality_t,
+) -> Result<QueryOptions, ZResult> {
+    // The request-side QoS trio rides ONE packed byte (the Request outer ext
+    // `_Z_MSG_EXT_ENC_ZINT | 0x01`), so all three are set unconditionally rather than each
+    // behind an is-it-non-default test: the suppression of a fully-default byte belongs at
+    // the single wire seam in `build_request_query_with_meta`. The destination keeps the
+    // local half of `fan_get` from running when a caller wrote REMOTE.
+    Ok(opts
+        .with_priority(crate::publisher::priority_of(priority)?)
+        .with_congestion_control(crate::publisher::congestion_of(congestion_control)?)
+        .with_express(is_express)
+        .with_allowed_destination(crate::put::locality_of(allowed_destination)?))
 }
 
 /// zenoh-c's target constant as a wz target, or `Z_EINVAL` for a value the enum does not name.

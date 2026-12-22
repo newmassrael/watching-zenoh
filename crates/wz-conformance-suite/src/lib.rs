@@ -13,8 +13,9 @@
 //! protocol, [`structure`]). They are TOML files in `conformance/suite/`, read here into
 //! [`Suite`], [`AnswerFile`] and [`structure::Structure`] and held to their formats by
 //! [`check()`], [`check_answers()`] and [`structure::check_structure()`]. How each id is spelled
-//! where the abstract test suite reads it is [`names`]. The test management protocol's SCE codec
-//! documents are generated from its files by [`tmp_codec`].
+//! where the abstract test suite reads it is [`names`]; the parts of the abstract test suite
+//! the proformas and the purposes decide are written from them by [`ats`]. The test management
+//! protocol's SCE codec documents are generated from its files by [`tmp_codec`].
 //!
 //! The checks are the static ones a test system makes before it selects any test: every
 //! selection expression names a PICS item that exists and can be answered yes or no, every
@@ -30,6 +31,7 @@
 //! ([`resolve()`]).
 
 mod answer;
+pub mod ats;
 mod check;
 pub mod names;
 mod selection;
@@ -255,6 +257,9 @@ pub struct PixitItem {
     #[serde(default)]
     pub values: Vec<String>,
     pub unit: Option<String>,
+    /// A text item's bound, in bytes: the suite reads the answer as a module parameter, whose
+    /// type is bounded.
+    pub max_bytes: Option<u32>,
     /// Another item whose answer this one's must differ from.
     pub distinct_from: Option<String>,
 }
