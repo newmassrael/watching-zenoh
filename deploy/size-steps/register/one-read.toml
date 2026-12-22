@@ -4,7 +4,7 @@ section = "6"
 status = "not-started"
 families = ["read-turn", "peers", "lease", "transport"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "one-drive-1220"
+owner = "rx-session-1223"
 # The low is the client's, the high the api's (note 3.3), in whole bodies and not measured. It takes
 # over PC-2, PC-3 and PC-4 and what steps 3 and 4 of one-drive leave. The life's target is summed
 # from its table, job by job (note 3.4), and not proved. Instructions of a step of a session its

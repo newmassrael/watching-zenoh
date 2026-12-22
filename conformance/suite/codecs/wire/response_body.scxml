@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The body of a Response: a Reply or an Err (B-BODY-1). Another id is refused.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="response_body">
+  <sce:import src="reply.scxml" kind="codec" as="reply"/>
+  <sce:import src="err.scxml" kind="codec" as="err"/>
+  <datamodel>
+    <sce:variant tag="peek.mid">
+      <sce:peek-byte id="peek" sce:type="uint8">
+        <sce:flag name="mid" bit="0" width="5"/>
+      </sce:peek-byte>
+      <sce:arm value="0x04" type="reply" default="true"/>
+      <sce:arm value="0x05" type="err"/>
+      <sce:refuse mask="0x00" value="0x00"/>
+    </sce:variant>
+  </datamodel>
+</scxml>
