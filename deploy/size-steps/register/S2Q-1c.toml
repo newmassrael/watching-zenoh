@@ -1,0 +1,28 @@
+title = "every Request lent by the sink's one lend of a Request; a group's kept walk lends it apart"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2q1c-1223"
+change = "Ib3159507c5101f46da5e662cc2021278633e60a5"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 1c of S2: the walk of a sink reads no Request in any build (EachRecord::READS_REQUESTS):
+# it stops before each, unread, and the Request is lent by the sink's one lend
+# (EventSink::lend_request), by the walk where the sink hands none apart and by its caller where
+# it does: a link's Frame (S2Q-1), a rejoined message (S2Q-1b) and now a group member's Frame read
+# from a datagram its transport keeps (KeptUnits, lend_member_request). To be read in the scene
+# and by symbol at this step's tip, with S2Q-1 and S2Q-1b, against S2Q-1's +1,456 B of .text.
+estimate = [-1000, 0]
+deletes = [
+    "the walk's Request arm, lend_next reading a Request for a sink's walk, in every build",
+    "the hand of a group member's Request under the walk of its frame",
+]
+adds = [
+    "EventSink::lend_request",
+    "EachRecord::READS_REQUESTS",
+    "KeptUnits",
+    "lend_member_request",
+    "MemberLend",
+]
+after = ["S2Q-1b"]
