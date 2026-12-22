@@ -458,6 +458,16 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    `given` and `faces` lists (`path_tasks/reads.rs` :43, :46). Proved first: a face's wait
    entry is not cleared before its owner let go of it, and every `ReadySet`'s `let_go` holds
    from another thread; where one fails, the entry stays in a room of the session's arena.
+   The run's mark is compared in the row's word (`owns`, `release`, `marked_by`), so a mark of
+   run r+2^14 reads as run r's. The window is not bounded by a count of runs: an owner blocked in
+   one callback keeps its list of run r while the session stops and starts any number of times, a
+   row taken from it (`take_stuck`) can come back to it in a later run, and its pass reads the
+   mark again with no full check after the callback; 24 bits leave the same window, only wider.
+   The step closes it by width, not by bits: every compare outside the pool's lock is made with
+   the run checked current in full (`run_over`, the engine's word) after the row's slot is taken,
+   and every one under the lock against the seat's runs in full. Its test: an owner blocked in a
+   callback of run r, the session moved to run r+2^14 and the row given to that owner again, whose
+   next pass does not turn it as run r's.
 4. **The owners at the open.** The open of a session whose faces go to the pool makes the owners
    the width names that do not run, each with its set made by that session's stack (threads, or
    owners handed to the driver), and refuses a width past the capacity (the 2026-12-22 ruling). An

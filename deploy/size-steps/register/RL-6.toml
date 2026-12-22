@@ -31,6 +31,8 @@ owner = "one-owner"
 #     owner's entries (an Entry ~96 B, 4 at least a Vec) and
 #     faces (an Owned 32 B, 4 at least a Vec)                   - S x (40 + W x 128) - W x 384
 #   step 4, owners past the width: a thread and its stack each  - each one made
+# The run in the word is a mark mod 2^14: step 3 makes each compare check the run in full too
+# (3.8.3 step 3), as an owner blocked in a callback spans any count of runs.
 # Under 0 in every setting. To prove at step 3's start: a face's facts().wait() is not cleared
 # before its owner let go of it (a close waits for the row back, as a stop does), and the
 # Windows OwnerSet's let_go from another thread; where either fails, the row keeps a 16 B entry
