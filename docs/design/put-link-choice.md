@@ -485,7 +485,7 @@ caller of the take and of the pass.
 
 | body | goes into | step |
 |---|---|---|
-| `WriteFilter::publish_stated` | its life check into the plan's standing (below), its bare-or-options choice into the body's plan read | 6e-3 |
+| `WriteFilter::publish_stated` on the kept path | stays as the judging body of a put with no plan, out of the kept path: the plan's read answers its life check, the door's plan read its bare-or-options choice | 6e-3 |
 | `write_family`'s readings of NULL options (`SendParts::of`, `sent_attachment`, `levels`, the source's links and retry admitted) | read once, as the plan's standing: a door whose options are NULL and whose publisher's plan stands reads the plan and none of them; the readings stay in the one body for a put with options. This is LC-6f, absorbed here: a body made for each answer of the options (`write_family_of::<O>`) was a second body of 1,568 B for 22 Ir | 6e-3 |
 | `Session::publish_filtered` (the `SessionApi` door's frame) | inlined: the door names the put and calls the body | 6e-2 |
 | `Session::put_on_links` | is the body: its plan read first, its take only where no plan stands | 6e-2 |
@@ -539,8 +539,8 @@ plan first, before it judges anything but the moved payload, and judges only whe
 
 Done in 6e-3: `SessionApi::publish_kept` is the one place a plan is read (`Session::put_prepared`, and
 `Session::put_prepared_group` from it under the send lock as under each face's place); the take's
-path reads none, and the door asks it first. Left as bodies: `publish_stated`, now the judgements
-of a put no plan stands for (the first put of a plan, a put with options), one callable body
+path reads none, and the door asks it first. Left as bodies: `publish_stated`, the judging body of a put with no
+plan, out of the kept path (the first put of a plan, a put with options), one callable body
 because a protected put (`config-e2e`) hands its frame to it from a callback; and `put_on_links`,
 the take's path. The design as it was set before the step:
 
@@ -572,4 +572,20 @@ its take made with the same head, and its send calls the body with it. No sender
 own, and the stage's branches leave the kept put's path. Second, `TxRoute::push` and
 `PlaceState::push_within` are one layer: `push_within` is called from `push` alone.
 
-Order: 6e-3, then 6d's form, then the push layer; each measured by d9.
+**6d, what the face's let-go asks of its link.** A send that lets go of its face's place tells the
+place whether its link owes the stream a write (`tell_parts`, `told_owes`), and asks it by taking
+the link's send half again: `TxHalf::try_hold` (a compare-exchange), `owes_held`, and the hold's
+release (a store). Neither the compared stack's send body nor pico's has a second take of its
+transmit half after the write: what a send leaves owed is known where it writes, under the hold it
+writes under. So the half's word keeps it: the word that marks a hold also carries whether the ring
+owed the stream at the last let-go (a let-go reads the ring it holds and stores both in its one
+release store), and the place's let-go reads the word with one load, nothing owed told only where no
+hold stands, as `owes_write_if_free` answers today. The ring is reached only under a hold, so what
+the word says stands until the next hold; the framing's own units (`owes_control`) are read as
+now. Deletes, on every let-go of a face's place: `TxHalf::try_hold` and its release in
+`told_owes`, and `owes_held` there; `owes_held` stays the body of the holders' own questions
+(room, the rest written).
+
+Order: 6e-3, then 6d's form, then the push layer; each measured by d9. The let-go's question is
+the first step of 6d: it deletes two of the four atomics outside the locks and changes no body
+above the link.
