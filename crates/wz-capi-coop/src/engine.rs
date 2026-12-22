@@ -8079,6 +8079,12 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// `None` before the first and after a filter's plain way or node was kept: a hold that
     /// moved none of it publishes nothing.
     verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
+    /// The places of the faces whose link is up, the set's mark the links' generation it was read
+    /// at (`FaceWires::faces_up`): a take that finds the generation where the set marks it reads
+    /// the faces up off the set and walks no face. Read anew after every change of a face's link,
+    /// as the generation counts each.
+    #[cfg(wz_reached_faces)]
+    faces_up: core::cell::Cell<DroppedOn>,
     /// What the write filters' plans stand on as the last hold left it
     /// ([`Self::publish_verdicts`]): a hold that moved it forgets every plan. A build that keeps
     /// the puts themselves forgets them with the verdicts (`HeldPuts::forget_all`).
@@ -12464,11 +12470,43 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// of links admits and, under `write-filter-scope = link`, those whose peer declared what its
     /// filter counts; of a put addressed to one node, that node's face alone, read off what the
     /// face's link said of its peer as it came up.
-    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    // Built where a walk of the faces' wires reads it: the walk of every face up, a put sent
+    // under one send place or to the nodes of a set, and a get asked under the take that decides
+    // it. A take that reads the faces up apart from their wires reads the kept set
+    // (`Self::faces_up`).
+    #[cfg(any(
+        all(test, feature = "std"),
+        wz_walks_up_wires,
+        all(feature = "query", not(wz_request_after_take)),
+        all(
+            feature = "push",
+            any(
+                feature = "publish-targets",
+                not(any(wz_face_places, wz_send_lock)),
+                all(
+                    not(wz_face_places),
+                    any(wz_promises, all(feature = "admission-retry", feature = "listen"))
+                ),
+                all(wz_dial_alone, not(wz_one_link))
+            )
+        )
+    ))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r;
+
+    /// Whether `reach` takes its write or its get to `face`: its set of links admits the face's
+    /// and, under `write-filter-scope = link`, its peer declared what the filter counts; of one
+    /// addressed to a node or held by a gate, the node at its far end is one it takes. The one
+    /// judgement of a face every walk of the faces up makes.
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool;
+
+    /// The places of the faces whose link is up, marked with the links' generation they were read
+    /// at: kept from the last read while the generation stands, read off the faces once it moved.
+    #[cfg(wz_reached_faces)]
+    fn faces_up(&self) -> DroppedOn;
 
     /// Note in `report` each face of `reached`, the faces the take that decided a write read it
     /// goes to (`Session::faces_reached`), by its link and the node its peer announced, as a send
@@ -12592,22 +12630,75 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         report.note_face(at, link, node, outcome);
     }
 
-    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    // Built where a walk of the faces' wires reads it: the walk of every face up, a put sent
+    // under one send place or to the nodes of a set, and a get asked under the take that decides
+    // it. A take that reads the faces up apart from their wires reads the kept set
+    // (`Self::faces_up`).
+    #[cfg(any(
+        all(test, feature = "std"),
+        wz_walks_up_wires,
+        all(feature = "query", not(wz_request_after_take)),
+        all(
+            feature = "push",
+            any(
+                feature = "publish-targets",
+                not(any(wz_face_places, wz_send_lock)),
+                all(
+                    not(wz_face_places),
+                    any(wz_promises, all(feature = "admission-retry", feature = "listen"))
+                ),
+                all(wz_dial_alone, not(wz_one_link))
+            )
+        )
+    ))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
-        #[cfg(wz_reach_asks_peer)]
-        let asks = reach.asks_peer();
         self.faces
             .placed()
-            .filter(move |(_, place)| {
-                let goes = reach.face(&place.row);
-                #[cfg(wz_reach_asks_peer)]
-                let goes = goes && (!asks || self.reaches_node(&reach, place));
-                goes
-            })
+            .filter(move |(_, place)| self.reaches_face(&reach, place))
             .filter_map(|(at, place)| Some((at, FaceRec::up_wire(place)?)))
+    }
+
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    #[inline(always)]
+    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
+        let goes = reach.face(&face.row);
+        #[cfg(wz_reach_asks_peer)]
+        let goes = goes && (!reach.asks_peer() || self.reaches_node(reach, face));
+        goes
+    }
+
+    #[cfg(wz_reached_faces)]
+    fn faces_up(&self) -> DroppedOn {
+        let generation = self.engine.transport.links.generation();
+        let kept = self.engine.faces_up.get();
+        let unmoved = kept.as_of() == generation;
+        let read = || {
+            let mut up = DroppedOn::none(generation);
+            for (at, place) in self.faces.placed() {
+                if FaceRec::up(place).is_some() {
+                    up.insert(at);
+                }
+            }
+            up
+        };
+        // Every change of a face's link moves the generation: a test build reads the faces anew
+        // under a generation that stands, and finds them as the set kept them.
+        #[cfg(all(test, feature = "std"))]
+        if unmoved {
+            assert!(
+                kept == read(),
+                "the faces up moved under a generation that stands"
+            );
+        }
+        if unmoved {
+            return kept;
+        }
+        let up = read();
+        self.engine.faces_up.set(up);
+        up
     }
 
     // Out of line: the walks share this one body, and a write that asks no peer never enters it.
@@ -15556,6 +15647,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.ledger).write(ledger);
             addr_of_mut!((*at).engine.ended_by).write(None);
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
+            // No face is up at the open, whose links' generation is the first.
+            #[cfg(wz_reached_faces)]
+            addr_of_mut!((*at).engine.faces_up).write(core::cell::Cell::new(DroppedOn::none(0)));
             #[cfg(not(wz_prepared_puts))]
             addr_of_mut!((*at).engine.plans_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
@@ -15701,6 +15795,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "link-history-gate")]
                             history_gates: _,
                         verdicts_at: _,
+                        #[cfg(wz_reached_faces)]
+                            faces_up: _,
                         #[cfg(not(wz_prepared_puts))]
                             plans_at: _,
                         let_go_at: _,

@@ -219,6 +219,12 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
     pub const fn as_of(&self) -> u64 {
         self.as_of
     }
+
+    /// The same places, read at the table's mark `as_of`: a set kept across takes, handed to the
+    /// one take that reads it as of that take.
+    pub fn stamped(self, as_of: u64) -> Self {
+        Self { as_of, ..self }
+    }
 }
 
 impl<const WORDS: usize> PartialEq for FaceSlots<WORDS> {
@@ -700,6 +706,21 @@ mod tests {
     use core::ptr::NonNull;
 
     const WORDS: usize = 2;
+
+    /// A set stamped at another mark names the same places as of that mark, and the set it was
+    /// stamped from keeps its own. Turned red by a stamp that drops a place or keeps the old mark.
+    #[test]
+    fn a_stamped_set_names_its_places_as_of_the_new_mark() {
+        let mut kept = FaceSlots::<WORDS>::none(3);
+        kept.insert(1);
+        kept.insert(70);
+        let taken = kept.stamped(9);
+        assert_eq!(taken.as_of(), 9);
+        assert!(taken.contains(1) && taken.contains(70) && !taken.contains(2));
+        assert!(taken.names(1, 9) && !taken.names(1, 10));
+        assert!(!kept.names(1, 9), "the kept set reads as of its own mark");
+        assert_eq!(taken.len(), 2);
+    }
 
     /// An arena of `bytes` the test never gives back.
     fn arena(bytes: usize) -> Arena {

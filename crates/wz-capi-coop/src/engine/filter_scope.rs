@@ -406,6 +406,22 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// Whether the reach takes every face whose link is up: no set leaves a link out, no filter
+    /// asks what a peer declared, and no node or gate reads a face's peer, so the faces up are the
+    /// faces it reaches and none of them is read (`Session::faces_reached`). A set that admits a
+    /// face no slot names admits every face.
+    #[cfg(wz_reached_faces)]
+    pub(super) fn takes_every_face(&self) -> bool {
+        #[cfg(wz_reach_asks_peer)]
+        if self.asks_peer() {
+            return false;
+        }
+        self.matching.is_none()
+            && self
+                .links
+                .admits(wz_session_core::link_restriction::FaceLink::UNNAMED)
+    }
+
     /// Whether the write goes to the face whose row is `row`.
     pub(super) fn face(self, row: &FaceRow) -> bool {
         self.links.admits(link_sets::face_link(row))
