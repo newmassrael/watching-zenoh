@@ -278,6 +278,10 @@ crate = "wz-cdylib-runtime"
 on = ["wz-msvc-runtime"]
 
 [[peer]]
+crate = "wz-conformance-ut-c"
+on = ["wz-conformance-ut"]
+
+[[peer]]
 crate = "wz-e2e-admin-probe"
 on = ["wz-e2e-harness"]
 
@@ -676,6 +680,11 @@ package = "wz-e2e-silent-peer"
 [[form]]
 name = "wz-e2e-admin-probe"
 package = "wz-e2e-admin-probe"
+
+[[form]]
+name = "wz-conformance-ut-c"
+package = "wz-conformance-ut-c"
+about = "The static library a C upper tester program links beside the shared library under test."
 
 [[form]]
 name = "mcu-qemu-demo"
