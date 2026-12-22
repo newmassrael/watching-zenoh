@@ -1327,9 +1327,12 @@ impl OwnerPool {
         if session == 0 {
             return None;
         }
-        let reach = seated(&self.lock()?)
-            .find(|(_, seat)| seat.session == session)
-            .map(|(reach, _)| reach.clone())?;
+        let reach = {
+            let state = self.lock()?;
+            seated(&state)
+                .find(|(_, seat)| seat.session == session)
+                .map(|(reach, _)| reach.clone())?
+        };
         Some(reach.now_us())
     }
 
@@ -2366,7 +2369,7 @@ mod tests {
     use wz_runtime_coop::kept::Shared;
 
     use super::{
-        Entry, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession, Reach,
+        Entry, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place, PooledSession, Reach,
         RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_US,
     };
     use crate::arena::MAX_FACE_SETS;
