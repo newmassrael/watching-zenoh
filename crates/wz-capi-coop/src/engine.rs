@@ -3020,11 +3020,6 @@ pub struct Session<
     readers_waiting: crate::atomic::AtomicUsize,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
-    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
-    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
-    /// the session held but the place it is sent under (`Session::put_prepared`).
-    #[cfg(wz_prepared_puts)]
-    prepared: PreparedPuts,
     /// The lock every keep and read of the prepared puts is made under where each face's send is
     /// apart: held for a copy of one slot and nothing more, under the session's lock by a take
     /// that keeps one, and alone by a put that reads one, as zenoh-pico's put reads its
@@ -3410,6 +3405,13 @@ pub struct Session<
     /// query is kept (`Self::close_held`).
     #[cfg(feature = "held-close")]
     close_until_ms: AtomicU64,
+    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
+    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
+    /// the session held but the place it is sent under (`Session::put_prepared`). Last: the open
+    /// writes none of it, so the pages it spans are first touched by a put kept, and every field
+    /// the open writes lies on the pages before it.
+    #[cfg(wz_prepared_puts)]
+    prepared: PreparedPuts,
 }
 
 /// What the session's one reader owns while it reads ([`seat::ReaderSeat`]): the buffer its waits
@@ -10986,7 +10988,8 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
 }
 
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits` whose
-/// engine holds `holds`: the faces' rooms, the span of its runtime and the ABI's places first,
+/// engine holds `holds`: the records of the transport's tables, the faces' rooms, the span of its
+/// runtime and the ABI's places first,
 /// each sized by the engine's types alone, so where they lie is a constant of the engine
 /// (`Session::RUNTIME_AT`) and no word of the plan; then the rows the limits size
 /// ([`ArenaPlan::lay_out`]), the cells `holds.cells` sizes for each link and the places of the
@@ -11001,8 +11004,11 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     shape: crate::arena::PlanShape,
     limits: &wz_session_core::limits::SessionLimits,
 ) -> Result<(), ArenaRefused> {
+    // The records of the transport's tables first, each in its slot (`crate::arena::TableRecord`).
     // The rooms of a session whose tables take their memory on use lie in an allocation of their
     // own (`state_places::RoomsPlace`) and take no place of the arena.
+    #[cfg(not(wz_on_use))]
+    plan.lay_table_records();
     #[cfg(not(wz_on_use))]
     plan.lay_rooms(holds.rooms);
     #[cfg(not(wz_on_use))]
@@ -11044,10 +11050,12 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
     plan.lay_port_rows(holds.port_rows);
-    #[cfg(wz_face_spans)]
-    plan.lay_face_rows(holds.face_row);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links_wake);
+    // The faces' rows are the head's last: the open writes the first face's row, which then lies
+    // where the body starts, beside the head's other written rows.
+    #[cfg(wz_face_spans)]
+    plan.lay_face_rows(holds.face_row);
     // The program's queues are the last row: a memory that gives each link its own queues takes
     // the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -14544,15 +14552,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     };
 
     /// Where every plan of this engine lays its runtime's span out (`lay_out_open`): past the
-    /// faces' rooms, which lie at the arena's start.
+    /// faces' rooms, which lie past the transport's records.
     #[cfg(not(wz_on_use))]
     pub(crate) const RUNTIME_AT: wz_session_core::bounded::At =
-        wz_session_core::bounded::At::START.past(link_rooms_bytes::<L>());
+        crate::arena::ROOMS_AT.past(link_rooms_bytes::<L>());
 
-    /// Where every plan of this engine lays the ABI's places out: past the runtime's span.
+    /// Where every plan of this engine lays the ABI's places out: their records past the
+    /// runtime's span, their links and places first in the body, which no row before them
+    /// reaches.
     #[cfg(not(wz_on_use))]
-    pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::At =
-        Self::RUNTIME_AT.past(Self::RUNTIME_BYTES);
+    pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::CellsAt =
+        wz_session_core::bounded::CellsAt {
+            record: Self::RUNTIME_AT.past(Self::RUNTIME_BYTES),
+            cells: wz_session_core::bounded::At::BODY,
+        };
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the

@@ -14294,7 +14294,7 @@ mod tests {
             let arena =
                 unsafe { Arena::over_zeroed(NonNull::from(&mut memory).cast::<u8>(), bytes) };
             // SAFETY: the one table asked lies at the arena's start, inside its bytes.
-            let laid = unsafe { Laid::over(&arena) };
+            let laid = unsafe { Laid::over(&arena, bytes) };
             let ports = ListenRows::<Empty, Lent>::placed(&laid, At::START, 2);
             let mut links: LinkSupervisor<Ports, TestFace, OneTask, Lent> =
                 made_at_its_place(Ports(Rc::new(Cell::new(0)), true), ports);

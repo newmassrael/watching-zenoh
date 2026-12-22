@@ -112,6 +112,7 @@ mod placed {
     use crate::arena::{ListedRows, RegionPlan, ARENA_ROWS};
     use crate::engine::app_table;
     use core::ptr::addr_of_mut;
+    use wz_session_core::byte_cells::LentByteCells;
     use wz_session_core::caps;
 
     /// The rows of the block the build lays out whatever the open's config says: the tables of the
@@ -202,11 +203,16 @@ mod placed {
                     each(*row);
                 }
             }
-            for row in self.rows.iter().take(self.laid) {
-                if let Some(record) = row.record() {
-                    each(laid_row(&record));
+            // A table's links lie in its body beside its cells, which its row counts alone.
+            let mut links = 0usize;
+            for row in self.rows.in_place(self.laid) {
+                if row.name.is_table() {
+                    links = links.saturating_add(LentByteCells::links_bytes(row.count));
                 }
                 each(laid_row(&row));
+            }
+            if links != 0 {
+                each(row_of((c"table links", c""), links, 1));
             }
         }
 
