@@ -182,10 +182,19 @@ summary = "A sequence number that is not one more than the last, nor one already
 
 # The compound stimuli the upper tester runs locally, because their timing is finer than the
 # protocol's round trip; each is the same in every upper tester and depends on no implementation.
+# periodic-put, so that every upper tester sends the same bytes and the lower tester reads them
+# with one template:
+#   * put number i (0 to count - 1) carries `payload-size` bytes: i as a 64-bit unsigned integer,
+#     big-endian, in the first 8, and zero in the rest;
+#   * a `count` of 0, or a `payload-size` below 8 or above `limits.bytes`, is answered with
+#     `invalid-argument` and nothing is put;
+#   * the one `confirm` follows the last put, handed to the implementation; a put the
+#     implementation refuses ends the procedure there, the confirm carrying its result and the
+#     `detail` its number, and no later put is made.
 [[procedure]]
 code = 1
 name = "periodic-put"
-summary = "Put through a publisher `count` times, one every `period-us` microseconds, the payload numbered from 0."
+summary = "Put through a publisher `count` times, one every `period-us` microseconds, put i carrying i."
 parameters = [
     { name = "publisher", type = "handle" },
     { name = "count", type = "uint" },
