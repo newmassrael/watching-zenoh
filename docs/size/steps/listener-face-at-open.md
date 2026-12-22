@@ -1,0 +1,360 @@
+# A face a listener takes after the open: no allocation
+
+Replacement `AO`: a structural replacement, the cell `heap` (sections 4.6 and 4.7 of
+`docs/c-abi-no-heap-pools.md`), under the owner's ruling of 2026-12-19 that a session allocates
+nothing after its open and that every byte it uses is sized by the build's counts and taken at the
+open. Nothing here was built or measured when it was written: a wz byte figure is read off the
+code, and the coordinator measures each step. Line numbers are of origin/main at 4d18f105836.
+
+## 1. The cell
+
+Two tests of `wz-capi-coop` hold a face accepted after the open to no allocation where the build
+fixes a session's storage at its open (`SESSION_FIXED_STORAGE`, `c-library-form`):
+`tests::listener_heap::a_face_accepted_after_the_open_takes_nothing_of_the_heap` (two tcp faces
+in turn) and `tests::listener_heap::a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap`
+(one udp face). Both are red under `--all-features`, the one form that compiles
+`c-library-form` beside `link-pipeline` (`LinkSupply::Pipeline`, `crates/wz-capi-coop/build.rs:845`)
+and `tables-on-use` (`wz_on_use`). With the handshake's extension chain read where it lies
+(`docs/size/steps/handshake-chain-in-place.md`), the coordinator's count of the blocks still taken
+in the counted reads, read here to their lines:
+
+| # | blocks | taken by | line | compiled by |
+|---|-------:|----------|------|-------------|
+| C1 | 128 | the receive pool a link keeps at Established: `RxRegion::kept`, one `Vec` and `buffers` zeroed blocks | `crates/wz-session-core/src/link/records.rs:806`, called by `StreamFlow::keep_pool` (`crates/wz-runtime-coop/src/stream_link.rs:3736`, from the receive at :3725 and `shape_rx_pool` at :4882) | `link-pipeline` |
+| C2 | 6 | a lane's block, made at its first lend (`lazy`, the default, `crates/wz-session-core/src/link.rs:959`) or at the shape (`init`) | `heap_cells` in `TxLanes::lend` and `TxLanes::shape` (`crates/wz-session-core/src/link/lanes.rs:440`, :406) | `link-pipeline` |
+| C3 | 6 | the lanes' book grown at Established: `fresh` and `made` | `TxLanes::shape` (`lanes.rs:393`-:401), reached through `TxRegion::shape` (`records.rs:175`) | `link-pipeline` |
+| C4 | 6 | a link's buffers as it is taken: the boxed lanes and their book, and a receive buffer of one block | `PipelineBuffers::buffers_for` and `lending_buffers` (`crates/wz-runtime-coop/src/link_storage.rs:436`, :449): `TxRegion::lanes` (`records.rs:161`, `Box` of `TxLanes::new`, `lanes.rs:321`) and `RxRegion::kept(1, ..)` | `link-pipeline` |
+| C5 | 4 | a face's row, made at its place's first face | `OnceRows::made` (`crates/wz-runtime-coop/src/once_rows.rs:250`, :395) through `OnUsePlaces` (`crates/wz-capi-coop/src/engine/registry.rs:1061`) | `wz_on_use` with `listen` or `group` |
+| C6 | 1 | the face's place among the rooms a send waits on, made as its link is placed | `LinkRooms::make` (`crates/wz-capi-coop/src/engine.rs:5634`), called by `place_link_session` (`engine/direct.rs:15043`) | `wz_on_use` |
+| C7 | 2 | a table's column at its first row | `on_use::take_rows` (`crates/wz-session-core/src/on_use.rs:88`) | `wz_on_use` |
+
+The counts are of every seed the tests run. C1 is 32 blocks a tcp link: the default
+`transport/link/rx/buffer_size`, 65,535 (`crates/wz-session-core/src/session_init_params.rs:340`),
+over the test's negotiated batch (`LinkRxConf::pool_shape`, :346). C6 is read off the code (the
+one allocation a `wz_on_use` build compiles under `place_link_session`) and is confirmed by the
+first step's backtrace.
+
+Two axes, two owners:
+
+- C1 to C4 are the pipeline's link supply. Its blocks are the allocator's by design
+  (`docs/design/link-buffer-supply.md` section 3): what upstream's pipeline allocates per link. The
+  ruling of 2026-12-19 overrides that design for every form, and nothing waits on another answer.
+  This replacement takes them.
+- C5 to C7 are the table policy's on-use form (`CONFIG_WZ_TABLE_MEMORY_ON_USE`, zenoh-pico's
+  preset and `wz-capi-pico`'s default `tables-on-use`), whose question is with the owner. The
+  link supply of that form outside the pipeline, `HeapBuffers` (`LinkSupply::OnUse`,
+  `link_storage.rs:254`, sized by `TransportRows::counted`, `crates/wz-capi-coop/src/arena.rs:1821`),
+  is the same question. None of them is touched until the answer (section 5, A4). C7 is
+  not touched by this replacement in any case.
+
+## 2. zenoh-pico's body for the same work, with its bytes
+
+zenoh-pico at the pin, its default `cmake/feature_config.cmake` (`BATCH_UNICAST_SIZE` 2,048,
+`FRAG_MAX_SIZE` 4,096, `Z_FEATURE_CONNECTIVITY` 0), x86-64. The struct sizes were read with the
+compiler from the pin's headers under that configuration (`sizeof(_z_transport_peer_unicast_t)` 240,
+`sizeof(_z_transport_unicast_t)` 384). A peer listens on tcp only
+(`vendor/zenoh-pico/src/transport/unicast/accept.c` @ `_z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor) {`,
+under `Z_FEATURE_LINK_TCP == 1 || Z_FEATURE_LINK_TLS == 1`): a udp face accepted after the open is
+wz beyond zenoh-pico, and its cells have no zenoh-pico body.
+
+| cell | zenoh-pico's body | when | heap bytes |
+|------|-------------------|------|-----------:|
+| C1, the receive buffer | one buffer for the transport and every peer, made at the listen's open: `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);` | the open | 2,048 once |
+| C1, a stream read in part | the peer's own buffer of the rest of one batch, made while a read is partial and freed at its end: `vendor/zenoh-pico/src/transport/unicast/read.c` @ `peer->flow_buff = _z_zbuf_make(peer->flow_curr_size);` | after the open, per partial batch | at most 2,048 |
+| C2, C3, transmit | one write buffer for the transport, made at the open: `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);`; no lanes, no book | the open | 2,048 once |
+| C4, the handshake | each message read into a buffer of its own and each sent from one: `vendor/zenoh-pico/src/transport/common/rx.c` @ `_z_zbuf_t zbf = _z_zbuf_make(Z_BATCH_UNICAST_SIZE);`, `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_wbuf_t wbf = _z_wbuf_make(mtu, false);`, two of each for an accept (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `z_result_t _z_unicast_handshake_listen(`) | after the open, per accept, freed after each message | 4 x 2,048 transient |
+| C5, the face's row | the peer's list node, made at the accept: `vendor/zenoh-pico/src/transport/peer.c` @ `ztu->_peers = _z_transport_peer_unicast_slist_push_empty(ztu->_peers);` | after the open, per accept | 248 (8 of the node, 240 of the peer) |
+| C5, fragments | the two defragmentation buffers of a peer, made at its first fragment: `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);` | after the open, per peer | up to 2 x 4,096 |
+| C6, the rooms | none: zenoh-pico's sender waits on no room | - | 0 |
+
+So zenoh-pico allocates for every peer it accepts: 248 bytes it keeps, 8,192 it takes and gives
+back around the handshake, and up to 10,240 more as the peer's traffic asks. wz's target is none
+of that after the open: the same work in places the open reserved.
+
+## 3. The ultimate structure, and the build counts that size it
+
+A link's batches are rows of the session's arena in every form: one supply, the lent one
+(`LentBuffers`, `wz_links_lent`). The pipeline is a shape of those rows, not a source of its
+own: the lanes' blocks and the receive pool of each link the session may hold are laid out at the
+open beside the rings the lent form lays out today (`TransportRows::link_rows`, `arena.rs:1904`),
+and `TxLanes` and the pool lend them as they lend the heap's blocks today. What a link does with
+its blocks (the lanes' order, the pool's carry of the handshake's unread bytes, the Close last,
+`docs/design/link-buffer-supply.md` sections 4.1 to 4.3) does not change.
+
+The counts are the build's, each a limit of `deploy/wz-config.toml` the profile states and a
+document cannot raise:
+
+| count | sizes | a document's key above it |
+|-------|-------|---------------------------|
+| the links the session may hold (`links` of the plan, `1 + MAX_FACES + MAX_ACCEPT_PENDING` for a session that listens) | everything below, once a link | a connection past them is closed unread, as today |
+| `LINK_TX_LANE_BATCHES` (new): the blocks a link's lanes hold, every priority together | the transmit rows of a link: that many blocks of the batch | `transport/link/tx/queue/size/*` summing above it is refused at the open by name |
+| `LINK_RX_POOL_BUFFERS` (new): the receive buffers a link keeps | the receive rows of a link: that many blocks of the batch | `transport/link/rx/buffer_size` over the batch above it is refused at the open by name, as a receive width above its capacity is (owner, 2026-12-22) |
+| `RING_RECORDS` | the loose records before Established, taken from the link's transmit rows | - |
+
+`allocation/mode` keeps its two values: `init` lends every block from the shape and `lazy` as a
+lane first wants one, as now, but the bytes of both lie in the arena from the open. A key the
+build cannot honour is refused; one it honours with memory it already holds is not.
+
+On a host the arena is one grant of the OS at the open (`ArenaMemory`, `crates/wz-capi-coop/src/arena.rs`);
+the pages of a link no face holds are never touched, so the worst case the profile states costs
+address space and not resident memory until a face uses it. An image lays the same rows in its
+static region. No image of the four (`pico-client-coop-nostd`, `pico-default`,
+`pico-api-coop-nostd`, `pico-ship-dll`) compiles `link-pipeline`; the zenoh-c ABI's
+`os-host` does (`crates/wz-capi-c/Cargo.toml:238`).
+
+## 4. The bodies it deletes
+
+- `PipelineBuffers` and its `BufferSource` impl (`link_storage.rs:368`-:466) and
+  `LinkSupply::Pipeline` with `wz_link_pipeline` (`crates/wz-capi-coop/build.rs:852`, :311):
+  `link-pipeline` becomes a shape of the lent rows (`wz_links_lent` with lanes), so the
+  `links_from` of the pipeline (`arena.rs:1927`) and the `PipelineBuffers::sized` of
+  `TransportRows::counted` (`arena.rs:1823`) go.
+- `RxRegion::kept`, `RxBytes::Kept`, `RxRegion::is_kept` and `RxRegion::buffers`
+  (`records.rs:684`, :806-:830): the pool is the link's rows.
+- `RegionBytes::Lanes(Box<TxLanes>)` (`records.rs:48`) and `TxRegion::lanes` (:161): the lanes
+  are a value over the link's rows, no box.
+- `TxLanes::new`'s `Vec` book (`lanes.rs:321`-:337), `TxLanes::shape`'s `fresh` and `made`
+  (:393-:422) and the two `heap_cells` of the lanes (:406, :440): the book is an array of the
+  build's `RING_RECORDS + LINK_TX_LANE_BATCHES`, each block a row.
+- `StreamFlow::keep_pool`'s take of a pool of the heap (`stream_link.rs:3736`-:3767): the pool is
+  there from the link's making; what stays is the carry of the handshake's unread bytes to the
+  pool's first block where the handshake read into another.
+
+After the owner's answer on the on-use form, if it is "at the open" (A4): `HeapBuffers`
+(`link_storage.rs:254`-:358), the heap arm of `Option<LinkTables>` (`heap_link_buffers`, :485,
+and `own_tx`, :513), `LinkSupply::OnUse`, `RegionBytes::Heap`, `RxBytes::Heap`,
+`TxRegion::heap`, `try_heap`, `for_link`, `try_for_link`, `TxAsk`, `heap_cells`, `cells_of`,
+`link_shape` (`records.rs:42`, :108-:152, :585-:664, :673), `OnUsePlaces` and `OnUseRows`
+(`registry.rs:1061`-:1134) with `once_rows`'s made-on-use rows, and `LinkRooms::make`
+(`engine.rs:5634`). These are the same bodies section 10.5 of `docs/c-abi-no-heap-pools.md`
+names for step 5 of the replacement `NH-coop` (`link_cells::OnHeap` with
+`link_storage::HeapBuffers`): this replacement takes them (the coordinator, 2026-12-22), and
+`NH-coop` deletes them no more, so each body has one owner. `link_cells::OnHeap`, the kind
+whose source `HeapBuffers` is, goes with it.
+
+## 5. Steps
+
+Every step keeps the tests green and lands as it is ready. Each starts on main after
+`NH-ext-chain` (`nh-ext-1222`) landed.
+
+- **A1**: this note and its register row (`deploy/size-steps/register/AO.toml`).
+- **A2**: the two counts (`LINK_TX_LANE_BATCHES`, `LINK_RX_POOL_BUFFERS`) as limits of
+  `deploy/wz-config.toml` with the generator's output, their refusal at the open where a
+  document asks above them, and the arena's rows for them where the build carries
+  `link-pipeline`. Nothing reads the rows yet. Red first: an open whose queue sizes or receive
+  buffer ask one block past a count is refused by the count's name; one at the count opens.
+- **A3**: the lanes and the pool over those rows, and the deletions of section 4's first list.
+  C1 to C4 go. Red first: the two `listener_heap` tests under `c-library-form` with
+  `link-pipeline` and without `tables-on-use`, and the pipeline's own tests
+  (`docs/design/link-buffer-supply.md` section 5, S3) with their heap counts replaced by the rows
+  lent: `init` lends every block at the shape, `lazy` one a lane at its first lend, a full lane
+  refuses, the pool keeps its count through a read.
+- **A4**: after the owner's answer on `CONFIG_WZ_TABLE_MEMORY_ON_USE`, and only if it is "at the
+  open": the second list of section 4, C5 and C6 with it. C7 is that answer's own lane.
+
+The two tests turn green under `--all-features` only when A4 has landed and C7's lane has: under
+`wz_on_use` C5 to C7 are allocations after the open by that form's design. If the answer keeps
+the on-use form, the tests cannot be green in that form without a change of what they hold
+(`SESSION_FIXED_STORAGE` alone), which is the coordinator's to decide, not this lane's.
+
+## 6. Bytes and RAM
+
+- The four images: none compiles `link-pipeline`, so A2 and A3 are 0 B in each, the deleted
+  bodies and the new ones alike: only `wz-capi-c` names `wz-capi-coop/link-pipeline`
+  (`crates/wz-capi-c/Cargo.toml:238`), and `cargo tree -p wz-capi-pico -e features -i wz-runtime-coop`
+  of the default form names no `link-pipeline`. A2's limits are read by no code of those forms. A4 moves them, by the answer;
+  its completion table is made from their explain reports when the answer comes.
+- The zenoh-c ABI (`wz-capi-c`, `os-host`), not one of the four: text, estimate -400 to +200 B
+  (the book's growth and the boxed lanes go, the rows' carving comes); RAM, the arena grows at the
+  open by `links x (LINK_TX_LANE_BATCHES + LINK_RX_POOL_BUFFERS) x batch` of address space, of
+  which a face's share is touched when the face uses it, and the heap after the open falls by the
+  same at every face. The C1cc legs that read the zenoh-c heap's growth on traffic
+  (`crates/wz-integration-tests/tests/it/files/zenoh_c_link_resources_twice_and_diff.rs`) read
+  then no growth after the open on wz, by this ruling: their relation is the coordinator's to
+  restate.
+- Stack: the book becomes an array in the link's row, not on the stack; no frame grows.
+
+## 7. Tests
+
+- Red before A3, green after, unchanged: the two `listener_heap` tests in a form with
+  `c-library-form` and `link-pipeline` and without `tables-on-use`. Under `--all-features`
+  after A4 and C7's lane.
+- `tests::listener_heap::a_listener_takes_a_peers_face_and_its_puts_as_a_clients` keeps its
+  `wz_on_use` arm until A4.
+- The pipeline's tests in `wz-runtime-coop` and `wz-session-core` (the lanes' order, the pool's
+  carry, the Close last) keep their assertions; the ones that count blocks of the heap count rows
+  lent instead.
+
+## 8. The anonymous memory of a process: the plan of its split
+
+The coordinator's reading of d9's R4 (2026-12-22): the library's code pages are fewer for wz in all
+three cells, but its anonymous memory is 272 to 324 KiB against the reference product's 148 to
+168 KiB, 124 to 148 KiB more. The threads' stacks are the stack lane's (`ST`); what a session's
+image, its arena and the buffers the open takes hold of it is this replacement's to account for.
+Sections 8.1 to 8.4 are read off the code; section 8.3 is what d9 measured (R4, M1 to M5), and
+sections 8.5 to 8.7 place d9's written pages on the rows of the block and set the steps.
+
+### 8.1 The classes
+
+Each anonymous mapping of the process at R4's moment is put in one class, by its name in
+`/proc/<pid>/smaps` or, unnamed, by its size and its address against the blocks the session
+reports. The figure of a class is its `Private_Dirty`: the pages written, which is what resident
+anonymous memory is; `Size` (address space) is kept beside it, as a page reserved and never
+written is no RAM on a host.
+
+| class | how a mapping is put in it | owner |
+|-------|----------------------------|-------|
+| K1 thread stacks | a mapping of the thread stack size (8 MiB by default) behind a guard page, one a thread | `ST` |
+| K2 the main heap | `[heap]` (the program break) | split by K4 to K7 |
+| K3 the allocator's other arenas | the per-thread arenas glibc makes for a thread that allocates (64 MiB of address space each, most `---p`) | split by K4 to K7 |
+| K4 the session's block | on a host, in the pico ABI as in the zenoh-c ABI, `HostPages`: a mapping of its own, fresh pages said zero (`crates/wz-capi-pico/src/session.rs:4451`, `PRESET_MEMORY`; the process pools' region is the same memory, `process_pool.rs:2145`); `AllocatorMemory` only off a host (`process_pool.rs:2162`, `session.rs:4593`) | this replacement |
+| K5 the state and the engine | where the tables take their memory on use, an allocation each apart from the arena (`tables-on-use` in `crates/wz-capi-coop/Cargo.toml`), and `OwnHandle` (`crates/wz-capi-coop/src/arena.rs:5053`) | this replacement |
+| K6 the buffers a link takes | in the pico ABI's form (`LinkSupply::OnUse`), `HeapBuffers`: a receive buffer and `LINK_TX_SLOTS` slots each link, taken of the allocator as the link opens (`crates/wz-runtime-coop/src/link_storage.rs:336`) | this replacement (A4) |
+| K7 the process pools and the tables taken on use | the ABI's object pools (`process_pool.rs`) and the on-use columns (`on_use::take_rows`) | the on-use answer, and `NH-coop` for the pools |
+| K8 the rest | what no class above takes | read case by case |
+
+### 8.2 Written or only reserved, read off the code
+
+- K4 with `HostPages`: fresh pages said zero (`ArenaMemory::reserves_zeroed`, `arena.rs:4722`),
+  laid over as they lie, so a row the session does not use is never written and never resident
+  (`arena.rs:4774`-:4780). Its `Size` is the reservation and its `Private_Dirty` the rows used. It
+  is the pico ABI's block on a host too (section 8.5), so the first suspect of section 8 as it was
+  first written, an arena on the allocator, is not the gap: the gap is which rows are written.
+- K4 with `AllocatorMemory` (off a host): not said zero (`arena.rs:4755`-:4761), so the open writes
+  every row that must read empty and no other.
+- K5 and `OwnHandle`: zeroed allocations (`take_block(layout, true)`, `arena.rs:5067`); glibc's
+  `calloc` writes the zeros of a block it carves from pages used before and not of a fresh one.
+- K6: each buffer zeroed as it is taken (`zeroed_bytes`, `records.rs:592`, :724), then written
+  by what the link reads and sends: a receive buffer up to the largest batch read, a slot up to
+  the largest frame sent.
+- zenoh-pico, the same classes: its transport's two buffers of 2,048 B at the open, its peers'
+  nodes of 248 B, its session's tables on use (section 2), all of the allocator, so in K2 or K3;
+  no arena, so no K4.
+
+### 8.3 What d9 is asked to measure
+
+Each item in the cells of R4, for wz and the reference product, at R4's moment:
+
+- **M1**: `/proc/<pid>/smaps` whole (every mapping's `Size`, `Rss`, `Private_Dirty`,
+  `Anonymous`, its permissions and its name), so the table of 8.1 is filled from one read.
+- **M2**: the allocator's own figures at the same moment (`malloc_info`, or `malloc_stats`
+  called from a debugger): how many arenas, each one's bytes in use and free, so K3 is split from
+  K2 and what glibc holds free from what the program holds.
+- **M3**: the threads (each one's stack mapping by its stack pointer) and the session's report of
+  its memory (`zext_session_get_memory`, its rows): the base and the bytes of the arena, so K4 is
+  found by address.
+- **M4**: R4 once more with `MALLOC_ARENA_MAX=1`, both products: K3's share as one figure.
+- **M5**: the anonymous figure with no face, one face and two faces taken: the share a face adds,
+  K6 and K7, apart from the open's.
+
+### 8.4 What follows from the split
+
+- A class written at the open that the session does not use is this replacement's to leave
+  unwritten: on fresh pages a row that is empty at zero needs no write. Section 8.5 names the rows
+  and section 8.7 the steps.
+- A class that grows with the faces (K6) is A3's and A4's, whose rows lie in the arena from the
+  open: written only as a face uses them.
+- K1 goes to `ST`; K3, if it is the allocator's arenas of threads that allocate, is the allocations
+  after the open that this replacement deletes and the stack lane's thread count, read together.
+
+### 8.5 Where d9's written pages lie
+
+The twin d9 measured is `pico-ship-dll` (`deploy/image_forms.toml`) under
+`configs/profiles/host-peer-admin.conf`, whose `CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y` leaves
+`tables-on-use` off: the open lays the session's tables out in one block (a region), the head
+(the state's region and the engine), the application's rows after it, and the arena last
+(`crate::image::take_with_arena`, `crates/wz-capi-coop/src/image.rs`), on `HostPages`. So d9's
+range of 868 pages (dial) or 976 (listen) above the read thread's stack is that one block whole,
+the listen's pages 868 to 974 among them: the arena is the block's last bytes, so an arena row is
+named from the block's end and a head part from its start. The process pools' region (2,416 pages)
+is the mapping above it.
+
+Four probes print the parts (`--ignored` measurements, run once through bx; none is a check):
+
+- `wz-capi-pico` `session::preset_region_tests::the_block_of_each_shape_by_part_measured`,
+  pico's own types, the twin's features, the profile's four `CONFIG_WZ_LIMIT_*` lines as
+  `WZ_LIMIT_*`: engine 12,944 B; the dial role's block 2,854,880 B (697 pages), its head and
+  application rows 2,200,288 B, its arena 654,592 B (places 44,256 B of it); the listener's block
+  3,259,920 B (796 pages), arena 1,059,632 B (places 99,616 B).
+- `wz-capi-coop` `engine::image_layout::print_the_parts_of_a_sessions_image`,
+  `tests::arena_host::print_where_each_row_of_a_sessions_block_lies` and
+  `engine::registry::placed::tests::print_where_each_column_of_the_application_rows_lies`, the same
+  form over the coop tests' types (`HostLinks`, `PortCallbacks`): the head by field, the
+  application rows by column, the arena by row. Their offsets differ from pico's by the types (the
+  ABI's places are none under `PortCallbacks`), not by the order.
+
+d9's blocks are 697,696 B (dial) and 735,744 B (listen) larger than the pico probe's. The twin's
+build holds its profile's whole `WZ_LIMIT_*` environment, the probe four lines of it; where the
+difference lies is Q1, which the pico probe run in d9's build tree answers. Until then the head is
+placed from the block's start, the arena from its end, and the application rows between.
+
+| d9's pages (dial; listen) | part | bytes | written |
+|---------------------------|------|------:|---------|
+| 0, 2-4; 0, 2-5 | head: the count (48 B), the state's region (13,552 B: the registry's half, the state's places, the key arena), the engine (12,944 B: its half 1.9 KB, the faces' table, `prepared` 8,472 B, the verdicts 548 B) | 26,5xx | at the open: the count, the key arena's head, and the engine field by field (`engine/open/region.rs`), its zero fields too |
+| 7-11 | application rows: the watchers' columns, the keys' index (332 x 8) and rows (332 x 40) | 16,192 | as a key is declared |
+| 11-13, 15-19; same | the entities' index (232 x 8) and rows (232 x 192) | 46,400 | as an entity is declared |
+| 25 (rtt, listen) | the write filters' index (132 x 8) and rows (132 x 160) | 22,176 | as a publisher is declared |
+| 36-37 (pub, ping, pong; not sub) | the pending gets' index (10,008 x 8) | 80,064 | as a get waits, or what the twin's larger rows put here (Q1) |
+| 633, 639, 642-643 (644 at rtt-1024); 649 | the pending gets' rows (10,008 x 208, `MAX_PENDING_QUERIES` 10,000) and the held replies (8 x 1,432): 2,093,120 B in coop's layout, more in the twin's (Q1); which of their rows these pages hold is Q2 | 2,093,120 | at run time |
+| arena's first 11; 12 | the faces' rooms, the runtime's span, the ABI's places (the twin's 44,256 / 99,616 B less those), the endpoint texts, the receive and transmit rows | - | rooms and runtime at the open; the link rows not (the twin reads and sends through the pools) |
+| 790; 868-869, 871-872 | the reassembly chains (2 or 3 x 300,000, `PICO_FRAG_MAX_BYTES`) | 600,000; 900,000 | at run time, which chain's which bytes is Q2 |
+| 865-867; 954-959 | the peers' alias and declaration pools, the row directory, the read waits, the port's row, and the dial role's face row (6,528) | 10,0xx; 33,1xx | at the open and the first peer |
+| -; 961, 963-964, 966, 968, 970, 972, 974 | the listener's 11 face places, 6,528 B each, one page of each present | 71,808 | read, not written, as d9 reads it: the listen form's present pages exceed its `Rss` by 9, a page read and never written being the kernel's zero page, and these alternating pages are the candidates. The places are zero until a face takes one (`engine/open/region.rs:388`); what reads each is Q3 |
+
+The process pools' region: page 0 the context's head (`process_pool.rs:1674`); 3, 94-95 and 99 the
+marks and slots of the kinds the session took; 922-923 the payload allocator's control words and
+its free block's head (`crates/wz-heap/src/tlsf.rs:151`-:160, `NONE` written in every second-level
+word); 2414-2415 the free block's last word (`write_free`, `tlsf.rs:506`).
+
+Q1 to Q3 go to d9: the pico probe in the twin's build tree (Q1), and a write watch on the pages
+633 to 649, 790 and 868 to 974 at the open and at the first put (Q2, Q3).
+
+### 8.6 The target, by role
+
+d9's figures of R4 (each the median of 3, KiB): the process's anonymous `Rss` (`RssAnon`), wz and
+the reference product on the same line, and wz's parts. The second thread's mapping is its stack
+and the block and the pools above it in one VMA (d9's split by `pagemap`); the reference's is its
+receive thread's stack alone. "Other" is the library's rest that the reference has not: RELRO 12,
+`.bss` 4, the 4 KiB mapping 4, and the main thread's stack over the reference's. The programs'
+own `.data` and `.bss`, -28 to -40 in wz's favour, differ by their sources and stay as they are.
+
+| role | wz | reference | gap | thread stack (ref) | block + pools now | other | block + pools at most, with `ST` and other gone |
+|------|---:|----------:|----:|------:|------:|------:|------:|
+| pub (dial) | 276 | 148 | +128 | 12 (8) | 124 (88 + 36) | +28 | 28 |
+| sub (listen) | 296 | 168 | +128 | 16 (12) | 140 (104 + 36) | +24 | 40 |
+| ping (dial) | 296 | 148 | +148 | 16 (8) | 132 (96 + 36) | +32 | 24 |
+| pong (listen) | 316 | 168 | +148 | 20 (12) | 156 (120 + 36) | +24 | 40 |
+
+The block and the pools alone cannot close the gap: at zero they leave pub at +4 and ping at +16
+with the other shares in place. So the target is the last column, reached together with `ST`'s
+thread stack and the other shares. What must stay written is the head's written pages (2 after
+A6), the pools' context and one free block (2), each table's first row (3 to 4 after A7) and a
+face's row (1 to 2): 32 to 40 KiB. That meets sub and pong, and leaves pub and ping 4 to 16 KiB
+over: those pages are the next step's, read from d9's measure after A7.
+
+### 8.7 The steps, and the bodies each deletes
+
+Each step lands as it is ready, is measured by d9's split of R4 again, and records its deltas in
+`deploy/size-steps/register/AO.toml`.
+
+- **A5** (this one): the four probes of section 8.5 and this section. Deletes nothing.
+- **A6, rows empty at zero are not written** (fresh pages read zero):
+  - the payload allocator's control: `NONE` encoded so that an empty second-level word is zero,
+    and the free block that ends at the area's end with no last word; deletes the open's loop over
+    the control words (`tlsf.rs:151`-:160) and the last word of that block (`write_free`'s
+    `.write(bytes)`, `tlsf.rs:515`, for it). Pools 36 to about 24.
+  - the engine: a field whose value at the open is all zero bytes is not written over the zeroed
+    image; deletes those writes of the open (`engine/open/region.rs`, the engine's fields) and
+    leaves `prepared` and the verdicts unwritten until used. Head 4-5 pages to 2-3.
+  - the listener's face places read at the open (Q3): a read of a zero page costs no `Rss`, so
+    this is not counted in the targets; if Q3 finds writes, they go here.
+- **A7, the rows written first lie together**: the application rows' columns laid out with every
+  index column first and together after the head, the rows' columns after them and the pending
+  gets' last; a table's slots taken from its first row, so the rows a session uses first lie on
+  each column's first page. Deletes the present order of the columns (`CoopTables::places`,
+  `app_lines` in `engine/registry/placed.rs`) and, if Q2 shows the pending gets' rows taken
+  from the far end, that order of their free slots. Application rows 9-14 pages to 3-4.
+- **A2 to A4**: as section 5; A2 starts once `NH-ext-chain` has landed.
+
+A6 goes first: it touches no layout. A7 changes the
+layout of the application rows, so it follows A6's measure.

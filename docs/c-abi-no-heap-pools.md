@@ -1546,7 +1546,9 @@ section 4):
   without `alloc`, its rows lent by the open as the core's are.
 - The heap forms of the three stores (`chunks`, `byte_cells`, `link_cells`): `HeapByteCells`,
   `link_cells::OnHeap` with `link_storage::HeapBuffers`, and `wz_heap::take_block` where the
-  chunks' pool is taken of the heap. The lent forms the open already reserves (`LentByteCells`,
+  chunks' pool is taken of the heap. `link_cells::OnHeap` and `link_storage::HeapBuffers` are
+  taken by the replacement `AO` (`docs/size/steps/listener-face-at-open.md` section 4), not by
+  this one: one owner for each body. The lent forms the open already reserves (`LentByteCells`,
   `LentBuffers`, the arena's chunk table) are the one form, so no image reaches the heap
   through them. This takes the place of the ruling of 2026-12-17 that kept their heap
   (`docs/size/steps/per-session-bound.md`): without it no image is built without an allocator.
