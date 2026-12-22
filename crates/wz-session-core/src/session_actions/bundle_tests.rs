@@ -18431,7 +18431,9 @@ mod ring_lend {
                 ),
                 deadline: PushDeadline::new(false, &tx_queue()),
             },
-            &Put { value },
+            crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
+                Put { value }.write_wire(out)
+            }),
         );
         match pushed {
             Pushed::Written(Ok(outcome)) => Some(outcome),
