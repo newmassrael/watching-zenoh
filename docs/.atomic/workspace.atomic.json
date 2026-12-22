@@ -9121,6 +9121,99 @@
       "carry_forward_bullets": [
         "RL-2, RL-8 and RL-9 remain in the replacement."
       ]
+    },
+    "Round 6780": {
+      "decision_summary": "C4-2 declaration step: the GNU/Linux C library package is laid out by the plan of its own callgrind trace, so lanes C1st and C1sp need valgrind. Declared as a lane need (runci_plan LANE_COMMANDS), the repo's form for a program bx runs; no new job or leg; capi-c-arms already installs valgrind.",
+      "changes_bullets": [
+        "scripts/lib/runci_plan.py: C1st needs valgrind; C1sp needs valgrind.",
+        "scripts/lib/apt_package_census.py: valgrind row for capi-c-arms."
+      ],
+      "verification_bullets": [
+        "runci_plan --selftest rc 0; runci_plan --check rc 0 (through bx).",
+        "apt_package_census --selftest rc 0; --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C4-2 steps b (matrix tool package-plan), a (size gate reads link A) and c (release links its own plan) follow in that order."
+      ]
+    },
+    "Round 6781": {
+      "decision_summary": "The performance matrix makes the plan a package's library is linked by, by its one body: `pico-compare.sh package-plan` takes the first link and the headers of that same build, and writes the run-text list from the matrix's own trace (the external probe compiled against those headers, lay-out-external), keyed by run_text.plan_key. It takes no profile: a capability door, a defconfig build or a preset list changes the build as a profile does, and headers made again from a profile could give the probe other struct sizes than the library's. No Linux reader of the matrix uses the committed list any more: a side without a plan of its own build is refused, never laid out by the committed list. This is step b of the Linux release's own layout (docs/design/rss-parity.md 7.6) and lands before steps a and c.",
+      "changes_bullets": [
+        "scripts/pico-compare.sh: new subcommand package-plan --first-link LIB --include DIR --out LIST [--store DIR] (rc 0 with the list written, 2 with the reason; a first link that is no ELF of this host's machine, or headers with no zenoh-pico/config.h, are refused); whether the probe runs over the program's transport is read from that config.h's ZEXT_FEATURE_APP_TRANSPORT and refused when it is not defined once; perf_package_arm runs wz_package --first-link, package-include, package-plan and wz_package --run-text; the committed mode of perf_layout/stamped_layout, arm W's list check, run-text, PICO_CMP_FAULT_ADD and the pair mode's committed fallback are refused with a sentence.",
+        "scripts/host-bench/perf_matrix.py: run-text-check takes SCRIPT as a required argument; pair_layout refuses a side with no plan of its own build; the first_link calls and their selftest are gone, a first link that already holds .text.run is refused.",
+        "scripts/pico-compare.sh selftest: the tool_refusal arm reads its expected sentence apart; under bash 5.2 the case pattern *\"${p#*:}\"* matched no empty word and the arm was red on main."
+      ],
+      "verification_bullets": [
+        "perf_matrix.py --selftest: 326/326 arms pass.",
+        "pico-compare.sh selftest: passed, with the package_plan arms (arguments, input refusals, the transport reading); on origin/main it failed at tool_refusal, fixed here.",
+        "bash -n scripts/pico-compare.sh: rc 0. shellcheck: same notes as origin/main.",
+        "static gates that read these files: python_floor_lint, soft_job_gate, feature_public_surface_census, wz_config --check, reason_citation, logic_census_coverage, nondefault_feature_legs, abi_register, gate_provenance_lint, stack_bound --contract, prose_dep_graph, wz-verify facade_forward, prose_feature, deterministic_test_layer, fact_owner --check: all rc 0.",
+        "Not run: a real package-plan run on a host (step a wires wz_package to it)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Until step a lands, the release cases still lay out by the committed list, so perf, PICO_CMP_FIRST_LINK=1 and perf-arms are refused by the first-link check; step a must follow this landing.",
+        "Remaining Linux readers of crates/wz-capi-pico/link/run-text.ld belong to step c: crates/.cargo/capi-run-text.toml, wz-cdylib-build pico.rs, capability_cost_gate.py, capi_library_build.py selftest text, run_text.py's Linux default and selftest, and scripts/lib/lanes.toml C0hb and the opcount lanes.",
+        "The tracer is not declared as a tool of the package lanes in bx.toml; step a needs it."
+      ]
+    },
+    "Round 6782": {
+      "decision_summary": "Four of the 14 tests always failing in wz-capi-coop --all-features --lib tested a fixed pool while the build's chains grow to max_message_size (grow-with-peers, 12726aec28e). The product is right; the tests' cfg was wrong. They now run only where chains do not grow, as the rest of their files do.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests: face_routers pool-of-one tests and their helper, on_use sized_by_the_plan, sim::links_keep_nothing gain not(grow-with-peers)."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: test result: FAILED. 2257 passed; 10 failed; 30 ignored; 0 measured; 0 filtered out; finished in 85.67s; 14 -> 10 failing, 0 new.",
+        "nondefault_legs forms --judge: 2 of 2 compile, rc 0.",
+        "The growing form stays covered by face_rejoin::a_growing_session_rejoins."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "10 remain: 4 relisten_heap and 2 promised_put_heap (tables-on-use, owner question), 2 listener_heap (extension chain copies, fix in progress), atomic_tx and link_sets (bisecting)."
+      ]
+    },
+    "Round 6783": {
+      "decision_summary": "C4-2 step a: the size gate reads the release form's first link; the release case no longer carries the committed run-text list. Step b (package-plan, 3355) landed first so the matrix self-tests stay green.",
+      "changes_bullets": [
+        "scripts/lib/capability_cost_gate.py: release_form drops capi-run-text; case_build no longer calls first_link.",
+        "docs/design/rss-parity.md 7.6: order b, declaration, a, c."
+      ],
+      "verification_bullets": [
+        "capability_cost_gate --selftest 262/262 rc 0.",
+        "capability_cost_gate --check: the same findings on origin/main (compiler locks, export-count pins); none about run-text, plan or .text.run.",
+        "size-verdict vs merge base: nostd -4, pdef 0, api -39, ship 0 flash; RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step c (release links its own plan; Linux readers of the committed list go to 0, Windows keeps it until C4-5) follows."
+      ]
+    },
+    "Round 6784": {
+      "decision_summary": "Test determinism: the quiet-read count tests that a second thread drove (connection arriving, input held, datagram sorted behind a walk) move into the world; each act runs as a hook on the read's own thread. det-move and det-next moved the earlier host tests the same way. Test code only; product bytes unchanged.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests: quiet_read.rs, sim.rs (Dialler, team helpers gated by their users), listen_host.rs (five tests and helpers deleted), app_listen.rs.",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs: cfg(test) hooks only; Takes::walk_holds and the hold_walk spin deleted.",
+        "docs/deterministic-tests/counting-tests.md 3.5."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib (at the det-harn merge): 2256 passed, 14 failed, all already failing on main; 0 new.",
+        "nondefault_legs forms --judge: 30 of 30 compile at 489c01478fc (forms 9, 12, 18, 24, 30 fixed on the way)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The two chain-staged host tests stay: a second thread holds the face's slot by design."
+      ]
     }
   },
   "inventory_entries": {

@@ -225,6 +225,9 @@ _add("valgrind", "Layer Zpu plays zenoh-pico's leak script (tests/memory_leak.py
 _add("valgrind", "Layers Irg, Irs and Ird count the instructions of the pico library's operations under "
      "its callgrind (scripts/pico-compare.sh opcount-pair), which measures nothing without it.",
      ["pico-opcount"])
+_add("valgrind", "Layers C1st and C1sp build the GNU/Linux C library a package ships laid out by the "
+     "plan of its own callgrind trace (wz_package.py, run_text.TEXT_TRACE_TOOL), which the package "
+     "build refuses to make without it.", ["capi-c-arms"])
 
 
 # bindgen, which is where libclang is consumed. 25.2 MB of a 32.3 MB job, and
