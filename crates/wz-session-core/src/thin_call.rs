@@ -27,35 +27,57 @@
 /// A signature over type parameters names them after the type's name, and their bounds, if any,
 /// in brackets after the signature, as a `where` clause would hold them (a bracket ends them where
 /// a macro could not tell a bound's last token from the end of the signature):
-/// `struct OnRow<T>: FnMut(row: &mut T) where [T: ?Sized + Row];` declares `OnRow<'f, T>`.
+/// `struct OnRow<T>: FnMut(row: &mut T) where [T: ?Sized + Row];` declares `OnRow<'f, T>`. A
+/// signature over a named lifetime, one an argument is borrowed for that the closure may keep,
+/// names it first: `struct OnName<'a>: FnMut(name: &'a str);` declares `OnName<'f, 'a>`.
 ///
 /// Like a `&'f mut dyn FnMut`, the type is neither `Send` nor `Sync`, and it holds the closure
-/// mutably borrowed for as long as it lives.
+/// mutably borrowed for as long as it lives; `reborrow` lends it on for a shorter borrow, as
+/// `&mut *f` does a `&mut dyn FnMut`.
 #[macro_export]
 macro_rules! thin_fn_mut {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident <$($lt:lifetime),+ $(, $gen:ident)* $(,)?>:
+            FnMut($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $(where [$($bound:tt)*])?;
+    ) => {
+        $crate::thin_fn_mut! {
+            @emit [$(#[$meta])*] [$vis] $name [$($lt),+] [$($gen),*]
+            ($($arg: $ty),*) [$(-> $ret)?] [$($($bound)*)?]
+        }
+    };
     (
         $(#[$meta:meta])*
         $vis:vis struct $name:ident $(<$($gen:ident),+ $(,)?>)?:
             FnMut($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $(where [$($bound:tt)*])?;
     ) => {
+        $crate::thin_fn_mut! {
+            @emit [$(#[$meta])*] [$vis] $name [] [$($($gen),+)?]
+            ($($arg: $ty),*) [$(-> $ret)?] [$($($bound)*)?]
+        }
+    };
+    (
+        @emit [$(#[$meta:meta])*] [$vis:vis] $name:ident [$($lt:lifetime),*] [$($gen:ident),*]
+        ($($arg:ident: $ty:ty),*) [$(-> $ret:ty)?] [$($bound:tt)*]
+    ) => {
         $(#[$meta])*
-        $vis struct $name<'f $($(, $gen)+)?> $(where $($bound)*)? {
+        $vis struct $name<'f, $($lt,)* $($gen,)*> where $($bound)* {
             ctx: ::core::ptr::NonNull<()>,
             call: unsafe fn(::core::ptr::NonNull<()> $(, $ty)*) $(-> $ret)?,
-            borrow: ::core::marker::PhantomData<(&'f mut (), $($(fn() -> *const $gen,)+)?)>,
+            borrow: ::core::marker::PhantomData<(&'f mut (), $(&$lt (),)* $(fn() -> *const $gen,)*)>,
         }
 
-        impl<'f $($(, $gen)+)?> $name<'f $($(, $gen)+)?> $(where $($bound)*)? {
+        impl<'f, $($lt,)* $($gen,)*> $name<'f, $($lt,)* $($gen,)*> where $($bound)* {
             /// Borrow `f` for as long as this callback lives.
             #[inline]
             $vis fn new<F: FnMut($($ty),*) $(-> $ret)? + 'f>(f: &'f mut F) -> Self {
-                unsafe fn call<F $($(, $gen)+)?>(
+                unsafe fn call<$($lt,)* F, $($gen,)*>(
                     ctx: ::core::ptr::NonNull<()>
                     $(, $arg: $ty)*
                 ) $(-> $ret)?
                 where
                     F: FnMut($($ty),*) $(-> $ret)?,
-                    $($($bound)*)?
+                    $($bound)*
                 {
                     // SAFETY: `ctx` is the `&'f mut F` `new` was given, made of `F` and not used by
                     // any other path while the callback that holds it borrows it.
@@ -64,10 +86,19 @@ macro_rules! thin_fn_mut {
                 }
                 Self {
                     ctx: ::core::ptr::NonNull::from(f).cast::<()>(),
-                    call: call::<F $($(, $gen)+)?>,
+                    call: call::<F, $($gen,)*>,
                     borrow: ::core::marker::PhantomData,
                 }
             }
+
+            /// Lend the borrowed closure on for as long as the answer lives, this callback unusable
+            /// meanwhile.
+            #[inline]
+            #[allow(dead_code, reason = "a callback handed down whole is not lent on")]
+            $vis fn reborrow(&mut self) -> $name<'_, $($lt,)* $($gen,)*> {
+                $name { ctx: self.ctx, call: self.call, borrow: ::core::marker::PhantomData }
+            }
+
             /// Call the borrowed closure.
             #[inline]
             #[allow(
@@ -76,9 +107,9 @@ macro_rules! thin_fn_mut {
                           dereferenced, if at all, by the closure's own unsafe block"
             )]
             $vis fn call(&mut self $(, $arg: $ty)*) $(-> $ret)? {
-                // SAFETY: `self.call` is `call::<F>` for the `F` `self.ctx` was made of (`new` sets
-                // both together and nothing else sets either), and `&mut self` makes this the one
-                // use of the closure's borrow while it runs.
+                // SAFETY: `self.call` is `call::<F>` for the `F` `self.ctx` was made of (`new` and
+                // `reborrow` set both together and nothing else sets either), and `&mut self` makes
+                // this the one use of the closure's borrow while it runs.
                 unsafe { (self.call)(self.ctx $(, $arg)*) }
             }
         }
@@ -96,24 +127,43 @@ macro_rules! thin_fn_mut {
 /// }
 /// ```
 ///
-/// Type parameters and their bounds are written as [`thin_fn_mut!`](crate::thin_fn_mut) takes
-/// them. The type is neither `Send` nor `Sync`.
+/// Named lifetimes, type parameters and their bounds are written as
+/// [`thin_fn_mut!`](crate::thin_fn_mut) takes them. The type is neither `Send` nor `Sync`.
 #[macro_export]
 macro_rules! thin_fn {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident <$($lt:lifetime),+ $(, $gen:ident)* $(,)?>:
+            Fn($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $(where [$($bound:tt)*])?;
+    ) => {
+        $crate::thin_fn! {
+            @emit [$(#[$meta])*] [$vis] $name [$($lt),+] [$($gen),*]
+            ($($arg: $ty),*) [$(-> $ret)?] [$($($bound)*)?]
+        }
+    };
     (
         $(#[$meta:meta])*
         $vis:vis struct $name:ident $(<$($gen:ident),+ $(,)?>)?:
             Fn($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $(where [$($bound:tt)*])?;
     ) => {
+        $crate::thin_fn! {
+            @emit [$(#[$meta])*] [$vis] $name [] [$($($gen),+)?]
+            ($($arg: $ty),*) [$(-> $ret)?] [$($($bound)*)?]
+        }
+    };
+    (
+        @emit [$(#[$meta:meta])*] [$vis:vis] $name:ident [$($lt:lifetime),*] [$($gen:ident),*]
+        ($($arg:ident: $ty:ty),*) [$(-> $ret:ty)?] [$($bound:tt)*]
+    ) => {
         $(#[$meta])*
-        $vis struct $name<'f $($(, $gen)+)?> $(where $($bound)*)? {
+        $vis struct $name<'f, $($lt,)* $($gen,)*> where $($bound)* {
             ctx: ::core::ptr::NonNull<()>,
             call: unsafe fn(::core::ptr::NonNull<()> $(, $ty)*) $(-> $ret)?,
-            borrow: ::core::marker::PhantomData<(&'f (), $($(fn() -> *const $gen,)+)?)>,
+            borrow: ::core::marker::PhantomData<(&'f (), $(&$lt (),)* $(fn() -> *const $gen,)*)>,
         }
 
-        impl<'f $($(, $gen)+)?> ::core::clone::Clone for $name<'f $($(, $gen)+)?>
-        $(where $($bound)*)?
+        impl<'f, $($lt,)* $($gen,)*> ::core::clone::Clone for $name<'f, $($lt,)* $($gen,)*>
+        where $($bound)*
         {
             #[inline]
             fn clone(&self) -> Self {
@@ -121,22 +171,22 @@ macro_rules! thin_fn {
             }
         }
 
-        impl<'f $($(, $gen)+)?> ::core::marker::Copy for $name<'f $($(, $gen)+)?>
-        $(where $($bound)*)?
+        impl<'f, $($lt,)* $($gen,)*> ::core::marker::Copy for $name<'f, $($lt,)* $($gen,)*>
+        where $($bound)*
         {
         }
 
-        impl<'f $($(, $gen)+)?> $name<'f $($(, $gen)+)?> $(where $($bound)*)? {
+        impl<'f, $($lt,)* $($gen,)*> $name<'f, $($lt,)* $($gen,)*> where $($bound)* {
             /// Borrow `f` for as long as this callback, or a copy of it, lives.
             #[inline]
             $vis fn new<F: Fn($($ty),*) $(-> $ret)? + 'f>(f: &'f F) -> Self {
-                unsafe fn call<F $($(, $gen)+)?>(
+                unsafe fn call<$($lt,)* F, $($gen,)*>(
                     ctx: ::core::ptr::NonNull<()>
                     $(, $arg: $ty)*
                 ) $(-> $ret)?
                 where
                     F: Fn($($ty),*) $(-> $ret)?,
-                    $($($bound)*)?
+                    $($bound)*
                 {
                     // SAFETY: `ctx` is the `&'f F` `new` was given, made of `F`; a shared borrow
                     // is all a call takes, however many copies of the callback make one.
@@ -145,7 +195,7 @@ macro_rules! thin_fn {
                 }
                 Self {
                     ctx: ::core::ptr::NonNull::from(f).cast::<()>(),
-                    call: call::<F $($(, $gen)+)?>,
+                    call: call::<F, $($gen,)*>,
                     borrow: ::core::marker::PhantomData,
                 }
             }
@@ -165,6 +215,21 @@ macro_rules! thin_fn {
             }
         }
     };
+}
+
+crate::thin_fn_mut! {
+    /// What a reader hands each slice of bytes to, in order.
+    pub struct OnBytes: FnMut(bytes: &[u8]);
+}
+
+crate::thin_fn_mut! {
+    /// A step a caller hands to be run where the callee chooses: under a lock, or in a scope.
+    pub struct Step: FnMut();
+}
+
+crate::thin_fn! {
+    /// Whether a borrowed item is answered: what a sweep asks of each item it reads.
+    pub struct Consult<K>: Fn(item: &K) -> bool where [K: ?Sized];
 }
 
 #[cfg(test)]
@@ -283,6 +348,47 @@ mod tests {
         assert_eq!(callback.call("four"), 4);
         assert_eq!(callback.call(""), 0);
         assert_eq!(seen, 2);
+    }
+
+    fn twice(mut each: OnCount<'_>) {
+        each.call(1, 1);
+        each.call(2, 1);
+    }
+
+    /// A callback lent on calls the closure it was lent from, and the lender calls it again once
+    /// the loan ends. Turned red by a `reborrow` that hands on another closure or loses the call.
+    #[test]
+    fn a_reborrowed_thin_callback_calls_its_lenders_closure() {
+        let mut total = 0u32;
+        let mut add = |count: u32, scale: u32| total += count * scale;
+        let mut callback = OnCount::new(&mut add);
+        twice(callback.reborrow());
+        callback.call(10, 1);
+        assert_eq!(total, 13);
+    }
+
+    crate::thin_fn_mut! {
+        /// A name the closure may keep for as long as the names it is read from.
+        struct OnName<'a>: FnMut(name: &'a str);
+    }
+
+    /// A signature over a named lifetime lets the closure keep the borrow it is handed past the
+    /// call. Turned red by a macro that makes the argument's lifetime higher-ranked (the closure
+    /// then cannot store it).
+    #[test]
+    fn a_thin_callback_over_a_named_lifetime_lets_its_closure_keep_the_borrow() {
+        let names = ["a", "bc"];
+        let mut kept = [""; 2];
+        let mut at = 0usize;
+        let mut keep = |name| {
+            kept[at] = name;
+            at += 1;
+        };
+        let mut callback = OnName::new(&mut keep);
+        for name in &names {
+            callback.call(name);
+        }
+        assert_eq!(kept, ["a", "bc"]);
     }
 
     crate::thin_fn! {

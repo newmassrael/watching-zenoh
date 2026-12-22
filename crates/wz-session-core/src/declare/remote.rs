@@ -229,6 +229,11 @@ impl<T> ByTabled<T> {
     }
 }
 
+/// The session's own half of every matching verdict: whether a declaration of its own answers a
+/// criterion.
+#[cfg(feature = "storage-profile")]
+pub type LocalMatch<'f> = crate::thin_call::Consult<'f, Criterion>;
+
 /// What a matching verdict depends on, of either kind: the watch key of a table's matching
 /// listeners and what the session's own half of the verdict is asked about.
 #[cfg(feature = "storage-profile")]
@@ -1369,7 +1374,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         kind: DeclKind,
         peer: &RemoteDeclPeer<Q>,
         keys: &Q::Keys,
-        local_matching: &dyn Fn(&Criterion) -> bool,
+        local_matching: LocalMatch<'_>,
     ) -> usize {
         self.reread_reach(kind, peer, keys, local_matching)
     }
@@ -1383,7 +1388,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         kind: DeclKind,
         peer: &RemoteDeclPeer<Q>,
         keys: &Q::Keys,
-        local_matching: &dyn Fn(&Criterion) -> bool,
+        local_matching: LocalMatch<'_>,
     ) -> usize {
         // The rows are lent to each watch's consult, so a change nothing watches lends none.
         self.matching_watches.reevaluate(
@@ -1392,7 +1397,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 let held = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
                 declared_reach(&held, peer.misses(kind), c)
             },
-            local_matching,
+            |c| local_matching.call(c),
         )
     }
 
@@ -1411,7 +1416,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         kind: DeclKind,
         peer: &mut RemoteDeclPeer<Q>,
         keys: &Q::Keys,
-        local_matching: &dyn Fn(&Criterion) -> bool,
+        local_matching: LocalMatch<'_>,
     ) -> usize {
         let _ = &local_matching;
         let dropped = peer.forget(keys, kind);
@@ -1461,7 +1466,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         keys: &Q::Keys,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&Criterion) -> bool,
+        local_matching: LocalMatch<'_>,
     ) {
         // The completeness rides the same insert, read off the declaration's own `QueryableInfo`
         // ext: a re-declaration that only changes it updates the row in place, the case upstream
@@ -1570,7 +1575,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         kind: DeclKind,
         peer: &mut RemoteDeclPeer<Q>,
         keys: &Q::Keys,
-        local_matching: &dyn Fn(&Criterion) -> bool,
+        local_matching: LocalMatch<'_>,
     ) -> bool {
         peer.miss(kind);
         #[cfg(feature = "session-matching")]
@@ -1725,7 +1730,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         keys: &Q::Keys,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&Criterion) -> bool,
+        local_matching: LocalMatch<'_>,
     ) -> bool {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         let mut ended = false;
@@ -1801,7 +1806,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 #[derive(Clone, Copy)]
 pub(crate) struct Reads<'r> {
-    pub(crate) local: &'r dyn Fn(&Criterion) -> bool,
+    pub(crate) local: LocalMatch<'r>,
     pub(crate) watches: Watches<'r>,
 }
 
@@ -1860,7 +1865,7 @@ fn met_by_every_key(_: &str) -> bool {
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 impl<'r> Reads<'r> {
     /// `local` with every key read as met: a caller that reads no answer of what moved.
-    pub(crate) fn every(local: &'r dyn Fn(&Criterion) -> bool) -> Self {
+    pub(crate) fn every(local: LocalMatch<'r>) -> Self {
         Self {
             local,
             watches: Watches::every(),
@@ -2004,7 +2009,7 @@ mod tests {
             &keys,
             &subscriber,
             &HashMap::new(),
-            &|_| false,
+            LocalMatch::new(&|_| false),
         );
         assert_eq!(
             peer.declared_count(&keys, DeclKind::Queryable),
@@ -2017,7 +2022,7 @@ mod tests {
             &keys,
             &queryable,
             &HashMap::new(),
-            &|_| false,
+            LocalMatch::new(&|_| false),
         );
         assert_eq!(
             peer.declared_count(&keys, DeclKind::Subscriber),
@@ -2031,7 +2036,7 @@ mod tests {
             &keys,
             &subscriber,
             &HashMap::new(),
-            &|_| false,
+            LocalMatch::new(&|_| false),
         );
         assert_eq!(
             peer.iter_declared_info(&keys, DeclKind::Subscriber)
@@ -2058,7 +2063,7 @@ mod tests {
             &keys,
             &incomplete,
             &HashMap::new(),
-            &|_| false,
+            LocalMatch::new(&|_| false),
         );
         let held =
             RemoteDeclPeer::<Profile>::declared_ref(&peer.declared, &keys, DeclKind::Queryable);
@@ -2107,7 +2112,7 @@ mod tests {
             body,
             MappingSpaces::with_own(&theirs, &own),
             Reads {
-                local: &|_| false,
+                local: LocalMatch::new(&|_| false),
                 watches: Watches::new(KeyMeets::new(&meets), at),
             },
         )
@@ -2322,7 +2327,7 @@ mod tests {
             &body,
             MappingSpaces::with_own(&theirs, own),
             Reads {
-                local: &|_| false,
+                local: LocalMatch::new(&|_| false),
                 watches: Watches::new(KeyMeets::new(&|_| false), FilterMoves::UNCOUNTED),
             },
         )
@@ -2555,7 +2560,7 @@ mod tests {
                 &keys,
                 &body,
                 spaces,
-                Reads::every(&|_| false),
+                Reads::every(LocalMatch::new(&|_| false)),
             );
         } else {
             let body = match kind {
@@ -2567,7 +2572,14 @@ mod tests {
                 ),
                 DeclKind::Token => unreachable!("a token is declared to another table"),
             };
-            table.dispatch_declare_with_local(kind, &mut peer, &keys, &body, spaces, &|_| false);
+            table.dispatch_declare_with_local(
+                kind,
+                &mut peer,
+                &keys,
+                &body,
+                spaces,
+                LocalMatch::new(&|_| false),
+            );
         }
         let rows = peer
             .iter_declared_info(&keys, kind)

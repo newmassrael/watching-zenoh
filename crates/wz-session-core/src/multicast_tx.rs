@@ -28,14 +28,16 @@ pub fn multicast_tx_interest<R>(
     interest: &crate::lent_control::LentInterest<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = crate::lent_control::InterestOf(interest);
+    let interest_of = crate::lent_control::InterestOf(interest);
+    let write = |out: &mut crate::tx_buf::Layout<'_>| interest_of.write_wire(out);
+    let body = crate::tx_buf::WireWriter::new(&write);
     f(&crate::transport_tx::OutboundMessage::interest(
         // An interest written in place carries no `ext_qos` (`lent_control::interest_exact`).
         crate::sample::QosLevel::DEFAULT,
         true,
         crate::interest_build::asked_once(interest.header()),
-        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&body)),
-        &body,
+        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(body)),
+        body,
     ))
 }
 
@@ -51,11 +53,13 @@ pub fn multicast_tx_declaration<R>(
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
     let written = declaration.written_as(form);
+    let write = |out: &mut crate::tx_buf::Layout<'_>| written.write_wire(out);
+    let body = crate::tx_buf::WireWriter::new(&write);
     f(&crate::transport_tx::OutboundMessage::declaration(
         written.qos(),
         true,
-        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&written)),
-        &written,
+        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(body)),
+        body,
     ))
 }
 
@@ -69,12 +73,14 @@ pub fn multicast_tx_response_final<R>(
     qos: crate::sample::QosLevel,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
-    let body = crate::lent_control::ResponseFinalOf { request_id, qos };
+    let response_final = crate::lent_control::ResponseFinalOf { request_id, qos };
+    let write = |out: &mut crate::tx_buf::Layout<'_>| response_final.write_wire(out);
+    let body = crate::tx_buf::WireWriter::new(&write);
     f(&crate::transport_tx::OutboundMessage::response_final(
         qos,
         true,
-        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&body)),
-        &body,
+        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(body)),
+        body,
     ))
 }
 
@@ -94,12 +100,13 @@ pub fn multicast_tx_reply_parts<R>(
     let class = crate::network_message::reply_parts_stats_class(parts);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
+    let write = |out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out);
     Some(f(&crate::transport_tx::OutboundMessage::reply(
         parts.qos,
         true,
         crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
-        &writer,
+        crate::tx_buf::WireWriter::new(&write),
     )))
 }
 
@@ -117,13 +124,14 @@ pub fn multicast_tx_request<R>(
     let class = crate::network_message::get_stats_class(writer, |_| None);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
+    let write = |out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out);
     f(&crate::transport_tx::OutboundMessage::query(
         qos,
         true,
         // Counted by the writer's one layout laid out into nothing, as a link's get is.
         crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
-        writer,
+        crate::tx_buf::WireWriter::new(&write),
     ))
 }
 
@@ -169,11 +177,12 @@ pub fn multicast_tx_publication<R>(
         // A publication with no body field has its length worked out from its parts, so its writer
         // runs once, into the frame; one a field rides is counted by a run of the writer.
         crate::transport_tx::size_hint(|| {
-            crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta)
-                .unwrap_or_else(|| crate::tx_buf::encoded_len(&body))
+            crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta).unwrap_or_else(
+                || crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&body)),
+            )
         }),
         class,
-        &body,
+        crate::tx_buf::WireWriter::new(&body),
     ))
 }
 
@@ -396,9 +405,11 @@ pub fn multicast_tx_offer_encoded<R>(
             offer.priority,
             offer.reliable,
             crate::sample::QosLevel::DEFAULT,
-            crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&body)),
+            crate::transport_tx::size_hint(|| {
+                crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&body))
+            }),
             crate::stats::NetworkStatsClass::unread(),
-            &body,
+            crate::tx_buf::WireWriter::new(&body),
         )))
     }
     // A build with neither an allocator nor a lent Put offers nothing.
@@ -521,10 +532,9 @@ mod push_tests {
     }
 
     /// The bytes `body` writes.
-    fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
+    fn written(body: crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
         let mut bytes = Vec::new();
-        crate::tx_buf::over_vec(&mut bytes, |out| body.write_body(out))
-            .expect("the message encodes");
+        crate::tx_buf::over_vec(&mut bytes, |out| body.call(out)).expect("the message encodes");
         bytes
     }
 
@@ -938,9 +948,9 @@ mod group_declarations_written_from_parts {
     }
 
     /// The bytes `body` writes.
-    fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
+    fn written(body: crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
         let mut bytes = Vec::new();
-        crate::tx_buf::over_vec(&mut bytes, |out| body.write_body(out)).expect("written");
+        crate::tx_buf::over_vec(&mut bytes, |out| body.call(out)).expect("written");
         bytes
     }
 
@@ -969,7 +979,7 @@ mod group_declarations_written_from_parts {
         let form = crate::policy::DeclareQosExt::Stamped;
         let wrote = multicast_tx_declaration(form, declaration, |m| {
             let mut bytes = Vec::new();
-            crate::tx_buf::over_vec(&mut bytes, |out| m.body.write_body(out))
+            crate::tx_buf::over_vec(&mut bytes, |out| m.body.call(out))
         });
         wrote == Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
     }
@@ -1069,10 +1079,12 @@ mod group_declarations_written_from_parts {
         for (kind, _) in kinds() {
             for key in keys() {
                 let owned = retracted(kind, 5, key);
-                let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
-                    let Ok(()) = owned.encode(out);
-                    Ok(())
-                });
+                let expected = written(crate::tx_buf::WireWriter::new(
+                    &|out: &mut crate::tx_buf::Layout<'_>| {
+                        let Ok(()) = owned.encode(out);
+                        Ok(())
+                    },
+                ));
                 let named = crate::lent_control::NamedKeyexpr::new(
                     key.mapping_id,
                     key.suffix.unwrap_or(""),
@@ -1116,10 +1128,12 @@ mod group_declarations_written_from_parts {
             for key in keys() {
                 let (kind, complete) = what;
                 let owned = announced(what, 5, key);
-                let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
-                    let Ok(()) = owned.encode(out);
-                    Ok(())
-                });
+                let expected = written(crate::tx_buf::WireWriter::new(
+                    &|out: &mut crate::tx_buf::Layout<'_>| {
+                        let Ok(()) = owned.encode(out);
+                        Ok(())
+                    },
+                ));
                 let bytes = multicast_tx_declaration(
                     crate::policy::DeclareQosExt::Stamped,
                     &kind.declared(5, key.mapping_id, key.suffix, complete),
@@ -1157,10 +1171,12 @@ mod group_declarations_written_from_parts {
                 ),
             ];
             for (declaration, owned) in cases {
-                let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
-                    let Ok(()) = owned.encode(out);
-                    Ok(())
-                });
+                let expected = written(crate::tx_buf::WireWriter::new(
+                    &|out: &mut crate::tx_buf::Layout<'_>| {
+                        let Ok(()) = owned.encode(out);
+                        Ok(())
+                    },
+                ));
                 let (bytes, framing) = multicast_tx_declaration(
                     crate::policy::DeclareQosExt::Stamped,
                     &declaration,
@@ -1227,10 +1243,12 @@ mod group_declarations_written_from_parts {
                     reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
                 })
                 .expect("an owned reply");
-                let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
-                    let Ok(()) = owned.encode(out);
-                    Ok(())
-                });
+                let expected = written(crate::tx_buf::WireWriter::new(
+                    &|out: &mut crate::tx_buf::Layout<'_>| {
+                        let Ok(()) = owned.encode(out);
+                        Ok(())
+                    },
+                ));
                 let reply = LentDeclaration::TokenReply {
                     token_id,
                     keyexpr,
@@ -1315,10 +1333,12 @@ mod group_declarations_written_from_parts {
         for reply in answers(&long) {
             let owned =
                 owned_answer(reply, crate::policy::DeclareQosExt::Stamped).expect("an owned reply");
-            let expected = written(&|out: &mut crate::tx_buf::Layout<'_>| {
-                let Ok(()) = owned.encode(out);
-                Ok(())
-            });
+            let expected = written(crate::tx_buf::WireWriter::new(
+                &|out: &mut crate::tx_buf::Layout<'_>| {
+                    let Ok(()) = owned.encode(out);
+                    Ok(())
+                },
+            ));
             let (bytes, framing) =
                 multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &reply, |m| {
                     (written(m.body), m.outbound)
@@ -1432,9 +1452,9 @@ mod group_publications_written_from_parts {
     use alloc::vec::Vec;
 
     /// The bytes `body` writes.
-    fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
+    fn written(body: crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
         let mut bytes = Vec::new();
-        crate::tx_buf::over_vec(&mut bytes, |out| body.write_body(out)).expect("written");
+        crate::tx_buf::over_vec(&mut bytes, |out| body.call(out)).expect("written");
         bytes
     }
 
@@ -1502,8 +1522,11 @@ mod group_publications_written_from_parts {
                     .expect("aliased put");
             let aliased_del = push_build::build_push_del_aliased_with_meta(7, Some("/x"), meta)
                 .expect("aliased del");
-            let owned =
-                |push: &crate::wire::PushOwned| written(&crate::frame_encode::push_body(push));
+            let owned = |push: &crate::wire::PushOwned| {
+                written(crate::tx_buf::WireWriter::new(
+                    &crate::frame_encode::push_body(push),
+                ))
+            };
             assert_eq!(
                 lent(0, Some("demo/group"), SampleKind::Put, meta),
                 owned(&literal_put)

@@ -1525,7 +1525,7 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.hold()
     }
 
-    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+    fn sends(&mut self, waits: bool, step: crate::thin_call::Step<'_>) -> bool {
         self.sink.sends(waits, step)
     }
 

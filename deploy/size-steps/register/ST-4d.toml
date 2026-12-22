@@ -1,7 +1,8 @@
 title = "the open's input lent to the assembly, read in place"
 design = "docs/size/steps/stack-paths.md"
 section = "4.4"
-status = "not-started"
+status = "folded"
+into = ["ST-7"]
 families = ["open-close", "links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "stack-paths-1221"
@@ -10,3 +11,4 @@ owner = "stack-paths-1221"
 estimate = [-200, 0]
 deletes = ["the input handed by value"]
 after = ["ST-4c"]
+# Folded into ST-7 (open-stages.md 5, ST-7c) by the coordinator, 2026-12-22.

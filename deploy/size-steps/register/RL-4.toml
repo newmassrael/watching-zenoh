@@ -1,0 +1,21 @@
+title = "names as one text and offsets, records as plain values"
+design = "docs/size/steps/reloc-free.md"
+section = "3.4"
+status = "branch"
+branch = "rl8-1222"
+change = "I4918760b00dbc3ae3aaf09f80fbf3e5e07ca9d83"
+# Step 1 at 91ba69986e against the merge base 5c9b22662b: +0 in every image of its own; none of
+# the four builds config-document. Read on the package library, which does (3.4.1).
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+families = ["text", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Taken apart from RL with the coordinator's leave. Step 1 (3.4.1): the config document's member
+# tables, 2,128 B of .data.rel.ro on the Linux build of the shipped library. The rest of 3.4 (the
+# option table of the locator grammar, the [&str] arrays, the switch tables) follows.
+estimate = [2128, 4500]
+deletes = [
+    "config_members' walk over &'static [Member]",
+    "every Member and &str of the document's members in the image",
+]
+after = ["RL-1"]

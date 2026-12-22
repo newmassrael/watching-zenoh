@@ -122,10 +122,14 @@ whole: the rest is the leg's way, LC-3's.
 
 Together -350 to -485 a put in C: from 1,101 to some 615 to 750, against the reference's 597.
 
-LC-1's limits are the link's: for each class one 32-bit word, the budget in its low 16 bits and
-the ring as the count of high bits of `Sn` its mask leaves clear in the next 8, and the reassembly
-bound apart. A frame reads its class's word with one relaxed load and unpacks it with a mask and a
-shift; the word is 32 bits on every target, so a target with no 64-bit atomic reads it as cheaply.
+LC-1's limits are the link's: the two classes' budgets and the ring they share, in 8 bytes on
+every target, and the reassembly bound apart. Where `Sn` is 32 bits and the target has 64-bit
+atomics they are one word, the ring mask itself in its high half and each class's budget in 16
+bits of the low half at the class's `repr(u8)` value, so a frame reads its budget and mask with
+one load and two shifts and rebuilds no ring. A 64-bit ring's mask leaves no room for the budgets,
+and a target with no 64-bit atomic would take a lock for one, so there they are a 32-bit word a
+class, indexed by the class's value: the budget in its low 16 bits and the count of high bits of
+`Sn` the mask leaves clear in the next 8. Either way a frame reads one relaxed word and no lock.
 The link's send gate publishes the words. Establishment writes them while the gate is shut and
 then opens it (a release), and the two senders that reach `TxRoute::push`, the unicast dispatch
 and the group's push, ask the gate (an acquire) before they write a frame. So no send that asked a
@@ -175,6 +179,39 @@ are the bodies it takes a part of, given at their whole size, the part measured 
 
 LC-4's bodies deleted whole link 3,348 B in the API image and 3,294 B in the peer's, before what
 the one put body adds back.
+
+Where the replacement stands. The Ir a put are the calling thread's, 8 B, each paired in one run with
+the base `d9c30d7c65` (2,137.1; 64 B moves every row by under 1), from the scoreboard's spike runs:
+
+| step | state | commit measured | Ir a put | against base | deleted |
+|---|---|---|---:|---:|---|
+| LC-2 | judged, in the landing queue | `97e43fad2e` | 2,109.9 | -27.0 | the walk of every row in `walk_face_legs`; `reached_by` asked of a row the take did not reach; `Session::face_owes` asked by a leg; `FaceSlots::contains` asked twice a face; `BlockRows::row` read again (10 to 0) |
+| LC-1 | on `link-pick-1221`, its last two commits measured next | `c7e04389be` | 2,091.9 | -45.1 | `session_actions::TxLimits` and `LinkState::tx_limits`; `SessionCore::max_reassembly_bytes`; `FrameEmit`'s `mtu`, `sn_mask`, `max_reassembly_bytes`; `mask_from_res` and `negotiated_tx_limits_for` a message; a second `select_link` a message of an aggregated session; the settled bit and `unsettle`; `from_reliable_bool` in `TxRoute::write` (`fbd6aaf064`) |
+| LC-3 | not started; taken into LC-4 | | | | |
+| LC-4 | next, on `lc4-1221` | | target 1,780 to 1,860 | -280 to -360 | below |
+| LC-5 | after LC-4 | | target 1,735 to 1,830 | -305 to -400 | `TxRoute::push`'s try on the way of a held place; `SenderInside` there |
+
+The estimates of section 7 ran about twice what LC-1 and LC-2 measured (LC-2 -27 against -50 to
+-70, LC-1 -18 against -40 to -60), so the targets above take the low end of each estimate.
+
+LC-3 goes into LC-4: its deletes (`SendPass` and its call, `until_room`'s first-pass arm, the
+sender named and named back on each leg) lie in the body LC-4 makes one, from the door to
+`put_by`. Kept apart, LC-3 would write a first pass that LC-4 then deletes. LC-4's target is LC-3's
+and its own estimate together at their low ends (-110 and -120), against the 2,091.9 of LC-1.
+
+What LC-4 deletes, by where each body lives today:
+
+| body | where | what takes its work |
+|---|---|---|
+| `write_family` | `wz-capi-pico` `pubsub.rs` | the one put body, called from the door |
+| `batch_door` | `wz-capi-pico` `session.rs`, `wz-capi-coop` `engine.rs` | the one put body |
+| `Session::call_pinned`, `Session::pin_walk` | `wz-capi-coop` `engine/pinned.rs` | the kept put read under the puts' lock, as now |
+| `Session::put_on_dial` | `wz-capi-coop` `engine/push/put.rs` | the take's way (`put_on_faces`) |
+| `SendParts::of`, `SendParts::options`, `SendParts`'s drop | `wz-capi-pico` | the kept head's riding facts |
+| `PlaceState::send_batch` | `wz-session-core` `send_place.rs` | the place's flush |
+| `LinkLeg::send_as`, `prepared_body`'s rebuild, `drops_put` on a kept put | `wz-capi-coop` `engine/push/put.rs` | `put_by` handed the kept head and riding facts |
+| `SendPass` and its call, `until_room`'s first-pass arm | `wz-capi-coop` `engine/room_wait.rs` | the put calls its first pass |
+| the form and size asked in `put_by` of a kept head | `wz-session-core` | the kept head |
 
 ## 9. Lanes this touches
 

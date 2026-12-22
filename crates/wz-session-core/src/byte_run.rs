@@ -118,8 +118,8 @@ impl<'a, const R: usize> Run<'a, R> {
 
     /// Hand each slice of the run to `f`, in order.
     #[inline]
-    pub fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.slices(f);
+    pub fn each(&self, mut f: crate::thin_call::OnBytes<'_>) {
+        self.slices(|slice| f.call(slice));
     }
 
     /// Hand each slice of the run to `f`, in order: its first slice by a call of `f` itself,
@@ -335,7 +335,9 @@ mod tests {
     /// The slices of `run`, in order.
     fn slices_of(run: RunRef<'_>) -> std::vec::Vec<std::vec::Vec<u8>> {
         let mut slices = std::vec::Vec::new();
-        run.each(&mut |slice| slices.push(slice.to_vec()));
+        run.each(crate::thin_call::OnBytes::new(&mut |slice| {
+            slices.push(slice.to_vec())
+        }));
         slices
     }
 

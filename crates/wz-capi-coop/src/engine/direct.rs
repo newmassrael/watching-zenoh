@@ -458,6 +458,13 @@ type FaceAnswer<'a, L, C, Abi> = FaceSink<
     &'a super::group::SlotRef<SinkOf<L>, C, GroupOf<L>, Abi>,
 >;
 
+/// A face's records as the read lends them, of its one answer type: what every walk of a record
+/// reads them as, so each walk is one body for every kind of face.
+#[cfg(not(feature = "group"))]
+pub(super) type ReadRecords<'a, L, C, Abi> = RecordsLent<'a, FaceAnswer<'a, L, C>, Abi>;
+#[cfg(feature = "group")]
+pub(super) type ReadRecords<'a, L, C, Abi> = RecordsLent<'a, FaceAnswer<'a, L, C, Abi>, Abi>;
+
 /// What the read hands each step of a face's pump with, beside the engine: the face the pump
 /// serves, what its records are read through (a link's actions, a group's row), and the
 /// session's planes the dispatch of a record writes.
@@ -694,7 +701,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
-/// (`QueryFace::owe_query_final`): one due now is left in its row, its face told so, to be sent once
+/// (`RecordsLent::owe_query_final`): one due now is left in its row, its face told so, to be sent once
 /// the session's lock is let go of (`Session::send_answers_owed`). One its query holds no row for
 /// is left in `left`, as the Final of a Request refused for want of a row is, for the face's mark
 /// to keep once that lock is let go of (`DirectSink::keep_refused`): a send under the lock may
@@ -788,10 +795,7 @@ struct DirectSink<
     Abi: EngineCallbacks,
 > {
     engine: &'a Session<L, C, Abi>,
-    #[cfg(feature = "group")]
-    records: RecordsLent<'a, FaceAnswer<'a, L, C, Abi>, Abi>,
-    #[cfg(not(feature = "group"))]
-    records: RecordsLent<'a, FaceAnswer<'a, L, C>, Abi>,
+    records: ReadRecords<'a, L, C, Abi>,
     /// The row of the records' face, whose marks say what its link owes: the one the step turns,
     /// or, for a link that joined another row's face, that face's (`Self::row_of`).
     #[cfg(wz_owes_answers)]
@@ -1012,7 +1016,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// (`parked`). The read stops before the store has no room for the next
     /// (`Self::takes_another`); one it has no room for even so, a key longer than the store is
     /// sized for, is refused, its Final left on the reader's stack as one refused for want of a row
-    /// is (`QueryFace::leave_refused`), and the read stops until it is sent. `held` handed back for a
+    /// is (`RecordsLent::leave_refused`), and the read stops until it is sent. `held` handed back for a
     /// Request dispatched now: one the link owes nothing before, one whose key does not
     /// resolve, which its dispatch answers as it comes, and one of a session that keeps none, whose
     /// walk left it where it lay if it was to wait (`Self::leaves_request`).
@@ -1060,7 +1064,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         at,
                         qos,
                     );
-                    super::queries::QueryFace::leave_refused(&self.records, to);
+                    self.records.leave_refused(to);
                 }
                 None
             }
@@ -1719,10 +1723,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Request => {
                 // A query by an id of the shared dictionary is kept before any queryable is handed
                 // it, so its replies mirror its key form, whether it is dispatched now or kept.
-                super::queries::QueryFace::keep_query_keys(
-                    &self.records,
-                    &IterationEvent::InPlace(*record),
-                );
+                self.records
+                    .note_requests(&IterationEvent::InPlace(*record));
                 // A publication's subscribers are handed it before its Final is owed, as
                 // zenoh-pico's receive triggers them before it answers the request id; the
                 // session is taken again for that Final.
@@ -2372,7 +2374,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// before it turns to its other tasks: the send that holds the lock may wait for room only this
     /// session's read makes.
     #[cfg(all(wz_send_lock, wz_in_place))]
-    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+    fn sends(&mut self, waits: bool, mut step: wz_session_core::thin_call::Step<'_>) -> bool {
         self.let_go();
         let send = if waits {
             Some(self.engine.send_held())
@@ -2382,7 +2384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         };
         if send.is_some() {
-            step();
+            step.call();
         }
         send.is_some()
     }
@@ -2585,8 +2587,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.records.owed_answer.stops() {
             return false;
         }
+        // Nor is a Request there asked whether the read stops for room: a link whose read stops
+        // takes no next unit (`Session::reads_stop_for_room`).
         #[cfg(wz_owes_answers)]
-        if self.owes_unkept() {
+        if self.owes_unkept() || self.stops_for_room() {
             return false;
         }
         !self.engine.closed.load(Ordering::Acquire)
@@ -3766,11 +3770,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         unsafe { self.rx.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer()
     }
 
-    fn holds_whole_unit(&self) -> bool {
-        // SAFETY: as `LinkRx::lent`'s.
-        unsafe { self.rx.link() }.link().holds_whole_unit() && !self.rx.waits_for_chain_buffer()
-    }
-
     fn established(&self) -> bool {
         // SAFETY: as `LinkRx::lent`'s.
         unsafe { self.rx.link() }.handshake_completed()
@@ -4702,7 +4701,7 @@ pub(super) enum OwedOn<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     Link(&'a LinkActions<C, SinkOf<L>>),
     /// The group's send part.
     #[cfg(feature = "group")]
-    Group(&'a dyn super::group::GroupPush),
+    Group(&'a super::group::GroupTx<SinkOf<L>, C>),
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowSend<L, C> {
@@ -15634,20 +15633,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_plan(&self, legs: PlanWrite<'_, '_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
+        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+            let pass = PlanPass { spent, again };
+            match legs {
+                PlanWrite::Plan(slot) => self.write_legs(slot, own, pass, no_room),
+                #[cfg(feature = "queryable")]
+                PlanWrite::Answer { leg, .. } => {
+                    self.write_answer_leg(legs, leg.at, own, pass, no_room)
+                }
+            }
+        };
+        let mut no_room = DroppedOn::none(0);
+        pass(false, None, &mut no_room);
         self.until_room(
             0,
             &SendWait::of(false),
-            None,
-            |spent, again, no_room| {
-                let pass = PlanPass { spent, again };
-                match legs {
-                    PlanWrite::Plan(slot) => self.write_legs(slot, own, pass, no_room),
-                    #[cfg(feature = "queryable")]
-                    PlanWrite::Answer { leg, .. } => {
-                        self.write_answer_leg(legs, leg.at, own, pass, no_room)
-                    }
-                }
-            },
+            ((), no_room),
+            super::room_wait::EachPass::new(&mut pass),
             |()| (),
         );
     }
@@ -16937,69 +16939,72 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sender = self.chain_sender();
         let wait = SendWait::of(droppable);
         let mut dropped = Some(dropped);
+        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+            let first_pass = again.is_none();
+            let mut send = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
+                // The face another send's wait for its room stands ahead of this one on is one
+                // with no room (`Self::passes_over`), unless its link keeps this send's chain.
+                let alone = tx.alone_wire();
+                if self.passes_over(0, again, || {
+                    alone.is_some_and(|alone| alone.actions.keeps_chain_for(sender))
+                }) {
+                    no_room.insert(0);
+                    return Ok(0);
+                }
+                let Some(alone) = alone else {
+                    return leg(tx, first_pass);
+                };
+                // The way is named under the face's place, which every send on the link takes,
+                // and named back before the place is let go of.
+                let before = alone.actions.set_room_ask(if spent {
+                    wz_session_core::session_actions::RoomAsk::Spent
+                } else {
+                    wz_session_core::session_actions::RoomAsk::Tries
+                });
+                let named = alone.actions.set_chain_sender(sender);
+                // A refusal before this leg was another send's.
+                let _ = alone.actions.take_room_refused();
+                let kept = alone.actions.kept_chain_sent(sender);
+                let sent = leg(tx, first_pass);
+                let refused = alone.actions.take_room_refused();
+                if refused {
+                    wait.kept(kept, alone.actions.kept_chain_sent(sender));
+                }
+                alone.actions.set_chain_sender(named);
+                alone.actions.set_room_ask(before);
+                if refused {
+                    no_room.insert(0);
+                    return Ok(0);
+                }
+                sent
+            };
+            // A send waits ahead of this one only where there are other threads.
+            #[cfg(wz_behind_waiters)]
+            if droppable && first_pass && <CoopForm as ThreadForm>::OTHER_THREADS {
+                let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
+                if behind.drops(&self.rooms, self.held_drop, 0) {
+                    let told = behind.dropped().unwrap_or(false);
+                    return dropped.take().map_or(Ok(0), |dropped| dropped(told));
+                }
+            }
+            // The dial role's face is at the first place.
+            let mut held = match self.leg_place_of(face, 0, droppable && first_pass) {
+                Ok(Some(held)) => held,
+                Ok(None) => return Ok(0),
+                Err(told) => return dropped.take().map_or(Ok(0), |dropped| dropped(told)),
+            };
+            let _put = PutOnRow::enter(&face.words.put_holds);
+            send(FaceTx {
+                wire: held.tx().and_then(|tx| tx.wire()),
+            })
+        };
+        let mut no_room = DroppedOn::none(0);
+        let made = pass(false, None, &mut no_room);
         self.until_room(
             0,
             &wait,
-            None,
-            |spent, again, no_room| {
-                let first_pass = again.is_none();
-                let mut send = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                    // The face another send's wait for its room stands ahead of this one on is one
-                    // with no room (`Self::passes_over`), unless its link keeps this send's chain.
-                    let alone = tx.alone_wire();
-                    if self.passes_over(0, again, || {
-                        alone.is_some_and(|alone| alone.actions.keeps_chain_for(sender))
-                    }) {
-                        no_room.insert(0);
-                        return Ok(0);
-                    }
-                    let Some(alone) = alone else {
-                        return leg(tx, first_pass);
-                    };
-                    // The way is named under the face's place, which every send on the link takes,
-                    // and named back before the place is let go of.
-                    let before = alone.actions.set_room_ask(if spent {
-                        wz_session_core::session_actions::RoomAsk::Spent
-                    } else {
-                        wz_session_core::session_actions::RoomAsk::Tries
-                    });
-                    let named = alone.actions.set_chain_sender(sender);
-                    // A refusal before this leg was another send's.
-                    let _ = alone.actions.take_room_refused();
-                    let kept = alone.actions.kept_chain_sent(sender);
-                    let sent = leg(tx, first_pass);
-                    let refused = alone.actions.take_room_refused();
-                    if refused {
-                        wait.kept(kept, alone.actions.kept_chain_sent(sender));
-                    }
-                    alone.actions.set_chain_sender(named);
-                    alone.actions.set_room_ask(before);
-                    if refused {
-                        no_room.insert(0);
-                        return Ok(0);
-                    }
-                    sent
-                };
-                // A send waits ahead of this one only where there are other threads.
-                #[cfg(wz_behind_waiters)]
-                if droppable && first_pass && <CoopForm as ThreadForm>::OTHER_THREADS {
-                    let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
-                    if behind.drops(&self.rooms, self.held_drop, 0) {
-                        let told = behind.dropped().unwrap_or(false);
-                        return dropped.take().map_or(Ok(0), |dropped| dropped(told));
-                    }
-                }
-                // The dial role's face is at the first place.
-                let mut held = match self.leg_place_of(face, 0, droppable && first_pass) {
-                    Ok(Some(held)) => held,
-                    Ok(None) => return Ok(0),
-                    Err(told) => return dropped.take().map_or(Ok(0), |dropped| dropped(told)),
-                };
-                let _put = PutOnRow::enter(&face.words.put_holds);
-                send(FaceTx {
-                    wire: held.tx().and_then(|tx| tx.wire()),
-                })
-            },
+            (made, no_room),
+            super::room_wait::EachPass::new(&mut pass),
             |_| {
                 self.count_unsent_drop();
                 Err(FanoutError::NoRoom)

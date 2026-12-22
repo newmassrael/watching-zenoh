@@ -46,7 +46,9 @@ pub fn encode_compression_ext() -> ExtEntryOwned {
 /// `true` iff the chain carries the Z_EXT_COMPRESSION id. The merge side
 /// (`negotiate_compression_against_peer`) ANDs this against the local offer,
 /// reproducing zenoh `is_compression &= other_ext.is_some()`.
-pub fn peer_offered_compression(extensions: &[ExtEntryOwned]) -> bool {
+pub fn peer_offered_compression<E: crate::ext_view::ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+) -> bool {
     chain_has_ext_eid(extensions, COMPRESSION_EXT_ID)
 }
 
@@ -78,7 +80,7 @@ mod tests {
     #[test]
     fn peer_offer_detected_and_not_confused_with_neighbour() {
         assert!(peer_offered_compression(&[encode_compression_ext()]));
-        assert!(!peer_offered_compression(&[]));
+        assert!(!peer_offered_compression::<&ExtEntryOwned>(&[]));
         // The NEIGHBOURING lowlatency ext (0x5) is not mistaken for 0x6.
         assert!(!peer_offered_compression(&[encode_unit_ext(0x05)]));
     }
