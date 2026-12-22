@@ -108,6 +108,14 @@ callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engi
 - **Deleted.** `trait WireWrite` and its blanket implementation (`tx_buf/encode.rs`),
   `impl dyn WireWrite + '_`, every `&dyn WireWrite` parameter, and the 7 `impl WireWrite for`
   blocks, each a function the thin type is made of.
+- **A message's own writer, called directly.** A writer made of a closure that calls the message's
+  writer (`|out| write.write_wire(out)`) calls twice: the thin type's function is the closure's
+  body, which calls the writer. That cost the put path about 4 instructions an operation against
+  the table it replaced. `WireWriter::of(message, T::write_wire)` makes the thin type of the
+  message's address and its writer's own function (`WriteOf<T>`), so the call through it is the
+  writer itself. The seven sends whose writer is one type's `write_wire` (a reply, a Push and its
+  frames, a declaration, an interest, a query, a final response) are made so. Deleted: the seven
+  closures that only called `write_wire`.
 
 #### 3.2.2 Borrowed closures (RL-9)
 
