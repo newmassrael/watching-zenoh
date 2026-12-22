@@ -1116,7 +1116,7 @@ impl LinkKeys {
 
     /// How many keys of the set come before `key`: its row among them ([`PickedWords`]).
     pub const fn rank(self, key: LinkKey) -> usize {
-        (self.0 & ((1 << key as u64) - 1)).count_ones() as usize
+        (self.0 & (1 << key as u64).wrapping_sub(1)).count_ones() as usize
     }
 
     /// Every key the build reads ([`LinkKey::TABLE`]).
