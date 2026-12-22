@@ -854,6 +854,10 @@ path = "docs/size/steps/query-decode.md"
 about = "Decoding one query by instructions beside zenoh-pico's: the five largest bodies, whose each is, and the bodies read twice"
 
 [[document]]
+path = "docs/size/steps/dec.md"
+about = "The receive decode as one straight read a message: zenoh-pico's decode line by line, the walk it replaces, targets and where it lives (replacement DEC)"
+
+[[document]]
 path = "docs/size/steps/get-order.md"
 about = "The get's order: one record written where it is read (replacement get-order)"
 
