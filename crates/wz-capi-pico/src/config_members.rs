@@ -1254,7 +1254,7 @@ mod tests {
         same("", TOP, TOP_MEMBERS);
         assert_eq!(MEMBERS, TABLE.members.len());
         // `listen`, `transport` and `enabled`, among others, are named more than once.
-        assert!(TEXT < TEXT_MOST, "{TEXT} of {TEXT_MOST}");
+        const { assert!(TEXT < TEXT_MOST) };
     }
 
     /// The keys the table writes are pico's own numbers, and none is the limits key, whose value a
