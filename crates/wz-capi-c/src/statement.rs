@@ -21,16 +21,14 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_zid::SessionZid;
 
 /// What a publish states: the links it may be sent on, a retry for the case where no link had
-/// room, whether it reaches every link it may use or none, and in a build with the transfer
-/// endpoint, whose binding puts to one node, the node it goes to alone. The default states
-/// nothing.
+/// room, whether it reaches every link it may use or none, and the node it goes to alone. The
+/// default states nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PublishStatement {
     pub(crate) links: LinkRestriction,
     pub(crate) retry: Option<AdmissionRetry>,
     pub(crate) atomic: bool,
-    /// The node the publish goes to alone, admitted by the session's `targeted-publication`
-    /// before it is stated here.
+    /// Admitted by the session's `targeted-publication` before it is stated.
     #[cfg(feature = "transfer-endpoint")]
     pub(crate) target_peer: Option<SessionZid>,
 }
