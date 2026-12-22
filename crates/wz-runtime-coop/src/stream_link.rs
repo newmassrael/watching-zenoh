@@ -8071,6 +8071,86 @@ mod tests {
         assert_eq!(pool.in_use(), 0, "and gives it back");
     }
 
+    /// On a stream whose reads are posted, a read that completes in the call filling the room it
+    /// was posted with leaves input held: the stack may hold more, and the next receive posts its
+    /// read at once, which completes in the call where the stack held more. A read completed short
+    /// of its room says it held no more. CONTROL: where the stack held exactly the room, the next
+    /// posted read stands, which leaves no input held, so the link waits for the port. Turned red by
+    /// a completion that filled its room answered as no input, or by a read left standing answered
+    /// as input.
+    #[cfg(feature = "posted-reads")]
+    #[test]
+    fn a_posted_read_that_filled_its_room_holds_input_until_one_stands() {
+        let full = batch(&[1; 32]);
+        let link = posting();
+        let socket = link.held::<Posting>();
+        socket.arriving.borrow_mut().extend(full.iter().copied());
+        socket.arriving.borrow_mut().extend(batch(b"two"));
+        assert_eq!(posting_received(&link), Some(full[2..].to_vec()));
+        assert_eq!(
+            socket.posted_read(),
+            PostedRead::None,
+            "completed in the call"
+        );
+        assert!(
+            link.holds_input(),
+            "the read filled its room: more may follow"
+        );
+        assert_eq!(posting_received(&link).as_deref(), Some(&b"two"[..]));
+        assert_eq!(
+            socket.posts.get(),
+            2,
+            "posted at once, completed in the call"
+        );
+        assert!(!link.holds_input(), "a read short of its room: no more");
+
+        let control = posting();
+        let socket = control.held::<Posting>();
+        socket.arriving.borrow_mut().extend(full.iter().copied());
+        assert_eq!(posting_received(&control), Some(full[2..].to_vec()));
+        assert!(control.holds_input());
+        assert_eq!(posting_received(&control), None, "CONTROL: nothing more");
+        assert_eq!(
+            socket.posted_read(),
+            PostedRead::Pending,
+            "CONTROL: a read stands"
+        );
+        assert!(!control.holds_input(), "CONTROL: so the link waits");
+    }
+
+    /// A pooled link over a stream whose reads are posted reads in the call, and its read that
+    /// filled the buffer leaves input held once the buffer goes back, as over a stream read in
+    /// the call alone. CONTROL: a read in the call that finds nothing leaves no input held and no
+    /// read standing. Turned red by a pooled buffer spent to its end behind a filled read answered
+    /// as no input, or by a read that found nothing answered as input.
+    #[cfg(all(feature = "session-unicast-accept", feature = "posted-reads"))]
+    #[test]
+    fn a_pooled_posted_link_that_read_its_buffer_full_holds_input() {
+        let full = batch(&[1; POOL_BUFFER_BYTES - 2]);
+        let buffers = pool(2);
+        let link: StreamFlow =
+            StreamFlow::over(Posting::default(), RxRegion::pooled(buffers), slots());
+        let socket = link.held::<Posting>();
+        socket.arriving.borrow_mut().extend(full.iter().copied());
+        assert_eq!(posting_received(&link), Some(full[2..].to_vec()));
+        assert_eq!(buffers.in_use(), 0, "the buffer spent to its end went back");
+        assert!(
+            link.holds_input(),
+            "the read filled its room: more may follow"
+        );
+        assert_eq!(posting_received(&link), None, "CONTROL: nothing more");
+        assert_eq!(
+            (
+                socket.posts.get(),
+                socket.in_call.get(),
+                socket.posted_read()
+            ),
+            (0, 2, PostedRead::None),
+            "CONTROL: read in the call, nothing left standing"
+        );
+        assert!(!link.holds_input(), "CONTROL: so the link waits");
+    }
+
     /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the batch
     /// behind waits for the next receive. Turned red by a receive that borrows its buffer with
     /// `borrow_mut`, which panics there.
