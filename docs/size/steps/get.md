@@ -9,80 +9,91 @@ the run after them, classifies what that run left unread, and orders what is lef
 
 ## 0. The cell and where the figures come from
 
-Counted by the measuring session on 2026-12-22: `scripts/pico-compare.sh opcount`, package form
-`host-peer-admin`, first link, tcp, 8 B payload, the operation's thread under callgrind, the
-start and the end taken off by the difference of two counts (400 and 1,200 gets), core
-`f1fd4603227` (origin/main then), against zenoh-pico 1.10.2. One peer asks, one answers, over the
-relay `scripts/host-bench/get_relay.c`; one reply a query, `Latest` consolidation, the probe's own
-`op_get` and callbacks counted on both arms alike.
+Counted by the measuring session: `scripts/pico-compare.sh opcount`, package form `host-peer-admin`,
+first link, tcp, 8 B payload, the operation's thread under callgrind, the start and the end taken off
+by the difference of two counts (400 and 1,200 gets), against zenoh-pico 1.10.2. One peer asks, one
+answers, over the relay `scripts/host-bench/get_relay.c`; one reply a query, `Latest`
+consolidation, the probe's own `op_get` and callbacks counted on both arms alike. Two runs, both on
+2026-12-22: the first on core `f1fd4603227`, which this note was read against; the second on
+`4727cc1049c` with this note's rules of `op_stages.tsv` (`03a3063f972`), whose figures are used
+below.
 
 | role | zenoh-pico | wz | wz / zenoh-pico | difference |
 |---|---:|---:|---:|---:|
-| asking (op) | 10,550.1 | 11,326.5 | 1.07 | +776 |
-| answering (peer), in the window | 8,972.7 | 9,501.9 | 1.06 | +529 |
-| answering (peer), net of the idle run | 8,895.8 | 9,340.6 | 1.05 | +445 |
+| asking (op) | 10,549.6 | 11,317.3 | 1.07 | +768 |
+| answering (peer), in the window | 8,959.6 | 9,479.9 | 1.06 | +520 |
+| answering (peer), net of the idle run | 8,878.4 | 9,319.2 | 1.05 | +441 |
 
-For contrast, in the same run a put is 1,924.9 against 2,227.0 (0.86) and the declarations 0.90 to
-0.96: the losing operation is the one that reads a reply.
+The first run gave 10,550.1 against 11,326.5 (+776) and, answering, 8,895.8 against 9,340.6 net
+(+445). For contrast, in the first run a put is 1,924.9 against 2,227.0 (0.86) and the declarations
+0.90 to 0.96: the losing operation is the one that reads a reply.
 
-Every Ir figure below is a stage or a function's exclusive count of that run, per operation
+Every Ir figure below is a stage or a function's exclusive count of a run, per operation
 (`scripts/host-bench/op_stages.py read`, rules `op_stages.tsv`). A figure marked **R** is read from
 the code and not counted. No Ir split was estimated from reading a body.
 
 ## 1. The asking side by stages, with what the run left unclassified
 
-The run's own stage table, and the same table with the twelve functions it left unclassified given a
-stage by reading their callers (section 3). The rows that give them a stage are added to
-`op_stages.tsv` in the commit of this note, so the next run reads them itself; the three bodies more
-than one stage calls are given `@caller` there.
+The second run's stage table, read by the twelve rules this note added to `op_stages.tsv`, and the
+same table with the functions it still left unclassified given a stage by the rules GET-0 adds
+(section 7).
 
-| stage | zenoh-pico | wz, run | wz, the twelve classified | difference | wz / zenoh-pico |
+| stage | zenoh-pico | wz, run | wz, GET-0's rules | difference | wz / zenoh-pico |
 |---|---:|---:|---:|---:|---:|
 | probe | 834.0 | 833.9 | 833.9 | 0 | 1.00 |
-| entry | 258.0 | 491.1 | 537.1 | **+279** | 2.08 |
-| register | 1,031.1 | 955.9 | 1,116.8 | +86 | 1.08 |
-| request | 1,971.0 | 1,529.0 | 1,841.0 | -130 | 0.93 |
-| wait | 677.0 | 695.7 | 695.7 | +19 | 1.03 |
-| executor | 173.3 | 391.0 | 391.0 | **+218** | 2.26 |
-| read | 1,235.0 | 1,286.9 | 1,356.9 | **+122** | 1.10 |
-| decode | 1,434.0 | 1,874.0 | 2,152.0 | **+718** | 1.50 |
-| reply | 1,298.6 | 1,063.9 | 1,161.9 | -137 | 0.89 |
-| final | 1,636.5 | 1,049.9 | 1,049.9 | -587 | 0.64 |
-| unclassified | 1.6 | 1,155.3 | 190.4 | +189 | |
-| **sum** | **10,550.1** | **11,326.5** | **11,326.5** | **+776** | **1.07** |
+| entry | 258.0 | 537.0 | 537.0 | **+279** | 2.08 |
+| register | 1,031.1 | 1,116.9 | 1,116.9 | +86 | 1.08 |
+| request | 1,971.0 | 1,831.5 | 1,831.5 | -140 | 0.93 |
+| wait | 676.5 | 696.0 | 696.0 | +20 | 1.03 |
+| executor | 173.4 | 390.9 | 390.9 | **+218** | 2.25 |
+| read | 1,235.0 | 1,286.9 | 1,286.9 | +52 | 1.04 |
+| decode | 1,434.0 | 2,226.0 | 2,235.0 | **+801** | 1.56 |
+| reply | 1,298.6 | 1,161.9 | 1,190.9 | -108 | 0.92 |
+| final | 1,636.5 | 1,049.9 | 1,102.9 | -534 | 0.67 |
+| unclassified | 1.5 | 186.5 | 95.5 | +94 | |
+| **sum** | **10,549.6** | **11,317.3** | **11,317.3** | **+768** | **1.07** |
 
-The twelve, as the run names them, and the stage each is given:
+The run names twelve of its 186.5 unclassified, 152 Ir, and GET-0 gives each a stage:
 
-| function | Ir | stage | why |
-|---|---:|---|---|
-| `ChainAdmit::admit_judged` (SCE runtime) | 206.0 | decode | the judgment of each extension entry of the Response |
-| `Session::write_lane` | 126.0 | request | the Request's write to the faces after the take |
-| `get::marshal_reply` | 98.0 | reply | the reply handed to the C callback |
-| `RequestLeg::send_on` | 92.0 | request | one face's leg of the Request |
-| `KeySpace::kept` | 85.0 | @caller (register) | the key arena's walk for the get's reply gate, from `reserve_get` |
-| `faces::Placed::next` | 75.9 | @caller (register) | the walk of the faces, from `faces_reached` and the turn |
-| `DirectSink::take_session` | 70.0 | @caller (read) | the session taken by the read's hand-out |
-| `FaceSite::lend`, `write_face`'s closure | 64.0 | request | the face's link lent to the leg |
-| `get::stated_by` | 46.0 | entry | the options' fields read into the query |
-| `PublicationBody::lent` | 38.0 | decode | the reply's body lent from the frame |
-| `ChainAdmission::show` | 34.0 | decode | the per-entry show to the reader's hook |
-| `TxRegion::lend` | 30.0 | request | the link's transmit region lent |
+| function | Ir | stage |
+|---|---:|---|
+| `drop_glue<GetSink<PicoReply>>` | 24.0 | final |
+| `CountedByteCells::claim` | 22.0 | @caller |
+| `SessionTables::time_out_gets` | 16.0 | final |
+| `SessionTables::take_ended_gets` | 13.0 | final |
+| `SampleMarshal::write_cell` | 12.0 | reply |
+| `ArenaBytes::as_bytes` | 10.0 | @caller |
+| `BlockRows<PeerRow, 12>::row` (`RowStore`) | 10.0 | @caller |
+| `DynCount::release` | 10.0 | @caller |
+| `cold::take_slice` (SCE runtime) | 9.0 | decode |
+| `ArenaBytes`'s drop | 9.0 | @caller |
+| `ReplyMarshal::bind_cells` | 9.0 | reply |
+| `SampleMarshal::viewing` | 8.0 | reply |
 
-The run lists only the twelve largest; **190.4 Ir stay unclassified and unnamed**. The `@caller`
-three are given the stage read here in the column above; the next run splits them by their callers.
+The five `@caller` bodies, 61 Ir, go to their callers' stages, which the next run reads; until then
+they are counted in the unclassified 95.5 above with the 34.5 Ir of functions under 8 Ir each, which
+the run does not name.
 
-**Where the get loses:** entry +279, executor +218, read +122, decode +718 (+1,337). **Where it
-wins:** request -130, reply -137, final -587 (-854). The stages that are the get's own bodies (entry,
-register, reply, final) come to -359 together; the get loses in the door (+279) and in the three
-stages every received message passes through (+1,058).
+**Where the get loses:** entry +279, executor +218, read +52, decode +801 (+1,350). **Where it
+wins:** request -140, reply -108, final -534 (-782). The stages that are the get's own bodies (entry,
+register, reply, final) come to -277 together; the get loses in the door (+279) and in the three
+stages every received message passes through (+1,071).
+
+**The first run, read by the rules before this note**, gave decode 1,874.0, request 1,529.0, read
+1,286.9, register 955.9, reply 1,063.9 and 1,155.3 unclassified; this note's twelve rules
+(`ChainAdmit::admit_judged` 206.0, `Session::write_lane` 126.0, `get::marshal_reply` 98.0,
+`RequestLeg::send_on` 92.0, `KeySpace::kept` 85.0, `faces::Placed::next` 75.9,
+`DirectSink::take_session` 70.0, `FaceSite::lend` 64.0, `get::stated_by` 46.0,
+`PublicationBody::lent` 38.0, `ChainAdmission::show` 34.0, `TxRegion::lend` 30.0) are what moved
+those stages to the second run's.
 
 **Allocation and locks.** zenoh-pico's asking side spends 1,619 Ir of exclusive count in its allocator
 (`malloc` 339.5, `_int_malloc` 524, `free` 212, `_int_free` 416, `_int_free_merge_chunk` 127) and
-743 in its mutexes (`pthread_mutex_lock` 420, `pthread_mutex_unlock` 323). wz's has no allocator
-function in its counted functions (the get takes no heap after the open, owner ruling 2026-12-19) and
-108 in `pthread_mutex_lock` and 115 in `pthread_cond_wait`. So **wz's own bodies outspend zenoh-pico's
-by more than 2,000 Ir** on the asking side: the gap is not in what zenoh-pico pays for its heap and
-locks but in what wz's bodies do.
+743 in its mutexes (`pthread_mutex_lock` 420, `pthread_mutex_unlock` 323) (first run). wz's has no
+allocator function in its counted functions (the get takes no heap after the open, owner ruling
+2026-12-19) and 108 in `pthread_mutex_lock` and 115 in `pthread_cond_wait`. So **wz's own bodies
+outspend zenoh-pico's by more than 2,000 Ir** on the asking side: the gap is not in what zenoh-pico
+pays for its heap and locks but in what wz's bodies do.
 
 ## 2. zenoh-pico's get, body by body
 
@@ -220,7 +231,7 @@ settle and end, have no counterpart per wake. **+218**, the lanes of `pass-wait.
 
 **Read.** `StreamFlow::receive` (`crates/wz-runtime-coop/src/stream_link.rs` line 3509) 766, then
 `DirectSink::walk_lent` (`direct.rs` line 2570) 186, `Session::walk_read` (line 13458) 117,
-`RowRx::take_held` 110, `recv` 64, `holds_input` 31, and `take_session` (line 1131) 70. **+122**, the
+`RowRx::take_held` 110, `recv` 64, `holds_input` 31, and `take_session` (line 1131) 70. **+52** (+122 in the first run), the
 lanes of `stream-read.md` and `unit-receive.md`.
 
 **Decode.** `read_response` (`crates/wz-session-core/src/network_message.rs` line 2853) 152 through the
@@ -232,7 +243,7 @@ responder's body read by its codec in the judgment), `SceCursor::read_vle_inner`
 against the admission set before the hook sees it, the show of each entry, the responder's body read
 in the judgment and again by `decode_responder_ext_body` (`crates/wz-session-core/src/reply.rs` line
 509) in the reply stage, and the view of a body copied out of a temporary (`query-decode.md` section 3).
-**+718**; of it wz's own bodies are `read_response`, `show` and `lent`, 224 Ir; the rest is the SCE
+**+801** (+718 in the first run); of it wz's own bodies are `read_response`, `show` and `lent`, 224 Ir; the rest is the SCE
 runtime's and the generated views'.
 
 **Reply.** `Session::hand_reply` (`crates/wz-capi-coop/src/engine/replies.rs` line 39): the face's reply
@@ -258,24 +269,25 @@ bodies change.
 |---|---|---|---|---:|---:|---|---|
 | entry | `z_get`, the options copied, one call with locals; 2 judgments | `order_get`: defaults, then options, then the record | the defaults written before the options; the engine hold the callback keeps; `GetOrder` | +279 | 258 | GET-1, this lane | none (the get door) |
 | register | `_z_query`: count peers, copy key, register node; 2 locks, 2 allocations | `issue_order`, `ask_legs`, `reserve_get` under one lock | policies read per get; the arena walk for the gate's key | +86 | 1,031 | none planned (section 6) | none |
-| request | `_z_send_n_msg`, byte by byte into the batch; 2 locks | the leg after the take, `RequestWriter`; 1 lock | none that costs: below zenoh-pico | -130 | | | put (the leg path, `Layout::vle`, `encode_zint_out`, `push_within`) |
-| wait | `select` on the peers | `seat_wait`, `poll` | | +19 | | | every read |
+| request | `_z_send_n_msg`, byte by byte into the batch; 2 locks | the leg after the take, `RequestWriter`; 1 lock | none that costs: below zenoh-pico | -140 | | | put (the leg path, `Layout::vle`, `encode_zint_out`, `push_within`) |
+| wait | `select` on the peers | `seat_wait`, `poll` | | +20 | | | every read |
 | executor | the next future by its time | `pump`, `turn_rows`, `row_turn` | the look judged per face at every wake; the pass's settle and end | +218 | 173 | `l3-W2`, `RD-1-P2` | every read: subscription receive, declarations received, the answering side |
-| read | `_z_unicast_process_messages`, `_z_unicast_handle_frame` | `StreamFlow::receive`, `walk_lent`, `walk_read` | | +122 | 1,235 | `stream-read`, `unit-receive` | every read |
-| decode | one `switch` an extension, responder read once | the SCE chain walk and judgment, the views | the per-entry judgment and show; the responder read twice; the view's copy | +718 | 1,434 | SCE (R1 to R3), then GET-2 | subscription receive (`MsgPutView`, the chain walk), declarations received, the answering side's Request |
-| reply | key resolved, reply moved into a node; 2 locks, 1 allocation and more for the reply's copies | `hand_reply`, `admit_to`, `call_pinned` | | -137 | | | none |
-| final | callback under the lock, 4 frees | `end_held`, `retire_gets_by`, `take_get` | | -587 | | | none |
-| unread | | 190.4 Ir no rule names | | +189 | | the next run | |
+| read | `_z_unicast_process_messages`, `_z_unicast_handle_frame` | `StreamFlow::receive`, `walk_lent`, `walk_read` | | +52 | 1,235 | `stream-read`, `unit-receive` | every read |
+| decode | one `switch` an extension, responder read once | the SCE chain walk and judgment, the views | the per-entry judgment and show; the responder read twice; the view's copy | +801 | 1,434 | SCE (R1 to R3), then GET-2 | subscription receive (`MsgPutView`, the chain walk), declarations received, the answering side's Request |
+| reply | key resolved, reply moved into a node; 2 locks, 1 allocation and more for the reply's copies | `hand_reply`, `admit_to`, `call_pinned`, the marshals | | -108 | | | none |
+| final | callback under the lock, 4 frees | `end_held`, `retire_gets_by`, `take_get`, the ended gets' time-out | | -534 | | | none |
+| unread | | 95.5 Ir: 61 of `@caller` bodies their callers' stages take, 34.5 no rule names | | +94 | | the next run | |
 
 **Targets.** The cell: wz at or under zenoh-pico on both sides, the asking side **at most 10,550**,
-the answering side **at most 8,896** net. Each losing stage's line is zenoh-pico's figure: entry 258,
-executor 173, read 1,235, decode 1,434. All four met leave the asking side near 9,990 (0.95); any set
-of them worth 776 closes it. The answering side's stages are not counted (section 5).
+the answering side **at most 8,878** net. Each losing stage's line is zenoh-pico's figure: entry 258,
+executor 173, read 1,235, decode 1,434. All four met leave the asking side near 9,967 (0.94); any set
+of them worth 768 closes it. The answering side's stages are counted from the run after GET-0 (section 5).
 
 ## 5. The answering side
 
-The run gives the answering side's largest functions and no stage table (no rule of `op_stages.tsv`
-reads the peer's role). Net of the idle run, per query:
+The first run gives the answering side's largest functions and no stage table: no rule of
+`op_stages.tsv` read the peer's role, and `op_stages.py` read the op's files alone. GET-0 adds both.
+Net of the idle run, per query:
 
 | zenoh-pico | Ir | wz | Ir |
 |---|---:|---|---:|
@@ -304,7 +316,9 @@ zenoh-pico's `_z_zint64_encode` and `_z_zint64_encode_buf` are 298 and write eac
 `_z_wbuf_write`). `Tlsf::take_holding` is the payload arena laid at the open (`process_pool.rs`
 `take_payload`) giving the probe's reply payload a block, where zenoh-pico mallocs it.
 
-The answering side's stages are **not counted**; section 9 names the rule that would count them.
+The answering side's stages are counted by the rules of `get-peer` GET-0 adds (read, decode, trigger,
+reply-encode, send, beside the wait and the executor), from the run after it: `op_stages.py read
+--role peer` reads the window each run's queryable left, per query it answered there.
 
 ## 5.1 What the get shares with the put
 
@@ -353,11 +367,12 @@ not designed twice.
 Each step lands when it is ready and its tests are green; its instructions are counted by the
 measuring session's `opcount` (get, put and the received-message cells it shares), its bytes by the
 size verdict, and both go in its register row. The replacement is judged when finished: the asking
-side at most 10,550 and the answering side at most 8,896, no old body beside a new one, RAM not grown.
+side at most 10,550 and the answering side at most 8,878, no old body beside a new one, RAM not grown.
 
 | order | step | layer | target it is read by | owner | waits on |
 |---:|---|---|---|---|---|
-| 0 | this note, the register row, the twelve rules of `op_stages.tsv` | | the next run reads at most 190 unclassified | `get-1222` | |
+| 0 | this note, the register rows, the twelve rules of `op_stages.tsv` | | the second run reads 186.5 unclassified | `get-1222` | |
+| 0 | GET-0: the second run's twelve given a stage; the peer's rules (`get-peer`) and `op_stages.py read --role peer`, called by `pico-compare.sh` | | the next run gives the answering side by stages, and the asking side at most 95.5 unclassified | `get-1222` | |
 | 1 | GET-1, the door's one write | entry | entry at most 258 | `get-1222` | |
 | 2 | GET-3, the one-byte VLE in place | request (asking), the reply's write (answering) | the put not grown; the answering side's `encode_zint_out` and `Layout::vle` under 410 | `get-1222` | |
 | 3 | SCE R1 and R2 (`query-decode.md` section 5): the known entry with no body codec judged without the search; the bodiless view read in place | decode | decode at most 1,434 | SCE, raised by the coordinator | SCE's answer |
@@ -386,8 +401,9 @@ part of the walk's cost, for SCE to read with R1.
 
 ## 9. What is not known
 
-- The 190.4 Ir the run left unclassified and unnamed (the run prints twelve).
-- The answering side by stages: `op_stages.tsv` has no rules for the peer's role, so its +445 is read
-  only from its largest functions.
+- The 34.5 Ir of functions under 8 Ir each the second run left unclassified and unnamed, and the stages
+  the 61 Ir of GET-0's `@caller` bodies go to: the next run.
+- The answering side by stages: the run after GET-0; until then its +441 is read only from its
+  largest functions, and the rules of `get-peer` were written from those alone.
 - The executor's and the read's split of the shared turn between the get and the other received
   messages: their lanes' figures.

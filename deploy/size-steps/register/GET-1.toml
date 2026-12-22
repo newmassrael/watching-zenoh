@@ -8,7 +8,7 @@ families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
 # Step 1 of 3 of GET, judged on instructions per operation (opcount, host-peer-admin, tcp, 8 B), not
-# on bytes: the asking side 11,326.5 against zenoh-pico's 10,550.1, its entry 537.1 against 258.
+# on bytes: the asking side 11,317.3 against zenoh-pico's 10,549.6, its entry 537.0 against 258.0.
 # The replacement is done when the asking side is at or under 10,550 and the answering side at or
-# under 8,896 net, no old body beside a new one, RAM not grown (note section 7).
+# under 8,878 net, no old body beside a new one, RAM not grown (note section 7).
 deletes = ["get::state_defaults"]
