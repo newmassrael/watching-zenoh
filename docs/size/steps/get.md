@@ -793,6 +793,32 @@ send's three layers are `_z_transport_tx_send_n_msg` 118, `_z_link_send_wbuf` 65
 `_z_send_n_msg` 53 on the asking side. A kept set of one face costs its read and one turn of the
 walk, which is what that one transport costs.
 
+### 10.2.3 GET-S4: the faces a get reaches, decided where routes change
+
+Each get now calls `Session::faces_reached(core, reach)`. It draws the take's number
+(`Session::next_put`, which marks the set so a link placed after the take is written nothing). Then
+it walks every placed face (`up_wires_on`, `faces.placed()`) and judges each face against the get's
+reach (`filter_scope::Reach`). Every judgement reads a fact about the face that only a change of
+routes moves. None of them reads the get, except to say which kept set it asks for:
+
+| judgement, today per get and per face | where it is read now | the route change that decides it ahead | kept where, and as what | what the get reads |
+|---|---|---|---|---|
+| a face is placed | `faces.placed()`, the walk | a face's place taken or let go (an open, a close) | the face table: the set of placed faces, one bit a place | the set |
+| its link is up | `FaceRec::up_wire`, an atomic read a face | the link established, or closed or lost at its lease | the same set: a place's bit is set when its link comes up, cleared when it goes | the set |
+| its link is in the get's set of links | `Reach::face`: `RowLinks::admits(face_link(row))` | a face placed on a link slot (`PeerTables::face_link`, fixed for the face's life) | the faces of each link slot, written as the face is placed | the up set AND the slots the get's set names; for a set of every link, the up set itself |
+| its peer declared what a querier's filter counts (`write-filter-scope = link`) | `FilterMatch::declared_on(row)`: the face's remote queryables against the filter's key | a peer's queryable declared or undeclared on a key the filter counts; its face closed | the filter's row: the faces whose peers declared a match, which the filter's own answer already reads face by face | the up set AND the row's set |
+| its peer is the node a get is addressed to (`get-to-peer`) | `Reach::reaches_peer`: the face's facts' peer | the face's link came up and its peer announced its zid | the place of each node's face, written at that open, cleared at its close | the one place, or none |
+
+What stays per get: the take's number, the AND of at most three words, and the walk of the set's
+bits, once for each face it holds. The put shares `faces_reached`; a put held by a gate
+(`link-history-gate`) is judged by time, which no route change decides, so a gated put tests its
+gate on each face of its set, out of line as it is now (`reaches_node`), and no second walk
+stands beside the set's.
+
+Deleted: the walk of every placed face and its four judgements at each get and each put;
+`up_wires_on` as a filter over the face table. Measured against the asking side's
+`faces_reached` (71 Ir, 43 of them the walk and its judgements): at most 30.
+
 ### 10.3 The executor: a wake runs the row its wait found
 
 zenoh-pico, line by line (its runtime's executor and its background executor):
