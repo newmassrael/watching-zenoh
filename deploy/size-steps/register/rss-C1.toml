@@ -2,11 +2,11 @@ title = "the block's rows the open writes at the arena's front, each table's rec
 design = "docs/design/rss-parity.md"
 section = "10.3"
 status = "branch"
-branch = "rss-c1-1221"
+branch = "ao-a7-1222"
 change = "Ia831e278089a96cb39a534de92183bb715ce7ca0"
 families = ["open-close"]
 cases = ["*"]
-owner = "rss-c1-1221"
+owner = "ao-1222"
 # C1 of the pages an open writes, two steps on one branch. Step 1 laid the head's rows (each
 # table's record, the small rows the open writes) at the arena's front, the bodies after them:
 # a listener's block 12 pages to 8, images nostd +16, pdef +16, api +768, ship +792, RAM +0.
@@ -17,5 +17,8 @@ owner = "rss-c1-1221"
 # completion proof is the design's section 10.5, and it does not close: nostd stays above 0.
 # Its spike of one record loop over shapes (branch rss-s6-1221) grew every image but pdef.
 # Step 2 alone (db7c09fac7) grows all four too; section 10.6 names what would take it back.
+# AO's A7 (docs/size/steps/listener-face-at-open.md section 8.7): merged onto main 9224477a52
+# and measured there: a listener's block 12 pages to 8 at the open, a dialler's 13 to 10, ten
+# faces 30 to 28; images nostd +256, pdef -128, api +192, ship +224, RAM +0; paid at AO's A9.
 deletes = ["ArenaRow::record", "ArenaPart::record"]
-measured = ["nostd=+288", "pdef=-128", "api=+208", "ship=+224"]
+measured = ["nostd=+256", "pdef=-128", "api=+192", "ship=+224"]

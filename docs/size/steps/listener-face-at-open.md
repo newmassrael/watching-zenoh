@@ -376,9 +376,11 @@ and records its deltas in `deploy/size-steps/register/AO.toml`. The order is the
   done, as it freed no page here: the control's bitmaps left unwritten over fresh pages (they share
   their page with the heads and the first block's head, which the open writes).
 - **A7**: the arena's rows the open writes together at its front, the bodies after them, the face
-  rows first: the step `C1` of `docs/design/rss-parity.md` (branch `rss-c1-1221`, its completion
-  proof in section 10.5 there, measured 12 to 8 pages of the listener's block). Deletes the
-  record-then-entries span of each table as the open lays it and the plan's one cursor.
+  rows first: the step `C1` of `docs/design/rss-parity.md` (section 10), its branch merged onto
+  main. Measured there in the pico form: a listener's block 12 pages to 8 at the open (0, 3, 4, 6,
+  537, 545, 546, 560), a dialler's 13 to 10, ten faces 30 to 28; images nostd +256, pdef -128, api
+  +192, ship +224, RAM +0, which A9's completion pays. Deletes the record-then-entries span of each
+  table as the open lays it and the plan's one cursor.
 - **A8**: the image head's written fields together (`C2` there): 4 pages to 1 or 2. Deletes the
   field order that scatters them, read first by `-Zprint-type-sizes` of the pico form.
 - **A9**: the process region's heads together (`C3` there): the context, the slots' marks, the
@@ -388,3 +390,28 @@ and records its deltas in `deploy/size-steps/register/AO.toml`. The order is the
 
 The application rows' column order (section 8.5's first reading) is no step: in the pico form the
 open writes none of them, and a role's first declarations write one page of each table they use.
+
+### 8.8 Where the retirement of `tables-on-use` meets this replacement
+
+The owner is asked to retire the table policy's on-use form (`CONFIG_WZ_TABLE_MEMORY_ON_USE`,
+`wz-capi-pico`'s default `tables-on-use`, the cfg `wz_on_use`), so that every session's tables are
+reserved at its open. If it is, these bodies go with it, and they are the ones this replacement's
+steps reach, so the retirement is AO's next step and not a lane beside it:
+
+- Section 4's second list (A4): `HeapBuffers` and `LinkSupply::OnUse` (`crates/wz-capi-coop/build.rs:865`),
+  the heap arms of the link records, `OnUsePlaces` and `OnUseRows`, `once_rows`' rows made on use
+  and `LinkRooms::make`. A4 then waits on no answer, and C5 to C7 of section 1 go with it: the two
+  `listener_heap` tests hold under `--all-features`.
+- `on_use::take_rows` and `on_use::PagedRows` (`crates/wz-session-core/src/on_use.rs:88`, :562), the
+  page lists of a slot map's column (`docs/design/rss-parity.md` section 8); the paged layout stays
+  only where the growable policy keeps it.
+- The arena plan's on-use arm, which counts the tables' rows and lays none
+  (`tests::on_use::an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts`): A7
+  lays the head and the bodies in one form only.
+- The `wz_on_use` arms of `wz-capi-coop` (37 files carry the cfg), among them the image's and the
+  open's (`image.rs`, `engine/open/on_use.rs`): the pico default becomes the region form that
+  sections 8.5.1 to 8.7 measure, and `region_pages` loses its "no reservation" reading.
+
+What does not overlap: the payload arena (A6, A9) and the image head's fields (A8) are the same in
+both forms. The images move by the retirement (the pico default's tables are then laid at the
+open), which is that step's verdict, not A7's.
