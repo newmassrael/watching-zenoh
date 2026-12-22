@@ -1,0 +1,25 @@
+title = "an endpoint's extent read by a walk that keeps no value"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7"
+change = "I4fdfe6bb4333ab45554d0ff5eb4e341ddfee835c"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Step 1 of 4 of ST-7, estimated in the design at s1 7,600 B.
+# Measured at 802e4dd3a4 over 9224477a52: s1 10,072 to 9,000 (-1,072), endpoint_extent's
+# frame 1,056 to 144 and off the peak chain; s2 11,752 unchanged. main holds s1 10,072 since
+# 6bbdaf8370: the design's reading of assemble_at 2,416 and place_session 3,744 was of the
+# open's steps not on main (st-4c), which ST-7c takes up; with them s1 is estimated 7,900.
+# Images: nostd -16, pdef 0, api 0, ship +80 (walk_pairs 364 as one body). RAM +0.
+estimate = [-64, 64]
+deletes = [
+    "locator_text::endpoint_extent's LinkConfigRead",
+    "locator_text::metadata_malformed's LinkConfigRead",
+    "open_source::without_material's LinkConfigRead of each pair",
+    "group_locator::read_metadata's LinkConfigRead",
+    "EndpointView::metadata_unread's LinkConfigRead",
+]
+adds = ["locator_grammar::config_extent", "locator_grammar::ConfigExtent", "locator_grammar::walk_pairs"]
+after = ["ST-7"]
