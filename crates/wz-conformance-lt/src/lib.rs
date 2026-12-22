@@ -10,6 +10,11 @@
 //! which no message on the link says (docs/design/conformance-adapter-control.md).
 //!
 //! - [`stream_link`]: a link that does not keep message boundaries, framed by the length before
-//!   each batch, with the split write and the close it reports.
+//!   each message, with the split write and the end it reports.
+//! - [`clock`]: the run's logical clock on the wall clock.
+//! - [`adapter`]: the system adapter of a live run over the test links, the channel of the test
+//!   management protocol and the adapter control ports.
 
+pub mod adapter;
+pub mod clock;
 pub mod stream_link;

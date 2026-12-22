@@ -24,6 +24,11 @@ description = "The conformance suite's lower tester system adapter: the test lin
 name = "wz_conformance_lt"
 path = "src/lib.rs"
 
+[dependencies]
+# The test profile's runtime: the system adapter's interface, what crosses it and the logical
+# clock's instants. Its `test` module needs only `std`.
+sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", default-features = false, features = ["std"] }
+
 [dev-dependencies]
 # A peer that ends its connection with a reset, which `std` cannot ask for (SO_LINGER of zero).
 socket2 = { version = "0.6", features = ["all"] }
