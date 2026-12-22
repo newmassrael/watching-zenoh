@@ -829,6 +829,36 @@ to `PlaceSn`'s. `MulticastTxConduits` stays what a JOIN is encoded from, filled 
 | a group's, no priorities | 12 / 24 (`TxSn`: a mask and two numbers) | 12 / 24 |
 | a group's, priorities | 96 / 192 (eight `TxSn`, a mask each) | 68 / 136 |
 
+**7c-6, one lock a send (design; the audit below is the step's first deliverable).** A put in the
+pico DLL takes two locks: its face's send place (`FaceSite::hold_send`, a `RawLock` in place) and
+the conduit the push writes (`TxRoute::push` -> `take_conduit`). The DLL builds
+`wz-session-core` without `tx-conduit-lock` (`cargo tree -e features`), so the conduit is
+`R::Mutex<BatchTx>` (`transport_tx.rs` `type HeldConduit<R>`), which the cooperative runtime
+makes `LockKind::Mutex`, on a host `wz_host_sync::in_place::Mutex`: a second `RawLock` with its
+own lock and unlock, two of the eleven locked operations a put pays. The build's own words say why it
+need not be one: without `tx-conduit-lock` "the session makes every send, its read's own among them,
+under one transmit lock, as zenoh-pico does, and the conduit is a value of that lock's"
+(`wz-session-core/Cargo.toml` @ `tx-conduit-lock = []`), as zenoh-pico's one transmit mutex
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc,`). In the
+cooperative engine a session's actions are reached through its face's place
+(`direct.rs` `fn lend_actions`: `site.lend(|parts| .. parts.tx.wire().map(|wire| f(&wire.actions)))`),
+so the place already excludes every other holder of the conduit; the conduit's own lock excludes no
+one.
+
+The structure: a session whose every reach is under its face's place keeps its values as the place's
+(`LockKind::Mutex<T>` of the kind such a session runs under: a cell the place's hold makes
+exclusive, no atomic of its own, a debug build checking that the place is held), and a session that
+is reached otherwise (`reader-never-waits`, a group, the tokio engine) keeps its locks. The step is
+landable only on the audit that every reach of a session's `R::Mutex` values in such a build is
+under the face's place: the conduit's 21 takers (`transport_tx.rs` 18, `session_actions.rs` 3:
+the push and the kept chain's three asks under the place; the batch window's flushes, the kept
+batch's offer, the link's end, vacate and delete, the reopen's reset, the open's start, the unicast
+handshake's mint, each asked of its coop caller), and every other `R::Mutex` of the session's,
+each with the hold it runs under. A reach found outside the place is moved under it in the same
+step or the step is refused. Deleted: the conduit's `RawLock` lock and unlock a put (2 locked
+operations, the out-of-line `RawLock::lock` d9 measured), and with them any other `R::Mutex` of
+the session the audit finds held only under the place.
+
 **Completion.** 7c is complete when a put's send is one body over one place type as above, every
 body named deleted is gone, RAM does not grow, and a stream of 8 B puts goes at least as fast as the
 compared stack's. d9 split main's 8 B (`fc4d44604c0`, the publishing thread, pc6): the batch (145
