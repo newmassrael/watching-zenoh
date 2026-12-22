@@ -99,13 +99,13 @@ pub(in crate::engine) fn lend_session<
     let LendAsks {
         #[cfg(any(
             feature = "app-transport",
-            feature = "link-settings",
             feature = "lookup-walk",
             feature = "queryable"
         ))]
         config,
         limits,
         texts,
+        judged,
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "group")]
@@ -126,14 +126,10 @@ pub(in crate::engine) fn lend_session<
     #[cfg(not(feature = "app-transport"))]
     let reserved = plan.reserved_bytes();
     let reserved = reserved.ok_or(ArenaRefused::TooLarge)?;
-    // The texts of the endpoints, each judged against the rows the plan counts for its role before
-    // the open takes anything: a text that has no row, or states what its reader refuses, is
-    // refused here with nothing to give back.
-    texts.admit(
-        plan.transport().endpoint_rows(),
-        #[cfg(feature = "link-settings")]
-        config.batch_size,
-    )?;
+    // The texts of the endpoints, counted against the rows the plan counts for each role before the
+    // open takes anything, and the first text the judgement before the open's frame refused, each
+    // answered in the order the open writes them, with nothing to give back.
+    texts.admit(plan.transport().endpoint_rows(), judged)?;
     // The room of the looks of a session that looks its node up, judged the same way.
     #[cfg(feature = "lookup-walk")]
     crate::look_up::admit(config.look_ask(), plan.lookup_room_bytes())?;
@@ -538,7 +534,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "group")]
     let group_table = group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::over(
         group_rows,
-        group::read_joins(
+        group::JoinsToRead::of(
             texts.groups,
             #[cfg(feature = "link-settings")]
             statements,

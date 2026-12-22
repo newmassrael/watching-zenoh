@@ -99,7 +99,6 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The config the session opens with, read where the build carries what reads it.
     #[cfg(any(
         feature = "app-transport",
-        feature = "link-settings",
         feature = "lookup-walk",
         feature = "queryable"
     ))]
@@ -109,6 +108,9 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
     /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
+    /// What judging the texts found before the open's frame was entered, answered where the rows
+    /// are counted.
+    pub(in crate::engine) judged: crate::open_source::JudgedTexts,
     /// The policy the faces' and the dial role's Routers are made under.
     #[cfg(feature = "reassembly-router")]
     pub(in crate::engine) policy: &'a SessionPolicy,
