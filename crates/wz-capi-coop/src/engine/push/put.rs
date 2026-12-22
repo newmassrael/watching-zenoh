@@ -1414,19 +1414,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // Whether the put is dropped where it would wait: judged once, by how its caller says it
-        // rides, for the kept put and for the take alike, before anything either would wait for is
-        // taken. A session that drops nothing for room sends it as one that may not be dropped
-        // (`Self::drops_for_room`).
+        // rides, before anything it would wait for is taken. A session that drops nothing for room
+        // sends it as one that may not be dropped (`Self::drops_for_room`). A bare put reaches here
+        // where no plan of its faces stood for it (`Self::publish_kept`), so this reads none.
         let droppable = self.drops_put(&put.by);
-        // A bare put a take of its filter's kept is sent as that take sent it, under each
-        // face's own place alone or under the send lock every face shares (`Self::put_prepared`),
-        // asked for before the put's way: one its filter holds back, or that is not plain, has no
-        // prepared put. A plain put is the links' alone: one a subscriber of the session wants is
-        // not plain.
-        #[cfg(any(wz_face_places, wz_send_lock))]
-        if let Some(sent) = self.put_prepared(put, droppable) {
-            return FilteredPut::Sent(sent);
-        }
         // Each face's place is taken before the session, as every send on it takes them; one that
         // may be dropped is not held behind another holder of a face's place (`direct`), nor behind
         // a holder of the session.
@@ -2368,8 +2359,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// under the lock, as zenoh-pico's put takes its transmit lock alone, by the walk a take's put
     /// is sent by (`Self::put_by_passes`). A put of a row no plan stands for takes no lock here
     /// (`HeldPuts::marked`). `None` where none stands, where that try finds the lock held, on a
-    /// closed session and for a session that joins a group; a take sends it, or drops it where the
-    /// faces have no room (`Self::put_on_faces`).
+    /// closed session and for a session that joins a group and reaches faces too; a take sends it,
+    /// or drops it where the faces have no room (`Self::put_on_faces`).
     #[cfg(wz_send_lock)]
     #[inline(always)]
     pub(in crate::engine) fn put_prepared(
@@ -2380,13 +2371,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let PutBy::Bare(_) = put.by else {
             return None;
         };
-        #[cfg(feature = "group")]
-        if self.joins_groups {
-            return None;
-        }
         let filter = row_of(put.filter()?)?;
         if !self.prepared.marked(filter) {
             return None;
+        }
+        // A session whose put goes to its groups alone sends a bare put its take kept for them as
+        // that take sent it, under the send lock (`Self::put_prepared_group`); one that joins a
+        // group and reaches faces too keeps none.
+        #[cfg(feature = "group")]
+        if self.joins_groups {
+            if !self.puts_to_groups_alone() {
+                return None;
+            }
+            let send = if droppable {
+                self.try_send_held()?
+            } else {
+                self.send_held()
+            };
+            return self.put_prepared_group(put, &send).map(|(_, sent)| sent);
         }
         let wait = SendWait::of(droppable);
         let send = if droppable {
@@ -2857,14 +2859,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             None
         };
-        // A session whose put goes to its groups alone sends a bare put its take kept for them as
-        // that take sent it.
-        #[cfg(wz_prepared_group_puts)]
-        if let Some(send) = send.as_ref().filter(|_| self.puts_to_groups_alone()) {
-            if let Some(sent) = self.put_prepared_group(put, send) {
-                return sent;
-            }
-        }
         // The session's lock after the send lock, waited for: a holder of it sends nothing with it
         // held but under the send lock, and lets it go once its step is done.
         let Some(fresh) = Fresh::live(self) else {
@@ -5220,6 +5214,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
             own: None,
         })
+    }
+
+    /// The session's [`SessionApi::publish_kept`]: a bare put of `filter`'s entity sent from the
+    /// plan a take of the filter kept, under each face's own place alone or under the send lock
+    /// every face shares (`Self::put_prepared`), riding as `facts` say; `None` where none stands
+    /// (one its filter holds back, or that is not plain, has none), nothing taken. The one read of
+    /// a bare put's plan: a door asks it first, and sends a put it finds none for by a take
+    /// (`Self::publish_filtered`), which reads none.
+    // Out of line: the body of every put a plan stands for, whatever door it came by.
+    #[inline(never)]
+    pub fn publish_kept(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> Option<Result<usize, FanoutError>> {
+        #[cfg(any(wz_face_places, wz_send_lock))]
+        {
+            let put = PutOn {
+                named: PutNamed::Row(filter),
+                payload,
+                by: PutBy::Bare(facts),
+                shm: InShm::default(),
+                #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+                own: None,
+            };
+            self.put_prepared(&put, self.drops_put(&put.by))
+        }
+        #[cfg(not(any(wz_face_places, wz_send_lock)))]
+        {
+            let _ = (filter, payload, facts);
+            None
+        }
     }
 
     /// The session's [`SessionApi::publish_filtered`]: the put named and handed to the one body

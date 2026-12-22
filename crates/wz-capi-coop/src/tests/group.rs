@@ -31,6 +31,7 @@ use super::group_stack::{
     WorldMember, GROUP,
 };
 use super::sim::each_seed;
+use super::DoorPut;
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
 use crate::{CoopConfig, OpenError, Session};
@@ -1176,10 +1177,7 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     let prepared = || member.takes.prepared.load(Ordering::SeqCst);
     let bare_puts = |count: usize| {
         for _ in 0..count {
-            assert_eq!(
-                member.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(member.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
     };
 
@@ -1289,7 +1287,7 @@ fn a_put_kept_for_the_groups_stands_only_until_the_sessions_close_begins() {
             .count()
     };
     let prepared = || member.takes.prepared.load(Ordering::SeqCst);
-    let bare = || member.publish_filtered(filter, b"v", super::bare());
+    let bare = || member.put_bare(filter, b"v");
 
     let ready = prepared();
     assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
@@ -1366,10 +1364,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
         frames(),
     );
     for _ in 0..3 {
-        assert_eq!(
-            member.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(member.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
     }
     assert_eq!(
         member.takes.core.load(Ordering::SeqCst) - taken,
@@ -1469,7 +1464,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         )),
     );
     let prepared = || first.takes.prepared.load(Ordering::SeqCst);
-    let bare_put = || first.publish_filtered(filter, b"v", bare());
+    let bare_put = || first.put_as_door(filter, b"v", bare());
     let kept_now = |what: &str| {
         for _ in 0..3 {
             assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "{what}");
@@ -6175,7 +6170,7 @@ mod woken {
         };
         let bare = declare();
         assert_eq!(
-            member.publish_filtered(bare, b"general", crate::tests::bare()),
+            member.put_bare(bare, b"general"),
             wz_capi_port::FilteredPut::NotPlain,
             "CONTROL: a row that keeps no plain way"
         );
@@ -6197,7 +6192,7 @@ mod woken {
         );
         assert!(
             matches!(
-                member.publish_filtered(filter, b"plain", crate::tests::bare()),
+                member.put_bare(filter, b"plain"),
                 wz_capi_port::FilteredPut::Sent(Ok(_))
             ),
             "the bare put is sent the plain way"
@@ -9315,7 +9310,7 @@ mod searches {
             };
             let bare_put = || {
                 assert_eq!(
-                    member.publish_filtered(filter, b"v", FilteredWrite::Bare(facts)),
+                    member.put_as_door(filter, b"v", FilteredWrite::Bare(facts)),
                     FilteredPut::Sent(Ok(0))
                 );
             };

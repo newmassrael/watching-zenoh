@@ -27,6 +27,7 @@ use wz_session_core::sink::SampleRef;
 use crate::ClockSource;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
+use super::DoorPut;
 use super::{CatchAll, Command};
 use crate::CoopConfig;
 
@@ -249,7 +250,7 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
         ] {
             let before = takes(&engine);
             assert_eq!(
-                engine.publish_filtered(filter, b"v", write),
+                engine.put_as_door(filter, b"v", write),
                 FilteredPut::Suppressed,
                 "a filter nothing opened holds the put back"
             );
@@ -529,10 +530,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
 
         let before = planned(&engine);
         for _ in 0..3 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             planned(&engine) - before,
@@ -561,10 +559,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
                 wz_session_core::session_tables::KeyexprRef::by_id(0),
             )),
         );
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             planned(&engine),
             before,
@@ -730,10 +725,7 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             engine.plan_state(filter),
             (true, true, Some(true)),
@@ -741,10 +733,7 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         );
         let before = engine.epoch_parts();
         for _ in 0..3 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             engine.epoch_parts(),
@@ -774,10 +763,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             engine.plan_state(filter),
             (true, true, Some(true)),
@@ -807,10 +793,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             "a plan stands past another filter's declaration and undeclaration, a put kept does not"
         );
         let named = namings(&engine);
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             namings(&engine) - named,
             usize::from(cfg!(wz_prepared_puts)),
@@ -828,10 +811,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             "CONTROL: a peer's declaration forgets the plan"
         );
         let named = namings(&engine);
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             namings(&engine) - named,
             1,
@@ -860,10 +840,7 @@ fn the_puts_of_a_publisher_are_written_from_its_plan_while_it_stands() {
         let (plans_before, named_before, heads_before) =
             (plans(&engine), namings(&engine), planned(&engine));
         for _ in 0..4 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             namings(&engine) - named_before,
@@ -932,10 +909,7 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
         let (hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let bare_puts = |count: usize| {
             for _ in 0..count {
-                assert_eq!(
-                    engine.publish_filtered(filter, b"v", super::bare()),
-                    FilteredPut::Sent(Ok(0))
-                );
+                assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
             }
         };
 
@@ -998,6 +972,50 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
     });
 }
 
+/// A plan is read at a bare put's door alone (`Session::publish_kept`): where none stands the
+/// door's read sends nothing and takes nothing; a bare put handed to a take
+/// (`SessionApi::publish_filtered`) takes the session and reads no plan, with one standing too;
+/// and the door's read sends a put from the plan with nothing taken. Turned red by a plan read on
+/// the take's path (`Session::put_on_links`), or by a door's read that takes the session.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_plan_is_read_at_the_puts_door_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let kept = || engine.publish_kept(filter, b"v", super::bare_facts());
+        let taken_bare = || engine.publish_filtered(filter, b"v", super::bare());
+        let moved =
+            |taken: usize, ready: usize| (takes(&engine) - taken, prepared(&engine) - ready);
+
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        assert_eq!(kept(), None, "no plan stands before the first put");
+        assert_eq!(
+            moved(taken, ready),
+            (0, 0),
+            "and the door's read took nothing"
+        );
+        assert_eq!(taken_bare(), FilteredPut::Sent(Ok(0)));
+
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        assert_eq!(taken_bare(), FilteredPut::Sent(Ok(0)));
+        assert_eq!(moved(taken, ready), (1, 0), "a take reads no plan");
+
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        assert_eq!(kept(), Some(Ok(0)));
+        assert_eq!(
+            moved(taken, ready),
+            (0, 1),
+            "the door's read sends the put from the plan"
+        );
+        sim.reads_until(&engine, "the router to receive the three puts", || {
+            router.seen(|s| s.pushes) == 3
+        });
+    });
+}
+
 /// A session under a namespace writes no Put from a head it judged once, as the link rewrites the
 /// key of every message the session originates: no take keeps its publisher's bare puts, so each
 /// takes the session, none is sent as prepared, and every one reaches the router. Turned red by a
@@ -1033,10 +1051,7 @@ fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
 
         let (taken, ready) = (takes(&engine), prepared(&engine));
         for _ in 0..3 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(takes(&engine) - taken, 3, "each put takes the session");
         assert_eq!(prepared(&engine), ready, "and none is sent as prepared");
@@ -1067,10 +1082,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let bare_put = || {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         };
         let subscriber = std::cell::Cell::new(None);
         #[cfg(feature = "listen")]
@@ -1163,10 +1175,7 @@ fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let bare_put = || {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         };
         for _ in 0..3 {
             bare_put();
@@ -1236,10 +1245,7 @@ fn a_put_through_a_filter_of_queryables_is_never_kept() {
             assert!(engine.lift_write_filter(filter));
             let ready = prepared(&engine);
             for _ in 0..3 {
-                assert_eq!(
-                    engine.publish_filtered(filter, b"v", super::bare()),
-                    FilteredPut::Sent(Ok(0))
-                );
+                assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
             }
             assert_eq!(prepared(&engine) - ready, kept, "{plane:?}");
             assert_eq!(engine.prepared_stands(filter), kept != 0, "{plane:?}");
@@ -1276,10 +1282,7 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
 
         let ready = prepared(&engine);
         for _ in 0..5 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             prepared(&engine) - ready,
@@ -1364,7 +1367,7 @@ fn a_plan_kept_with_no_link_up_is_stale_once_a_link_comes_up() {
             let (taken, ready) = (takes(&engine), prepared(&engine));
             for _ in 0..2 {
                 assert_eq!(
-                    engine.publish_filtered(filter, b"v", super::bare()),
+                    engine.put_bare(filter, b"v"),
                     answered,
                     "{without_link:?}: answered as its policy says"
                 );
@@ -1385,10 +1388,7 @@ fn a_plan_kept_with_no_link_up_is_stale_once_a_link_comes_up() {
                 router.seen(|s| s.interests) >= 1
             });
             let (taken, ready) = (takes(&engine), prepared(&engine));
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
             assert_eq!(
                 prepared(&engine),
                 ready,
@@ -1425,7 +1425,7 @@ fn a_plan_stands_only_until_the_sessions_close_begins() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let bare = || engine.publish_filtered(filter, b"v", super::bare());
+        let bare = || engine.put_bare(filter, b"v");
         assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
         let ready = prepared(&engine);
         assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
@@ -1470,7 +1470,7 @@ fn a_plan_stands_only_until_its_links_end_the_session() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let bare = || engine.publish_filtered(filter, b"v", super::bare());
+        let bare = || engine.put_bare(filter, b"v");
         assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
         let ready = prepared(&engine);
         assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
@@ -1510,7 +1510,7 @@ fn a_prepared_session_keeps_no_plan_before_its_start() {
         let (_hold, filter) = way_with(&*engine, "demo/x", params, |_| {});
         let prepared = || engine.takes.prepared.load(Ordering::SeqCst);
         let taken = || engine.takes.core.load(Ordering::SeqCst);
-        let bare = || engine.publish_filtered(filter, b"v", super::bare());
+        let bare = || engine.put_bare(filter, b"v");
 
         let ready = prepared();
         let _ = bare();
@@ -1558,10 +1558,7 @@ fn a_prepared_put_reads_no_way_where_it_is_asked_for_first() {
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let (ready, read) = (prepared(&engine), ways(&engine));
         for _ in 0..5 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             prepared(&engine) - ready,
@@ -1598,10 +1595,7 @@ fn prepared_puts_reach_the_router_at_rest_and_in_a_window_each_counted_once() {
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         // The first keeps those after it.
         for _ in 0..2 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         sim.reads_until(&engine, "the router to receive the first puts", || {
             router.seen(|s| s.pushes) == 2
@@ -1613,10 +1607,7 @@ fn prepared_puts_reach_the_router_at_rest_and_in_a_window_each_counted_once() {
         let mut sent = 0;
         let mut puts = |count: usize| {
             for _ in 0..count {
-                assert_eq!(
-                    engine.publish_filtered(filter, b"v", super::bare()),
-                    FilteredPut::Sent(Ok(0))
-                );
+                assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
             }
             sent += count;
             assert_eq!(prepared(&engine) - ready, sent, "CONTROL: as prepared");
@@ -1832,10 +1823,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
         let (hold, filter) = way_on(&sim, &engine, &router, "demo/x");
 
         let before = filter_rows(&engine);
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             filter_rows(&engine) - before,
             1 + usize::from(cfg!(not(wz_prepared_puts))),
@@ -1843,10 +1831,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
         );
 
         let before = filter_rows(&engine);
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             filter_rows(&engine) - before,
             usize::from(cfg!(not(wz_prepared_puts))),
@@ -1904,10 +1889,7 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
             engine.publish_filtered(filter, b"o", wz_capi_port::FilteredWrite::Options(&options)),
             FilteredPut::Sent(Ok(_))
         ));
-        assert_eq!(
-            engine.publish_filtered(filter, b"p", super::bare()),
-            FilteredPut::Sent(Ok(0))
-        );
+        assert_eq!(engine.put_bare(filter, b"p"), FilteredPut::Sent(Ok(0)));
         assert!(engine
             .publish_on_wire_all("demo/w", &WireKey::literal(), b"c", &options)
             .is_ok());
@@ -1940,7 +1922,7 @@ fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
             router.seen(|s| s.interests) > 0
         });
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
+            engine.put_bare(filter, b"v"),
             FilteredPut::Suppressed,
             "CONTROL: held back before its way is read"
         );
@@ -1950,7 +1932,7 @@ fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
         });
         let before = takes(&engine);
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
+            engine.put_bare(filter, b"v"),
             FilteredPut::NotPlain,
             "its row keeps no way"
         );
@@ -2011,10 +1993,7 @@ fn a_plan_asks_the_links_only_where_they_name_keys_their_own_way() {
 
         let (asked, plans_before) = (plan_links(&engine), plans(&engine));
         for _ in 0..2 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             plan_links(&engine) - asked,
@@ -2052,10 +2031,7 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
 
         let before = plans(&engine);
         for _ in 0..2 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             plans(&engine) - before,
@@ -2087,10 +2063,7 @@ fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let before = plans(&engine);
         for _ in 0..2 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             plans(&engine) - before,
@@ -2104,7 +2077,7 @@ fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
         });
         let before = plans(&engine);
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
+            engine.put_bare(filter, b"v"),
             FilteredPut::Suppressed,
             "no subscriber is left: the put is held back"
         );
@@ -2134,10 +2107,7 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let before = plans(&engine);
         for _ in 0..2 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             plans(&engine) - before,
@@ -2160,10 +2130,7 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
         });
         let (plans_before, named_before) = (plans(&engine), namings(&engine));
         for _ in 0..3 {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
+            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         }
         assert_eq!(
             namings(&engine) - named_before,
@@ -2452,10 +2419,7 @@ fn a_put_of_an_undeclared_write_filter_sends_nothing() {
             engine.put_plain_filtered(gone, b"v", &params),
             FilteredPut::Suppressed
         );
-        assert_eq!(
-            engine.publish_filtered(gone, b"v", super::bare()),
-            FilteredPut::Suppressed
-        );
+        assert_eq!(engine.put_bare(gone, b"v"), FilteredPut::Suppressed);
         assert_eq!(
             engine.publish_filtered(gone, b"v", wz_capi_port::FilteredWrite::Options(&options)),
             FilteredPut::Suppressed
@@ -2573,7 +2537,7 @@ mod searches {
             let bare_put = || {
                 let facts = crate::tests::facts_of(levels);
                 assert_eq!(
-                    engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Bare(facts)),
+                    engine.put_as_door(filter, b"v", wz_capi_port::FilteredWrite::Bare(facts)),
                     FilteredPut::Sent(Ok(0))
                 );
             };
@@ -2640,10 +2604,7 @@ mod searches {
             let engine = sim.open_ip(sim.config());
             let (_hold, filter) = way_on(sim, &engine, &router, "demo/x");
             let bare_put = || {
-                assert_eq!(
-                    engine.publish_filtered(filter, b"v", super::super::bare()),
-                    FilteredPut::Sent(Ok(0))
-                );
+                assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
             };
             for _ in 0..3 {
                 bare_put();

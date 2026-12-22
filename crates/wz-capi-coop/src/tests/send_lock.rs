@@ -13,6 +13,7 @@ use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
+use super::DoorPut;
 use super::{open, until, CatchAll, Router};
 
 /// A subscriber whose callback does nothing.
@@ -1146,7 +1147,7 @@ mod prepared {
                     scope.spawn(move || {
                         for _ in 0..PUTS {
                             assert_eq!(
-                                engine.publish_filtered(filter, b"v", bare(&params)),
+                                engine.put_as_door(filter, b"v", bare(&params)),
                                 FilteredPut::Sent(Ok(0))
                             );
                         }
@@ -1248,7 +1249,7 @@ mod prepared {
                             for _ in 0..CHAINS {
                                 let start = Instant::now();
                                 assert_eq!(
-                                    engine.publish_filtered(filter, payload, bare(&params)),
+                                    engine.put_as_door(filter, payload, bare(&params)),
                                     FilteredPut::Sent(Ok(0))
                                 );
                                 longest = longest.max(start.elapsed());
@@ -1326,7 +1327,7 @@ mod prepared {
                 });
                 for _ in 0..PUTS {
                     assert_eq!(
-                        engine.publish_filtered(filter, b"v", bare(&params)),
+                        engine.put_as_door(filter, b"v", bare(&params)),
                         FilteredPut::Sent(Ok(0))
                     );
                 }
@@ -1357,7 +1358,7 @@ mod prepared {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     while !closed.load(Ordering::SeqCst) {
-                        let _ = engine.publish_filtered(filter, b"v", bare(&params));
+                        let _ = engine.put_as_door(filter, b"v", bare(&params));
                     }
                 });
                 eventually("puts to be sent as prepared", || prepared(&engine) > ready);
@@ -1367,7 +1368,7 @@ mod prepared {
             let after = prepared(&engine);
             assert!(
                 !matches!(
-                    engine.publish_filtered(filter, b"v", bare(&params)),
+                    engine.put_as_door(filter, b"v", bare(&params)),
                     FilteredPut::Sent(Ok(sent)) if sent > 0
                 ),
                 "a put of a closed session reaches no one"

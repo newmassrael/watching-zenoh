@@ -24,6 +24,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::DoorPut;
 use super::{app_links, client_config, config_zid, AppLinks};
 use crate::{CoopConfig, EngineHold, Session};
 
@@ -563,7 +564,7 @@ mod puts_beside_a_group {
             )),
         );
         let prepared = || publisher.takes.prepared.load(Ordering::SeqCst);
-        let put = || publisher.publish_filtered(filter, b"v", bare());
+        let put = || publisher.put_as_door(filter, b"v", bare());
         let ready = prepared();
         for _ in 0..4 {
             assert_eq!(put(), FilteredPut::Sent(Ok(0)));
