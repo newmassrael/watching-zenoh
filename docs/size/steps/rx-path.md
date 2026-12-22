@@ -177,9 +177,45 @@ program (declarations, keep-alives) still reads on inside one receive.
 Target: the pass between two frames of a run gone where the read filled the buffer, W1, W2 and T1
 to T3 once a run of up to 32 frames in place of once a frame (at most 1,467 Ir a frame of the
 filled half at 64 B, E). The `poll` after a read that took all the stack held is not this step's:
-it stays (E: 0.0176 a message), and section 4.1a reads it.
+it stays (E: 0.0176 a message), and section 4.1b reads it.
 
-### 4.1a RX step 1b, on step 1's reading: one read before the wait
+### 4.1a The run's bound: where 32 comes from, and the longest wait it makes
+
+Where it comes from. `RUN_UNITS` = 32 is neither a count read off a build nor a proven bound. It is
+the ratio the measuring lane read on the reference build at 64 B, one wait in about 31 receives
+(`recvfrom` 0.0345 against `epoll_wait` 0.0011 a message, section 1.1), taken as the order a run
+must reach for a link that keeps sending to pay one wait for that many frames. It is a parameter
+of step 1 judged on step 1's reading: where runs reach it and the wait is still paid, or a face's
+latency grows, it moves. It is not made a build option, since nothing but this run reads it.
+
+The longest wait it makes (R; E where marked):
+
+- In units. A walk's run takes at most 32 units of one face (`run_rx`), the units already in the
+  link's buffer included; before step 1 a run took every whole unit the buffer held, which a
+  buffer of small batches made more than 32. A pass walks each face once, so a face waits at most
+  32 units of each face walked before it in that pass.
+- In bytes. A stream's unit is one batch, at most 65,535 B behind its length
+  (`STREAM_RX_CAPACITY`, 65,537 B), so a run reads at most 32 x 65,535 = 2,097,120 B of one peer
+  before the pass goes on; before step 1, at most one buffer, 65,537 B.
+- In time, without the program. The decode and hand of a message is 223 Ir at 64 B (section 1.1):
+  a full batch of 64 B messages, about 1,000 of them, is about 223,000 Ir, and a run of 32 such
+  batches about 7.1 million Ir, about 2.4 ms at 3 GHz (E). With the program, the time its callbacks
+  take adds to that unbounded by wz, as zenoh-pico runs the callbacks of what one receive brought
+  before it reads again.
+- Against the lease. Nothing is served between two units of a run (no clock is read), and a due
+  that comes in a run is the next walk's, which the link's due makes owed at once: a lease is
+  judged, and a keep-alive leaves, at most one run late. The pico interface's lease is 10,000 ms
+  (`PICO_LEASE_MS`) and zenoh-pico sends its keep-alive at a third of it, 3,333 ms
+  (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+  `set(Z_TRANSPORT_LEASE_EXPIRE_FACTOR 3 CACHE STRING "Default session lease expire factor.")`):
+  a run of about 2.4 ms (E) is under 0.1 % of that interval. A program whose callbacks hold a run for a keep-alive's
+  interval holds the read as long under zenoh-pico too.
+
+Not this step's: the multi-threaded engine of `wz-runtime-tokio` (`PushedRx` in
+`crates/wz-runtime-tokio/src/session_glue.rs`) implements `FaceRx` and takes the provided
+`takes_on`; that engine was retired, and what is left of it is named here and not read.
+
+### 4.1b RX step 1b, on step 1's reading: one read before the wait
 
 A run that ends at a read that took all the stack held tries the stack once more before the pass
 ends, the textbook's read until it would block: where the sender wrote meanwhile the `poll` goes,
