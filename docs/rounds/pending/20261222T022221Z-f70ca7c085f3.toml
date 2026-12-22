@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The quic locator test of a link of datagrams expects a stated band to be read where the build reads a link's QoS metadata (session-extqos) and refused where it does not, so wz-runtime-coop's tests pass under all features again; the reader is unchanged.
+'''
+changes = '''
+- wz-runtime-coop locator_text tests: quic-datagram/..?prio=1 is Ok(datagrams) with session-extqos and Unsupported without it; a key no link honours (#root_ca_certificate) is still refused.
+'''
+verification = '''
+- bx cargo test -p wz-runtime-coop --all-features --lib locator_text::tests::a_quic_text: 4 passed.
+- bx cargo test -p wz-runtime-coop --features quic-datagram,endpoint-metadata --lib locator_text::tests::a_quic_text: 3 passed.
+- On origin/main before the change the all-features run failed this test (Ok(Quic datagrams) against the expected Unsupported).
+'''
+carry = '''
+- none
+'''
