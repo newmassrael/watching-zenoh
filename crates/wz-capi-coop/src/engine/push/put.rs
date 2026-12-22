@@ -2324,6 +2324,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a prepared put is read on a thread that holds its session"
         );
         let puts = self.prepared_lock.lock();
+        // A plan stands for the session's life: none is read once its close began or it ended, so
+        // a put that reads one was taken before the close, as one past the door's reading of the
+        // session is (`Self::life`).
+        if self.is_closing() || self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         // SAFETY: the puts' lock is held until what the legs send is made of the slot.
         let prepared = unsafe { self.prepared.read(filter) }?;
         // SAFETY: the filter stands across its entity's put, as a take's read of its key relies on
@@ -2388,7 +2394,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             self.send_held()
         };
-        if self.closed.load(Ordering::Acquire) {
+        // A plan stands for the session's life: none is read once its close began or it ended
+        // (`Self::life`).
+        if self.closed.load(Ordering::Acquire) || self.is_closing() {
             return None;
         }
         // A put on a thread that held the session would read one kept before a write of that same

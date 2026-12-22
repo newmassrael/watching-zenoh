@@ -1412,6 +1412,51 @@ fn ways(engine: &IpEngine) -> usize {
     engine.takes.ways.load(Ordering::SeqCst)
 }
 
+/// A plan stands for the session's life: once a close begins (`Session::mark_closing`, the mark a
+/// close sets as its first act) a bare put of a publisher whose plan stands reads no plan, and
+/// once the session is closed none does and none reaches the router. CONTROL: before, the plan
+/// stands and its put reaches the router. Turned red by a plan read on a session whose close
+/// began or that is closed (`Session::put_prepared`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_plan_stands_only_until_the_sessions_close_begins() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let bare = || engine.publish_filtered(filter, b"v", super::bare());
+        assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+        let ready = prepared(&engine);
+        assert_eq!(bare(), FilteredPut::Sent(Ok(0)));
+        assert_eq!(prepared(&engine) - ready, 1, "CONTROL: the plan stands");
+        sim.reads_until(&engine, "the router to receive both puts", || {
+            router.seen(|s| s.pushes) == 2
+        });
+
+        engine.mark_closing();
+        let ready = prepared(&engine);
+        let _ = bare();
+        assert_eq!(
+            prepared(&engine),
+            ready,
+            "a put once the close began reads no plan"
+        );
+
+        SessionDrive::close(&*engine);
+        sim.turns_to_rest();
+        let (ready, pushes) = (prepared(&engine), router.seen(|s| s.pushes));
+        let _ = bare();
+        sim.turns_to_rest();
+        assert_eq!(prepared(&engine), ready, "nor once the session closed");
+        assert_eq!(
+            router.seen(|s| s.pushes),
+            pushes,
+            "and the put reaches no link"
+        );
+    });
+}
+
 /// A publisher's bare put is asked for as prepared before its way is read: the put a take kept
 /// says what its filter's word would, so a prepared put reads no word. Where every face
 /// shares the send lock a put of a row no put is kept for takes no lock to learn so, as a put held
