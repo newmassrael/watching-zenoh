@@ -2,7 +2,7 @@ title = "a kept put's riding facts and head read as the take kept them"
 design = "docs/design/put-link-choice.md"
 section = "7"
 status = "branch"
-branch = "lc4-1221"
+branch = "lc4f-1221"
 change = "I00ef213d6f98326976b3efd6c93c83108cb1f20a"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
@@ -14,6 +14,12 @@ owner = "link-pick-1221"
 # put against LC-1's measured 2,091.9.
 # Step 1 deletes SendPass and until_room's first-pass arm: every send that waits for room
 # makes its first pass itself, so a send its links took at once runs no pass behind a callback.
+# Measured a put, 8 B, the calling thread's Ir against base 2,136.8: step 1 -94, the inlined
+# first pass -72 (1,970.8), the kept head through put_by's tail and the later passes' thin
+# body -68 (1,902.7), -234 in all; the DLL's .text +368 B across the last two (+432, -64).
+# The kept leg and the frame made once are not measured yet.
+# A namespaced link rewrites the keys it originates and keeps no head, so its bare puts are
+# each sent by a take.
 estimate = [0, 400]
-deletes = ["Session::prepared_body's rebuild", "LinkLeg::send_as", "drops_put on a kept put", "the form and size asked in put_by of a kept head", "SendPass and its call", "Session::until_room's first-pass arm", "the sender named and named back on each leg"]
+deletes = ["Session::prepared_body's rebuild", "LinkLeg::send_as and LinkLeg::send_to on a kept put", "LinkLeg's LegAfterTake", "the form and size asked in put_by of a kept head", "SendPass and its call", "Session::until_room's first-pass arm", "the sender named and named back on each leg", "held_past_first's call and its closure's call_once shim on each pass", "the copy of a whole frame to set its told flag"]
 after = ["LC-1"]
