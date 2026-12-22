@@ -5254,7 +5254,7 @@ unsafe fn send_on_session<'a>(
     #[cfg(feature = "publication-options")]
     if let Some((stated, node)) = stated.and_then(|stated| Some((stated, stated.destination()?))) {
         if !opts.allowed_destination.allows_remote()
-            || !crate::publication::reaches(engine, node, stated.falls_back())
+            || !wz_capi_port::reaches_node(engine, node, stated.falls_back())
         {
             stated.no_route();
             return Z_OK;

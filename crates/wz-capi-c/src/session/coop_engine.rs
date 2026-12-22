@@ -444,7 +444,14 @@ pub(crate) struct SessionHandle {
     defaults: SessionDefaults,
     /// The policies the session runs under, as its open resolved them, which the engine was
     /// opened with and holds fixed: what a door admits a statement a policy governs by.
-    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
+    #[cfg(any(
+        feature = "switch-doors",
+        feature = "rx-callback-offload",
+        all(
+            feature = "transfer-endpoint",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
     policy: wz_session_core::policy::SessionPolicy,
     /// The session's own provider of shared memory, as its configuration states it: made on its
     /// first ask, as upstream's is (`z_obtain_shm_provider`), and what a large payload the
@@ -525,7 +532,14 @@ impl SessionHandle {
 
     /// The policies the session runs under, as its open resolved them: what a door admits a
     /// statement a policy governs by.
-    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
+    #[cfg(any(
+        feature = "switch-doors",
+        feature = "rx-callback-offload",
+        all(
+            feature = "transfer-endpoint",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
     pub(crate) fn session_policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
     }
@@ -1549,7 +1563,14 @@ fn open_planned(
     let key_ids = wz_capi_coop::OpenKeyIds::new(defaults.key_ids.clone());
     #[cfg(not(feature = "shared-key-ids"))]
     let key_ids = wz_capi_coop::OpenKeyIds::none();
-    #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
+    #[cfg(any(
+        feature = "switch-doors",
+        feature = "rx-callback-offload",
+        all(
+            feature = "transfer-endpoint",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
     let opened_policy = policy;
     #[cfg(feature = "peer-scouting")]
     let scouting_policy = policy;
@@ -1673,7 +1694,14 @@ fn open_planned(
         #[cfg(feature = "config-drive")]
         drive_thread,
         defaults,
-        #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
+        #[cfg(any(
+            feature = "switch-doors",
+            feature = "rx-callback-offload",
+            all(
+                feature = "transfer-endpoint",
+                not(feature = "zenoh-c-no-unstable-api")
+            )
+        ))]
         policy: opened_policy,
         #[cfg(all(
             feature = "zenoh-c-shared-memory",

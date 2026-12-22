@@ -9,8 +9,11 @@
 //! codes: the body of every door, the structs it reads and writes and the numbers it takes are the
 //! pico ABI's file (`body`), which this module takes in by `#[path]`, so the two libraries cannot
 //! differ in what an endpoint does. What is this module's own is the names, the codes (`codes`),
-//! and the ownership of the handle by this library's rule (`crate::abi`). An endpoint of this
-//! library is bound to no session: the program carries its samples and keeps its time.
+//! and the ownership of the handle by this library's rule (`crate::abi`).
+//!
+//! An endpoint may be bound to a session (`binding`, the pico ABI's file too), which then carries
+//! its samples and keeps its time; what is this library's own of a binding is the doors of a
+//! session it is made of (`port`): a subscriber, a transport listener and a put to one node.
 
 use std::ffi::{c_char, c_void};
 
@@ -25,6 +28,12 @@ use crate::zid::z_id_t;
 
 #[path = "../../wz-capi-pico/src/transfer_endpoint/body.rs"]
 mod body;
+
+// The binding is made of the transport listener's doors, which a build without zenoh-c's unstable
+// API leaves out.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[path = "../../wz-capi-pico/src/transfer_endpoint/binding.rs"]
+mod binding;
 
 use body::*;
 
@@ -55,8 +64,264 @@ mod codes {
     pub(super) const WIRE: ZResult = Z_EDESERIALIZE;
 }
 
-/// An endpoint of this library is bound to no session.
+/// What binds an endpoint to a session: the binding's.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+type Bound = Option<binding::Bound>;
+
+/// What binds an endpoint to a session: nothing, in a build without the doors a binding is made of.
+#[cfg(feature = "zenoh-c-no-unstable-api")]
 type Bound = ();
+
+/// The doors of this ABI a binding is made of, under the names the binding calls them by.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+mod port {
+    use wz_app_frame::transfer_endpoint::Outcome;
+    use wz_capi_port::FanoutError;
+    use wz_session_core::session_zid::SessionZid;
+
+    pub(super) use crate::abi::{
+        z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t, z_owned_subscriber_t,
+        z_view_keyexpr_t, Z_SAMPLE_KIND_DELETE,
+    };
+    pub(super) use crate::events::{
+        z_closure_transport_event, z_loaned_transport_event_t, z_owned_closure_transport_event_t,
+        z_owned_transport_events_listener_t, z_transport_event_kind, z_transport_event_transport,
+        z_transport_zid,
+    };
+    pub(super) use crate::keyexpr::z_view_keyexpr_from_substr;
+    pub(super) use crate::result::WZ_CAPI_C_E_POLICY_OFF as POLICY_OFF;
+    pub(super) use crate::sub::z_closure_sample;
+
+    use super::codes::{ZResult, NULL};
+    use super::z_id_t;
+    use crate::abi::{
+        z_moved_bytes_t, z_moved_closure_sample_t, z_moved_subscriber_t, z_owned_bytes_t,
+    };
+    use crate::events::{
+        z_declare_transport_events_listener, z_moved_closure_transport_event_t,
+        z_moved_transport_events_listener_t, z_undeclare_transport_events_listener,
+    };
+    use crate::keyexpr::z_view_keyexpr_loan;
+    use crate::statement::PublishStatement;
+    use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
+
+    /// What a binding asks of its session.
+    pub(super) struct Facts {
+        /// Whether the session's engine names the node at the far end of the link each sample came
+        /// over: this library's engine does, in a build with the endpoint.
+        pub(super) link_peer_carried: bool,
+        /// Whether a put may be addressed to one node (`targeted-publication`).
+        pub(super) targeted_publication: bool,
+    }
+
+    /// What `session` carries for a binding; `Err` with the code of a session that is gone.
+    ///
+    /// # Safety
+    /// `session` is a loaned session.
+    pub(super) unsafe fn facts(session: *const z_loaned_session_t) -> Result<Facts, ZResult> {
+        let held = crate::session::session_handle(session).ok_or(NULL)?;
+        Ok(Facts {
+            link_peer_carried: true,
+            targeted_publication: held.session_policy().targeted_publication(),
+        })
+    }
+
+    /// A callback's body, a panic in it stopped at the C boundary it was called across.
+    pub(super) fn catch<R>(body: impl FnOnce() -> R) -> Option<R> {
+        crate::ffi::guard_val(None, || Some(body()))
+    }
+
+    /// Declare `subscriber` on `key`, handing it `closure`.
+    ///
+    /// # Safety
+    /// `session` is a loaned session; `key` a view of a live key.
+    pub(super) unsafe fn declare_subscriber(
+        session: &z_loaned_session_t,
+        subscriber: &mut z_owned_subscriber_t,
+        key: &z_view_keyexpr_t,
+        closure: &mut z_owned_closure_sample_t,
+    ) -> ZResult {
+        z_declare_subscriber(
+            session,
+            subscriber,
+            z_view_keyexpr_loan(key),
+            core::ptr::from_mut(closure).cast::<z_moved_closure_sample_t>(),
+            core::ptr::null_mut(),
+        )
+    }
+
+    /// Undeclare `subscriber`, leaving the gravestone, which a second undeclaration takes as done.
+    ///
+    /// # Safety
+    /// `subscriber` is one this ABI declared, or the gravestone.
+    pub(super) unsafe fn undeclare_subscriber(subscriber: &mut z_owned_subscriber_t) {
+        z_undeclare_subscriber(core::ptr::from_mut(subscriber).cast::<z_moved_subscriber_t>());
+    }
+
+    /// Declare `listener` of the session's transports, handing it `closure`.
+    ///
+    /// # Safety
+    /// `session` is a loaned session.
+    pub(super) unsafe fn declare_listener(
+        session: &z_loaned_session_t,
+        listener: &mut z_owned_transport_events_listener_t,
+        closure: &mut z_owned_closure_transport_event_t,
+    ) -> ZResult {
+        z_declare_transport_events_listener(
+            session,
+            listener,
+            core::ptr::from_mut(closure).cast::<z_moved_closure_transport_event_t>(),
+            core::ptr::null(),
+        )
+    }
+
+    /// Undeclare `listener`, leaving the gravestone, which a second undeclaration takes as done.
+    ///
+    /// # Safety
+    /// `listener` is one this ABI declared, or the gravestone.
+    pub(super) unsafe fn undeclare_listener(listener: &mut z_owned_transport_events_listener_t) {
+        z_undeclare_transport_events_listener(
+            core::ptr::from_mut(listener).cast::<z_moved_transport_events_listener_t>(),
+        );
+    }
+
+    /// The node at the far end of the link `sample` came over; `None` for a sample of the
+    /// session's own, which came over no link.
+    ///
+    /// # Safety
+    /// `sample` is a loaned sample of this ABI's.
+    pub(super) unsafe fn link_peer(sample: *const z_loaned_sample_t) -> Option<z_id_t> {
+        crate::sample::link_peer(sample).map(|zid| z_id_t::from_wire(zid.as_slice()))
+    }
+
+    /// The bytes of `sample`'s payload, lent for the callback.
+    ///
+    /// # Safety
+    /// `sample` is a loaned sample of this ABI's, which outlives the bytes.
+    pub(super) unsafe fn payload<'a>(sample: *const z_loaned_sample_t) -> Option<&'a [u8]> {
+        crate::bytes::bytes_slice(crate::sample::z_sample_payload(sample))
+    }
+
+    /// What came of a put the session's fan-out answered `sent` of: one dropped for congestion,
+    /// or whose retry was spent with no link having had room, is put later; one the session took is
+    /// sent, whether or not the network then loses it, which the protocol's answers and times
+    /// recover; one the session refused is unreachable.
+    pub(super) fn outcome_of(sent: Result<usize, FanoutError>) -> Outcome {
+        match sent {
+            Ok(_) => Outcome::Sent,
+            Err(FanoutError::HeldConduit | FanoutError::RetrySpent) => Outcome::Later,
+            Err(_) => Outcome::Unreachable,
+        }
+    }
+
+    /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it: a put
+    /// addressed to a node no established link of the session reaches, or that the session's
+    /// `targeted-publication` refuses, is sent nothing and is unreachable; any other is as
+    /// [`outcome_of`] reads the session's answer.
+    ///
+    /// # Safety
+    /// `session` is a loaned session; `key` a view of a live key.
+    pub(super) unsafe fn put(
+        session: &z_loaned_session_t,
+        key: &z_view_keyexpr_t,
+        bytes: &[u8],
+        node: Option<z_id_t>,
+    ) -> Outcome {
+        let Some(held) = crate::session::session_handle(session) else {
+            return Outcome::Unreachable;
+        };
+        let target_peer = match node {
+            Some(id) => {
+                let Ok(zid) = SessionZid::new(&id.id) else {
+                    return Outcome::Unreachable;
+                };
+                let admitted = wz_session_core::peer_target::admit_publication_by(
+                    Some(zid.as_slice()),
+                    held.session_policy(),
+                );
+                if admitted.is_err()
+                    || !wz_capi_port::reaches_node(held.engine_ref(), zid.as_slice(), false)
+                {
+                    return Outcome::Unreachable;
+                }
+                Some(zid)
+            }
+            None => None,
+        };
+        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+        if crate::bytes::z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len())
+            != super::codes::OK
+        {
+            return Outcome::Unreachable;
+        }
+        let statement = PublishStatement {
+            target_peer,
+            ..PublishStatement::default()
+        };
+        match crate::put::put_published(
+            session,
+            z_view_keyexpr_loan(key),
+            core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
+            core::ptr::null_mut(),
+            Ok(statement),
+        ) {
+            Ok(sent) => outcome_of(sent),
+            Err(_) => Outcome::Unreachable,
+        }
+    }
+
+    /// The time base a binding is handed, by pointer: this library's loan in a build with the time
+    /// base's doors, and in one without, where no program can make one, a pointer only ever null.
+    #[cfg(feature = "time-base")]
+    pub(super) type TimeBaseLoan = *const crate::time_base::wz_capi_c_loaned_time_base_t;
+    /// The time base a binding is handed, by pointer: this library's loan in a build with the time
+    /// base's doors, and in one without, where no program can make one, a pointer only ever null.
+    #[cfg(not(feature = "time-base"))]
+    pub(super) type TimeBaseLoan = *const std::ffi::c_void;
+
+    /// The clock a binding keeps its endpoint's times by: the program's time base, held, or the
+    /// host's monotonic clock from the bind.
+    pub(super) enum Clock {
+        #[cfg(feature = "time-base")]
+        Program(wz_node_time::time_base::TimeBaseHold),
+        Host(wz_host_sync::Instant),
+    }
+
+    impl Clock {
+        /// The clock of `time_base`: a hold of it, or the host's clock from now for a null one.
+        /// `Err` with `NULL` for the gravestone, and in a build without the time base's doors
+        /// `UNSUPPORTED` for any time base at all.
+        ///
+        /// # Safety
+        /// `time_base` is null or a loan of a live time base.
+        pub(super) unsafe fn of(time_base: TimeBaseLoan) -> Result<Self, ZResult> {
+            if time_base.is_null() {
+                return Ok(Self::Host(wz_host_sync::Instant::now()));
+            }
+            #[cfg(feature = "time-base")]
+            {
+                crate::time_base::hold_of(time_base)
+                    .map(|hold| Self::Program(wz_node_time::time_base::TimeBaseHold::clone(&hold)))
+                    .ok_or(NULL)
+            }
+            #[cfg(not(feature = "time-base"))]
+            {
+                Err(super::codes::UNSUPPORTED)
+            }
+        }
+
+        /// Whole milliseconds from the clock's origin.
+        pub(super) fn now_ms64(&self) -> Option<u64> {
+            match self {
+                #[cfg(feature = "time-base")]
+                Self::Program(hold) => Some(hold.now_ns() / 1_000_000),
+                Self::Host(origin) => {
+                    Some(u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX))
+                }
+            }
+        }
+    }
+}
 
 /// `zext_transfer_class_t` under this library's name.
 pub type wz_capi_c_transfer_class_t = zext_transfer_class_t;
@@ -469,8 +734,61 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_move(
     this_.cast::<wz_capi_c_moved_transfer_endpoint_t>()
 }
 
+/// `zext_transfer_binding_options_t` under this library's name.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+pub type wz_capi_c_transfer_binding_options_t = binding::zext_transfer_binding_options_t;
+
+/// Fill in the default binding options, the pico ABI's `zext_transfer_binding_options_default`:
+/// the host's monotonic clock.
+///
+/// # Safety
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_binding_options_default(
+    this_: *mut wz_capi_c_transfer_binding_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe { binding::options_default(this_) };
+}
+
+/// Bind the endpoint to `session`, which then carries its samples and keeps its time: the pico
+/// ABI's `zext_transfer_endpoint_bind`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `session` is null or a loaned session that outlives the
+/// endpoint; `keys` is readable for `count` pointers, each null or a NUL-terminated C string;
+/// `options` is null or a struct of its `struct_size`; `refusal` is null or writable.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_bind(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    session: *const crate::abi::z_loaned_session_t,
+    keys: *const *const c_char,
+    count: usize,
+    options: *const wz_capi_c_transfer_binding_options_t,
+    refusal: *mut z_owned_string_t,
+) -> ZResult {
+    binding::bind(word(this_), session, keys, count, options, refusal)
+}
+
+/// Drive a bound endpoint at its clock's now, the pico ABI's `zext_transfer_endpoint_drive`; its
+/// cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `next_ms` is null or writable.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_drive(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    next_ms: *mut u64,
+) -> ZResult {
+    binding::drive(word(this_), next_ms)
+}
+
 /// Release an endpoint and leave the gravestone: the storage and every message sent are the
-/// program's again once this returns. A second drop, and a drop of the gravestone, do nothing.
+/// program's again once this returns, and an endpoint bound to a session is unbound first. A second
+/// drop, and a drop of the gravestone, do nothing.
 ///
 /// # Safety
 /// `this_` is null or a moved endpoint.
@@ -488,9 +806,21 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_drop(
     let _ = guarded(|| {
         // SAFETY: the caller's contract; a live handle is the state `adopt_in` boxed, let go of
         // once, here.
-        unsafe { retire(this_, |endpoint| free_held::<State>(endpoint.handle)) };
+        unsafe { retire(this_, |endpoint| free_endpoint(endpoint.handle)) };
         codes::OK
     });
+}
+
+/// Let go of the endpoint a live handle holds, unbound from its session first.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_endpoint(handle: *mut c_void) {
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    if let Some(state) = behind::<State>(&handle) {
+        binding::unbind(state);
+    }
+    free_held::<State>(handle);
 }
 
 /// Write the gravestone.
@@ -519,6 +849,16 @@ pub unsafe extern "C" fn wz_capi_c_internal_transfer_endpoint_check(
     unsafe { check_owned(this_) }
 }
 
+/// The binding's doors over sessions of the simulated world.
+#[cfg(all(
+    test,
+    not(feature = "zenoh-c-no-unstable-api"),
+    feature = "app-transport",
+    feature = "config-drive",
+    feature = "session-step"
+))]
+mod binding_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,7 +871,7 @@ mod tests {
 
     /// Control messages on one key and pieces on another, each piece put to its receiver: the
     /// protocol the pico ABI's tests of the same body move their messages by.
-    const PROTOCOL: &str = concat!(
+    pub(super) const PROTOCOL: &str = concat!(
         r#"{"name":"asked","transfer":{"layouts":{"#,
         r#""control":{"record":[{"name":"op","bytes":1},{"name":"id","bytes":2},"#,
         r#"{"name":"by","bytes":2},{"name":"for","bytes":2},{"name":"about","bytes":2},"#,
@@ -559,10 +899,10 @@ mod tests {
     );
 
     /// The number the message is announced by.
-    const TARGET: u64 = 5;
+    pub(super) const TARGET: u64 = 5;
 
     /// The longest message the receiving end takes.
-    const PLACE_BYTES: usize = 200;
+    pub(super) const PLACE_BYTES: usize = 200;
 
     /// The node known by `number`.
     fn zid(number: u64) -> z_id_t {
@@ -573,7 +913,7 @@ mod tests {
     }
 
     /// The text of a refusal, the slot dropped; empty for the gravestone.
-    unsafe fn take_text(slot: &mut z_owned_string_t) -> String {
+    pub(super) unsafe fn take_text(slot: &mut z_owned_string_t) -> String {
         if !z_internal_string_check(slot) {
             return String::new();
         }

@@ -217,6 +217,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/time_base.rs` | S8 | |
 | `crates/wz-capi-c/src/timestamp.rs` | S8 | |
 | `crates/wz-capi-c/src/transfer_endpoint.rs` | S8 | |
+| `crates/wz-capi-c/src/transfer_endpoint/binding_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/zenoh_ext.rs` | S8 | |
 | `crates/wz-capi-c/src/zid.rs` | S8 | |
 | `crates/wz-capi-coop/src/admin_space.rs` | S7 | |
@@ -702,6 +703,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/token_state.rs` | S7 | |
 | `crates/wz-capi-pico/src/transfer_endpoint.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_endpoint/binding.rs` | S12 | |
+| `crates/wz-capi-pico/src/transfer_endpoint/binding_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/transfer_endpoint/body.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_sender.rs` | S12 | |

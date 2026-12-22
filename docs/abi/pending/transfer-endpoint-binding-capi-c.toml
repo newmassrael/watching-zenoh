@@ -1,0 +1,18 @@
+summary = '''
+The transfer endpoint bound to a session, in a build of the `transfer-endpoint` feature, off by
+default, with zenoh-c's unstable API: the session hands the endpoint each sample of its channels'
+keys from the node at the far end of the link it came over, a transport closed ends every transfer
+with its node, and the drive puts what the endpoint owes, to one node alone where the protocol says
+so, a put the session dropped for congestion put again at the next drive.
+`wz_capi_c_transfer_binding_options_default`, `wz_capi_c_transfer_endpoint_bind`,
+`wz_capi_c_transfer_endpoint_drive` and the struct they take
+(`wz_capi_c_transfer_binding_options_t`) come with it. The pico ABI's
+`zext_transfer_endpoint_bind` and `_drive` are the same doors, one body behind both.
+'''
+change = "addition"
+family = "capi-c"
+adds = [
+    "wz_capi_c_transfer_binding_options_default",
+    "wz_capi_c_transfer_endpoint_bind",
+    "wz_capi_c_transfer_endpoint_drive",
+]

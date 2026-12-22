@@ -303,6 +303,8 @@ impl Stated for wz_capi_c_publish_ext_t {
             links: restriction_of(ext.link_mask).map_err(link_refusal)?,
             retry: retry_value(ext.attempts, ext.delay_ms)?,
             atomic: ext.all_or_none != 0,
+            #[cfg(feature = "transfer-endpoint")]
+            target_peer: None,
         })
     }
 
@@ -670,6 +672,8 @@ mod tests {
                 links: LinkRestriction::only([0]).expect("one slot"),
                 retry: Some(AdmissionRetry::new(2, 10_000).expect("a further pass")),
                 atomic: true,
+                #[cfg(feature = "transfer-endpoint")]
+                target_peer: None,
             })
         );
         assert_eq!(

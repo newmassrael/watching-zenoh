@@ -17,16 +17,22 @@
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::publish_options::PublishOptions;
-#[cfg(feature = "query")]
+#[cfg(any(feature = "query", feature = "transfer-endpoint"))]
 use wz_session_core::session_zid::SessionZid;
 
 /// What a publish states: the links it may be sent on, a retry for the case where no link had
-/// room, and whether it reaches every link it may use or none. The default states nothing.
+/// room, whether it reaches every link it may use or none, and in a build with the transfer
+/// endpoint, whose binding puts to one node, the node it goes to alone. The default states
+/// nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PublishStatement {
     pub(crate) links: LinkRestriction,
     pub(crate) retry: Option<AdmissionRetry>,
     pub(crate) atomic: bool,
+    /// The node the publish goes to alone, admitted by the session's `targeted-publication`
+    /// before it is stated here.
+    #[cfg(feature = "transfer-endpoint")]
+    pub(crate) target_peer: Option<SessionZid>,
 }
 
 impl PublishStatement {
@@ -36,6 +42,11 @@ impl PublishStatement {
         let options = options.with_links(self.links);
         let options = match self.retry {
             Some(retry) => options.with_admission_retry(retry),
+            None => options,
+        };
+        #[cfg(feature = "transfer-endpoint")]
+        let options = match self.target_peer {
+            Some(zid) => options.with_target_peer(zid),
             None => options,
         };
         if self.atomic {
@@ -127,11 +138,30 @@ mod tests {
             links: only_second,
             retry: Some(some_retry()),
             atomic: true,
+            #[cfg(feature = "transfer-endpoint")]
+            target_peer: None,
         }
         .apply(PublishOptions::put());
         assert_eq!(applied.links, only_second);
         assert_eq!(applied.admission_retry, Some(some_retry()));
         assert!(applied.atomic_tx);
+    }
+
+    /// A publish statement's node reaches the options, and one that names none leaves them
+    /// addressed to every node. Turned red by an `apply` that drops the node.
+    #[cfg(feature = "transfer-endpoint")]
+    #[test]
+    fn a_publish_statements_node_reaches_the_options() {
+        let node = SessionZid::from([0xc7, 0xd1]);
+        let applied = PublishStatement {
+            target_peer: Some(node),
+            ..PublishStatement::default()
+        }
+        .apply(PublishOptions::put());
+        assert_eq!(applied.target_peer(), Some(node.as_slice()));
+        assert_eq!(applied.links, LinkRestriction::Any);
+        let none = PublishStatement::default().apply(PublishOptions::put());
+        assert_eq!(none.target_peer(), None);
     }
 
     #[cfg(feature = "query")]
