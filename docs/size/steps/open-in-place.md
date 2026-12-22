@@ -228,7 +228,7 @@ same run, and s2 under the compared library's 9,776 B in the same run (section 8
 | ST-8a3 | the memory report's copy of the plan's parts kept only where a reader after the open needs it | `HeldMemory`'s `TransportRows` and `KindRows` where no reader needs them | RAM of a reporting session -200 |
 | ST-8b | the ABI's input read into the engine's fields | `OpenInput` by value, `OpenSource::open_with`'s pass, `place_session`'s input slot and its `Result<OpenReading>` | the open -1,800 |
 | ST-8c | the lend writes every part at the engine's place | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables` as returned values, `EngineParts`, `engine_of`'s parts | the open -1,400 |
-| ST-8d | the session's parameters made once at the open; a link's kernel written from them in place | `link_params`'s per-link value, `build_wire`'s struct updates, `HalvesMaking` | a link -1,100 |
+| ST-8d | the session's parameters made once at the open; a link's kernel written from them in place | `link_params`'s per-link value, `build_wire`'s struct updates, `HalvesMaking`, `init_core`'s copy of the 1,072 B `SessionInitParams` from the stack to the link's heap place | a link -1,100; the receive thread's handshake, 9,448 B over 3 pages, from 3 pages to 2 (its deepest point is that copy, under `begin_handshake` 768 > `place_link_session` 1,824 > `place_actions` 1,216) |
 | ST-8e | `place_wire` writes the records and the halves in the row | `WireMaking`, `WireBuilt`, `PlacedWire`, `FaceRecords` moved | a link -2,000 |
 | ST-8f | `place_session` as the driver of stages in turn | what is left of its frame beyond its stage's words | the open to 2,400 |
 
