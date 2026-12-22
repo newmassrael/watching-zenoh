@@ -4127,9 +4127,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 }
 
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
-// each call through them and is the one link type. An entry that is a branch and a call is inlined
-// in the body's entry, so the frame is handed on in one layer; one with a body of its own is out of
-// line on the heap profile, so the body's tag test calls it and copies none of it in.
+// each call through them and is the one link type. An entry that is a branch and a call is inlined,
+// through the body's entry, in the session's ask, so a lend, a wait for room and a hand-over are each
+// one layer under that ask: the flow's own body. A body with one caller is inlined in it, and one
+// with more is out of line, called by each.
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
@@ -4291,7 +4292,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// A frame that goes in `lane` lent as the ring has room for it, promised or not: a promise's
     /// own frame, and the Close, which goes behind every other and ends every promise with the link.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: those three lends call it, each through entries inlined in the session's ask.
+    #[inline(never)]
     fn lend_in(&self, want: usize, lane: TxLane) -> Option<TxLent> {
         let tx = self.tx.hold();
         self.lend_held(&tx, want, lane)
@@ -4535,7 +4537,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the body's entry and the copying send's (`SlotLink`) call it.
+    #[inline(never)]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
         let tx = self.tx.hold();
         tx.ring_moves().abort(slot);
@@ -4565,7 +4568,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // holds (`LOOKS_LINGERING`): a count the loop spends, where a flag it only read would have the
     // compiler write the loop twice. A link whose peer is gone has a wait of naught
     // (`Self::peer_gone`), so its first turn writes what the stream takes and ends the stream.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the loop of the close, whose entry the session's two callers inline.
+    #[inline(never)]
     pub(crate) fn close(&self, wait: CloseWait) {
         // A datagram link has no connection to close: the session's Close frame is its close.
         let Some(state) = self.stream() else {
@@ -4652,7 +4656,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of once delivered. A close that lets
     // go before its peer's end tells it as the link's loss (`LostCause::CloseExpired`), which a
     // face's departure carries, and in the library's log.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the close's loop and the driver's turn of a closing link call it.
+    #[inline(never)]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         // A datagram link has no stream to end, and its socket took each frame whole at its send.
         let Some(state) = self.stream() else {
@@ -4766,7 +4771,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         false
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Inlined in the body's entry, its one caller.
+    #[inline(always)]
     pub(crate) fn link_ends(&self) -> Option<LinkEnds<'_>> {
         if let Some(peer) = self.datagram() {
             return self.datagram_ends(peer);
@@ -4855,7 +4861,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // length's room out of the batch itself, `batch_envelope_bytes`), so the bound is the whole
     // slot. One that lends nothing builds no frame in its storage and takes any batch the session
     // hands it.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the body's entry and `Self::link_mtu_for` call it.
+    #[inline(never)]
     pub(crate) fn link_mtu(&self) -> usize {
         if self.datagram().is_some() {
             return self.datagram_mtu();
