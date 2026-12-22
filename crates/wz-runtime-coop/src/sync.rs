@@ -596,20 +596,37 @@ impl Holders for HeldByThreads {
         lock.try_lock().map(|mut held| f(&mut held))
     }
 
-    // Taken and tried through the one guard, so `f` is run in one place whichever it is.
+    // Taken and tried through the one guard, so `f` is run in one place whichever it is. Tried
+    // in line first, a wait or not: the wait is a call the values `f` reads would live across,
+    // so it lies apart and cold, and a take that finds the lock free keeps them in registers.
     #[inline]
     fn take_own<T: Send + 'static, O: ConfinedOwner, U>(
         lock: &Self::OwnLock<T, O>,
         wait: bool,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
-        let held = if wait {
-            Some(lock.lock())
-        } else {
-            lock.try_lock()
+        let held = match lock.try_lock() {
+            None if wait => Some(wait_for_own(lock)),
+            held => held,
         };
         held.map(|mut held| f(&mut held))
     }
+}
+
+/// The wait of a take of a value of its own lock that its try found another thread holding
+/// ([`HeldByThreads`]'s `take_own`).
+#[cfg(all(
+    feature = "session-unicast",
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+#[cold]
+#[inline(never)]
+fn wait_for_own<T>(
+    lock: &wz_host_sync::in_place::Mutex<T>,
+) -> wz_host_sync::in_place::MutexGuard<'_, T> {
+    lock.lock()
 }
 
 /// A lock kind's items of what its session writes without a lock, those of `$holders`
@@ -2390,9 +2407,10 @@ mod held_by_threads_tests {
         /// it while another thread holds it runs nothing, as a dropping send gives up on a conduit
         /// another send holds, and runs once that thread lets go; a take that chooses whether it
         /// waits (`SessionRuntime::take_own_lock`) runs nothing where it tries, as a try does, and
-        /// runs where it waits. Turned red by the threads' holders holding a value of its own lock as
-        /// the owner holds the rest (`HeldByThreads::OwnLock` `OwnerHeld`), whose try never finds
-        /// another holder, or by a take that waits where it was told to try
+        /// runs where it waits, once the holder lets go. Turned red by the threads' holders holding a
+        /// value of its own lock as the owner holds the rest (`HeldByThreads::OwnLock`
+        /// `OwnerHeld`), whose try never finds another holder, by a take that waits where it was
+        /// told to try, or by one told to wait that gives up where its try fails
         /// (`HeldByThreads::take_own`).
         #[cfg(not(feature = "session-slot"))]
         #[test]
@@ -2430,6 +2448,13 @@ mod held_by_threads_tests {
                         None,
                         "a take that tries a conduit another thread holds"
                     );
+                    threads.spawn(|| {
+                        assert_eq!(
+                            Runtime::take_own_lock(&conduit, true, |_| ()),
+                            Some(()),
+                            "a take that waits for a conduit another thread holds"
+                        );
+                    });
                     go.unpark();
                 });
                 assert_eq!(Runtime::try_with_own_lock(&conduit, |_| ()), Some(()));
