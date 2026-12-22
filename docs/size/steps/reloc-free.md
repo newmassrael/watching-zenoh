@@ -117,14 +117,46 @@ callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engi
   does not name. The library's crates borrow a `dyn FnMut` or `dyn Fn` at 447 places
   (`group_transport.rs` 31, `interfaces.rs` 23, `erased_socket.rs` 13, ...), most of them inlined to
   a direct call where the build has one closure.
-- **Form.** The macros of 3.2, one type per signature, crate by crate; a step that leaves a
-  `&mut dyn FnMut` or `&dyn Fn` parameter in a crate it moved is not taken. A generic `impl FnMut`
-  parameter is not the form: it copies the callee's caller once per closure, where the thin type
-  keeps one body.
+- **Which signatures.** A borrowed callee's signature moves when a closure table of it is in any
+  one of the four images (`nostd`, `pdef`, `api`, `ship`) or the shared library: inlining differs
+  from build to build, so one image does not decide. A signature that moves, moves in every crate
+  in the same step, its definition, every implementor and every caller, and its old form is left
+  nowhere. A borrowed `dyn FnMut` or `dyn Fn` that makes a table in none of them is not touched:
+  the step's cost is the table, a parameter the compiler resolves to a direct call makes none, and
+  a named type there adds a type per signature for no byte. A receipt that later shows a table of
+  an untouched signature moves that signature by this same rule.
+- **Not borrowed.** A callback the program hands to be kept (`zp_start_admin_space`'s queryable,
+  `'static` and `Send + Sync`) is owned: it is not this step's.
+- **The code generator's.** `RunWalk::each` (`&mut dyn FnMut(&[u8])`) and the closure
+  `write_walked` hands it are in `sce_forge_runtime`; the trait is the generator's, so its form is
+  asked of it, and wz's `Run` keeps its `RunWalk` implementation until then.
+- **Form.** The macros of 3.2, one type per signature; a second type of one signature is folded
+  into the first (`CallbackBody` into `thin_call::Step`). A generic `impl FnMut` parameter is not the
+  form: it copies the callee's caller once per closure, where the thin type keeps one body.
 - **zenoh-pico.** A callback is a function pointer and its `void *` argument, held in the
   closure value (`include/zenoh-pico/session/session.h:82`); no constant table.
-- **Deleted.** Every borrowed `&mut dyn FnMut(..)` and `&dyn Fn(..)` parameter of the library's
-  crates (`TableCall` excepted, PC-5's).
+
+The signatures, read on the size receipts of the step's base (`nostd`, `pdef`, `api` at
+`4f6cff8d78`, `ship` at `bb4f2f248d`): a column is the bytes of each `call_once` shim a table of
+the signature points to, `-` where the image has none.
+
+| signature before | type after | table's closure | nostd | pdef | api | ship |
+|---|---|---|---:|---:|---:|---:|
+| `Run::each(&self, &mut dyn FnMut(&[u8]))` | `thin_call::OnBytes` | `Layout::zbuf_run` | 8 | 8 | 8 | 8 |
+| `InTurn` = `dyn FnMut(&[u8]) -> Result<(), CodecError>` | `tx_buf::InTurn` | `write_fragment` | 101 | 101 | 101 | 110 |
+| `EventSink::sends(.., &mut dyn FnMut())` | `thin_call::Step` | `step_session`, `send_keep_alive` | 121, 141 | 117, 142 | 117, 142 | 117, 145 |
+| `CallScope` = `fn(&mut dyn FnMut())` | `thin_call::Step` | `tell_miss` | - | - | 23 | 23 |
+| `end_answer`'s `&dyn Fn() -> (Option<usize>, Option<QosLevel>)` | `FinalDue` | `send_final`, `answer` | - | 33, 45 | 33, 45 | 33, 60 |
+| `Sources::meet`'s `&mut dyn FnMut(usize, &V) -> bool` | `MayGo` | `meet` | - | - | 10 | 12 |
+| `&dyn Fn(&Criterion) -> bool` (the local half of a match) | `LocalMatch` (`thin_call::Consult`) | `declarations_of_record` | 3 | 3 | 3 | 3 |
+| `CloseDrain::sleep_us`, `&mut dyn FnMut(u64)` | `faces::SleepUs` | `engine::sleep_us` | - | - | - | 8 |
+| `RunWalk::each`, the generator's | asked of it | the forwarded `FnMut(&[u8])`, `write_walked` | 13 | 13, 53 | 13, 53 | 21, 72 |
+| `shared_queryable`'s kept `Fn(&QueryRef, QueryRow, QblId)` | owned, not moved | `zp_start_admin_space` | - | - | 48 | 48 |
+
+- **Deleted.** For each moved signature, its `&mut dyn FnMut` / `&dyn Fn` parameters, fields and
+  aliases in every crate (`Run::each`'s, `type InTurn`, `EventSink::sends`'s, `CallScope`'s,
+  `end_answer`'s, `meet`'s and `vacant_slot`'s, `LocalMatch`'s every `&dyn Fn(&Criterion) -> bool`,
+  `CloseDrain::sleep_us`'s), and `ffi::CallbackBody`, a second type of `thin_call::Step`'s signature.
 
 ### 3.3 The socket a place holds, matched (RL-3)
 
@@ -144,6 +176,23 @@ A table of `&str` holds an address and a length per name. The names of a table b
 `TEXT[END[i-1]..END[i]]`. A `match` that answers names is written as an index into such a table,
 so the compiler makes no `switch.table` of addresses. The `locator_grammar` option table keeps its
 facts per option as integers beside the offsets.
+
+#### 3.4.1 The config document's members (RL-4, step 1)
+
+Read on the Linux build of the shipped library (coordinator's reading, 2026-12-22): the members a
+pico config's document walk knows (`wz-capi-pico/src/config_members.rs`) were seven tables of
+`Member { name: &str, node: Node }`, 40 B a member with two pointers, `Node::Object` a slice of
+the next table: 1,360 B and 768 B of `.data.rel.ro`, the largest two records tables of the image.
+
+The tables stay as they are written, read only while the build is compiled: a `const fn` places
+them as one `static TABLE` of plain values, every object's members together in one array named by
+their first place and count (`u8`), and every name in one text named by its start and length
+(`u16`, `u8`), a name the text already holds, whole or as part of another, named where it is.
+The walk reads `TABLE`; nothing of it is relocated. A test reads the placed table back against the
+written one, member by member.
+
+Deleted: the walk's `&'static [Member]` and `&'static Member`, and every `Member` and `&str` the
+image held for it.
 
 ### 3.5 Entity descriptors by index (RL-5)
 
@@ -186,6 +235,28 @@ type; one with others elsewhere is named by the type parameter its composer alre
 | `MemberReplies` | 1 | StageReplies | 4 | 2 | `wz-capi-coop/src/engine/replay.rs` | 32 |
 
 Deleted per trait: the `dyn` places and, where the implementor is the only one, the trait.
+
+Taken, each trait deleted with its places:
+
+- `QueryFace`: the walk takes the read's one records type (`direct::ReadRecords`), whose methods
+  are the trait's; `keep_query_keys` was `note_requests` again and goes.
+- `GroupPush`: every send to a group takes `GroupTx`, its one implementor, by its own methods.
+- `MemberReplies`: one method, so a thin callback of 3.2 (`thin_fn!`); the tests hand theirs as
+  the product does, so no second implementor stays.
+- `FaceRows`: named by a type parameter of the admin space's walk; its tests' rows are a slice, as
+  no engine of theirs holds faces. As a thin callback it split the walk in two and grew the DLL.
+
+Not taken, by the rule of 3.6 (a step whose text grows past the table it removes is not taken),
+or because the table is the structure:
+
+- `SendTo`: seven implementors and every closure of a link's send in one build; named by a type
+  parameter, the plan's walk would be copied for each.
+- `ReplyOut`: an implementor in each crate that answers a query, several in one build.
+- `PieceOut`: a blanket implementation over every `TextOut` beside two of its own.
+- `ArenaMemory`: the arena keeps its memory as a trait object chosen at the open, by the program.
+- `StepClock`: a step that reads with no clock would be a second instance of the read's walk.
+- `GroupRowPlace`: a group's slot keeps a pointer to its row of the face table without the
+  links' type, which only the erased pointer can name there.
 
 ### 3.7 Generated tables (RL-7)
 
@@ -286,6 +357,83 @@ RL-5, RL-6, RL-8; RL-7 when the generator moves. The coordinator measures the sh
 at each tip. The replacement is judged when finished: `.data.rel.ro` and `.rela.dyn` of wz's own
 share at zenoh-pico's level, static RAM not grown at any step, no table form kept beside its
 replacement.
+
+### 5.1 What the steps left delete, before they start
+
+Read on the shared library of `pico-api-coop-nostd` (`d9c30d7c65`): a table is `.data.rel.ro`
+there, with a 24 B relocation for each function address it holds, and `.rodata` with no relocation
+in the static images (`nostd`, `pdef`, `api`); the DLL (`ship`) holds it in `.rdata` with a
+base relocation of 2 B for each address. A static image links the tables of the types it uses, so
+its share is at most the column. The new form adds no table: a thin callee is two words, as the
+`&dyn` it replaces is, and its one function is the body the table's method entry pointed to, so the
+estimate counts no new text. Each step's tip is measured (`size-verdict`) and its deltas go to its
+row; a step whose images grow past what this table names is read again before it lands.
+
+| step | bodies deleted | tables | table B | addresses | estimate per image |
+|---|---|---:|---:|---:|---|
+| RL-2 | `trait WireWrite`, its blanket implementation over closures, `impl dyn WireWrite` (`write_body`), the 7 `impl WireWrite for` blocks, every `&dyn WireWrite` parameter (49) | 7 | 224 | 7 to 14 | static -224 at most; shared library -224 and -168 to -336 of `.rela.dyn`; ship -224 and -14 to -28 |
+| RL-9 | every borrowed `&mut dyn FnMut(..)` and `&dyn Fn(..)` of a signature with a table in any image (3.2.2), in every crate, with each table's `call_once` copy of its closure's body | 13 | 576 | up to 39 | static -576 at most, more where a `call_once` copy is linked; shared library -576 and up to -936 of `.rela.dyn`; ship -576 and up to -78 |
+| RL-8 | the `dyn` places of the 14 traits of 3.6.1 and each trait whose one implementor is its only one | 14 | 784 | up to 62 | static -784 at most; shared library -784 and up to -1,488 of `.rela.dyn`; ship -784 and up to -124 |
+| total | | 34 | 1,584 | up to 115 | static -1,584 at most; shared library -1,584 and up to -2,760 of `.rela.dyn` |
+
+"Addresses" counts a table's function entries: the method or methods and, for a type with drop
+glue, its drop; size and alignment are plain words. No step moves static RAM.
+
+### 5.2 Every table left, by trait (reading of 2026-12-22)
+
+Read on the Linux build of the package library at core `48e09d74af3` (the coordinator's reading,
+by symbol and relocation): `.data.rel.ro` 13,408 B, of which 3,792 B are 88 vtables and 1,696 B
+59 tables of function addresses; the DLL's 8,064 B against zenoh-pico's 1,168 B holds the same
+tables, some of them in `.rdata` (5.1). The reading predates RL-2, RL-9 and RL-8's first steps.
+Each dynamic call becomes a static one: a trait with one implementor in a build is named by a type
+parameter its composer already holds; one with a closed set of two or three in a build is an enum
+of them, matched; a borrowed closure is a thin callback (3.2.2). A table that an outside API
+requires stays, named.
+
+| table (vtables, methods) | B | implementors in the build | form | step |
+|---|---:|---|---|---|
+| `WireWrite` (6) | 192 | 6 writers | thin call (3.2.1) | RL-2, landed |
+| closure tables of the signatures of 3.2.2 | ~400 | one closure each | thin callback | RL-9, landed |
+| `QueryFace`, `GroupPush`, `MemberReplies` | 168 | 1 each | the type; thin callback | RL-8 1-2, branch |
+| `FaceSets` and `FaceNodes` on `FaceTable` | 128 | 1 | type parameter | RL-8 |
+| `LinkAdmission` and the registry's reads, on `LinkRegistry` | ~120 | 1 (tests' 2 apart) | type parameter | RL-8 |
+| `PooledSession` on `EngineHold` | 88 | 1 | type parameter; the process pool's static named by the crate that names the session type | RL-8, with RL-6 |
+| `ReadySet` on the platform's set | 72 | 1 a platform | type parameter of the runtime | RL-8 |
+| `HelloRecord`, tls `Transport`, `LinkQueueMemory`, `DrawsEntropy`, `SendClock` | 192 | 1 each | type parameter | RL-8 |
+| `InterestAnswer` (2) | 144 | 2 | enum of the two, one walk | RL-8 |
+| `ArenaMemory` (2) | 112 | 2: host pages, the program's | enum | RL-8 |
+| `CrcFields` (2), `KeyexprOut` (2) | 208 | 2 each | enum | RL-8 |
+| `Pieces` of the e2e doors' errors (6) | 192 | 6 error types | one error enum of the doors | RL-8 |
+| `StepClock`, `OtherSets`, `SendTo`, `ReplyOut`, `PieceOut` | 312 | 2 to 7 | read again under this rule (3.6.1 kept them by the text rule) | RL-8 |
+| closures left (`reached`, `lend_push`, `receive_lent`, `step_link_answer`, `tell_miss`, `declarations_of_record`, `send_keep_alive`, `refuse_unplaced`, `declares_at`, close's `call_mut`) | ~400 | 1 each | thin callback | RL-9 |
+| pools' drops (`row_pool::drop_value`, `drop_as`, `bounded::drop_row`) | ~90 | 1 a pool's type | the pool generic over its row | RL-5 |
+| a capi-pico door trait over `Debug` (`note`, `settle`, `by_member`, `tell_reason`), `core` `place` (400 B type) | 96 | read in the step | as read | RL-8 |
+| `erased_socket` tables (6 of 104 B, 4 of 72 B, drops) and the scout port's | ~1,250 | 2 to 6 a place | match of the place's types (3.3) | RL-3 |
+| `placed_channel`'s free of a marshalled value (3) | 144 | 3 kinds | match on the kind | RL-5 |
+| code generator's `ErasedSink`, `write_walked` | 72 | 1 | asked of the generator | RL-7 |
+| waker tables (`RawWakerVTable`: engine reader, input, parked wait, `alloc` `Wake`, no-op) | ~160 | 5 waker kinds | one waker kind of the engine; `core::task` needs one table | kept: 32 |
+| `core::fmt::Write` of the writers `write!` is used on (`String` 3, `core`, capi-pico 4, `HeapText`, `eq_str`) | ~430 | 10 | a writer that `PieceOut` serves writes without `core::fmt`; `core::fmt` takes `&mut dyn Write` | kept: what `core::fmt` needs |
+| `log::Log` (2) | 88 | 2 | the log sink as one function of the C ABI's callback | RL-8 |
+| `std::thread` spawn (2) | 64 | 2 | kept: `std`'s | kept: 64 |
+
+Mixed records and named statics, same reading: the config document's members (2,128 B, 3.4.1,
+RL-4 step 1, branch), `PROFILES` (416 B), the `&str` tables (1,200 B, 33) and `whatami` names
+(128 B) are offsets into one text (3.4, RL-4). The TLS library's OID tables (824 B) are C's, kept.
+
+Target on the DLL: wz's own `.data.rel.ro` to the tables an outside API requires, about 600 B
+(`core::fmt` writers, one waker table, `std`'s spawn), the rest of the 8,064 B gone; with the
+TLS library's share, at or under zenoh-pico's 1,168 B. `.bss` (1,944 B on the reading, 1,064 of it
+`owners::PROCESS`) moves with RL-6; RELRO pages a process keeps private (about 12 KiB of its RSS
+on the reading) go with the tables.
+
+Deleted, by step: every trait object named in the table above but those kept, with its `dyn`
+places; every closure table of the rows marked RL-9; `SocketOps` and its forwarders, `Dropper`
+(RL-3); the pools' drop functions held by address (RL-5); each `&str` and record table of RL-4.
+
+Order: RL-4 step 1 (branch); RL-3, the largest; RL-8's type parameters, then its enums; RL-9's
+closures left; RL-4's `&str` tables and `PROFILES`; RL-5's pools and the marshalled free; the
+waker kinds and the log sink; RL-7 when the generator moves. Each step lands as it is ready, its
+images measured at its tip and its row written.
 
 ## 6. Tests
 

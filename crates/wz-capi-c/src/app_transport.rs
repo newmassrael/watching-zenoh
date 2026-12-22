@@ -36,7 +36,7 @@
 
 use std::ffi::{c_char, c_void, CStr};
 
-use wz_capi_coop::program_port::{self, ProgramCalls};
+use wz_capi_coop::program_port::{self, PortCalls};
 use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
 use wz_session_core::app_transport::{
     AppTransport, TransportHold, TransportStorage, TRANSPORT_STORAGE_BYTES,
@@ -335,14 +335,8 @@ pub unsafe extern "C" fn wz_capi_c_transport_new(
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
             return Z_EINVAL;
         };
-        let calls = ProgramCalls {
-            context: calls.context,
-            open,
-            send,
-            close,
-            drained: calls.drained,
-            drop: calls.drop,
-        };
+        let calls =
+            PortCalls::of_program(calls.context, open, send, close, calls.drained, calls.drop);
         // A session the application drives binds the transport to its drive thread, which the
         // transport names by the calling thread's word.
         let made = program_port::transport(calls, facts, Some(wz_capi_coop::calling_thread));

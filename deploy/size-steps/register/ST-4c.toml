@@ -1,0 +1,14 @@
+title = "the open's statements read where the config holds them"
+design = "docs/size/steps/stack-paths.md"
+section = "4.4"
+status = "folded"
+into = ["ST-7"]
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Replacement ST, step 4 (stack-paths.md 4.4): the open's values made where the session keeps
+# them; place_session 6,624 B in the multi-threaded form, the open the session's deepest call.
+estimate = [-100, 0]
+deletes = ["the copy of the statements at the open's entry"]
+after = ["ST-4b"]
+# Folded into ST-7 (open-stages.md 5, ST-7c) by the coordinator, 2026-12-22.

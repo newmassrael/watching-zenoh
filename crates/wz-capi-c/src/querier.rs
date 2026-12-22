@@ -442,22 +442,25 @@ unsafe fn hand_out(querier: *mut z_owned_querier_t, declared: QuerierState) {
 /// Fold a `z_querier_options_t` into the query bundle every `z_querier_get`
 /// on the handle starts from, or `Z_EINVAL` for a value of an enum field the enum does not name.
 ///
-/// Read by the body a get's options are read through, once, at the declaration: the levels and
+/// Read by the bodies a get's options are read through, once, at the declaration: the levels and
 /// the destination are inherited by every `z_querier_get`, which is upstream's shape
 /// (`zenoh-c/src/querier.rs` @ `.allowed_destination(options.allowed_destination.into())`):
 /// `z_querier_get_options_t` carries none of them, so the per-get call has nothing to override
 /// them with.
 fn querier_base(o: &z_querier_options_t) -> Result<QueryOptions, ZResult> {
-    crate::get::QueryFields {
-        timeout_ms: o.timeout_ms,
-        target: o.target,
-        consolidation: o.consolidation.mode,
-        priority: o.priority,
-        congestion_control: o.congestion_control,
-        is_express: o.is_express,
-        allowed_destination: o.allowed_destination,
-    }
-    .stated(QueryOptions::default())
+    let base = crate::get::reach_stated(
+        QueryOptions::default(),
+        o.timeout_ms,
+        o.target,
+        o.consolidation.mode,
+    )?;
+    crate::get::levels_stated(
+        base,
+        o.priority,
+        o.congestion_control,
+        o.is_express,
+        o.allowed_destination,
+    )
 }
 
 /// Borrow a querier (zenoh-c `z_querier_loan`).

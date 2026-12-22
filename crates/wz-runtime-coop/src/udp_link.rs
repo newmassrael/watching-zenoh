@@ -4475,7 +4475,7 @@ mod tests {
     /// it lent the first: a run of the face's walk takes it at the walk's reading with no read of
     /// the stack, as it takes a stream's batch that lies whole behind the first. CONTROL: once
     /// the second is lent, none is held. Turned red by a link that reads a queued datagram as no
-    /// whole unit (`StreamFlow::holds_whole_unit`), which would leave it to the next walk.
+    /// held input (`StreamFlow::holds_input`), which would leave it to the next walk.
     #[test]
     fn a_datagram_link_holds_the_next_queued_datagram_whole() {
         let link = lent_driver(Lending::default());
@@ -4486,15 +4486,9 @@ mod tests {
             queue.push_back((b"two".to_vec(), PEER));
         }
         assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
-        assert!(
-            link.holds_whole_unit(),
-            "the second datagram lies queued, whole"
-        );
+        assert!(link.holds_input(), "the second datagram lies queued, whole");
         assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
-        assert!(
-            !link.holds_whole_unit(),
-            "CONTROL: none queued after the second"
-        );
+        assert!(!link.holds_input(), "CONTROL: none queued after the second");
     }
 
     /// A send the socket had no room for, or refused as longer than it sends, loses that datagram

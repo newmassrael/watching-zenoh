@@ -192,6 +192,12 @@ impl<K, V> Drop for Row<K, V> {
     }
 }
 
+wz_session_core::thin_fn_mut! {
+    /// Whether the row of a source in a slot may go to make room for a source met for the first
+    /// time.
+    struct MayGo<V>: FnMut(slot: usize, state: &V) -> bool;
+}
+
 /// A row [`Sources::entry_met`] answers: its tag, whether it was made for the call, and its state.
 #[cfg(feature = "advanced-recovery")]
 pub(super) struct Met<'a, V> {
@@ -273,7 +279,7 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         make: impl FnOnce() -> V,
         mut may_go: impl FnMut(usize, &V) -> bool,
     ) -> Option<(usize, &mut V)> {
-        let (slot, fresh) = self.meet(key, &mut may_go)?;
+        let (slot, fresh) = self.meet(key, MayGo::new(&mut may_go))?;
         if fresh {
             self.put(slot, key, make());
         }
@@ -287,11 +293,7 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
     // Out of line: a sample's, a beacon's and a token's meeting of their source find its row
     // through this one body; only the value a new source's row holds is made by the caller.
     #[inline(never)]
-    fn meet(
-        &mut self,
-        key: &K,
-        may_go: &mut dyn FnMut(usize, &V) -> bool,
-    ) -> Option<(usize, bool)> {
+    fn meet(&mut self, key: &K, may_go: MayGo<'_, V>) -> Option<(usize, bool)> {
         self.met = self.met.wrapping_add(1);
         if let Some(slot) = self.slot_of(key) {
             self.rows.get_mut(slot)?.met = self.met;
@@ -317,12 +319,12 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
     /// row met longest ago of those `may_go(slot, state)` lets go; `None` when none may go. The
     /// search is [`vacant_among`], one body for the tables of both kinds of source, over the
     /// caller's test as an object; only a new source runs it.
-    fn vacant_slot(&self, may_go: &mut dyn FnMut(usize, &V) -> bool) -> Option<usize> {
+    fn vacant_slot(&self, mut may_go: MayGo<'_, V>) -> Option<usize> {
         let rows = self.used_rows();
         vacant_among(rows.len(), self.rows.len(), &mut |slot| {
             let row = rows.get(slot)?;
             let (_, value) = row.source()?;
-            Some((row.met, may_go(slot, value)))
+            Some((row.met, may_go.call(slot, value)))
         })
     }
 
@@ -535,14 +537,17 @@ mod tests {
         let rows = caps::MAX_ADVANCED_SOURCES;
         assert!(rows >= 3, "the case needs three rows");
         let mut table: Sources<usize, usize> = Sources::new();
-        assert_eq!(table.vacant_slot(&mut |_, _| false), Some(0));
+        assert_eq!(table.vacant_slot(MayGo::new(&mut |_, _| false)), Some(0));
         for key in 0..rows {
             meet(&mut table, key);
         }
-        assert_eq!(table.vacant_slot(&mut |_, _| false), None);
+        assert_eq!(table.vacant_slot(MayGo::new(&mut |_, _| false)), None);
         meet(&mut table, 0);
-        assert_eq!(table.vacant_slot(&mut |_, _| true), Some(1));
-        assert_eq!(table.vacant_slot(&mut |slot, _| slot != 1), Some(2));
+        assert_eq!(table.vacant_slot(MayGo::new(&mut |_, _| true)), Some(1));
+        assert_eq!(
+            table.vacant_slot(MayGo::new(&mut |slot, _| slot != 1)),
+            Some(2)
+        );
     }
 
     /// The lookup off a sample's path finds the row a meeting made, and no row for a key never

@@ -703,24 +703,16 @@ pub struct OpenFacts<'f> {
 /// the message's [`ControlFacts`], which are of one type whichever read gave them: only the
 /// readers of the chain are compiled for the read that hands it, so a receive that reads in place
 /// carries no reader of an owned chain, and the copying decode no reader of one read in place.
-pub trait ExtChainRead: Copy + core::fmt::Debug {
-    /// One entry as a reader sees it.
-    type Entry: crate::ext_view::ExtEntryView;
+pub trait ExtChainRead<'f>: Copy + core::fmt::Debug {
+    /// One entry as a reader sees it, whose plain ZBuf bytes stay where they lie for as long as
+    /// `'f`, so a reader that hands back an extension's body is handed the entries themselves.
+    type Entry: crate::ext_view::ExtEntryBytes<'f>;
     /// The walk of the chain.
     type Entries: Iterator<Item = Self::Entry>;
-    /// The chain's entries as owned entries, for a reader of a slice.
-    #[cfg(feature = "alloc")]
-    type Held: core::ops::Deref<Target = [crate::transport_profile::ExtEntryOwned]>;
 
-    /// The entries, in the chain's order.
+    /// The entries, in the chain's order: what every reader of the chain is handed, the readers
+    /// of the extensions a build negotiates as much as the ones every build reads.
     fn entries(self) -> Self::Entries;
-
-    /// The chain as the owned entries a reader of a slice takes: the held chain itself, or each
-    /// entry of a chain read where it lies made owned. For the readers of the extensions a build
-    /// with an allocator negotiates (QoS, compression, shared memory, authentication); the ones
-    /// every build reads take [`Self::entries`].
-    #[cfg(feature = "alloc")]
-    fn held(self) -> Self::Held;
 
     /// An Init's patch level and region identity, as one walk of its chain answers them
     /// ([`crate::extregion::peer_patch_and_region_in`]): a held chain is walked for them, and a
@@ -751,19 +743,12 @@ pub trait ExtChainRead: Copy + core::fmt::Debug {
 #[derive(Clone, Copy)]
 pub struct HeldChain<'f>(pub &'f [crate::transport_profile::ExtEntryOwned]);
 
-impl<'f> ExtChainRead for HeldChain<'f> {
+impl<'f> ExtChainRead<'f> for HeldChain<'f> {
     type Entry = &'f crate::transport_profile::ExtEntryOwned;
     type Entries = core::slice::Iter<'f, crate::transport_profile::ExtEntryOwned>;
-    #[cfg(feature = "alloc")]
-    type Held = &'f [crate::transport_profile::ExtEntryOwned];
 
     fn entries(self) -> Self::Entries {
         self.0.iter()
-    }
-
-    #[cfg(feature = "alloc")]
-    fn held(self) -> Self::Held {
-        self.0
     }
 
     #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
@@ -833,25 +818,12 @@ impl<E: crate::ext_view::ExtEntryView> core::fmt::Debug for EntryFacts<E> {
 }
 
 #[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
-impl<'f> ExtChainRead for ReadChain<'f> {
+impl<'f> ExtChainRead<'f> for ReadChain<'f> {
     type Entry = wz_codecs::ext_entry::ExtEntryView<'f>;
     type Entries = ReadEntries<'f>;
-    #[cfg(feature = "alloc")]
-    type Held = alloc::vec::Vec<crate::transport_profile::ExtEntryOwned>;
 
     fn entries(self) -> Self::Entries {
         ReadEntries(self.list.map(|list| list.iter()))
-    }
-
-    // The entries the judgement walks (`Self::entries`) made owned, so a reader of a slice is
-    // handed what the keeper of a decoded message holds: on `session-slot` only the extensions
-    // the build reads, the last of each identity. Every entry was built as the decoder builds it
-    // before the message was handed out (`read_control`), so none is refused here.
-    #[cfg(feature = "alloc")]
-    fn held(self) -> Self::Held {
-        self.entries()
-            .filter_map(|entry| crate::ext_chain::received_entry(&entry).ok())
-            .collect()
     }
 
     #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
@@ -4595,7 +4567,7 @@ mod control_read_tests {
         // Each read is judged over its own form of the chain.
         let read: ReadChain<'_> = message.chain();
         let held: HeldChain<'_> = frame.control_chain();
-        fn answers<C: ExtChainRead>(chain: C) {
+        fn answers<'f, C: ExtChainRead<'f>>(chain: C) {
             let north = crate::extregion::RegionName::new("north").expect("a region name");
             // A `session-slot` chain keeps only the extensions the build reads, and a build
             // without `handshake-regions` does not read the region name: its chain holds the
@@ -4628,11 +4600,155 @@ mod control_read_tests {
                 Ok(None)
             };
             assert_eq!(chain.patch_and_region(), (1, region));
-            assert_eq!(chain.held().len(), kept);
         }
         answers(read);
         answers(held);
         assert_eq!(format!("{read:?}"), format!("{held:?}"));
+    }
+
+    /// The readers of the extensions a build negotiates read an Init's chain where it lies as
+    /// they read the decoded message's owned chain, each handed the entries the chain yields: the
+    /// lowlatency, compression and unit QoS offers, wz's unit shared-memory offer beside
+    /// upstream's `Shm` body, the authentication extension's body and each method's entry in
+    /// it, and the multilink extension. Turned red by a reader that answers otherwise over one
+    /// form of the chain, by a form that keeps an entry of a negotiated extension the other
+    /// drops, or by a method handed another method's entry.
+    #[cfg(all(
+        feature = "codec-init-body",
+        any(
+            feature = "transport-lowlatency",
+            feature = "transport-qos",
+            feature = "session-extcompression",
+            feature = "session-extshm",
+            feature = "session-extauth"
+        )
+    ))]
+    #[test]
+    fn the_negotiated_extensions_read_in_place_answer_as_the_held_chain_does() {
+        let wire = [
+            wire_const::T_MID_INIT | wire_const::FLAG_T_Z,
+            0x09,
+            0x01,
+            0xAA,
+            // LowLatency, Compression and the unit QoS, each a unit with the chain flag.
+            0x85,
+            0x86,
+            0x81,
+            // Upstream's `Shm` ZBuf of two bytes, and wz's unit offer at the same id.
+            0xC2,
+            0x02,
+            0x11,
+            0x22,
+            0x82,
+            // The authentication extension, whose body is two method entries: pubkey's unit,
+            // then usrpwd's z64 of 7.
+            0xC3,
+            0x03,
+            0x81,
+            0x22,
+            0x07,
+            // The multilink extension, a ZBuf of two bytes.
+            0xC4,
+            0x02,
+            0xAB,
+            0xCD,
+            // The patch level, last.
+            0x27,
+            0x01,
+        ];
+        let (message, used) = read_control(crate::ext_admit::ChainRules::BUILD, &wire)
+            .expect("an InitSyn with a chain");
+        assert_eq!(used, wire.len());
+        let (frame, _) = parse_inbound_consuming(&wire).expect("decoded");
+        /// A method that admits a stage only when it is handed `expected`.
+        #[cfg(feature = "session-extauth")]
+        struct Expecting {
+            id: u8,
+            expected: Option<crate::auth_dispatch::AuthSubExt<&'static [u8]>>,
+        }
+        #[cfg(feature = "session-extauth")]
+        impl crate::auth_dispatch::AuthMethod for Expecting {
+            fn id(&self) -> u8 {
+                self.id
+            }
+            fn accept_recv_init_syn(
+                &mut self,
+                sub: Option<crate::auth_dispatch::AuthSubExt<&[u8]>>,
+            ) -> Result<(), crate::auth_dispatch::AuthError> {
+                if sub == self.expected {
+                    Ok(())
+                } else {
+                    Err(crate::auth_dispatch::AuthError::Rejected(
+                        "another sub-extension",
+                    ))
+                }
+            }
+        }
+        #[cfg(feature = "session-extauth")]
+        fn expecting(
+            id: u8,
+            expected: Option<crate::auth_dispatch::AuthSubExt<&'static [u8]>>,
+        ) -> alloc::boxed::Box<dyn crate::auth_dispatch::AuthMethod> {
+            alloc::boxed::Box::new(Expecting { id, expected })
+        }
+        fn answers<'f, C: ExtChainRead<'f>>(chain: C) {
+            #[cfg(feature = "transport-lowlatency")]
+            assert!(crate::extlowlatency::peer_offered_lowlatency(
+                chain.entries()
+            ));
+            #[cfg(feature = "session-extcompression")]
+            assert!(crate::extcompression::peer_offered_compression(
+                chain.entries()
+            ));
+            #[cfg(feature = "transport-qos")]
+            assert!(crate::extqos::peer_offered_qos(chain.entries()));
+            #[cfg(feature = "session-extqos")]
+            assert_eq!(
+                crate::extqos::peer_qos_ext_state(chain.entries()),
+                Ok(crate::extqos::PeerQos::QoS(
+                    crate::extqos::QosLinkState::default()
+                ))
+            );
+            #[cfg(feature = "session-extshm")]
+            {
+                assert!(crate::extshm::peer_offered_shm(chain.entries()));
+                assert_eq!(
+                    crate::extshm::peer_shm_zbuf_body(chain.entries()),
+                    Some(&[0x11, 0x22][..])
+                );
+            }
+            #[cfg(feature = "session-extauth")]
+            {
+                use crate::auth_dispatch::{id, AuthDispatch, AuthSubExt};
+                assert_eq!(
+                    crate::extauth::decode_auth_ext(chain.entries()),
+                    Some(&[0x81, 0x22, 0x07][..])
+                );
+                let mut dispatch = AuthDispatch::new(vec![
+                    expecting(id::PUBKEY, Some(AuthSubExt::Unit)),
+                    expecting(id::USRPWD, Some(AuthSubExt::Z64(7))),
+                    expecting(0x3, None),
+                ]);
+                assert_eq!(dispatch.accept_recv_init_syn(chain.entries()), Ok(()));
+            }
+            #[cfg(feature = "transport-multilink")]
+            {
+                use crate::auth_dispatch::AuthSubExt;
+                use crate::extmultilink::{
+                    decode_multilink_ext, MultiLinkDispatch, MULTILINK_EXT_EID,
+                };
+                let bytes: &'static [u8] = &[0xAB, 0xCD];
+                let body = Some(AuthSubExt::Zbuf(bytes));
+                assert_eq!(
+                    decode_multilink_ext(chain.entries(), MULTILINK_EXT_EID),
+                    body
+                );
+                let mut dispatch = MultiLinkDispatch::new(expecting(0x1, body));
+                assert_eq!(dispatch.accept_recv_init_syn(chain.entries()), Ok(()));
+            }
+        }
+        answers(message.chain());
+        answers(frame.control_chain());
     }
 
     /// One walk of a chain read where it lies answers its readers, or the refusal of an entry the

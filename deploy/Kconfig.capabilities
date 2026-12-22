@@ -882,8 +882,8 @@ config WZ_CAP_TRANSFER_ENDPOINT
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A node of a transfer protocol the program describes: messages larger than a sample offered, cut, joined and confirmed, the program carrying the samples (zext_transfer_endpoint_*, wz-own doors).
-	  Exported by: pico.
+	  A node of a transfer protocol the program describes: messages larger than a sample offered, cut, joined and confirmed, the program carrying the samples (zext_transfer_endpoint_*, wz_capi_c_transfer_endpoint_*, wz-own doors).
+	  Exported by: pico, c.
 
 config WZ_CAP_E2E_SUPERVISION
 	bool "e2e-supervision"

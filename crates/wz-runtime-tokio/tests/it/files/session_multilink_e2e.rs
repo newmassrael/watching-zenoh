@@ -968,8 +968,8 @@ async fn the_multilink_state_rides_the_cookie_between_init_ack_and_open_syn() {
             is_ack: false,
             extensions,
             ..
-        } => match decode_multilink_ext(&extensions, MULTILINK_EXT_EID) {
-            Some(AuthSubExt::Zbuf(key)) => key,
+        } => match decode_multilink_ext(extensions.iter(), MULTILINK_EXT_EID) {
+            Some(AuthSubExt::Zbuf(key)) => key.to_vec(),
             other => panic!("the initiator's InitSyn offers its key on 0x4, got {other:?}"),
         },
         _ => panic!("the initiator's first frame is an InitSyn"),

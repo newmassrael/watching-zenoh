@@ -272,11 +272,28 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<super::SessionClock> for Made<
     type Links = Links;
     type Refused = zenoh_result::Error;
 
-    fn links(links: Links, _clock: &super::SessionClock) -> Links {
-        links
+    fn links(
+        links: Links,
+        _clock: &super::SessionClock,
+        place: &mut core::mem::MaybeUninit<Links>,
+    ) {
+        place.write(links);
     }
 
-    fn parts(self, clock: &super::SessionClock) -> ZResult<Links> {
+    fn parts(
+        self,
+        clock: &super::SessionClock,
+        place: &mut core::mem::MaybeUninit<Links>,
+    ) -> ZResult<()> {
+        place.write(self.made(clock)?);
+        Ok(())
+    }
+}
+
+impl Made<'_> {
+    /// The links of the session over `clock`, made whole with their parts
+    /// (`MakeLinks::parts`).
+    fn made(self, clock: &super::SessionClock) -> ZResult<Links> {
         #[cfg(feature = "app-transport")]
         if let Some(transport) = self.transport {
             let app = wz_capi_coop::app_link::AppLinks::new(

@@ -56,6 +56,11 @@
 // being enforced.
 #![allow(non_camel_case_types)]
 
+// The pico ABI's files this library compiles for its doors name `alloc`, as a library without
+// `std` does.
+#[cfg(feature = "transfer-endpoint")]
+extern crate alloc;
+
 // A session runs on the cooperative engine (docs/design/tokio-engine-exit.md, T3), so a build
 // without it has no `z_open` to give; it is refused here, by name, rather than by the unresolved
 // crates of the engine the doors would have reached.
@@ -237,6 +242,16 @@ pub mod config_surface;
 // counterpart of, so it is a capability that is off by default, as `lifecycle-doors` is.
 #[cfg(feature = "segment-sender")]
 pub mod segment_sender;
+// The endpoint of a transfer protocol (`wz_capi_c_transfer_endpoint_*`), the pico ABI's
+// `zext_transfer_endpoint_*` under this ABI's names, over one body of the two. A wz-own door
+// upstream has no counterpart of, off by default as `segment-sender` is.
+#[cfg(feature = "transfer-endpoint")]
+pub mod transfer_endpoint;
+// The handle word of the transfer endpoint, the pico ABI's file: the state boxed behind its lock,
+// found behind the word and let go once, as the pico ABI's endpoint is.
+#[cfg(feature = "transfer-endpoint")]
+#[path = "../../wz-capi-pico/src/e2e/handle_word.rs"]
+mod handle_word;
 // A subscriber whose callback runs off the receive path, behind a bounded delivery lane. A wz-own
 // door upstream has no counterpart of, so it is a capability that is off by default, as
 // `segment-sender` is.
@@ -261,6 +276,15 @@ pub mod log;
 pub mod matching;
 #[path = "../../wz-capi-pico/src/option_defaults.rs"]
 mod option_defaults;
+// The defaults of an options struct the program sizes, the pico ABI's file, which names the
+// reader of such a struct by the pico ABI's path (`sized_in`).
+#[cfg(feature = "transfer-endpoint")]
+#[path = "../../wz-capi-pico/src/sized_options.rs"]
+mod sized_options;
+#[cfg(feature = "transfer-endpoint")]
+mod sized_in {
+    pub(crate) use crate::sized::SizedIn;
+}
 pub mod platform;
 pub mod publisher;
 pub mod put;
@@ -364,6 +388,7 @@ mod sim_world;
 #[cfg(any(
     feature = "app-transport",
     feature = "session-step",
+    feature = "transfer-endpoint",
     all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
 ))]
 mod sized;

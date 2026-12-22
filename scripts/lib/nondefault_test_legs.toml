@@ -263,6 +263,7 @@
 "wz-capi-c:*:ad9df26f segment-sender" = ""
 "wz-capi-c:*:ad9df26f supervision" = ""
 "wz-capi-c:*:ad9df26f switch-doors" = ""
+"wz-capi-c:*:ad9df26f transfer-endpoint" = ""
 
 # The node a `z_open` holds behind a session handle (`router-node`): the roles file's one test
 # that opens a config keeping its south apart as the node that places a remote by it. The hosted
@@ -2323,7 +2324,7 @@
 "wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a link-facts" = ""
 
 # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
-# the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
+# the group's send part keeps nothing only a query's send reads (`GroupTx::is_shm`).
 "wz-capi-coop:tests::group::shared_memory:::4415e362" = "wz-capi-coop|hook|tests::group::shared_memory::|"
 "wz-capi-coop:tests::group::shared_memory:::4415e362 app-transport" = ""
 "wz-capi-coop:tests::group::shared_memory:::4415e362 group" = ""
@@ -4934,6 +4935,7 @@
 "wz-capi-pico:ffi::tests:::9ec8c2db query" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db queryable" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db scout" = ""
+"wz-capi-pico:ffi::tests:::9ec8c2db supervision" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db unstable-api" = ""
 
 # A sample with no attachment after one with an attachment, between two sessions of the

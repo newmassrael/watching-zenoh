@@ -215,6 +215,57 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
     });
 }
 
+/// How long a node gives a link it dials to complete its handshake, in the test below.
+const DIAL_DEADLINE_MS: u64 = 5_000;
+
+/// Two nodes that each take one handshake off their ports at a time (`accept_pending` 1) and dial
+/// each other at once come up long before the dials' deadline: a node's own dial in its handshake
+/// holds no port, so each takes the other's link and answers its InitSyn, as zenoh-pico's accept
+/// task stops only for the link it took. Both dials are begun before either node is stepped, and
+/// the seed draws the order the turns step them in, so under some seeds each node's dial is in its
+/// handshake before it looks at its port. Turned red by a census that counts a dialled handshake
+/// (`UnicastLink::counts_as_handshake`): each node holds its port for its own dial, neither
+/// InitSyn is read, and both links end at the deadline with no face up.
+#[test]
+fn two_nodes_of_one_handshake_each_that_dial_each_other_come_up_before_the_dials_deadline() {
+    let policy = admitting();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let one_handshake = |id| {
+            move |config: &mut crate::tests::Stated| {
+                config.zid = config_zid(id);
+                config.accept_pending = 1;
+                config.open_timeout_ms = DIAL_DEADLINE_MS;
+            }
+        };
+        let (first, first_at) = listening_on(&sim, host(3), policy, one_handshake(0x10));
+        let (second, second_at) = listening_on(&sim, host(4), policy, one_handshake(0xa0));
+
+        first.attach_face(&second_at).expect("the first node dials");
+        second
+            .attach_face(&first_at)
+            .expect("the second node dials");
+
+        let since = sim.clock().now_us();
+        let deadline_us = DIAL_DEADLINE_MS * 1_000;
+        let both_up = || first.faces_up() == 1 && second.faces_up() == 1;
+        sim.turns_with_time(10, "a face up at each node, or the dials' deadline", || {
+            both_up() || sim.clock().now_us() - since >= deadline_us
+        });
+        let waited_us = sim.clock().now_us() - since;
+        assert!(
+            both_up(),
+            "seed {seed:#x}: faces up (first, second) = ({}, {}) after {waited_us} us",
+            first.faces_up(),
+            second.faces_up()
+        );
+        assert!(
+            waited_us < deadline_us,
+            "seed {seed:#x}: the pair came up at the dials' deadline ({waited_us} us)"
+        );
+    });
+}
+
 /// A node dialled twice by one peer, and holds the first: the second link goes (it is the same
 /// node), so each end holds one face. The control is the session before the second dial, which is
 /// already the one face each.

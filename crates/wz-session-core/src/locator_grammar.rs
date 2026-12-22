@@ -1375,6 +1375,49 @@ pub struct LinkConfigRead<'a> {
 #[inline(never)]
 pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkConfigRead<'_> {
     let mut read = LinkConfigRead::default();
+    let extent = walk_pairs(config, keys, rule, Some(&mut read.words));
+    read.left = extent.left;
+    read.malformed = extent.malformed;
+    read.taken = extent.taken;
+    for (row, word) in LinkKey::TABLE.iter().zip(&read.words.0) {
+        if let Some(Err(bad)) = word.and_then(|value| row.read_into(&mut read.row, value)) {
+            read.bad.get_or_insert(bad);
+        }
+    }
+    read
+}
+
+/// What a walk of a span read of it apart from the values it took: how far a reader of the same
+/// rule reads and whether the rule refuses the span, as [`read_link_config`] tells them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConfigExtent {
+    /// [`LinkConfigRead::left`].
+    pub left: bool,
+    /// [`LinkConfigRead::malformed`].
+    pub malformed: bool,
+    /// [`LinkConfigRead::taken`].
+    pub taken: usize,
+}
+
+/// [`read_link_config`]'s walk of `config` with no value kept: for a reader that asks only where
+/// the reading ends or whether it refuses the span (an endpoint's extent, its metadata, a pair
+/// judged alone), which then holds no room for the values of every key and their rows.
+#[inline]
+pub fn config_extent(config: &str, keys: LinkKeys, rule: PairRule) -> ConfigExtent {
+    walk_pairs(config, keys, rule, None)
+}
+
+/// The one walk of a span's pairs by `rule`, the value taken of each key of `keys` written into
+/// `words` where there are any. Out of line: one body for the reader of the values and the reader
+/// of the extent alike.
+#[inline(never)]
+fn walk_pairs<'a>(
+    config: &'a str,
+    keys: LinkKeys,
+    rule: PairRule,
+    mut words: Option<&mut LinkWords<'a>>,
+) -> ConfigExtent {
+    let mut extent = ConfigExtent::default();
     let stops = rule.unknown == UnknownKey::Stop;
     let mut rest = config;
     while !rest.is_empty() {
@@ -1387,10 +1430,10 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
         rest = after;
         let Some((key, mut value)) = split_once_byte(pair, KEY_SEPARATOR) else {
             if stops {
-                read.malformed = true;
+                extent.malformed = true;
                 break;
             }
-            read.left |= !pair.is_empty();
+            extent.left |= !pair.is_empty();
             continue;
         };
         // Where the value starts: what follows it is a suffix of the span.
@@ -1401,37 +1444,35 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
         // Each name is cut out of the one text where the one before it ended, the table walked in
         // its order.
         let mut from: usize = 0;
-        let Some((_, word)) = LinkKey::TABLE
+        let Some(at) = LinkKey::TABLE
             .iter()
             .zip(&KEY_NAME_ENDS)
-            .zip(&mut read.words.0)
-            .find(|((row, end), _)| {
-                let end = usize::from(**end);
+            .position(|(row, end)| {
+                let end = usize::from(*end);
                 let name = KEY_NAME_BYTES.get(from..end);
                 from = end.wrapping_add(1);
-                keys.has(**row) && name == Some(key.as_bytes())
+                keys.has(*row) && name == Some(key.as_bytes())
             })
         else {
-            read.left = true;
+            extent.left = true;
             if stops {
                 break;
             }
             continue;
         };
-        if word.is_none() || rule.repeated == RepeatedKey::Last {
+        if let Some(word) = words
+            .as_deref_mut()
+            .and_then(|words| words.0.get_mut(at))
+            .filter(|word| word.is_none() || rule.repeated == RepeatedKey::Last)
+        {
             *word = Some(value);
         }
-        read.taken = start.wrapping_add(value.len());
+        extent.taken = start.wrapping_add(value.len());
     }
     if !stops {
-        read.taken = config.len();
+        extent.taken = config.len();
     }
-    for (row, word) in LinkKey::TABLE.iter().zip(&read.words.0) {
-        if let Some(Err(bad)) = word.and_then(|value| row.read_into(&mut read.row, value)) {
-            read.bad.get_or_insert(bad);
-        }
-    }
-    read
+    extent
 }
 
 /// The text of `endpoint` a reading keeps of it, where `config` is its `#config` span, the end of
@@ -1934,6 +1975,66 @@ mod tests {
                 "{span}"
             );
         }
+    }
+
+    /// The walk that keeps no value reads a span as far as, and refuses it where, the reading of its
+    /// values does, under either rule, with a key set or none: a span cut at a pair with no `=`,
+    /// one ended at a key outside the set, one of a key written twice, an empty pair and an empty
+    /// span. Turned red by an extent walk that counts a pair the reading of values does not take,
+    /// reads past the key it stops at, or tells a span malformed (or left) where it is not.
+    #[test]
+    fn the_extent_of_a_span_is_what_its_reading_tells() {
+        use super::{config_extent, read_link_config, ConfigExtent, LinkKey, LinkKeys, PairRule};
+        let group = LinkKeys::NONE
+            .with(LinkKey::Iface)
+            .with(LinkKey::Tout)
+            .with(LinkKey::Join);
+        for span in [
+            "",
+            "tout=5",
+            "tout=5;",
+            "iface=lo;join=a|b",
+            "join=a;join=b",
+            "iface=lo;bare",
+            "iface=lo;bare;join=x",
+            ";iface=lo",
+            "iface=lo;;join=x",
+            "iface=lo;ttl=1;join=x",
+            "iface=a=b",
+            "bare",
+            "tout=5;iface=lo;join=a",
+        ] {
+            for keys in [group, LinkKeys::NONE] {
+                for rule in [PairRule::PICO, PairRule::ZENOH] {
+                    let read = read_link_config(span, keys, rule);
+                    let told = ConfigExtent {
+                        left: read.left,
+                        malformed: read.malformed,
+                        taken: read.taken,
+                    };
+                    assert_eq!(config_extent(span, keys, rule), told, "{span}");
+                }
+            }
+        }
+        // A span cut at a pair with no `=`: pico's rule refuses it and reads as far as the pair
+        // before it, zenoh's passes the pair over as left and reads the whole span.
+        let cut = "tout=5;bare";
+        assert_eq!(
+            config_extent(cut, group, PairRule::PICO),
+            ConfigExtent {
+                left: false,
+                malformed: true,
+                taken: "tout=5".len(),
+            }
+        );
+        assert_eq!(
+            config_extent(cut, group, PairRule::ZENOH),
+            ConfigExtent {
+                left: true,
+                malformed: false,
+                taken: cut.len(),
+            }
+        );
     }
 
     /// Each row of the table a span is walked against is there where the build reads its key, in

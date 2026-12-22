@@ -812,7 +812,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
             crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
             declare,
             peer_keyexpr_table,
-            &|_| false,
+            super::remote::LocalMatch::new(&|_| false),
             crate::declare::remote::Watches::every(),
         );
     }
@@ -962,8 +962,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) -> usize {
         let (peer, keys) = peer.parts();
-        self.0
-            .reevaluate_matching(KIND, &peer.0, keys, &publisher_half(local_matching))
+        self.0.reevaluate_matching(
+            KIND,
+            &peer.0,
+            keys,
+            super::remote::LocalMatch::new(&publisher_half(local_matching)),
+        )
     }
 
     /// The peer's link died: drop every declaration it had made and re-evaluate the matching
@@ -983,7 +987,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
             KIND,
             &mut peer.0,
             keys,
-            &publisher_half(local_matching),
+            super::remote::LocalMatch::new(&publisher_half(local_matching)),
         )
     }
 
@@ -1047,7 +1051,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
             keys,
             body,
             peer_keyexpr_table,
-            &publisher_half(local_matching),
+            super::remote::LocalMatch::new(&publisher_half(local_matching)),
         );
     }
 
@@ -1070,7 +1074,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
             keys,
             body,
             peer_keyexpr_table,
-            crate::declare::remote::Reads::every(&publisher_half(local_matching)),
+            crate::declare::remote::Reads::every(super::remote::LocalMatch::new(&publisher_half(
+                local_matching,
+            ))),
         );
     }
 
@@ -1104,7 +1110,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
             keys,
             messages,
             peer_keyexpr_table,
-            &publisher_half(local_matching),
+            super::remote::LocalMatch::new(&publisher_half(local_matching)),
         );
         peer.final_arrived(ended);
     }
@@ -1117,7 +1123,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer: crate::table_view::TableViewMut<'_, RemoteSubscribers<Q>>,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local: &dyn Fn(&Criterion) -> bool,
+        local: super::remote::LocalMatch<'_>,
     ) {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
@@ -1138,7 +1144,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
         &mut self,
         peer: crate::table_view::TableViewMut<'_, RemoteSubscribers<Q>>,
-        local: &dyn Fn(&Criterion) -> bool,
+        local: super::remote::LocalMatch<'_>,
     ) -> usize {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
@@ -1156,7 +1162,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer: crate::table_view::TableViewMut<'_, RemoteSubscribers<Q>>,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local: &dyn Fn(&Criterion) -> bool,
+        local: super::remote::LocalMatch<'_>,
         watches: crate::declare::remote::Watches<'_>,
     ) -> crate::declare::remote::Told {
         let (peer, lent) = peer.into_lent();
@@ -1888,7 +1894,7 @@ mod tests {
         let undeclared = [NetworkMessage::Declare(Box::new(
             declare_envelope_undecl_subscriber(undecl_subscriber(1)),
         ))];
-        let watched = |local: &dyn Fn(&Criterion) -> bool| -> Arc<Mutex<Vec<bool>>> {
+        let watched = |local: crate::declare::remote::LocalMatch<'_>| -> Arc<Mutex<Vec<bool>>> {
             let log: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
             let log_cb = log.clone();
             let mut reg = RemoteSubscriberRegistry::new();
@@ -1912,16 +1918,22 @@ mod tests {
             log
         };
         assert_eq!(
-            *watched(&|c| matches!(c, Criterion::Publisher(_)))
-                .lock()
-                .unwrap(),
+            *watched(crate::declare::remote::LocalMatch::new(&|c| matches!(
+                c,
+                Criterion::Publisher(_)
+            )))
+            .lock()
+            .unwrap(),
             vec![true],
             "holds"
         );
         assert_eq!(
-            *watched(&|c| matches!(c, Criterion::Querier(_)))
-                .lock()
-                .unwrap(),
+            *watched(crate::declare::remote::LocalMatch::new(&|c| matches!(
+                c,
+                Criterion::Querier(_)
+            )))
+            .lock()
+            .unwrap(),
             vec![true, false],
             "falls"
         );
@@ -2176,7 +2188,7 @@ mod tests {
             crate::table_view::TableViewMut::new(reg.peer.kind_mut(), &reg.keys),
             &initial,
             &HashMap::new(),
-            &|_| false,
+            crate::declare::remote::LocalMatch::new(&|_| false),
         );
         assert!(reg.peer().initial_declarations_final());
         let ended = counter.load(Acquire);
@@ -2186,13 +2198,13 @@ mod tests {
             crate::table_view::TableViewMut::new(reg.peer.kind_mut(), &reg.keys),
             &initial,
             &HashMap::new(),
-            &|_| false,
+            crate::declare::remote::LocalMatch::new(&|_| false),
         );
         assert_eq!(counter.load(Acquire), ended, "a repeat of it moves nothing");
 
         reg.table.flush_declarations_on_link_loss_of_kind(
             crate::table_view::TableViewMut::new(reg.peer.kind_mut(), &reg.keys),
-            &|_| false,
+            crate::declare::remote::LocalMatch::new(&|_| false),
         );
         assert!(
             !reg.peer().initial_declarations_final(),

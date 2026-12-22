@@ -470,6 +470,10 @@ path = "docs/size/steps/session-holds.md"
 about = "the holds of the session an operation takes, against zenoh-pico's locks; not taken as a structure"
 
 [[document]]
+path = "docs/size/steps/handshake-chain-in-place.md"
+about = "NH-ext-chain: a handshake's extension chain read where it lies, each reader against zenoh-pico's, and the owned copies it deletes"
+
+[[document]]
 path = "docs/size/steps/b1-read-turn.md"
 about = "B1: the read turn, read against zenoh-pico's read task"
 
@@ -850,6 +854,10 @@ path = "docs/size/steps/query-decode.md"
 about = "Decoding one query by instructions beside zenoh-pico's: the five largest bodies, whose each is, and the bodies read twice"
 
 [[document]]
+path = "docs/size/steps/dec.md"
+about = "The receive decode as one straight read a message: zenoh-pico's decode line by line, the walk it replaces, targets and where it lives (replacement DEC)"
+
+[[document]]
 path = "docs/size/steps/get-order.md"
 about = "The get's order: one record written where it is read (replacement get-order)"
 
@@ -890,6 +898,10 @@ path = "docs/size/steps/unit-receive.md"
 about = "The receive of a unit after its decode: the cell's bodies by owner, its work and its form (RXU)"
 
 [[document]]
+path = "docs/size/steps/rx-path.md"
+about = "Replacement RX: the wait of a received message's read against the reference's and zenoh-pico's, and its steps"
+
+[[document]]
 path = "docs/size/steps/look-by-events.md"
 about = "The look told by its events: the read's part P2, one body tells a face's life (RD-1-P2)"
 
@@ -906,5 +918,21 @@ path = "docs/size/steps/stack-paths.md"
 about = "ST: the stack of a put, a get and a read: the pin's room and the send's layers (replacement ST)"
 
 [[document]]
+path = "docs/size/steps/open-stages.md"
+about = "ST-7: the open in stages, each stage's values alone on the stack (replacement ST-7)"
+
+[[document]]
 path = "docs/size/steps/payload-arena.md"
 about = "PA: the payload pools as one arena, values as large as the memory with no heap (replacement PA)"
+
+[[document]]
+path = "docs/size/steps/listener-face-at-open.md"
+about = "A face a listener takes after the open allocates nothing: the pipeline's blocks are rows of the arena (replacement AO)"
+
+[[document]]
+path = "docs/size/steps/get.md"
+about = "GET: one get by instructions beside zenoh-pico's, layer by layer, what the run left unclassified and the steps that close it (replacement GET)"
+
+[[document]]
+path = "docs/size/steps/bss.md"
+about = "BSS: the library's static state in the context its first object lays, one word a fact the process keeps (replacement BSS)"

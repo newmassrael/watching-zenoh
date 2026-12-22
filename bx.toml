@@ -600,7 +600,7 @@ needed_by = ["pico_upstream_windows_run.py"]
 # `WZ_PICO_PROFILE_FILE` the profile kept outside this tree a run that builds the release package builds it of,
 # and `WZ_SESSION_PROFILES_FILE` the file of the session profiles a build declares (`session-profiles-file` below).
 [env]
-pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_PICO_ARCH", "WZ_PICO_PROFILE_FILE", "WZ_PICO_PROGRAMS", "WZ_SESSION_PROFILES_FILE", "WZ_WIN_TEST"]
+pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_MIRI_BORROWS", "WZ_PICO_ARCH", "WZ_PICO_PROFILE_FILE", "WZ_PICO_PROGRAMS", "WZ_SESSION_PROFILES_FILE", "WZ_WIN_TEST"]
 
 # A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
 # RFC 0011): the file the repository that ships the library keeps, put in this checkout by
@@ -1421,14 +1421,16 @@ memory = { floor_mb = 4096, want_mb = 4096 }
 # the inputs alone and refuses a read they miss (`bx --action regen-codegen --learn` names it), so
 # the list is what the run reads and no more: the SCXML sources and the pinned SCE, the xtask and the
 # crates it compiles (with the one file of the session core the switchboard generator compiles),
-# the node deployment's capacities, the switchboards' documents, the toolchain pin and the scripts
-# the run sources. Nothing it compiles `include!`s `out/**`, so the outputs are no input.
+# the node deployment's capacities, the switchboards' documents, the test management protocol's
+# codec documents, the toolchain pin and the scripts the run sources. Nothing it compiles
+# `include!`s `out/**`, so the outputs are no input.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
 inputs = [
     ".cargo/**",
     ".gitmodules",
     "Cargo.toml",
+    "conformance/suite/tmp/**",
     "crates/wz-ap-demo-app/sources/**",
     "crates/wz-ap-demo-app/wz-switchboard.yaml",
     "crates/wz-codegen-build/**",

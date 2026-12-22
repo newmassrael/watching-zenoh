@@ -59,7 +59,7 @@ use crate::publisher::{
     z_publisher_put, z_publisher_put_options_default, z_publisher_put_options_t,
 };
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
-use crate::string::{null_string, owned_string_from};
+use crate::string::{clear_refusal, write_refusal};
 use crate::timestamp::z_timestamp_t;
 
 /// What a sender does after the message that carried the largest transfer number.
@@ -152,17 +152,6 @@ fn locked(sender: &Mutex<SegmentSender>) -> MutexGuard<'_, SegmentSender> {
     sender.lock()
 }
 
-/// Write `text` as the owned string `out`, when `out` is not null.
-///
-/// # Safety
-/// `out` null or writable for a `z_owned_string_t`.
-unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
-    if !out.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe { *out = owned_string_from(text.as_bytes()) };
-    }
-}
-
 /// Read a NUL-terminated UTF-8 argument.
 ///
 /// # Safety
@@ -212,10 +201,8 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_new(
     refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
-        if !refusal.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe { *refusal = null_string() };
-        }
+        // SAFETY: the caller's contract.
+        unsafe { clear_refusal(refusal) };
         if this_.is_null() {
             return Z_ENULL;
         }
@@ -279,10 +266,8 @@ unsafe fn split_reporting(
     refusal: *mut z_owned_string_t,
     emit: impl FnMut(&[u8]) -> Result<(), ZResult>,
 ) -> ZResult {
-    if !refusal.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe { *refusal = null_string() };
-    }
+    // SAFETY: the caller's contract.
+    unsafe { clear_refusal(refusal) };
     if !result.is_null() {
         // SAFETY: the caller's contract.
         unsafe {
@@ -381,10 +366,8 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_put(
 ) -> ZResult {
     guarded(|| {
         if publisher.is_null() {
-            if !refusal.is_null() {
-                // SAFETY: the caller's contract.
-                unsafe { *refusal = null_string() };
-            }
+            // SAFETY: the caller's contract.
+            unsafe { clear_refusal(refusal) };
             return Z_ENULL;
         }
         let timestamp: *const z_timestamp_t = if options.is_null() {
@@ -449,10 +432,8 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_split(
 ) -> ZResult {
     guarded(|| {
         let Some(emit) = emit else {
-            if !refusal.is_null() {
-                // SAFETY: the caller's contract.
-                unsafe { *refusal = null_string() };
-            }
+            // SAFETY: the caller's contract.
+            unsafe { clear_refusal(refusal) };
             return Z_ENULL;
         };
         let hand = |piece: &[u8]| -> Result<(), ZResult> {

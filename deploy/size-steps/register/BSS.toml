@@ -1,0 +1,29 @@
+title = "the library's static state in the context its first object lays, one word a fact the process keeps"
+design = "docs/size/steps/bss.md"
+section = "6"
+status = "branch"
+branch = "bss-3"
+change = "I774616e4e559899d238b0a81caf00976fa91c49b"
+families = ["platform", "heap", "open-close"]
+cases = []
+owner = "bss-1222"
+# The cell (note 1): d9's twin at 9224477a524, the writable segment 824 B past a page the comparison
+# target does not have; target its memory size -824 B. BSS-1 (-8) and BSS-2 (-8) are this row's,
+# BSS-3 (-88 .bss, -16 .data, a word added; outside the same form) is taken. The pool is RL-6's
+# (ruling 2026-12-22), the instruments RL-6's, the log facade RL-8's, the .data PS-1's (note 4).
+# The estimate is the five verdict images', which link no TLS library and no pool: BSS-1's text.
+# BSS-1, BSS-2 and BSS-3 are on the branch, BSS-3's commit the one `change` names; unmeasured.
+estimate = [-64, 0]
+deletes = [
+    "link_cells::HELD_PAST_COUNT",
+    "link_cells::held_past_count",
+    "c_number::C_LOCALE",
+    "c_number::c_locale's make at the first number read",
+    "memory_buffer_alloc.c in the link (MBEDTLS_MEMORY_BUFFER_ALLOC_C)",
+    "MBEDTLS_MEMORY_DEBUG",
+    "wz_tls_no_calloc",
+    "wz_tls_no_free",
+    "mbedtls_calloc_func",
+    "mbedtls_free_func",
+    "MBEDTLS_PLATFORM_EXIT_MACRO of the crate's configuration",
+]

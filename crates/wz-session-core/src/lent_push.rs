@@ -644,6 +644,13 @@ pub struct PutHead {
     qos: crate::sample::QosLevel,
 }
 
+/// A publisher's head judged once to write every plain Put on its key over a link
+/// (`PushParts::kept_head`), which each send of such a Put writes as it is (`send_kept`), its form
+/// not asked again. Made in this crate alone, where the form is judged.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptHead(pub(crate) PutHead);
+
 /// The room of a [`PutHead`].
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const PUT_HEAD_ROOM: usize = 8;
@@ -731,7 +738,9 @@ impl PutHead {
         let mut front = [0u8; PUT_ROOM];
         let len = self.write_front(&mut front, value)?;
         out.bytes(front.get(..len).unwrap_or(&front));
-        value.each(&mut |piece| out.bytes(piece));
+        value.each(crate::thin_call::OnBytes::new(&mut |piece| {
+            out.bytes(piece)
+        }));
         Ok(())
     }
 
