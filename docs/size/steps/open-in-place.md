@@ -133,12 +133,17 @@ maker writes there**. A stage is handed the places it fills (`*mut T` or `&mut M
 of the session's image or a row) and returns a refusal or nothing; no stage returns, or hands
 on, a value the session keeps. Concretely:
 
-1. **The open's input is read into the engine.** The ABI's reading (`place_session`) writes the
-   config, the statements and the policy into the engine's own fields, read by key where the
-   ABI's config lies, as pico's `_z_config_get`. For that the engine's place is taken before the
-   plan that sizes the arena: the image is taken in two parts of one reservation, the fixed part
-   (the state and the engine, sizes of types) first and the arena after, sized by the plan the
-   fixed part now holds. `OpenInput`, `OpenSource::open_with` and the input's by-value pass go.
+1. **The open's input is read into the engine.** Measured, then written, as the plan is
+   (section 2.1): the ABI's reading is a source the engine reads twice, each time in a frame of
+   the source's own that returns before the engine goes on. The first read measures: every
+   refusal of the config and of the plan, the plan's size, and what the open draws before it
+   takes anything (the zid), a few words carried on. The image is taken, one block. The second
+   read writes the config, the limits, the statements and the endpoints' texts into the engine's
+   fields and rows where they are kept, and refuses nothing. What has effects (a scout's lookup,
+   a drive thread bound, a region claimed, the links' material made) runs once, in the driver,
+   and the source is handed its small answers. `OpenInput` stays the input's form, built in the
+   source's frame each time; it is no value of `place_session`'s frame or of any frame the lend
+   runs under, and neither is the reading's `Stated`. Section 4.1.
 2. **The plan is laid out in the image.** `ArenaPlan` is a field of the fixed part; `from_config`
    lays it out there and the lend reads it there. The rows of each kind and of each table
    (`KindRows`, `TableRows`) are judged once, by the walk, and kept by the plan; the lend reads
@@ -230,6 +235,34 @@ same run, and s2 under the compared library's 9,776 B in the same run (section 8
 Each step lands as it is ready and is measured by d9 at its tip; its tests are those of
 `open-stages.md` section 5 (each ABI's `open`, `region` and `on_use` refusals giving back
 what was taken, `arena`'s plan against the build's, a link's handshake tests).
+
+### 4.1 ST-8b: the input measured, then written
+
+What `place_session` holds while the engine is assembled (section 1.1): the input (`OpenInput`
+816), the reading's statements (`Stated` 632, whose limits the input names by reference), the dial
+views 136 the input's endpoints name, the policy twice, the statements, the key ids, the storage,
+the endpoints, and the reading's temporaries, about 3,000 B of its 4,008. They are held because
+the engine reads them from the start of its assembly to the end of its lend.
+
+The engine asks for them twice instead (`OpenSource`, whose `open_with` already hands the input
+to one closure): `measure` (the refusals that cost nothing, `admit_config`, the key ids, the
+plan's walk and size, the zid drawn) under the first read, in that read's frame; then the take;
+then `write` under the second read, which writes `CoopConfig`, the limits, the link statements
+and the texts at the engine's place and returns. The lend after it reads them there. An input a
+caller holds already (`OpenInput::of`, the tests, the other ABIs until their step) is its own
+source, read twice where it lies; the pico ABI's source runs its reading (`read_open`) in each
+read's frame, deterministic, and is handed what the driver's effects answered.
+
+| step | change | deletes | estimate |
+|---|---|---|---|
+| ST-8b1 | the engine's assembly measured and written by a source read twice: `measure` before the take, `write` after it into the engine's fields, the lend reading the engine's place | `assemble_unpublished`'s by-value input and its destructuring; the config, statements and endpoints held across the lend | `assemble_unpublished` -200 to -300 |
+| ST-8b2 | the pico ABI's `place_session` a driver: its effects in turn, then the engine with a source of its reading | `place_session`'s input, `Stated`, dial views, the policy's second copy and the reading's values held through the assembly | `place_session` 4,064 to about 1,100 |
+| ST-8b3 | the other ABIs' opens (`wz-capi-c`, `wz-zenoh`) the same | their inputs held through the assembly | their opens' frames |
+
+Tests: an open refused by its config takes nothing (the measure refuses before the take), for
+each refusal the reading and `admit_config` give; the two reads of one config write the same
+config (a source that counts its reads and compares the two inputs); an open by a region and by
+a config end with the same engine fields; each ABI's open tests unchanged.
 
 ## 5. What the replacement deletes
 
