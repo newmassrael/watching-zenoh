@@ -313,7 +313,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.owes_its_end() || (!self.framing().opening() && self.owes())
     }
 
-    // A send half another holder has is that holder's to tell of as it lets go.
+    // A send half another holder has is that holder's to tell of as it lets go. One that is free
+    // answers what its last holder found of the ring as it let go, read with no hold of it: what
+    // a send left owed is known where it wrote, as a write under a transmit lock knows it.
     pub(crate) fn owes_write_if_free(&self) -> Option<bool> {
         if self.owes_its_end() {
             return Some(true);
@@ -321,7 +323,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.framing().opening() {
             return Some(false);
         }
-        self.tx.try_hold().map(|tx| self.owes_held(&tx))
+        self.tx
+            .owed_if_free()
+            .map(|owed| owed || self.framing().owes_control())
     }
 
     // The question of room now (`Self::room_for` waits on it): the link writes what its ring has

@@ -2700,9 +2700,6 @@ const NO_WAIT: u64 = u64::MAX;
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
-    #[cfg(feature = "keeps-rest")]
-    use crate::atomic::AtomicBool;
-    #[cfg(not(feature = "keeps-rest"))]
     use crate::atomic::AtomicU8;
     use crate::atomic::Ordering;
     use crate::link_storage::TxRegion;
@@ -2725,9 +2722,12 @@ mod tx_half {
     /// the half keeps no mark of a hold. A debug build on `std` checks that every hold of it made
     /// since a second thread first held it was made under one lock in common (`crate::lockset`).
     pub(super) struct TxHalf<C: CellFlag> {
-        /// Whether a [`TxHold`] of the half stands.
+        /// Whether a [`TxHold`] of the half stands ([`HELD`]), and whether the ring owed its stream
+        /// a record as the last hold let go ([`OWED`]): the ring is reached only under a hold, so
+        /// what a let-go read of it stands until the next hold, and a teller of what the link owes
+        /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
-        held: AtomicBool,
+        word: AtomicU8,
         /// The ring, and the memory it is laid over.
         region: TxRegion<C>,
         /// The locks every hold was made under since a second thread made one.
@@ -2762,6 +2762,14 @@ mod tx_half {
     #[cfg(not(feature = "keeps-rest"))]
     const WAIT_SPENT: u8 = 2;
 
+    /// A hold of the half stands (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const HELD: u8 = 1;
+
+    /// The ring owed its stream a record as the last hold of the half let go (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const OWED: u8 = 1 << 1;
+
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
 
@@ -2773,7 +2781,7 @@ mod tx_half {
         pub(super) fn new(tx: TxRegion<C>) -> Self {
             Self {
                 #[cfg(feature = "keeps-rest")]
-                held: AtomicBool::new(false),
+                word: AtomicU8::new(0),
                 region: tx,
                 #[cfg(all(
                     debug_assertions,
@@ -2800,10 +2808,18 @@ mod tx_half {
         #[cfg(feature = "keeps-rest")]
         #[inline(never)]
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
-            self.held
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .ok()
-                .map(|_| TxHold { half: self })
+            let was = self.word.fetch_or(HELD, Ordering::Acquire);
+            // Made only where the take won: a hold made and dropped here would let go of another's.
+            (was & HELD == 0).then(|| TxHold { half: self })
+        }
+
+        /// Whether the ring owed its stream a record as the last hold of the half let go, read
+        /// with no hold of it; `None` while a hold stands, whose holder tells what it leaves as it
+        /// lets go.
+        #[cfg(feature = "keeps-rest")]
+        pub(super) fn owed_if_free(&self) -> Option<bool> {
+            let word = self.word.load(Ordering::Acquire);
+            (word & HELD == 0).then_some(word & OWED != 0)
         }
 
         /// The half, held, once a holder that has it now lets go ([`TxHalf`]). No reach of the
@@ -2917,7 +2933,15 @@ mod tx_half {
         // Where no hold is marked, a hold ends as it is let go of and has nothing to undo.
         fn drop(&mut self) {
             #[cfg(feature = "keeps-rest")]
-            self.half.held.store(false, Ordering::Release);
+            {
+                let ring = &self.half.region;
+                let owed = if ring.owes() && !ring.parked() {
+                    OWED
+                } else {
+                    0
+                };
+                self.half.word.store(owed, Ordering::Release);
+            }
         }
     }
 }
@@ -8753,6 +8777,35 @@ mod tests {
             (link.owes_write(), link.owes_write_if_free()),
             (false, Some(false)),
             "the half let go of"
+        );
+    }
+
+    /// What a holder of the send half leaves owed is recorded as it lets go, and a teller reads it
+    /// with no hold of the half: the rest of a frame the stream took part of is owed once its send
+    /// let go, and owed no more once a service wrote it and let go. Turned red by a let-go that
+    /// records nothing of the ring (`TxHold`'s drop), whose teller then answers what the hold
+    /// before it found.
+    #[cfg(feature = "keeps-rest")]
+    #[test]
+    fn a_teller_reads_what_the_last_holder_of_the_send_half_left_owed() {
+        let link = trying();
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "CONTROL: nothing sent"
+        );
+        assert_eq!(send_lent(&link, b"slow!", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(true),
+            "the rest is owed as the send let go"
+        );
+        link.pipe().takes.set(None);
+        link.service();
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "the service wrote the rest as it held the half"
         );
     }
 
