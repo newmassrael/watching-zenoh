@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A stale listen test is paid: since a walk reads its run on while its link holds input, a face keeps a pooled buffer past a read only when its run reaches the run's cap, so the test fills a buffer past one run to make the pool wait it checks.
+'''
+changes = '''
+- wz-capi-coop tests::listen::a_listeners_read_steps_each_face_that_holds_input_in_its_turn: puts of 2 bytes, so one buffer holds more messages than a run takes (RUN_UNITS 32); its comments state the current rule (docs/size/steps/rx-path.md 4.1) and the one red case it accounts for.
+- The engine is unchanged: c53a9d30d29 changed the rule the test was written against, and the test was deterministic (8 seeds, the same reads).
+'''
+verification = '''
+- The test, face form and send-lock form: 1 passed each; red on origin/main before the fix in both forms at the same assertion.
+- forms: 2 compile. Test only; images unchanged.
+'''
+carry = '''
+- None.
+'''
