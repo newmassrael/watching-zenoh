@@ -8890,6 +8890,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .open_read(
                     #[cfg(not(wz_leaders))]
                     own,
+                    NO_STEP_BOUND_US,
                 )
                 .is_err();
         }
@@ -8916,23 +8917,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// One read of the open's, made as a program's read is: from the reader's seat the open holds
     /// (`own`), or, where reads may lead and follow each other, sitting in it anew
-    /// (`Self::read_direct`).
-    /// It has no bound of its own (`NO_STEP_BOUND_US`): the faces' dues bound its wait.
-    fn open_read(&self, #[cfg(not(wz_leaders))] own: &mut ReaderOwn) -> Result<(), SessionClosed> {
+    /// (`Self::read_direct`). It waits at most `most_us`, and the faces' dues bound its wait where
+    /// that is no bound of its own (`NO_STEP_BOUND_US`).
+    fn open_read(
+        &self,
+        #[cfg(not(wz_leaders))] own: &mut ReaderOwn,
+        most_us: u64,
+    ) -> Result<(), SessionClosed> {
         #[cfg(not(wz_leaders))]
         {
             self.pump(
                 own,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 None,
-                NO_STEP_BOUND_US,
+                most_us,
                 &mut 0,
             )
             .map(|_| ())
         }
         #[cfg(wz_leaders)]
         {
-            took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut 0)).map(|_| ())
+            took_nothing(self.read_direct(most_us, &mut 0)).map(|_| ())
         }
     }
 
@@ -8940,13 +8945,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its own by the look that found that face up or held (`Self::look`), answered or was given
     /// up, as zenoh-pico's peer open adds each peer before it returns: a face that is not reached
     /// is passed over, and the open goes on. The open reads them as it read its handshake
-    /// (`Self::open_read`).
+    /// (`Self::open_read`). The faces it dials meanwhile to the nodes its gossip names are waited
+    /// for no longer than the gossip's window from here (`AddedFaces::told_until_us`), each read
+    /// then bounded by what is left of it, and the open returns past it with them still under way.
     #[cfg(feature = "listen")]
     fn open_besides(&self, #[cfg(not(wz_leaders))] own: &mut ReaderOwn) -> Result<(), OpenError> {
-        while self.live().is_some_and(|live| live.0.besides_pending()) {
+        #[cfg(feature = "gossip")]
+        let told_until_us = self.live().map_or(0, |live| {
+            let since_us = live.0.engine.clock.now_us();
+            live.0.told_until_us(since_us)
+        });
+        loop {
+            // How long the next read may wait, the session's hold let go of before it reads.
+            let waits = self.live().and_then(|live| {
+                if live.0.besides_pending() {
+                    return Some(NO_STEP_BOUND_US);
+                }
+                #[cfg(feature = "gossip")]
+                {
+                    let left_us = told_until_us.saturating_sub(live.0.engine.clock.now_us());
+                    if left_us > 0 && live.0.told_pending() {
+                        return Some(left_us);
+                    }
+                }
+                None
+            });
+            let Some(most_us) = waits else {
+                break;
+            };
             self.open_read(
                 #[cfg(not(wz_leaders))]
                 own,
+                most_us,
             )
             .map_err(|SessionClosed| OpenError::NoEndpoint)?;
         }

@@ -1913,7 +1913,7 @@ mod lent_tests {
             unsafe { Arena::over_zeroed(NonNull::from(region).cast::<u8>(), blocks * ARENA_ALIGN) };
         // SAFETY: the pools' span at `at` lies inside the arena, apart from any other table, and
         // is laid once.
-        let laid = unsafe { Laid::over(&arena) };
+        let laid = unsafe { Laid::over(&arena, blocks * ARENA_ALIGN) };
         let space = keys(1024);
         lay_peer_pools(&laid, at, bytes, space, rows);
         let counts = peer_pool_counts(space).expect("the pools were laid");
