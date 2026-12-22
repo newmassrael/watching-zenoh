@@ -494,3 +494,49 @@ order). 6e-2: `Session::publish_filtered` inlined, the door's put named in its c
 standing on the kept path, `publish_stated` deleted. 6e-4: the take hands its plan to the body
 instead of sending its own legs, and `legs_unheld` is the body's. Each step is measured (Ir a
 put, both sizes, and the four images).
+
+### 12.4 LC-6e-3 and LC-6d: judgements a standing plan answers, folded into it
+
+**6e-3, the door.** A publisher's write with NULL options, no statements, no retry and no sample
+judge (`config-e2e`) is the only write a plan can stand for: every judgement of the door then has
+the same answer, the one the take that kept the plan read. So the door's one body asks for the
+plan first, before it judges anything but the moved payload, and judges only where none stands:
+
+| judgement | today, a put | with a plan standing |
+|---|---|---|
+| `SendParts::of`, `sent_attachment`, `levels` | read | not read: NULL options have one answer |
+| the source's links, the retry admitted | read | not read: a publisher's door has neither |
+| `filtered_at`, `reach` (the row and the engine) | read | read: they find the plan |
+| the options made or not (`send_on_publisher`) | judged | not judged: a plan stands only for a bare put |
+| `life_refusal` | read | the plan's read under the puts' lock (6e-1), none before a start |
+| the word says more (`PublisherBits::says_more`) | read | not read: a word comes to say more only by a settings change, under a hold of the session that withdraws the plain way and forgets every plan; 6e-3 pins it with a test |
+
+The engine's door takes one more form of write, a put answered only from a standing plan
+(`FilteredWrite::Kept(facts)`, answered `FilteredPut::Unplanned` with nothing taken where none
+stands), and `FilteredWrite::Bare` becomes the take's alone: it decides the put and keeps its plan,
+and reads none. So the plan is read once on either path, and `put_on_links` reads it no more.
+`publish_stated` is deleted: its life and word checks are the door's, on the path where no plan
+stands, and its options branch is the door's own options path. The coop tests that send a bare
+put send it as the door does (`Kept`, then `Bare` where unplanned), through one helper.
+
+**6d, the dispatch (d9's put-lines2, 8 B).** Of `dispatch_network_message_in`'s self of 212 Ir, 60
+are compares and branches and 49 stack moves; `put_written` adds 88. Much of what they judge is
+fixed by the put's facts and its pass, which a plan fixes:
+
+| judgement | reads | for a kept put |
+|---|---|---|
+| the stage (`Fresh`), reserved, covered, to the end, probing, of a group | the pass | fixed: a kept put's pass is its own first send |
+| block-first, express, the wire reliability, the frame's class | the put's QoS | fixed by the plan's parameters |
+| the Control barrier, both halves | the priority | fixed: a put is never Control |
+| droppable by the queue profile, the conduit take (`Try` or `Wait`), the deadline's kind | QoS and the session's queue parameters | fixed at the plan's making |
+| the conduit's priority as the link negotiated it, lowlatency | the link | read: cheap, and a plan is forgotten when a link moves |
+| sends open, deferred sends, drops for room, the caller's window, the lease | the session now | read at each put |
+
+The one body: `dispatch_network_message_in` is cut into its head, which makes a `DispatchForm`
+of the pass and the message (the fixed rows above), and its body, which takes a form and reads the
+rest. Every sender calls the head and then the body, as today; a kept put's plan holds the form
+its take made with the same head, and its send calls the body with it. No sender has a body of its
+own, and the stage's branches leave the kept put's path. Second, `TxRoute::push` and
+`PlaceState::push_within` are one layer: `push_within` is called from `push` alone.
+
+Order: 6e-3, then 6d's form, then the push layer; each measured by d9.

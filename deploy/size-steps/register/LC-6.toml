@@ -27,7 +27,11 @@ owner = "link-pick-1221"
 #   beside 2,141 B, 79 B an Ir): not landed. Absorbed into 6e-3, which reads NULL options with the
 #   door's other open judgements as the plan's standing; af16858fea7 before it, not landed either.
 # 6e-1 (9b1ebed15a2): a kept plan is read only while the session's close has not begun.
-# 6e-2 (36fe10e16ad): Session::publish_filtered is inlined into its caller. Ir, size pending.
+# 6e-2 (36fe10e16ad): Session::publish_filtered inlined into its caller. Ir a put 1,782.8/1,806.4
+#   -> 1,780.8/1,804.4 (-2, d9), the door 308 -> 300; .text -64, .eh_frame -24. Of the 13 Ir the
+#   frame cost, 11 came back in put_on_links and publish_stated: a frame inlined moves its work.
+# 6e-1 tests (f8945c6bdc5): the groups' kept put reads none once a close begins (fix), and the
+#   links' end and a prepared session's start pinned.
 estimate = [680, 1227]
 deletes = ["Session::kept_head_on and its closure's SendTo::send_to", "SessionLinkActions::kept_head", "put_on_faces as a frame of its own", "SendParts::stated_levels and SendParts::release as bodies of their own"]
 after = ["LC-4"]
