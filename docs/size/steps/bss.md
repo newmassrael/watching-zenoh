@@ -180,13 +180,18 @@ keys parsed for the roots and identities) is then carved from the arena, never f
 arena is the program's memory when it placed one (`place_arena`, `provide_arena`,
 `crates/wz-capi-coop/src/tls/mbedtls.rs:267`, :278), else a heap block of `HOST_ARENA` (section 7).
 
-**After.** `MBEDTLS_MEMORY_BUFFER_ALLOC_C` and `MBEDTLS_MEMORY_DEBUG` off; `MBEDTLS_PLATFORM_CALLOC_MACRO`
-and `MBEDTLS_PLATFORM_FREE_MACRO` (`vendor/tf-psa-crypto/include/mbedtls/platform.h:124`-:129) name
-two functions of `wz-tls-mbedtls` that carve from `wz-heap`'s TLSF (`crates/wz-heap/src/tlsf.rs:71`,
-the body the process pools' payload allocator already links), laid by `wz_tls_start` over the same
-arena with its control at the arena's start and reached through one word; before the start they
-refuse, as now. The allocations go where they go now, into the same arena at the same moments; the
-image keeps one allocator body in place of two.
+**After** (made, on the coordinator's word of 2026-12-22). `MBEDTLS_MEMORY_BUFFER_ALLOC_C` and
+`MBEDTLS_MEMORY_DEBUG` off; `MBEDTLS_PLATFORM_CALLOC_MACRO` and `MBEDTLS_PLATFORM_FREE_MACRO`
+(`vendor/tf-psa-crypto/include/mbedtls/platform.h:124`-:129) name `wz_tls_calloc` and
+`wz_tls_free` of `csrc/wz_tls.c`, which call the two functions of the arena's head
+(`crates/wz-tls-mbedtls/src/arena.rs`, `take` and `give`) through the one word `arena_head`. The
+crate's Rust side lays that head at the arena's start, the C side's `struct wz_tls_arena` followed
+by `wz-heap`'s TLSF over the rest (`crates/wz-heap/src/tlsf.rs:71`, `Tlsf<2, 1>`, the parameters
+of the process pools' payload arena), only where the library is not started yet
+(`wz_tls_started`), so memory a started library refuses is handed back as it came. The two
+functions are reached through the head rather than by name so that no Rust symbol is exported from
+a C library. Before the start the C side refuses, as before. The allocations go where they went,
+into the same arena at the same moments; the image keeps one allocator body in place of two.
 
 **Allocations after the open.** Of the heap: none, before or after BSS-3. Of the arena: each
 handshake carves its SSL context and buffers, after the open for an accepted or redialed link, as
@@ -194,14 +199,24 @@ now, from memory taken before; BSS-3 adds none and removes none. What is taken a
 never given back is the arena block itself where the program placed none (section 7), which BSS-3
 does not change.
 
-**Bytes.** -88 B `.bss`, -16 B `.data`, one word added; text: `memory_buffer_alloc.c` out of the
-link, two functions and the peak in: the TLSF has no peak count (`tlsf.rs` holds none), and
-`wz_tls_arena_peak` (`wz_tls.c:144`) with its readers (`crates/wz-tls-mbedtls/tests/arena_exhaustion.rs`,
-`benches/record_cost.rs`) would read one kept by the two functions. The TLSF is generic over its
-classes (`Tlsf<SLI, SHIFT>`): the arena's must take the payload allocator's parameters, or the
-image links a second copy. An image whose platform serves Mbed TLS's allocations
-(`start_on_platform_arena`, `crates/wz-tls-mbedtls/src/channel.rs:113`; Zephyr's Kconfig) does not
-change.
+**Bytes.** -88 B `.bss` (the buffer allocator's state) and -16 B `.data` (`mbedtls_calloc_func`,
+`mbedtls_free_func`, which `platform.c` does not define under the two macros), one word added
+(`arena_head`); text: `memory_buffer_alloc.c` out of the link, `wz_tls_calloc`, `wz_tls_free`,
+`take`, `give` and the lay in. The peak is the two functions' count: the bytes Mbed TLS asked for and
+the blocks held, as the buffer allocator counted them (`wz_tls_arena_peak`, its reset now to the
+present use as `wz_tls.h` states), read unchanged by `channel::arena_peak` and its readers
+(`crates/wz-tls-mbedtls/src/tests.rs`, `tests/chain_trust.rs`, `tests/arena_exhaustion.rs`,
+`benches/record_cost.rs`, `crates/wz-capi-coop/tests/tls_sessions.rs`). An image whose platform
+serves Mbed TLS's allocations (`start_on_platform_arena`, Zephyr's Kconfig) does not change: it
+builds without `vendored`, so `src/arena.rs` and `wz-heap` are not in its graph, and compiles
+`csrc/wz_tls.c` against its own configuration, without `WZ_TLS_ARENA`, so the old branches are
+the ones it compiles.
+
+Deleted: `memory_buffer_alloc.c` from the link with `MBEDTLS_MEMORY_BUFFER_ALLOC_C` and
+`MBEDTLS_MEMORY_DEBUG` in the crate's configuration; `wz_tls_no_calloc` and `wz_tls_no_free` with
+`MBEDTLS_PLATFORM_STD_CALLOC` and `MBEDTLS_PLATFORM_STD_FREE`; `mbedtls_calloc_func` and
+`mbedtls_free_func`; the configuration's `MBEDTLS_PLATFORM_EXIT_MACRO`, which only the buffer
+allocator's corruption exit called.
 
 **zenoh-pico's TLS link for the same work.** No arena: a TLS context a socket of the heap,
 `_z_tls_context_new` (`src/link/transport/upper/tls_stream.c:181`-:182, `z_malloc`), made by
@@ -228,10 +243,15 @@ The test becomes `a_clone_past_the_count_keeps_the_count`: the handles counted s
 ### 5.6 The C locale (S11): BSS-2
 
 The locale is made where the context is laid (`Reserved::lay`), held in the context, and freed at
-its let-go (`Context::let_go`); `strtod_c` (unix.rs:696, and Windows') reads it through the
-reservation. Deleted: `C_LOCALE` on both systems and `c_locale`'s make at the first number read,
-an allocation of the C library's after the open. A context whose locale cannot be made is laid
-without one, and a number is then read as now where none could be made (`None`).
+its let-go (`Context::let_go`, by the drop of `os::CLocale`). A number is read with a copy of its
+handle (`os::CReader`) taken under the lock the context is held behind (`process_pool::c_reader`)
+and read after it, so a read waits for no other holder of the lock and takes it again from no path
+(`a_number_is_read_while_another_thread_holds_the_context`). The copy reads while the context
+stands: a time is read by the cache of an open session's advanced publisher, and `release` lets
+the context go only while no session is open. Deleted: `C_LOCALE` on both systems and
+`c_locale`'s make at the first number read, an allocation of the C library's after the open. A
+context whose locale cannot be made is laid without one, and a number is then read as before where
+none could be made (`None`).
 
 ## 6. Steps
 
@@ -242,7 +262,7 @@ writable segment and the size verdict of the five images), and records its delta
 - **BSS-1** (section 5.5): `wz-runtime-coop`. -8 B of `.bss` where linked, a few bytes of text.
 - **BSS-2** (section 5.6): `wz-capi-pico`. -8 B of `.bss`; the context grows by a word, inside its
   first page.
-- **BSS-3** (section 5.3): `wz-tls-mbedtls`, on the coordinator's word.
+- **BSS-3** (section 5.3): `wz-tls-mbedtls`, taken on the coordinator's word of 2026-12-22.
 - **RL, RL-6, RL-8, PS-1**: as their rows; this row records what each moves on the twin.
 
 The replacement is judged when the pool's line and RL-6's and RL-8's steps have landed: the
