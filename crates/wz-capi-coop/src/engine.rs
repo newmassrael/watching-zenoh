@@ -10074,6 +10074,9 @@ struct GetSend<'a> {
 
 #[cfg(feature = "query")]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_> {
+    // One body for the walk over the faces and for a leg sent after a take (`RequestLeg`), which
+    // would otherwise each hold a copy of the request's send.
+    #[inline(never)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         let took = face_took(
             self.passes_ended.get(),
