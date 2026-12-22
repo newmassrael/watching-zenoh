@@ -6346,6 +6346,13 @@ pub unsafe trait LinksAt<L, C> {
 
     /// Write the links at `place`, over `clock`, the session's.
     fn make_at(self, clock: &C, place: &mut core::mem::MaybeUninit<L>);
+
+    /// The word of the program's time base the links' clock reads, a hold of its own, which the
+    /// session's watch is made of: none for links on the host's clock, or made before the open,
+    /// whose config holds the word where it has one (`CoopConfig::clock_moves`).
+    fn word(&self) -> Option<ClockMovesWord> {
+        None
+    }
 }
 
 /// Links made before the open and handed to it by value ([`Session::assemble`]): moved once,
@@ -15010,6 +15017,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the plan reads of the links, which are made once the image is taken.
         #[cfg(not(wz_on_use))]
         let links_shape = links.shape();
+        // Asked before the lend takes the links.
+        #[cfg(feature = "time-base")]
+        let links_word = links.word();
         // The plan of the config's shape is laid out here, where the lend reads it.
         #[cfg(any(feature = "runtime-plan", test))]
         let mut laid_out = core::mem::MaybeUninit::uninit();
@@ -15193,17 +15203,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             any(feature = "quic", all(feature = "listen", feature = "serial-host"))
         ))]
         let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
+        // The word the timed links hand (`Session::assemble_timed`), or the one the config holds.
+        #[cfg(feature = "time-base")]
+        let clock_moves = links_word.as_ref().or(config.clock_moves.as_ref());
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
-        let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
+        let wake = clock_moves.and_then(|_| waits.wake());
         // The session's watch of its time base's word, made of the config's hold, which the config
         // lets go of once it lies where the engine keeps it: from there the watch is the session's
         // hold (`StateHolds::time`). The config is never taken apart here, so it goes from the
         // input to the engine's place in one copy.
         #[cfg(feature = "time-base")]
-        let time = config
-            .clock_moves
-            .as_ref()
-            .map(wz_node_time::time_base::TimeBaseWatch::new);
+        let time = clock_moves.map(wz_node_time::time_base::TimeBaseWatch::new);
         #[cfg(all(feature = "threads", feature = "query"))]
         // SAFETY: the ledger is a field of the session's state declared before its wake
         // (`EngineHalf::wake`), and a local declared after it until it is written there.
