@@ -1,0 +1,28 @@
+title = "the socket a place holds called by its rank, with no table"
+design = "docs/size/steps/reloc-free.md"
+section = "3.3"
+status = "branch"
+branch = "rl3-1222"
+change = "Ia03143464f621e460a4b23c5d8569421f17893bd"
+# Step 1 at f7f914efeb against 9224477a52, which holds neither RL-8 nor RL-4's first step: nostd
+# +24, pdef -410, api -426, ship -572; RAM +0 in every image. Less RL-8's own measured (nostd +0,
+# pdef -386, api -354, ship -476) and RL-4's (+0), below. The nostd growth is the drop of a link's
+# socket, a match of two arms where it was one call through the kept drop.
+measured = ["nostd=+24", "pdef=-24", "api=-72", "ship=-96"]
+families = ["links", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Read on the shared library of pico-api-coop-nostd: the tables of the sockets held in places of
+# two or more types of a flow, 6 of 104 B and 4 of 72 B, and their drops; the scout port's call
+# table (96 B) is step 2.
+estimate = [1000, 1250]
+deletes = [
+    "ErasedSocket::by",
+    "ErasedSocket::table",
+    "Dropper",
+    "DropOf",
+    "SideOf::ONE",
+    "SideOf::HELD_TABLE",
+    "OneSocket::dropper",
+]
+after = ["RL-1"]

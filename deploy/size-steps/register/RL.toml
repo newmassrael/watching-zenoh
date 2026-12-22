@@ -10,6 +10,7 @@ owner = "reloc-free-1219"
 # process statics to one word each (RL-6). The estimate is the static images' .rodata the tables
 # lose, which hold no relocation there. Judged at the finished replacement (note 5).
 estimate = [3000, 12000]
-# OwnerPool::PROCESS is RL-6's row now, taken by a live lane while this one has no worktree.
-deletes = ["SocketOps", "StreamTable::OPS", "DatagramTable::OPS", "Dropper", "DropOf::DROPPER"]
+# OwnerPool::PROCESS is RL-6's row now, taken by a live lane while this one has no worktree; the
+# socket's kept drop (Dropper, DropOf) is RL-3's.
+deletes = ["SocketOps", "StreamTable::OPS", "DatagramTable::OPS"]
 after = ["RL-1"]
