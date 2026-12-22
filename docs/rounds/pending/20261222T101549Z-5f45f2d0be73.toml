@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Set structural replacement AO's target in KiB and file its four steps. The release build's pages replace the debug figures. The AO cell (receive stack, block, pools) goes from 136/156/148/176 to 28/36/32/40 KiB for the pub/sub/ping/pong roles, below the comparison's 36/52/32/52.
+'''
+changes = '''
+deploy/size-steps/register/AO.toml now states the KiB target in its comments; the image estimate is unchanged. New rows AO-rx-stack, AO-head, AO-block-rows and AO-pools are filed not-started after AO. docs/size/steps/listener-face-at-open.md gains section 8.11 with the debug/release page table, the KiB targets and the step table.
+'''
+verification = '''
+size_register_gate --check rc 0; nda-scan clean over origin/main..HEAD; documentation and register rows only, no code changed.
+'''
+carry = '''
+AO-pools is being walked (6 to 1 release pages); AO-rx-stack waits for the release receive-thread chain.
+'''
