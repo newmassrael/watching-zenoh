@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement ST step 7b lands: an open's judgment of its inputs is a small Copy value on OpenInput, read in place, and the group rows are read into their row by reference instead of moving each join four times by value; the open's main-thread stack peak falls by 1,360 B.
+'''
+changes = '''
+- OpenInput.judged: the judgment is a field made by OpenInput::of and pico's place_session; JudgedTexts is Option<FirstRefused{role,row,why}>, a small Copy value; judge and admit are out of line; admit builds the one refusal it answers; the refusal order is unchanged.
+- GroupRows::over: read_joins is deleted; JoinsToRead (two references) writes each join into its row's field (read_into, out of line).
+- Deleted bodies: JudgedInput, read_joins and its closure, the judged texts' owned refusal bodies.
+- docs/size/steps ST-7b row and note section 5 record the two forms' measures; ST-7d's deletions name HostPlan and its take.
+'''
+verification = '''
+- Main-thread stack (MT twin, measuring session, merge base f1fd4603227): s1 peak 9,000 to 7,640 B; place_session 3,872, assemble_at 2,448; s2 11,720 unchanged; read_joins' frame 1,712 to read_into's 1,104.
+- size-verdict against the merge base: nostd +32, pdef +64, api -16, ship +176 flash; RAM +0 (a structural step's change, recorded in the ST-7b row).
+- wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 24 compile.
+'''
+carry = '''
+- ST-7d next: the open's plan written in place (d1, measured next), the arena's refusals recorded by one out-of-line body, the doubled entity_rows judgment on the open path, place_session's policy and TLS copies, then HostPlan.
+'''
