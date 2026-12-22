@@ -9214,6 +9214,26 @@
       "carry_forward_bullets": [
         "The two chain-staged host tests stay: a second thread holds the face's slot by design."
       ]
+    },
+    "Round 6785": {
+      "decision_summary": "ST-4 step of the stack replacement ST (open path): the links are made in their place in the image and held by one LinksMade guard whose drop calls one cold let_go_links; an open refused at its waits gives its rows back before its block. place_session -150 B.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/open.rs and open/region.rs: links made in place, one cold release body.",
+        "crates/wz-capi-pico/src/session.rs: links written into their place.",
+        "tests: app_listen asserts the new order (one block, given back once)."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: test result: FAILED. 2259 passed; 14 failed; 30 ignored; 0 measured; 0 filtered out; finished in 131.70s; the 14 failures are all already failing on main; 0 new.",
+        "nondefault_legs forms --judge: 30 of 30 compile, rc 0.",
+        "size-verdict: nostd -16, pdef -48, api -32, ship +112 flash; RAM +0 in all four. A step of a structural replacement; ST-4c pays ship back.",
+        "Stack (d9, MT twin): s1 peak 11,976 -> 9,160 over 4a/4b; place_session 6,496 -> 3,664."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ST-4c (config whole until it lies in the engine; clocked lifetime in place_session) follows; ST-5 owns the queryable answer path."
+      ]
     }
   },
   "inventory_entries": {
