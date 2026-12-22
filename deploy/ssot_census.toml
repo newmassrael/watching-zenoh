@@ -38,7 +38,7 @@
 
 [totals.type_twin]
 items = 409
-bytes = 240362
+bytes = 240163
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -2595,11 +2595,11 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:PublishStatement"
 count = 2
-bytes = 592
+bytes = 393
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-capi-c/src/statement.rs:27",
+  "crates/wz-capi-c/src/statement.rs:26",
   "crates/wz-session-core/src/publish_options.rs:960",
 ]
 source = "crates/wz-session-core/src/publish_options.rs"
@@ -2670,7 +2670,7 @@ bytes = 372
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-c/src/statement.rs:62",
+  "crates/wz-capi-c/src/statement.rs:53",
   "crates/wz-zenoh/src/api/runtime_admin.rs:50",
 ]
 source = ""
@@ -7373,7 +7373,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capi-pico/src/publication.rs:621",
-  "crates/wz-capi-pico/src/publication.rs:809",
+  "crates/wz-capi-pico/src/publication.rs:829",
 ]
 source = "crates/wz-capi-pico/src/publication.rs"
 register = []
@@ -7387,7 +7387,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capi-pico/src/publication.rs:363",
-  "crates/wz-capi-pico/src/publication.rs:809",
+  "crates/wz-capi-pico/src/publication.rs:829",
 ]
 source = "crates/wz-capi-pico/src/publication.rs"
 register = []
@@ -7401,7 +7401,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capi-pico/src/publication.rs:306",
-  "crates/wz-capi-pico/src/publication.rs:809",
+  "crates/wz-capi-pico/src/publication.rs:829",
 ]
 source = "crates/wz-capi-pico/src/publication.rs"
 register = []
