@@ -1,8 +1,7 @@
 title = "a get's door judges only what zenoh-pico's door judges"
 design = "docs/size/steps/get.md"
 section = "6.1"
-status = "branch"
-branch = "get4-1222"
+status = "withdrawn"
 change = "If2ddb9693892968ff7e04551d374ecd17bbea498"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
@@ -15,4 +14,4 @@ owner = "get-1222"
 # GET-3's +32, +32, +32, +16, the step is nostd -16, pdef -80, api +112, ship -64, RAM 0. In api
 # order_get grows 186 bytes (574 to 606 instructions: session_handle inlined where
 # open_session_handle, -66, was called), in ship 26.
-deletes = ["session::open_session_handle", "order_get's second match of GetFrom and its tokens read", "declared_of's NULL read in wire_key_on, the loan the door read handed by reference"]
+reason = "a diet of the door that grows api by 112 B; the door's body is S1's to delete, one door a kind writing the query where the engine reads it"
