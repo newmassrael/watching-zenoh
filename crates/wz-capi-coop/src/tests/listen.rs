@@ -47,7 +47,7 @@ use crate::EngineHold;
 /// and dials nothing, with the endpoint it is bound to, held by the test: handed to the world
 /// ([`world_listening_on`]) or read on the test's own thread ([`world_reader`]). `tune` states
 /// what a test changes.
-fn world_listener_on(
+pub(super) fn world_listener_on(
     sim: &Sim,
     at: IpAddr,
     tune: impl FnOnce(&mut crate::tests::Stated),
@@ -129,7 +129,7 @@ fn world_reader(
 /// What `arrive` brings to `listener`, a session the test reads on its own thread: the listener is
 /// handed to the world while a client's open waits on its answer, until it holds `faces` faces and
 /// the world rests, and is then the test's to read again.
-fn arrived<T>(
+pub(super) fn arrived<T>(
     sim: &Sim,
     listener: &EngineHold<IpEngine>,
     faces: usize,
@@ -230,7 +230,7 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
 }
 
 /// `peer` puts `payload` on `key`, remote only.
-fn put(peer: &IpEngine, key: &str, payload: &[u8]) {
+pub(super) fn put(peer: &IpEngine, key: &str, payload: &[u8]) {
     peer.publish_on_wire_all(
         key,
         &WireKey::literal(),
@@ -4205,16 +4205,16 @@ fn quiet_beside_a_keeping_client(
     Arc<AtomicUsize>,
 ) {
     let (listener, client, handed, heard) = beside_a_keeping_client(sim);
-    read_until_quiet(&listener);
+    read_until_quiet(&listener, 1);
     (listener, client, handed, heard)
 }
 
-/// `listener` read as its read task reads it (`Session::read_as_task`) until its face is found
-/// quiet.
-fn read_until_quiet(listener: &IpEngine) {
+/// `listener` read as its read task reads it (`Session::read_as_task`) until its `faces` faces
+/// are found quiet.
+pub(super) fn read_until_quiet(listener: &IpEngine, faces: usize) {
     const READS: usize = 64;
     let mut reads = 0;
-    while listener.quiet_faces() != 1 {
+    while listener.quiet_faces() != faces {
         assert!(reads < READS, "CONTROL: the face found quiet");
         listener.read_as_task().expect("the session is open");
         reads += 1;
@@ -4256,7 +4256,7 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
         });
         let _handed = sim.hand(client.clone());
         sim.spend_idle_waits();
-        read_until_quiet(&listener);
+        read_until_quiet(&listener, 1);
         let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
         let quiet = listener.takes.quiet_waits_begun.load(Ordering::SeqCst);
         let (sent, clock) = (keep_alives(&listener), sim.clock());
@@ -5390,7 +5390,7 @@ fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_
             .expect("a session with ids left declares");
         // What the filter's own declaration owes the session is served first.
         listener.read_as_task().expect("the session is open");
-        read_until_quiet(&listener);
+        read_until_quiet(&listener, 1);
         let ready = listener.takes.quiet_ends_ready.load(Ordering::Acquire);
         let services = listener.services();
         let looks = looks_of(&listener);
@@ -6136,16 +6136,8 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
 
 /// Turn the world until `client` knows a subscriber of `key` at its peer, and then to rest: what
 /// a put of `client`'s on `key` after it reaches.
-#[cfg(any(
-    all(not(wz_one_lock), not(wz_owners), feature = "push", feature = "std"),
-    all(
-        wz_leaders,
-        any(wz_owners, not(feature = "read-team")),
-        feature = "push",
-        feature = "std"
-    )
-))]
-fn known_at_peer(sim: &Sim, client: &IpEngine, key: &str) {
+#[cfg(all(feature = "push", feature = "std"))]
+pub(super) fn known_at_peer(sim: &Sim, client: &IpEngine, key: &str) {
     let filter = client
         .declare_write_filter(
             FilterPlane::Subscribers,
