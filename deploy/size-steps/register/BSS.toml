@@ -1,7 +1,9 @@
 title = "the library's static state in the context its first object lays, one word a fact the process keeps"
 design = "docs/size/steps/bss.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "bss-2"
+change = "I5c70d2b3ebbd5d6f14fc4e51c29e511543641989"
 families = ["platform", "heap", "open-close"]
 cases = []
 owner = "bss-1222"
@@ -10,6 +12,7 @@ owner = "bss-1222"
 # BSS-3 (-88 .bss, -16 .data, outside the same form) waits on the coordinator. The pool is RL's
 # (ruling 2026-12-22), the instruments RL-6's, the log facade RL-8's, the .data PS-1's (note 4).
 # The estimate is the five verdict images', which link no TLS library and no pool: BSS-1's text.
+# BSS-1 and BSS-2 are on the branch, BSS-2's commit the one `change` names; unmeasured.
 estimate = [-64, 0]
 deletes = [
     "link_cells::HELD_PAST_COUNT",
