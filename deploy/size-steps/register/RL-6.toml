@@ -49,6 +49,9 @@ owner = "one-owner"
 # none does. instruments::PROCESS (200 B) stays a static: its registry of clocks is read by every
 # node reading the time with no handle (wz_node_time::instruments::epoch), the clock-source
 # doors' contract; the pool alone brings .bss under the RW page it overflowed by 632 B.
+# Step 4b gives back main's look of an owner holding no face (IDLE_LOOK_MS, 1 s): step 4's wait
+# until told (u32::MAX) was wrong, as an owner holding no face must still take over the faces of
+# another owner's turn that sticks after its look.
 # The environment mutex stays in the static: the variable is read once at the first open, before
 # the pool is laid by the width it names, and its count or refusal answers every call after.
 estimate = [384, 1420]
