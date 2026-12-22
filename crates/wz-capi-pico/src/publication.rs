@@ -790,26 +790,6 @@ const fn target_refusal(refused: PeerTargetError) -> ZResult {
     }
 }
 
-/// Whether an established link of `engine`'s session reaches the node `node` names, or, for a write
-/// that falls back to its groups (`falls_back`), a member of a group the session joined is that
-/// node: the test a write addressed to it is reported `ZEXT_SEND_NO_ROUTE` by, made as the write is.
-#[cfg(feature = "publication-options")]
-pub(crate) fn reaches<E: wz_capi_port::SessionApi + ?Sized>(
-    engine: &E,
-    node: &[u8],
-    falls_back: bool,
-) -> bool {
-    let mut reached = false;
-    let mut meet = |zid: &SessionZid| {
-        reached |= wz_session_core::peer_target::names_node(node, zid.as_slice());
-    };
-    wz_capi_port::each_peer(engine, |peer| meet(&peer.zid));
-    if falls_back {
-        wz_capi_port::each_group_member(engine, |member| meet(&member));
-    }
-    reached
-}
-
 /// The members a write door's options hold, each struct's own laid out as the rule N1 table
 /// says: a member a verb has not reads as its zero.
 #[cfg(any(
