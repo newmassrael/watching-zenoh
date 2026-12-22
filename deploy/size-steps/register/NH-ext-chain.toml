@@ -1,0 +1,14 @@
+title = "a handshake's extension chain read where it lies: no owned copy for its readers"
+design = "docs/size/steps/handshake-chain-in-place.md"
+section = "4"
+status = "branch"
+branch = "nh-ext-1222"
+change = "I4c197bdcb4b7ffaa4abfd830d270a4e9550fae33"
+families = ["heap"]
+cases = ["*"]
+owner = "red-b9a0-1219"
+# Complete at A5 (the change above). The four images: 0 B each, read from cargo tree: none of
+# them turns on a feature of the seven extensions in wz-session-core (section 5); the landing's
+# verdict gives the measured figure.
+estimate = [-600, 200]
+deletes = ["ExtChainRead::held", "ExtChainRead::Held", "ReadChain::held", "HeldChain::held", "drive::owned_chain", "AuthDispatch::demux Vec<ExtEntryOwned>", "ext_chain::decode_ext_chain", "AuthSubExt::from_body"]

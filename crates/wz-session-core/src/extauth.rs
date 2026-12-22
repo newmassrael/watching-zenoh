@@ -64,15 +64,13 @@ pub fn encode_auth_ext(payload: &[u8]) -> Result<ExtEntryOwned, CodecError> {
 /// separate `enc()` test is needed. Returns the borrowed payload; a caller
 /// needing ownership maps with `<[u8]>::to_vec`. `None` when no auth ext is
 /// present (the peer did not negotiate auth) — the admit-by-default path.
-pub fn decode_auth_ext(extensions: &[ExtEntryOwned]) -> Option<&[u8]> {
+pub fn decode_auth_ext<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+    extensions: impl IntoIterator<Item = E>,
+) -> Option<&'c [u8]> {
     // Told by its identity, the header without the chain flag, as upstream tells it
     // (`ext::Auth::ID`, the ZBuf that is not mandatory): a ZBuf of the same id that
     // is mandatory is another extension. A repeated one is read by its last entry.
-    let ext = crate::ext_view::last_by_eid(extensions, AUTH_EXT_EID)?;
-    match &ext.body {
-        ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => Some(z.value.as_slice()),
-        _ => None,
-    }
+    crate::ext_view::last_by_eid_in(extensions, AUTH_EXT_EID)?.plain_zbuf_in()
 }
 
 #[cfg(test)]
@@ -133,7 +131,7 @@ mod tests {
     /// the admit-by-default path for a peer that did not negotiate auth.
     #[test]
     fn decode_misses_a_chain_without_the_auth_ext() {
-        assert_eq!(decode_auth_ext(&[]), None);
+        assert_eq!(decode_auth_ext::<&ExtEntryOwned>(&[]), None);
         // A foreign establishment ext (e.g. a 0x07 Patch-shaped entry) is not
         // mistaken for the auth ext.
         let foreign = ExtEntryOwned {

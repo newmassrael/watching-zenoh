@@ -72,7 +72,6 @@ use crate::door_links::DoorRetry;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
-use crate::publication::WriteStatements;
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, CClosure, WriteOf, WriteSource,
@@ -811,7 +810,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         payload,
         WriteOf::advanced_put(options),
         DoorRetry::NONE,
-        &WriteStatements::none(),
+        None,
     )
 }
 
@@ -2460,7 +2459,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
         core::ptr::null_mut(),
         WriteOf::advanced_delete(),
         DoorRetry::NONE,
-        &WriteStatements::none(),
+        None,
     )
 }
 

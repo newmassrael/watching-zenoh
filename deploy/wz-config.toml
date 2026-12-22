@@ -13697,7 +13697,7 @@ the peer's.
 [[protocol_fact]]
 id = "router-role"
 pico = "no"
-holds = ["crates/wz-capi-pico/src/session.rs @ Some(_) => return Err(crate::result::Z_ERR_CONFIG_INVALID_MODE),", "crates/wz-capi-pico/src/result.rs @ pub const Z_ERR_CONFIG_INVALID_MODE: ZResult = -90;"]
+holds = ["crates/wz-capi-pico/src/session.rs @ Some(_) => return Err(crate::result::Z_ERR_CONFIG_INVALID_MODE),", "crates/wz-capi-pico/src/result.rs @ pub const Z_ERR_CONFIG_INVALID_MODE: ZResult = code(ResultKind::ModeInvalid);"]
 lacks = ["crates/wz-capi-pico/src/session.rs @ WhatAmI::Router", "crates/wz-capi-coop/src/engine.rs @ WhatAmI::Router"]
 help = '''
 Whether a session of the ABI can take the router role. The pico ABI opens a
