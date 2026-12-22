@@ -201,7 +201,7 @@ pub(in crate::engine) fn lend_session<
     let waits = session_waits(links, handles)?;
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
-    let laid = unsafe { arena.laid() };
+    let laid = unsafe { arena.laid(plan.head_bytes()) };
     // The links' one wake, in the place the plan laid out for it, lent before the session's waits
     // are taken: the waits, the session's wake made of them and every waiter on the links park on
     // it, and the image holds it. A plan laid out for links that make no wake lays no place, and
@@ -283,7 +283,7 @@ pub(in crate::engine) fn lend_session<
     // rows laid out beside it (`ArenaPlan::lay_admission`), the entropy source's cell
     // (`ArenaPlan::lay_entropy`) and the faces' rooms'.
     let places = OpenPlaces {
-        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(wz_session_core::bounded::At::START),
+        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(crate::arena::ROOMS_AT),
         #[cfg(feature = "link-admission")]
         admission_at: laid.vacant::<Admission<C>>(plan.places().admission_at()),
         #[cfg(feature = "link-admission")]
