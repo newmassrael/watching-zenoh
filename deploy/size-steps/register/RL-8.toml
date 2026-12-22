@@ -14,5 +14,10 @@ owner = "one-owner"
 # pico-api-coop-nostd: 14 traits whose one implementor in the build is called through a
 # table of its own, 784 B of .data.rel.ro (3.6.1 names each, its implementor and its places).
 estimate = [784, 3100]
-deletes = ["dyn SendTo", "dyn FaceSets", "dyn QueryFace", "dyn ReplyOut", "dyn HelloRecord", "dyn GroupPush", "dyn ArenaMemory", "dyn StepClock", "dyn GroupRowPlace", "dyn OtherSets", "dyn PieceOut", "dyn DrawsEntropy", "dyn FaceRows", "dyn MemberReplies"]
+deletes = [
+    "trait QueryFace and its dyn places",
+    "trait GroupPush and its dyn places",
+    "trait MemberReplies and its dyn places",
+    "trait FaceRows and its dyn places",
+]
 after = ["RL-1"]

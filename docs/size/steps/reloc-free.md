@@ -219,6 +219,26 @@ type; one with others elsewhere is named by the type parameter its composer alre
 
 Deleted per trait: the `dyn` places and, where the implementor is the only one, the trait.
 
+Taken, each trait deleted with its places:
+
+- `QueryFace`: the walk takes the read's one records type (`direct::ReadRecords`), whose methods
+  are the trait's; `keep_query_keys` was `note_requests` again and goes.
+- `GroupPush`: every send to a group takes `GroupTx`, its one implementor, by its own methods.
+- `MemberReplies`, `FaceRows`: one method each, so a thin callback of 3.2 (`thin_fn!`); the tests
+  hand theirs as the product does, so no second implementor stays.
+
+Not taken, by the rule of 3.6 (a step whose text grows past the table it removes is not taken),
+or because the table is the structure:
+
+- `SendTo`: seven implementors and every closure of a link's send in one build; named by a type
+  parameter, the plan's walk would be copied for each.
+- `ReplyOut`: an implementor in each crate that answers a query, several in one build.
+- `PieceOut`: a blanket implementation over every `TextOut` beside two of its own.
+- `ArenaMemory`: the arena keeps its memory as a trait object chosen at the open, by the program.
+- `StepClock`: a step that reads with no clock would be a second instance of the read's walk.
+- `GroupRowPlace`: a group's slot keeps a pointer to its row of the face table without the
+  links' type, which only the erased pointer can name there.
+
 ### 3.7 Generated tables (RL-7)
 
 `ChainAdmit` holds a slice of the identities a chain knows and a reference to its rules; the code
