@@ -684,6 +684,85 @@ So the target is reached only where:
 The register's share, and so the form of the engine's one call (section 10.6, GET-S1), is set by
 `issue_order`'s per-line reading, which this section does not have yet.
 
+### 10.2.2 The engine's one call: its form, and what it deletes of `issue_order`
+
+**The call.** One door a kind writes one value on its frame and hands it to the engine's one issue of
+a get. It is `GetOrder` made the get's only record: the query held in it by value, written in place
+by its door, no `QueryAsk` beside it, no `GetFrom`; what the issue reads it reads there.
+
+```rust
+// wz-capi-port
+pub enum GetOf<'a> {
+    // by value: the door writes the query's slots here once, from its typed options
+    Query(QueryAsk<'a>),
+    Tokens { timeout_ms: u32, told: DeadlineTold },
+}
+pub struct GetOrder<'a> {
+    pub keyexpr: &'a str,
+    pub wire: &'a WireKey,     // formed by the door now; see "the E lines" below
+    pub of: GetOf<'a>,
+    pub links: LinkRestriction,
+    pub filter: Option<FilterId>,
+    pub token: Option<TokenRef>,
+}
+pub trait SessionApi {
+    fn issue_get(&self, order: &GetOrder<'_>, callback: Reply) -> Result<usize, Refusal>;
+}
+```
+
+- **What it takes:** the order by reference (one pointer), the callback by value, moved once into the
+  get's row or dropped on a refusal.
+- **Where it writes:** the get's row, reserved and filled in one call of the tables, every column at
+  once (`SessionTables::reserve_get` takes the owner, the arrival and `expose` with the kind, the
+  acceptance, the mode, the deadline and `told`; `GetSlot::arriving` and `GetSlot::asked_for` go,
+  each a move of the slot by value). The request is written from the order where it lies, by the
+  get's leg as it is now.
+- **What it refuses with:** `Refusal` as now (`Closed`, `NotStarted`, `TableFull`, `KeyTooLong`,
+  `NotHonoured`, `NotBuilt`, `Unavailable`, `ExceedsCapacity`, `Cancelled`); the door keeps
+  only its own (the closure null, an enum value, the key not a text, the link statement), answered
+  once.
+
+**The E lines.** The key's text (`keyexpr_str`) and the session's handle are the door's: they read
+the ABI's loan, which no engine knows. The wire form (`wire_key_of`, 13) reads the ABI's declared
+key, also the ABI's; the engine reads it again in its hold (`sent_wire`). Moving it into the hold
+takes a port form of a declared key that every ABI lends, which is not in this step: the 19 stay
+the door's, and the entry's target is read with them (section 10.2.1's sum, 200, is then 219, and
+the target of the entry and register together is what is judged).
+
+**The 218 places.** `GetOrder` and `GetOf` are named on 218 lines: 77 in 18 files of the bodies
+(the port 11, `wz-capi-coop` 8, `wz-capi-core` 31, `wz-capi-pico` 6, `wz-capi-c` 5, `wz-zenoh`
+12, `wz-ext-pubsub` 4), 141 in tests. The call changes the order's `of` to a value and takes the
+token into it: every line that builds an order changes (`GetOf::Query(&query)` to
+`GetOf::Query(query)`, the token moved in), and every `issue_get` takes one argument less. A test
+that builds its query beside the order keeps its lines but the one that builds the order.
+
+**What it deletes of `issue_order`, line by line** (the measuring session's reading at GET-4,
+`e9e44fbb192`, `issue_order` self 548 Ir, 950 inclusive; lines of `crates/wz-capi-coop/src/engine.rs`
+there):
+
+| line | Ir | what | in the call's form |
+|---|---:|---|---|
+| line 0 | 87 | the frame and code no line owns | smaller with the frame: `GetAsked`, `GetBy` and the slot moves leave it; how much is read at the step |
+| `core::ptr` 1966 | 37 | moves of values | deleted in part: the slot moved by `arriving` and `asked_for`, the `GetAsked` built from the order; which moves are which is read from the step's assembly |
+| `core::mem` 978 | 12 | a value replaced | deleted: `by.take()`, the callback taken out of its `Option<GetBy>` where the call moves it once |
+| 20386 | 17 | `let send = GetSend {` | in part: `keyexpr`, `request`, `shm` and `report` read from the order; the cells the legs write (`rid`, `refused`, `legs`, `ended_now`, ...) stay |
+| 20575 | 9 | `slot.asked_for(...)` | deleted: the owner written with the row's ask |
+| `core::option` 634, 2877 | 11, 9 | `asked_for.query.map`, `and_then`, `Option::take` | in part: the kind read once off the order, not asked of an `Option` at each use |
+| `core::iter` macros, `zip` 300 | 24, 14 | walks of the legs and their notes | stay: the walk of the faces a get reaches, which zenoh-pico has not (it asks its one transport) |
+| 20620 | 13 | `self.faces_reached(core, reach)` | stays, as above |
+| 20199 | 10 | the body's entry | stays: one body |
+| unnamed files 8089, 199 | 11, 10 | not matched to a name | read at the step |
+
+Read so, the call deletes about 60 to 80 of `issue_order`'s 548 (37 and 12 in part or whole, 9, part
+of 17 and of 20, and the frame's share). The register is 1,117 against a target of 900; with the call,
+about 1,040 to 1,060. **The call does not reach the register's target either.** What stays is the walk
+of the legs (`faces_reached` 167, the `iter` and `zip` lines, the legs' notes), which zenoh-pico does
+not have because it asks one transport; and `_z_unsafe_register_pending_query`'s 461 is mostly its
+`malloc`, which wz does not pay. Read like with like, register less zenoh-pico's `malloc` (461 inclusive, 20 its own) is about
+590 for zenoh-pico against wz's 1,117: the walk of the legs is the cell's loss, and its structure (a get
+that reaches one face asks it without a walk, as zenoh-pico's one transport) is the next row of this
+section, read when the walk's lines are.
+
 ### 10.3 The executor: a wake runs the row its wait found
 
 zenoh-pico, line by line (its runtime's executor and its background executor):
