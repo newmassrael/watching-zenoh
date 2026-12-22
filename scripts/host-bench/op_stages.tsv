@@ -422,3 +422,16 @@ get	W	read	*StreamSocket>::try_read
 get	W	reply	wz_session_core::reply_acceptance::*
 get	W	deadline	*HandshakeDeadlineTracker*
 get	W	executor	*LinkEnd>::finished
+# the functions the run of 2026-12-22 left unclassified, given a stage (docs/size/steps/get.md section 1)
+get	W	decode	<sce_forge_runtime::chain::ChainAdmit>::admit_judged
+get	W	decode	<wz_session_core::ext_admit::chain::ChainAdmission>::*
+get	W	decode	<wz_session_core::network_message::PublicationBody>::lent
+get	W	request	*engine::Session<*>::write_lane
+get	W	request	<wz_capi_coop::engine::RequestLeg as *>::send_on
+get	W	request	<wz_runtime_coop::faces::FaceSite<*>::write_face::{closure#0}*
+get	W	request	<wz_session_core::link::records::TxRegion<*>::lend
+get	W	reply	wz_capi_pico::get::marshal_reply
+get	W	entry	wz_capi_pico::get::stated_by
+get	W	@caller	<wz_session_core::key_arena::KeySpace>::kept
+get	W	@caller	<wz_runtime_coop::faces::Placed<* as core::iter::traits::iterator::Iterator>::next
+get	W	@caller	<wz_capi_coop::engine::direct::DirectSink<*>::take_session

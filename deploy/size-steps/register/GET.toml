@@ -1,0 +1,13 @@
+title = "one get at zenoh-pico's instructions: the door writes once, an entry is read once"
+design = "docs/size/steps/get.md"
+section = "6"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+# Judged on instructions per operation (opcount, host-peer-admin, tcp, 8 B), not on bytes: asking
+# 11,326.5 against 10,550.1 (+776), answering 9,340.6 against 8,895.8 net (+445), core f1fd4603227.
+# Done when both sides are at or under zenoh-pico's, no old body beside a new one, RAM not grown.
+# Steps in order (note 7): GET-1 entry, GET-3 the one-byte VLE, SCE R1 and R2, GET-2; the executor
+# (+218) and the read (+122) are the turn's and the link's lanes', named in the note with targets.
+deletes = ["get::state_defaults", "order_get's second write of the options' fields", "reply::decode_responder_ext_body", "ChainAdmission::show on the lent reads", "Layout::vle's out-of-line call for a one-byte value"]
