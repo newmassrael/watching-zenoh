@@ -317,6 +317,73 @@ fn the_control_is_carved_from_the_span() {
     assert_eq!(tlsf.area_bytes(), 137_024 - 432);
 }
 
+/// The words of the control: the second-level bitmaps, then the lists' heads.
+fn control_words<const SLI: u32, const SHIFT: u32>(tlsf: &Tlsf<SLI, SHIFT>) -> Vec<u32> {
+    let words = tlsf.first_levels as usize + ((tlsf.first_levels as usize) << SLI);
+    // SAFETY: the control's words lie at its start, aligned, as many as its classes count.
+    unsafe { core::slice::from_raw_parts(tlsf.control.as_ptr(), words) }.to_vec()
+}
+
+/// Turned red by `new_zeroed` leaving a head of the control as the span read (a head is not
+/// zero), or by its allocator answering a take otherwise than one laid over any memory.
+#[test]
+fn an_allocator_over_zeroed_memory_is_the_one_over_any() {
+    let (_zeroed, at_zeroed) = span(8192);
+    let (_dirty, at_dirty) = span(8192);
+    // SAFETY: the span is the test's, 8,192 bytes of it.
+    unsafe { at_dirty.as_ptr().write_bytes(0x5A, 8192) };
+    // SAFETY: the spans are the test's, alive to its end; the first reads zero as `span` made it.
+    let mut zeroed = unsafe { Tlsf::<3, 0>::new_zeroed(at_zeroed, 8192) }.expect("an allocator");
+    // SAFETY: as above.
+    let mut dirty = unsafe { Tlsf::<3, 0>::new(at_dirty, 8192) }.expect("an allocator");
+    assert_eq!(control_words(&zeroed), control_words(&dirty));
+    for bytes in [100, 300, 40, 1000] {
+        let over_zero = zeroed
+            .take(bytes)
+            .map(|(place, had)| (offset(&zeroed, place), had));
+        let over_any = dirty
+            .take(bytes)
+            .map(|(place, had)| (offset(&dirty, place), had));
+        assert_eq!(over_zero, over_any);
+    }
+    assert_eq!(free_blocks(&zeroed), free_blocks(&dirty));
+    assert_eq!(control_words(&zeroed), control_words(&dirty));
+}
+
+/// Turned red by a tag written for the block that ends the area, which no block after it reads,
+/// or by a free block before a held one left without the tag the held one joins it by.
+#[test]
+fn the_block_that_ends_the_area_is_written_no_tag() {
+    const MARK: u8 = 0xA5;
+    let (_memory, at) = span(4096);
+    // SAFETY: the span is the test's, 4,096 bytes of it.
+    unsafe { at.as_ptr().write_bytes(MARK, 4096) };
+    // SAFETY: as above, alive to the test's end.
+    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 4096) }.expect("an allocator");
+    let marked = usize::from_ne_bytes([MARK; WORD]);
+    let last_word = |tlsf: &Tlsf<3, 0>| {
+        // SAFETY: the area's last word, inside the span and aligned, as the area is in granules.
+        unsafe {
+            tlsf.area()
+                .as_ptr()
+                .add(tlsf.area_bytes() - WORD)
+                .cast::<usize>()
+                .read()
+        }
+    };
+    assert_eq!(last_word(&tlsf), marked);
+    let (first, _) = tlsf.take(100).expect("a block");
+    let (second, _) = tlsf.take(100).expect("a block");
+    assert_eq!(last_word(&tlsf), marked);
+    // SAFETY: blocks this allocator handed out, read by nothing after.
+    unsafe {
+        tlsf.give(first).expect("a held block");
+        tlsf.give(second).expect("a held block");
+    }
+    assert_eq!(free_blocks(&tlsf), [(0, tlsf.area_bytes())]);
+    assert_eq!(last_word(&tlsf), marked);
+}
+
 /// A small generator of the tests' sequences: SplitMix64, the same numbers on every machine.
 pub(super) struct Draw(pub(super) u64);
 
