@@ -979,6 +979,18 @@ def cmd_selftest() -> int:
            {"read", "decode", "trigger", "reply-encode", "send"} <= set(stage_order(committed, "get-peer")), True)
     expect("the committed rules: the peer's own Request read is decode",
            on_peer.stage("wz_session_core::network_message::read_request"), "decode")
+    expect("the committed rules: the block a reply's payload is copied into is the peer's trigger",
+           on_peer.stage("<wz_capi_pico::bytes::Block>::with_room"), "trigger")
+    expect("the committed rules: a reply's parts handed to the link are the peer's send",
+           on_peer.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>::dispatch_reply_parts"),
+           "send")
+    on_pico_peer = Classifier(committed, "get-peer", "P")
+    expect("the committed rules: zenoh-pico's counts are handed to their callers on the peer",
+           on_pico_peer.stage("_z_rc_decrease_weak"), CALLER)
+    expect("the committed rules: zenoh-pico's reply Final is the peer's reply-encode",
+           on_pico_peer.stage("_z_session_send_reply_final.part.0"), "reply-encode")
+    expect("the committed rules: the engine's hold let go of at a get's end is its final",
+           on_wz.stage("<wz_capi_coop::engine::hold::EngineHold<_>>::into_let_go::give_back"), "final")
     print(f"  op-stages selftest: {ok}/{ok + bad} pass")
     return 0 if bad == 0 else 1
 

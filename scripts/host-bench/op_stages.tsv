@@ -447,6 +447,11 @@ get	W	@caller	<wz_session_core::key_arena::ArenaBytes>::as_bytes
 get	W	@caller	<wz_session_core::key_arena::ArenaBytes as core::ops::drop::Drop>::drop
 get	W	@caller	<wz_own::count::DynCount>::release
 get	W	@caller	* as wz_runtime_coop::pump_rows::RowStore>::row
+get	W	@caller	<wz_own::owed::Owed<*> as core::ops::drop::Drop>::drop
+get	W	@caller	<wz_own::count::DynCount>::retain
+get	W	@caller	<wz_capi_port::WireKey as core::ops::drop::Drop>::drop
+get	W	@caller	*faces::FaceSite<*>::taken_called
+get	W	final	*EngineHold<*>::into_let_go::give_back
 # The peer of a get, the queryable it asks (op_stages.py read --role peer): its window per query answered,
 # read, decoded, handed to the queryable (trigger), its reply laid out (reply-encode) and sent. The send
 # rules come ahead of the read rules, as the op's request rules do, so a link's write is not read as its read.
@@ -520,6 +525,14 @@ get-peer	P	reply-encode	_z_t_msg_make_frame_header
 get-peer	P	reply-encode	_z_msg_ext_make_unit
 get-peer	P	reply-encode	_z_wbuf_*
 get-peer	P	reply-encode	__unsafe_z_*
+get-peer	P	trigger	_z_handle_request
+get-peer	P	trigger	_z_bytes_from_slice
+get-peer	P	trigger	_z_arc_slice_*
+get-peer	P	trigger	_z_value_move
+get-peer	P	trigger	_z_session_weak_upgrade_if_open
+get-peer	P	trigger	_z_session_is_closed
+get-peer	P	reply-encode	_z_session_send_reply_final*
+get-peer	P	@caller	_z_rc_*
 get-peer	W	send	*SessionLinkActions*>::dispatch_network_message_in*
 get-peer	W	send	*SessionLinkActions*>::write_n_msg
 get-peer	W	send	*SessionLinkActions*>::emit_on_link
@@ -649,4 +662,15 @@ get-peer	W	reply-encode	*ExtEntryWire>::*
 get-peer	W	reply-encode	*ResponseWire*
 get-peer	W	reply-encode	*FinalWire*
 get-peer	W	reply-encode	sce_forge_runtime::cold::put_*
+get-peer	W	send	*SessionLinkActions*>::dispatch_reply_parts
+get-peer	W	send	*engine::Session<*>::live_to_send
+get-peer	W	decode	wz_session_core::query::in_place::*
+get-peer	W	trigger	*engine::Session<*>::reply_query
+get-peer	W	trigger	*engine::Session<*>::pin_walk
+get-peer	W	trigger	*engine::Session<*>::run_peer_queryable
+get-peer	W	trigger	<wz_session_core::session_tables::PinReach>::*
+get-peer	W	trigger	wz_session_core::query::admit_reply
+get-peer	W	trigger	wz_capi_coop::engine::direct::keep_final*
+get-peer	W	trigger	<wz_capi_pico::bytes::*
+get-peer	W	trigger	wz_capi_pico::process_pool::*
 get-peer	W	@caller	<wz_heap::*
