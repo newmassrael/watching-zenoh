@@ -28,7 +28,8 @@ use wz_session_core::session_tables::{own_key::RowAsk, ListenerAsk};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
-use super::{bare, open, CatchAll, Command, Engine, Router, Stages};
+use super::DoorPut;
+use super::{open, CatchAll, Command, Engine, Router, Stages};
 use crate::EngineHold;
 
 /// The key the client puts on.
@@ -206,7 +207,7 @@ fn rounds_read_as(
     for round in 1..=count {
         stages.at(round);
         loop {
-            match engine.publish_filtered(client.filter, b"ping", bare()) {
+            match engine.put_bare(client.filter, b"ping") {
                 FilteredPut::Sent(Ok(_)) => break,
                 FilteredPut::Sent(Err(FanoutError::HeldConduit)) => refused += 1,
                 put => panic!("round {round}: the put is answered as sent or refused: {put:?}"),
@@ -379,7 +380,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
                     let Some(engine) = EngineHold::<Engine>::upgrade(&session) else {
                         return;
                     };
-                    match engine.publish_filtered(filter, b"pong", bare()) {
+                    match engine.put_bare(filter, b"pong") {
                         FilteredPut::Sent(Ok(_)) => took.fetch_add(1, Ordering::SeqCst),
                         _ => failed.fetch_add(1, Ordering::SeqCst),
                     };

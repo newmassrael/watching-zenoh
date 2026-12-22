@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement LC step 6 lands: the put's plan is read once at its door and the walk takes the links the plan names, so put_on_links and put_on_faces no longer read the plan again and publish_stated stays only as the body of a put with no plan.
+'''
+changes = '''
+- 6a/6b/6c2: the drive picks a put's links from the plan its door read; the plan's reading moved to the door.
+- 6e-1..6e-3: put_on_links and put_on_faces take the read plan; the second and third readings of the plan and their refusals are deleted; publish_stated is the unplanned put's judging body, out of the kept path.
+- Tests: the door's put helper scoped to the forms that use it; a group's kept put under the send lock reads the plan first (4 filter-word reads to 1).
+- docs/design/put-link-choice.md and the LC register row: each step's measured delta; what 6d deletes next (told_owes' second hold, unheld_pass and its closure, write_family's second take).
+'''
+verification = '''
+- size-verdict against the merge base: nostd +580, pdef +336, api +544, ship +304 flash (text +400, rodata -96); RAM +0 in all four. A structural step: its delta is the register row's; completion is judged when 6d deletes the walk's second bodies.
+- MT measure: put 8 B Ir 1,924.9 against pico 2,227 (wz wins); locks 52 against the comparison's 160; put_on_links -1,094 B.
+- wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 30 compile; send-lock and send-lock group forms by the lane: 119 and 156 passed.
+'''
+carry = '''
+- LC-6d: told_owes reads the debt with one load (6d-1, its inlining growth under repair), one payload take (6d-2, write_family -524), then the walk and the push layer by the line Ir.
+- tests::listen::a_listeners_read_steps_each_face_that_holds_input_in_its_turn is red on main in the face and send-lock forms; the deterministic-tests lane owns it.
+'''

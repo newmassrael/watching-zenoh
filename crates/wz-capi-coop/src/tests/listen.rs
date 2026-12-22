@@ -39,6 +39,19 @@ use wz_session_core::WhatAmI;
 use super::get::remote_get;
 use super::get::{ask, Leg};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
+#[cfg(all(
+    feature = "push",
+    any(
+        all(feature = "std", wz_send_lock),
+        all(
+            debug_assertions,
+            not(feature = "host-sys"),
+            wz_face_places,
+            feature = "shared-key-ids"
+        )
+    )
+))]
+use super::DoorPut;
 use super::{client_config, config_zid};
 use crate::CoopConfig;
 use crate::EngineHold;
@@ -3363,7 +3376,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         let ready = prepared();
         for _ in 0..3 {
             assert_eq!(
-                listener.publish_filtered(filter, b"v", bare),
+                listener.put_as_door(filter, b"v", bare),
                 FilteredPut::Sent(Ok(0))
             );
         }
@@ -3396,7 +3409,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             let answer = Arc::clone(&answer);
             let publisher = EngineHold::clone(listener.holder());
             sim.beside_withheld_room(move || {
-                let dropped = publisher.publish_filtered(filter, b"v", bare);
+                let dropped = publisher.put_as_door(filter, b"v", bare);
                 *answer.lock().unwrap() = Some(dropped);
                 for peer in waited {
                     room_again(peer);
@@ -3511,7 +3524,7 @@ fn prepared_lane_of(seed: u64, faces: u8) {
     let ready = read(&takes.prepared);
     for _ in 0..3 {
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -3531,7 +3544,7 @@ fn prepared_lane_of(seed: u64, faces: u8) {
         read(&takes.planned),
     );
     assert_eq!(
-        listener.publish_filtered(filter, b"v", bare),
+        listener.put_as_door(filter, b"v", bare),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -3752,7 +3765,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
 
         let asked = listener.plan_links();
         let held = listener
-            .holding_the_send_place_of(1, || listener.publish_filtered(filter, b"v", bare))
+            .holding_the_send_place_of(1, || listener.put_as_door(filter, b"v", bare))
             .expect("a client's face holds its link at the first place past the dial role's");
         assert_eq!(
             held,
@@ -3771,7 +3784,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
 
         let (asked, before) = (listener.plan_links(), plans());
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
         assert_eq!(
@@ -3781,7 +3794,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
         );
         assert!(planned(), "the plan is kept once every face was asked");
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
         assert_eq!(

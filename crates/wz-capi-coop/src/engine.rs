@@ -9514,11 +9514,7 @@ fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(tx: LinkTx<'_, C
 /// another holds it: the question goes unanswered, and nothing may be decided on it.
 #[cfg(all(
     feature = "push",
-    any(
-        feature = "key-wire-forms",
-        feature = "static-key-ids",
-        wz_prepared_puts
-    )
+    any(feature = "key-wire-forms", feature = "static-key-ids")
 ))]
 fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
@@ -25900,6 +25896,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         params: &wz_session_core::publish_options::PlainPutParams,
     ) -> wz_capi_port::FilteredPut {
         Session::put_plain_filtered(self, filter, payload, params)
+    }
+
+    #[cfg(feature = "push")]
+    #[inline(always)]
+    fn publish_kept(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
+        Session::publish_kept(self, filter, payload, facts)
     }
 
     #[cfg(feature = "push")]

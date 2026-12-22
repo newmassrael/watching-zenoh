@@ -150,9 +150,9 @@ use super::room_wait::GroupsSent;
 
 mod row_site;
 
-/// What a put sends on one face under the hold of its send place, lent to a walk that is one body
-/// for whichever put it is.
-#[cfg(all(wz_face_places, feature = "push"))]
+/// What a put sent under its faces' promises sends on one face under the hold of its send place,
+/// lent to a walk that is one body for the asking and the sending.
+#[cfg(all(wz_face_places, feature = "push", wz_promises))]
 type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
 
 pub(super) use row_site::PlaceKey;
@@ -16193,7 +16193,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// after it is waited for, as it was judged before (`Self::held_past_first`).
     #[cfg(wz_face_writes)]
     #[inline(always)]
-    fn walk_face_legs(
+    pub(super) fn walk_face_legs(
         &self,
         droppable: bool,
         whole: bool,
@@ -16288,11 +16288,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         failed.map_or(Ok(0), Err)
     }
 
-    /// [`Self::walk_face_legs`] for the legs of every put that waits for room with nothing held: a
-    /// plain one's, and those of one sent under its faces' promises, the asking's and the
-    /// sending's. One body that calls the leg, out of line where the build sends puts of both kinds.
-    #[cfg(all(wz_face_places, feature = "push"))]
-    #[cfg_attr(wz_promises, inline(never))]
+    /// [`Self::walk_face_legs`] for the legs of a put sent under its faces' promises, the asking's
+    /// and the sending's: one body that calls the leg for both. A put's legs sent with nothing held
+    /// are walked in the one body of their pass (`Session::unheld_pass`).
+    #[cfg(all(wz_face_places, feature = "push", wz_promises))]
+    #[inline(never)]
     pub(super) fn walk_lent_legs(
         &self,
         droppable: bool,
