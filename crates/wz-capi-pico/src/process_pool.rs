@@ -1078,16 +1078,9 @@ impl Pools {
         self.arena_bytes = arena_bytes;
         if arena_bytes != 0 {
             // SAFETY: the caller's: the plan's bytes from `base` are the table's span, the marks and
-            // the arena's after them, the pools' alone while they live, and zero where `zeroed`
-            // says so.
-            self.arena = unsafe {
-                let span = self.marks().add(plan.mark_bytes());
-                if zeroed {
-                    PayloadArena::new_zeroed(span, arena_bytes)
-                } else {
-                    PayloadArena::new(span, arena_bytes)
-                }
-            };
+            // the arena's after them, the pools' alone while they live.
+            self.arena =
+                unsafe { PayloadArena::new(self.marks().add(plan.mark_bytes()), arena_bytes) };
         }
         if !zeroed {
             // SAFETY: the caller's: the marks lie among the plan's bytes from `base`, the pools'
@@ -3755,42 +3748,6 @@ mod tests {
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
         unsafe { Pools::over(base, &plan, false) }
-    }
-
-    /// Pools laid over memory said zero lay the payload arena as over any memory: the same area
-    /// and the same blocks at the same places. Turned red by the arm for memory said zero laying
-    /// the arena over another span or of other bytes than the arm for any memory.
-    #[test]
-    fn a_payload_arena_over_zeroed_memory_is_the_one_over_any() {
-        let mut plan = plan_of(&[(Kind::Sample, 2, 32)]);
-        plan.classes[PAYLOAD_POOL] = Plan::SIZES[PAYLOAD_POOL];
-        plan.payload_bytes = 256;
-        let plan = with_table(plan);
-        let (mut zero, mut any) = (Memory([0; 512]), Memory([0x5A; 512]));
-        let laid = |memory: &mut Memory, zeroed: bool| {
-            let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
-            // SAFETY: the memory is aligned, long enough, used by nothing else and zero where
-            // `zeroed` says so.
-            unsafe { Pools::over(base, &plan, zeroed) }
-        };
-        let mut over_zero = laid(&mut zero, true);
-        let mut over_any = laid(&mut any, false);
-        let at = |pools: &Pools, place: NonNull<u8>| {
-            place.as_ptr() as usize - pools.table.base().as_ptr() as usize
-        };
-        let area = |pools: &Pools| {
-            let arena = pools.arena.as_ref().expect("an arena");
-            (at(pools, arena.area()), arena.area_bytes())
-        };
-        assert_eq!(area(&over_zero), area(&over_any));
-        for bytes in [20, 150] {
-            let (zero_block, zero_bytes) = over_zero.take_payload(bytes, 0).expect("a block");
-            let (any_block, any_bytes) = over_any.take_payload(bytes, 0).expect("a block");
-            assert_eq!(
-                (at(&over_zero, zero_block), zero_bytes),
-                (at(&over_any, any_block), any_bytes)
-            );
-        }
     }
 
     /// A payload takes a block of its own bytes from the arena after every kind's slots, of any

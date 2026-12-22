@@ -32,8 +32,8 @@
 //! block's word when the block before it is given back, while the block's holder may be reading
 //! it. The head's first word and everything after the head are the holder's. A free
 //! block holds the two links of its list after its head and its size again in its last word, the
-//! tag the block after it reads to join it (the block that ends the area has no tag), so a held block carries nothing past its head and no
-//! two free blocks ever touch.
+//! tag the block after it reads to join it (the block that ends the area, which none follows, has
+//! no tag), so a held block carries nothing past its head and no two free blocks ever touch.
 //!
 //! # Control
 //!
@@ -124,23 +124,6 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// The span is valid for reads and writes, nothing else reaches it while the allocator lives,
     /// and it outlives the allocator and every block taken from it.
     pub unsafe fn new(span: NonNull<u8>, bytes: usize) -> Option<Self> {
-        // SAFETY: the caller's.
-        unsafe { Self::laid(span, bytes, false) }
-    }
-
-    /// [`Self::new`] over a span that reads zero, as fresh pages of the system do: the control's
-    /// bitmaps are left as they read, so a page that holds only bitmaps is never written.
-    ///
-    /// # Safety
-    /// As [`Self::new`]'s, and every byte of the span reads zero.
-    pub unsafe fn new_zeroed(span: NonNull<u8>, bytes: usize) -> Option<Self> {
-        // SAFETY: the caller's.
-        unsafe { Self::laid(span, bytes, true) }
-    }
-
-    /// # Safety
-    /// As [`Self::new`]'s, and every byte of the span reads zero where `zeroed` says so.
-    unsafe fn laid(span: NonNull<u8>, bytes: usize, zeroed: bool) -> Option<Self> {
         let () = Self::VALID;
         let skip = span.as_ptr().align_offset(GRANULE);
         let bytes = bytes.checked_sub(skip)?;
@@ -166,8 +149,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             steps: 0,
         };
         let words = first_levels as usize + ((first_levels as usize) << SLI);
-        let first_head = if zeroed { first_levels as usize } else { 0 };
-        for word in first_head..words {
+        for word in 0..words {
             let value = if word < first_levels as usize {
                 0
             } else {
