@@ -4974,11 +4974,6 @@ mod lent_frame_refusal {
     fn a_head_is_kept_only_where_the_push_is_written_from_it() {
         use crate::lent_push::PutHead;
         use crate::sample::{QosLevel, SampleKind};
-        let link = DryLink::of_width(512, true);
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link;
-        let actions =
-            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
-                .expect("the heap has room");
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
         let key = crate::named_key::NamedKey::under(
             "home/head",
