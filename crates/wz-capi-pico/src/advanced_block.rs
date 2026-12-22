@@ -1052,7 +1052,7 @@ pub(crate) unsafe fn beat_at(state: *const AdvPubState) -> bool {
 }
 
 /// The number of a `_time` selector, read by the C library's own reader as zenoh-pico reads it:
-/// `strtod` in the C locale ([`crate::os::CLocale`]) over a NUL-terminated copy of the literal
+/// `strtod` in the C locale ([`crate::os::CReader`]) over a NUL-terminated copy of the literal
 /// wz's grammar admitted ([`decimal_text`](wz_session_core::time_range::decimal_text)), so the
 /// value is the literal correctly rounded, whatever locale the program set, and the library links
 /// no float reader of its own.
@@ -1082,11 +1082,11 @@ fn read_whole(
     len: usize,
 ) -> Option<f64> {
     let mut end: *mut core::ffi::c_char = core::ptr::null_mut();
-    let value = crate::process_pool::in_c_locale(|locale| {
-        // SAFETY: `written` holds a NUL at `len`, so the reader reads inside the array, and `end`
-        // is the place the reader writes where it stopped.
-        unsafe { locale.strtod(written.as_ptr().cast(), &mut end) }
-    })?;
+    let reader = crate::process_pool::c_reader()?;
+    // SAFETY: `written` holds a NUL at `len`, so the reader reads inside the array, `end` is the
+    // place the reader writes where it stopped, and the locale stands while the session whose
+    // cache reads the time is open (`c_reader`).
+    let value = unsafe { reader.strtod(written.as_ptr().cast(), &mut end) };
     (end.cast_const().cast::<u8>() == written.as_ptr().wrapping_add(len)).then_some(value)
 }
 
@@ -1112,12 +1112,12 @@ fn time_head(text: &str) -> f64 {
     if let (Some(to), Some(from)) = (copy.get_mut(..len), text.as_bytes().get(..len)) {
         to.copy_from_slice(from);
     }
-    crate::process_pool::in_c_locale(|locale| {
+    crate::process_pool::c_reader().map_or(0.0, |reader| {
         // SAFETY: `copy` holds a NUL at `len` or after it, so the reader reads inside the array,
-        // and a null end is one the reader writes nothing through.
-        unsafe { locale.strtod(copy.as_ptr().cast(), core::ptr::null_mut()) }
+        // a null end is one the reader writes nothing through, and the locale stands while the
+        // session whose cache reads the time is open (`c_reader`).
+        unsafe { reader.strtod(copy.as_ptr().cast(), core::ptr::null_mut()) }
     })
-    .unwrap_or(0.0)
 }
 
 /// A host whose C library's reader is not named here reads a duration's head with core's.

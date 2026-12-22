@@ -621,15 +621,28 @@ mod c_number {
             }
         }
 
-        /// The C runtime's `strtod` in this locale, whatever locale the program set: a radix
+        /// A reader of numbers in this locale, its handle copied so that a read holds no lock: it
+        /// reads while this locale lives, which the context that made it keeps.
+        pub(crate) fn reader(&self) -> CReader {
+            CReader(self.0)
+        }
+    }
+
+    /// A reader of numbers in the C locale ([`CLocale::reader`]): a copy of its handle, which
+    /// frees nothing.
+    #[derive(Clone, Copy)]
+    pub(crate) struct CReader(*mut c_void);
+
+    impl CReader {
+        /// The C runtime's `strtod` in the C locale, whatever locale the program set: a radix
         /// character a program's `setlocale` chose (`,`) would cut a number short or read another.
         /// Read with `_strtod_l`.
         ///
         /// # Safety
-        /// `text` is a NUL-terminated string, and `end` null or a place the reader writes where it
-        /// stopped.
-        pub(crate) unsafe fn strtod(&self, text: *const c_char, end: *mut *mut c_char) -> f64 {
-            // SAFETY: the caller's, and the locale is this one's, live until it goes.
+        /// `text` is a NUL-terminated string, `end` null or a place the reader writes where it
+        /// stopped, and the locale this reader was copied from not freed.
+        pub(crate) unsafe fn strtod(self, text: *const c_char, end: *mut *mut c_char) -> f64 {
+            // SAFETY: the caller's.
             unsafe { crt_strtod_l(text, end, self.0) }
         }
     }
@@ -698,7 +711,7 @@ mod c_number {
 #[cfg(all(test, feature = "advanced"))]
 pub(crate) use c_number::in_comma_locale;
 #[cfg(feature = "advanced")]
-pub(crate) use c_number::CLocale;
+pub(crate) use c_number::{CLocale, CReader};
 
 #[cfg(test)]
 mod tests {
