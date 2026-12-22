@@ -46,7 +46,7 @@ share, outside the same-form comparison.
 
 | # | B | symbol | where | what it is | sized by | process-wide | TLS | owner |
 |---|--:|--------|-------|------------|----------|--------------|-----|-------|
-| S1 | 1,064 | `wz_capi_coop::engine::owners::PROCESS` | `crates/wz-capi-coop/src/engine/owners.rs:751`, the type at :703, its state at :509 and :521 | the pool of receive owners every session gives its faces to: per owner its set, liveness, share, turns, the session it turns, its blocked mark and its thread word; under one lock each owner's thread and the register of runs | `MOST_OWNERS` = `MOST_RECEIVE_OWNERS` (:75), Kconfig `CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16 (`deploy/wz-config.toml:6531`) | shared by every session by design (one receive pool, as upstream's receive runtime) | no | RL (section 5.1) |
+| S1 | 1,064 | `wz_capi_coop::engine::owners::PROCESS` | `crates/wz-capi-coop/src/engine/owners.rs:751`, the type at :703, its state at :509 and :521 | the pool of receive owners every session gives its faces to: per owner its set, liveness, share, turns, the session it turns, its blocked mark and its thread word; under one lock each owner's thread and the register of runs | `MOST_OWNERS` = `MOST_RECEIVE_OWNERS` (:75), Kconfig `CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16 (`deploy/wz-config.toml:6531`) | shared by every session by design (one receive pool, as upstream's receive runtime) | no | RL-6 (section 5.1) |
 | S2 | 368 | `global_data` (C) | `vendor/tf-psa-crypto/core/psa_crypto_slot_management.c:191`, the type just above it (:189) | PSA Crypto's dynamic key store: a pointer to each of 23 slices and the first free index of 22 | `KEY_SLOT_VOLATILE_SLICE_COUNT` 22 (:93), a constant of the library's source, not of its configuration; `MBEDTLS_PSA_KEY_STORE_DYNAMIC` (`crates/wz-tls-mbedtls/config/wz_tls_crypto_config.h:62`) | yes: PSA Crypto is initialised once per process (`psa_crypto_init`, `crates/wz-tls-mbedtls/csrc/wz_tls.c:136`) and keeps its state in its own statics | outside | kept |
 | S3 | 200 | `wz_node_time::instruments::PROCESS` | `crates/wz-node-time/src/instruments.rs:430`, the type at :192 | the process's instruments: the state word and the count of doors in (8 B), the event log's head (`event-ring`) and the clock registry's head (`clock-source`); their slots lie already in the context's tail (`Tail`, `process_pool.rs:1994`) | the two heads' types | the word and the count, yes: a reader counts itself in before it reaches the block, so they outlive it; the heads, no | no | RL-6 (section 5.2) |
 | S4 | 88 | `heap` (C) | `vendor/tf-psa-crypto/platform/memory_buffer_alloc.c:68` | Mbed TLS's own allocator over the channel's arena: its buffer, length, first and first free block, its check flag (40 B), and with `MBEDTLS_MEMORY_DEBUG` six counters (48 B) | `MBEDTLS_MEMORY_BUFFER_ALLOC_C` and `MBEDTLS_MEMORY_DEBUG` (`wz_tls_crypto_config.h:120`, :121) | no: it describes the arena | outside | BSS-3, on the coordinator's word (section 5.3) |
@@ -114,7 +114,7 @@ elsewhere. What each part moves, on the twin, `.bss` and `.data` together:
 
 | part | owner | moves | state |
 |------|-------|------:|-------|
-| the owner pool's places at the profile's count of 2 (section 5.1) | RL, ruling 2026-12-22 | -1,036 E (RL-6's figure); -812 E by this note's reading of the types | the profile line once RL's one-owner step has landed |
+| the owner pool's places at the profile's count of 2 (section 5.1) | RL-6 (step 1 on main) | -1,036 E (RL-6's figure); -812 E by this note's reading of the types | the package profile's line (capacity 2); RL-6 step 1 is on main |
 | BSS-1 | this replacement | -8 | ready |
 | BSS-2 | this replacement | -8 | ready |
 | the instruments' heads (section 5.2) | RL-6 | about -184 E | RL-6's step |
@@ -140,14 +140,13 @@ The four images and the release DLL of the verdict (`pico-ship-dll`, no `tls-mbe
 
 ## 5. What each fact becomes, and the bodies deleted
 
-### 5.1 The owner pool (S1): RL's
+### 5.1 The owner pool (S1): RL-6's
 
-PROCESS owners -1,036 E: (a), RL's, ruling 2026-12-22. The receive width is 2 by default; the
-capacity (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16) is apart from the width, and a
-width past the capacity is refused at the open. The package's release profile states a capacity of
-2: that line is the package repository's, and the measurement session writes it once RL's
-one-owner step has landed. The pool stays a static; laying it in the library's context is not
-done. This replacement touches none of its body. Section 4 gives this note's reading of the bytes
+PROCESS owners -1,036 E: (a), RL-6's (step 1 on main), by the ruling of 2026-12-22. The receive
+width is 2 by default; the capacity (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16) is
+apart from the width, and a width past the capacity is refused at the open. The package's release
+profile states a capacity of 2: that line is the package repository's, and RL-6 step 1, which it
+rests on, is on main. The pool stays a static; laying it in the library's context is not done. This replacement touches none of its body. Section 4 gives this note's reading of the bytes
 beside RL-6's.
 
 ### 5.2 The instruments' heads (S3): RL-6's
@@ -271,8 +270,8 @@ S4 if BSS-3 is taken) left beside what replaced it, and no resident page added.
 
 ## 7. Overlaps, debts and questions
 
-- **RL, RL-6, RL-8** (`docs/size/steps/reloc-free.md`): S1 is RL's (section 5.1), S3 RL-6's, S14 and
-  S16 RL-8's. This replacement edits none of their bodies.
+- **RL, RL-6, RL-8** (`docs/size/steps/reloc-free.md`): S1 and S3 are RL-6's (sections 5.1,
+  5.2), S14 and S16 RL-8's. This replacement edits none of their bodies.
 - **PS-1** (`docs/size/steps/host-data.md` section 6, unassigned): the `.data` of
   `process_limits` and of the TLS port.
 - **AO** (`docs/size/steps/listener-face-at-open.md`): AO accounts the pages of the session's block
@@ -283,7 +282,7 @@ S4 if BSS-3 is taken) left beside what replaced it, and no resident page added.
   with the owner): no symbol of section 2 is compiled or sized by it; the twin is `AT_OPEN`. The
   answer moves allocations after the open (AO's C5 to C7), not the static segment.
 - **Allocations past the ruling of 2026-12-19 found in these bodies** (read off the code):
-  - The owner pool, handed to RL's lane:
+  - The owner pool, RL-6 step 3 (docs/size/steps/reloc-free.md 3.8.3, after RL-3):
     - the register of runs grows (`seat`, `owners.rs:1927`, from `give_held`, :1214, :1239)
       at a give of a session's run: after the open for every face accepted or redialed after it;
       whether a face dialed in the open is given before the open returns is not read here;
@@ -292,7 +291,9 @@ S4 if BSS-3 is taken) left beside what replaced it, and no resident page added.
     - an owner's set is made and boxed (`made()` and `Box::new`, :1303-:1306, in `spawn`,
       :1286) at the owner's first thread, from a give (:1272), an owe (:1104), a blocked owner
       (:1060) or a stuck owner's take (:1613): after the open whenever the owner is first made for
-      a face or a call that came after it; kept for the process.
+      a face or a call that came after it; kept for the process;
+    - an owner's thread start is boxed at its spawn (:801, :831) and its entries grow at a
+      take-in (:1506, :1520): the same step's.
   - The TLS library's arena, no owner: `vec![0u8; HOST_ARENA].leak()`
     (`crates/wz-capi-coop/src/tls/mbedtls.rs:237`, 4 MiB, :52) in `Arena::started` (:209),
     reached from `ensure_started` (`crates/wz-capi-coop/src/tls.rs:332`) in

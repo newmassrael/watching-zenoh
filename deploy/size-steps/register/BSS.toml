@@ -9,7 +9,7 @@ cases = []
 owner = "bss-1222"
 # The cell (note 1): d9's twin at 9224477a524, the writable segment 824 B past a page the comparison
 # target does not have; target its memory size -824 B. BSS-1 (-8) and BSS-2 (-8) are this row's,
-# BSS-3 (-88 .bss, -16 .data, a word added; outside the same form) is taken. The pool is RL's
+# BSS-3 (-88 .bss, -16 .data, a word added; outside the same form) is taken. The pool is RL-6's
 # (ruling 2026-12-22), the instruments RL-6's, the log facade RL-8's, the .data PS-1's (note 4).
 # The estimate is the five verdict images', which link no TLS library and no pool: BSS-1's text.
 # BSS-1, BSS-2 and BSS-3 are on the branch, BSS-3's commit the one `change` names; unmeasured.
