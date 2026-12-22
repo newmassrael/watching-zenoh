@@ -445,17 +445,19 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    pool's list at the session's first give or owe and unlinked by its last reclaim. Deleted:
    `State::register`, `State::owed`, `seat`, the `Option<Registered>` returns of `given_back` and
    `unmarked` with the `unheld` lists, the owed's partition.
-3. **The owner's faces in the session's room, after step 4.** What an owner keeps of a face
-   (`Owned`: the entry its set holds it by, room, owed) lies in a room of the session's arena that
-   its open lays out beside the claims (`ArenaPlan::lay_claims`): a column for each owner of the
-   width and a place in it for each row of the plan (`claim_rows`), written by that owner alone.
-   A row handed from a stuck owner to another is in both columns until the first lets go of it, so
-   a chain of stuck owners keeps each one's entry, and no give is refused for want of a place.
-   The room's size is the plan's rows times the width, no constant chosen by hand; the width is
-   every owner there is once step 4 makes no owner past it, so this step follows step 4. An owner
-   walks the pool's list by number, a hold of the next session taken under the lock and its rows
-   turned with the lock let go of. Deleted: `OwnerLoop::entries`, `Entry`, `OwnedRun::faces`, the
-   path tasks' `given` and `faces` lists (`path_tasks/reads.rs` :43, :46).
+3. **The owner's faces in the row's word, after step 4.** What an owner keeps of a face
+   (`Owned`: its row, the entry its set holds it by, room, owed) goes. The row is its index; the
+   entry is read again from the face under its slot (`facts().wait()`, `group_entry`), as two
+   rules make it the one the set holds: a turn that changes a group's entry lets the old one go
+   in that turn, and an owner taking a row lets it go from the set of the owner before it at its
+   first turn of the row, under the slot. What is left is who holds the row in a set, room and
+   owed: 10 bits in the row's word in `Owners::of_row` (the run's mark narrowed to 14 bits), so
+   the step adds no byte at any count of rows or owners. An owner walks the pool's list by
+   number, a hold of the next session taken under the lock and its rows turned with the lock let
+   go of. Deleted: `OwnerLoop::entries`, `Entry`, `Owned`, `OwnedRun::faces`, the path tasks'
+   `given` and `faces` lists (`path_tasks/reads.rs` :43, :46). Proved first: a face's wait
+   entry is not cleared before its owner let go of it, and every `ReadySet`'s `let_go` holds
+   from another thread; where one fails, the entry stays in a room of the session's arena.
 4. **The owners at the open.** The open of a session whose faces go to the pool makes the owners
    the width names that do not run, each with its set made by that session's stack (threads, or
    owners handed to the driver), and refuses a width past the capacity (the 2026-12-22 ruling). An
