@@ -17,11 +17,13 @@
   <sce:import kind="event-schema" src="tmp_msg_hello_reply.scxml" as="TmpMsgHelloReply"/>
   <sce:import kind="event-schema" src="tmp_msg_confirm.scxml" as="TmpMsgConfirm"/>
   <sce:import kind="event-schema" src="tmp_msg_indication.scxml" as="TmpMsgIndication"/>
+  <sce:import kind="event-schema" src="tmp_msg_observations_lost.scxml" as="TmpMsgObservationsLost"/>
   <datamodel>
     <data id="kind" sce:type="enum:TmpUpperMessageKind">
       <sce:case variant="hello_reply" record="TmpMsgHelloReply"/>
       <sce:case variant="confirm" record="TmpMsgConfirm"/>
       <sce:case variant="indication" record="TmpMsgIndication"/>
+      <sce:case variant="observations_lost" record="TmpMsgObservationsLost"/>
     </data>
   </datamodel>
 </scxml>

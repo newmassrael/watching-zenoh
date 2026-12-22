@@ -246,6 +246,9 @@ trait Table<T> {
     fn pinned(&self, pinned: &Pinned<Test>) -> Option<&T>;
     fn unpin(&mut self, pinned: Pinned<Test>) -> Option<T>;
     fn handles(&self) -> std::vec::Vec<Handle<Test>>;
+    fn iter_mut<'a>(&'a mut self) -> impl Iterator<Item = (Handle<Test>, &'a mut T)> + 'a
+    where
+        T: 'a;
 }
 
 impl<T, const N: usize, P: Storage> Table<T> for SlotMap<Test, T, N, P>
@@ -294,6 +297,12 @@ where
     fn handles(&self) -> std::vec::Vec<Handle<Test>> {
         SlotMap::iter(self).map(|(handle, _)| handle).collect()
     }
+    fn iter_mut<'a>(&'a mut self) -> impl Iterator<Item = (Handle<Test>, &'a mut T)> + 'a
+    where
+        T: 'a,
+    {
+        SlotMap::iter_mut(self)
+    }
 }
 
 impl<T, const N: usize> Table<T> for RegionMap<T, N> {
@@ -338,6 +347,12 @@ impl<T, const N: usize> Table<T> for RegionMap<T, N> {
     }
     fn handles(&self) -> std::vec::Vec<Handle<Test>> {
         RegionMap::iter(self).map(|(handle, _)| handle).collect()
+    }
+    fn iter_mut<'a>(&'a mut self) -> impl Iterator<Item = (Handle<Test>, &'a mut T)> + 'a
+    where
+        T: 'a,
+    {
+        RegionMap::iter_mut(self)
     }
 }
 
@@ -3063,4 +3078,154 @@ fn a_slots_head_keeps_its_bytes_through_every_row_it_holds() {
         8,
         "not made again for the next row"
     );
+}
+
+/// Two rows one walk handed, both held at once, each changed while the other is held: the walk
+/// reaches each row by a borrow of that row alone, so a write through one ends nothing the other
+/// reaches. A removed row between them is passed by.
+fn two_rows_of_one_walk_change_while_both_are_held(map: &mut impl Table<u32>) {
+    let first = map.insert(1).expect("room for three rows");
+    let gone = map.insert(2).expect("room for three rows");
+    let last = map.insert(3).expect("room for three rows");
+    assert!(matches!(map.remove(gone), Some(Removal::Taken(2))));
+    let (one, two) = {
+        let mut walk = map.iter_mut();
+        let (one, a) = walk.next().expect("the first live row");
+        let (two, b) = walk.next().expect("the second live row");
+        assert!(walk.next().is_none(), "the removed row is passed by");
+        *b += 30;
+        *a += 10;
+        *b += 300;
+        *a += 100;
+        (one, two)
+    };
+    assert_eq!((one, two), (first, last), "in slot order");
+    assert_eq!(map.get(first), Some(&111));
+    assert_eq!(map.get(last), Some(&333));
+}
+
+/// A walk of a table hands two rows held at once, each changed while the other is held, on every
+/// layout: the fixed policy's rows inline in the table, found through one borrow of their whole
+/// column, the region policy's in its set's block, and the on-use and the growable policies' pages.
+///
+/// # Control
+///
+/// A walk that reaches a row through a borrow that reaches the next row too (an exclusive borrow
+/// of the column taken again for each row) ends the first row's borrow at the second one's write:
+/// the interpreter reads that write as the end of the first borrow and reds its next write.
+#[test]
+fn two_rows_of_one_walk_change_while_both_are_held_on_every_layout() {
+    two_rows_of_one_walk_change_while_both_are_held(&mut Map::<4>::new());
+    two_rows_of_one_walk_change_while_both_are_held(&mut placed::<u32, 4>());
+    #[cfg(feature = "alloc")]
+    two_rows_of_one_walk_change_while_both_are_held(&mut SlotMap::<
+        Test,
+        u32,
+        4,
+        crate::bounded::OnUse,
+    >::new());
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+    two_rows_of_one_walk_change_while_both_are_held(&mut SlotMap::<
+        Test,
+        u32,
+        4,
+        crate::bounded::Heap,
+    >::new());
+}
+
+/// A table keeps its rows apart from itself where its column keeps them behind a pointer: the
+/// region and the lent policies' rows in their set's block, the on-use and the growable policies'
+/// in pages that never move; the fixed policy keeps them inline, where every borrow of the table
+/// to change reaches them.
+///
+/// # Control
+///
+/// A fixed column that claims its rows apart (`RowColumn::ROWS_STAY_APART` of `BoundedVec` read
+/// as `true`), or a column behind a pointer that denies it, reds the line of its policy.
+#[test]
+fn a_table_keeps_its_rows_apart_where_its_column_does() {
+    assert_eq!(
+        [
+            Map::<4>::ROWS_STAY_APART,
+            SlotMap::<Test, u32, 4, Region>::ROWS_STAY_APART,
+            SlotMap::<Test, u32, 4, Lent>::ROWS_STAY_APART,
+        ],
+        [false, true, true]
+    );
+    #[cfg(feature = "alloc")]
+    assert_eq!(
+        [SlotMap::<Test, u32, 4, crate::bounded::OnUse>::ROWS_STAY_APART],
+        [true]
+    );
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+    assert_eq!(
+        [SlotMap::<Test, u32, 4, crate::bounded::Heap>::ROWS_STAY_APART],
+        [true]
+    );
+}
+
+/// A head a holder keeps past the table's borrows, of a table whose rows lie apart from it: a row
+/// put beside it, a walk that changes every row and the removal of the row beside leave it reaching
+/// its slot, where its word is read and written and its row read back by it.
+#[cfg(feature = "alloc")]
+fn a_head_kept_past_the_tables_borrows_reaches_its_slot<P: Storage>() {
+    use core::sync::atomic::Ordering::Relaxed;
+    assert!(
+        SlotMap::<Test, u64, 4, P, TestHead>::ROWS_STAY_APART,
+        "CONTROL: a table whose rows lie apart from it"
+    );
+    let mut map = SlotMap::<Test, u64, 4, P, TestHead>::new();
+    let vacant = map.vacant_in(Default::default()).expect("a free slot");
+    let held = vacant.head();
+    let (kept, _) = vacant.insert(10);
+    let beside = map
+        .lend_for_insert(Default::default())
+        .insert(20)
+        .expect("room for a second row");
+    for (_, row) in map.lend(Default::default()).into_iter_mut() {
+        *row += 1;
+    }
+    assert!(matches!(
+        map.lend(Default::default()).remove(beside),
+        Some(Removal::Taken(21))
+    ));
+    // SAFETY: the head of a standing slot of a table whose rows lie apart from it, which stands;
+    // its word is written only atomically, and the part the table writes is not written again
+    // while the slot holds its row.
+    let head = unsafe { held.as_ref() };
+    assert_eq!(
+        head.word.swap(9, Relaxed),
+        7,
+        "the word the slot was made with"
+    );
+    assert_eq!(
+        // SAFETY: as above; the slot holds its row, which the table does not change meanwhile.
+        unsafe { RowCell::<TestHead, u64>::row_by_head(held) },
+        Some(&11),
+        "the row the walk changed, read back by the kept head"
+    );
+    assert_eq!(map.head_in(Default::default(), kept), Some(held));
+    // SAFETY: the head of the live row the table hands, read while the table is not changed.
+    assert_eq!(unsafe { held.as_ref() }.word.load(Relaxed), 9);
+}
+
+/// [`a_head_kept_past_the_tables_borrows_reaches_its_slot`] on the on-use policy's pages.
+///
+/// # Control
+///
+/// A put, a walk or a removal that reaches the kept head's slot through an exclusive borrow of
+/// the slot's whole cell, or of every cell of the column, ends what the kept address reaches: the
+/// interpreter reds its next read.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_on_use_tables_head_kept_past_its_borrows_reaches_its_slot() {
+    a_head_kept_past_the_tables_borrows_reaches_its_slot::<crate::bounded::OnUse>();
+}
+
+/// [`a_head_kept_past_the_tables_borrows_reaches_its_slot`] on the growable policy's pages, as
+/// [`an_on_use_tables_head_kept_past_its_borrows_reaches_its_slot`].
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_growable_tables_head_kept_past_its_borrows_reaches_its_slot() {
+    a_head_kept_past_the_tables_borrows_reaches_its_slot::<crate::bounded::Heap>();
 }

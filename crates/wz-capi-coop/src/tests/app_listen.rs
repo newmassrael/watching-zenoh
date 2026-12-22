@@ -340,9 +340,10 @@ mod lent_rows {
 
     /// The session's waits are taken of its links once their rows are lent, so what the waits keep
     /// of the rows is the session's; an open they refuse there gives the rows back before its
-    /// block, and the block once. CONTROL: the open is refused by what the waits answered, with one
-    /// block asked for. Turned red by waits taken before the lend (no row stands as they are
-    /// asked), and by a refusal after it that leaves the rows lent.
+    /// block, and the block once. The links are made where the engine keeps them, so in either
+    /// form the block is taken before their waits are. CONTROL: the open is refused by what the
+    /// waits answered, with one block asked for. Turned red by waits taken before the lend (no row
+    /// stands as they are asked), and by a refusal after it that leaves the rows lent.
     #[test]
     fn an_open_refused_at_its_waits_gives_its_rows_back_before_its_block() {
         each_seed(|seed| {
@@ -386,11 +387,10 @@ mod lent_rows {
                 cfg!(not(wz_on_use)),
                 "the rows stand lent as the waits are taken, where tables are laid out"
             );
-            let blocks = usize::from(cfg!(not(wz_on_use)));
-            assert_eq!(*memory.asked.lock().unwrap(), blocks, "CONTROL");
+            assert_eq!(*memory.asked.lock().unwrap(), 1, "CONTROL");
             assert_eq!(
                 memory.reached.lock().unwrap().as_slice(),
-                [0].get(..blocks).expect("at most one block"),
+                [0],
                 "the block goes back once, its rows out of the table"
             );
             assert_eq!(transport.with(|table| table.lent_rows()), 0);
