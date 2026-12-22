@@ -2,7 +2,7 @@ title = "the owner pool's places as many as the build states, and who owns a fac
 design = "docs/size/steps/reloc-free.md"
 section = "3.8"
 status = "branch"
-branch = "rl6d-1222"
+branch = "rl6e-1222"
 change = "I2fc1315eda5973c47ca50a53fed86c81619ea753"
 families = ["open-close"]
 cases = []
@@ -42,6 +42,13 @@ owner = "one-owner"
 # the start (PooledSession::ready_set) deleted. Images: wz_owners is off in all four. RAM: a bool
 # in each session's seat and a usize in the pool's state, 8 B at most each; the width's threads
 # stand from the first start to the last close, where they ended a second after their last face.
+# Step 4b (rl6e-1222): the pool's places laid by the first start, as many as the width then,
+# kept for the process; a width named past them after is refused (ReadTeamRefused::most the
+# places laid). RAM, estimated from the layout and measured at the tip: .bss -1,032 B, heap
+# +318 B where a session starts a pooled read (216 + W x 51 B at W 2), net -714 B; -1,032 B where
+# none does. instruments::PROCESS (200 B) stays a static: its registry of clocks is read by every
+# node reading the time with no handle (wz_node_time::instruments::epoch), the clock-source
+# doors' contract; the pool alone brings .bss under the RW page it overflowed by 632 B.
 estimate = [384, 1420]
 deletes = [
     "Face",
@@ -68,6 +75,6 @@ deletes = [
     "the owner made in choose, turn_begins, owe_held and block_here",
     "spawn outside the open",
     "the driver's box in drive_owners and each owner's box in start_made",
-    "owners::PROCESS and instruments::PROCESS as statics: one word for both (step 4)",
+    "owners::PROCESS's places at the capacity in .bss, and Held's making at the first lock (step 4b)",
 ]
 after = ["RL-1"]
