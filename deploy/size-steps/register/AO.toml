@@ -9,6 +9,7 @@ owner = "ao-1222"
 # answer on the table policy's on-use form.
 # A5 to A9 (section 8): the anonymous memory of the session's block and the process pools,
 # measured by region_pages in the pico form and d9's R4 at each step; A5 adds probes alone.
-# A6: pools 7 to 6 pages at the open (resident 28672 to 24576 B).
+# A6: pools 7 to 6 pages at the open (resident 28672 to 24576 B); images nostd, pdef, api,
+# ship +0 B and RAM +0 against merge base 9224477a52.
 estimate = [-400, 200]
 deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "link_cells::OnHeap", "link_storage::HeapBuffers", "Tlsf::write_free tag of the block that ends the area", "arena record-then-entries span and the plan's one cursor (A7, rss C1)", "image head field order (A8, rss C2)", "process region pool heads beside their slots (A9, rss C3)"]
