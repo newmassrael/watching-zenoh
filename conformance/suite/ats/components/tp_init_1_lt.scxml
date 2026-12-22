@@ -17,11 +17,11 @@
   <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
   <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
   <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
-  <sce:import kind="test-template" src="../templates/send_open_client.scxml" as="SendOpenClient"/>
   <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
   <sce:import kind="test-template" src="../templates/send_reset.scxml" as="SendReset"/>
-  <sce:import kind="test-template" src="../templates/init_syn_of_client.scxml" as="InitSynOfClient"/>
   <sce:import kind="test-template" src="../templates/send_close.scxml" as="SendClose"/>
+  <sce:import kind="test-template" src="../templates/send_open_client.scxml" as="SendOpenClient"/>
+  <sce:import kind="test-template" src="../templates/init_syn_of_client.scxml" as="InitSynOfClient"/>
   <sce:test-port id="ut" type="TmpPort"/>
   <sce:test-port id="link" type="WirePort"/>
   <sce:test-timer id="t_answer" duration="10s"/>
