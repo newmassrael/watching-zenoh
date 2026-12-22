@@ -1,0 +1,18 @@
+title = "a kept plan sent on its face's place, with no walk and no leg layers"
+design = "docs/design/put-link-choice.md"
+section = "12.5"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# The put passes eleven frames from its door to its write; the compared stack passes four. In the
+# five shares (d9, f4deaa53ae1, 8 B): the layers above 803.5 against 165, encode 231.5 against
+# 253, locks 148.4 against 269, judgements 383.8 against 560, socket 2.3 (the sending thread
+# alone) against 55. Target a put 880 Ir at 8 B and 929 at 64 B: the layers above under 150,
+# every other share at or under what it is now, socket counted with the engine turn's flush.
+# Steps: 7a send_on_place and the kept plan of one face sent by it (1,150); 7b the session's one
+# send body, its form made at the keep (960); 7c the push one layer (880). Each step's measured
+# Ir and size verdict is written here as it lands; a step may grow an image for a while.
+estimate = [800, 2400]
+deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers"]
+after = ["LC-6"]
