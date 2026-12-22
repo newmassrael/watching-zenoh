@@ -11023,7 +11023,12 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     ) {
         return Err(refused);
     }
-    if let Err(refused) = plan.lay_out(shape, limits) {
+    // The entity rows were judged by `abi_rows` above, which refused the open on them first.
+    #[cfg(not(wz_on_use))]
+    let laid = plan.lay_out_judged(shape, limits, None);
+    #[cfg(wz_on_use)]
+    let laid = plan.lay_out(shape, limits);
+    if let Err(refused) = laid {
         return Err(refused);
     }
     #[cfg(not(wz_on_use))]

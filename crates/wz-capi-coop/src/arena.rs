@@ -2439,12 +2439,34 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// `limits` (see the module). The one walk of the rows: evaluated when a build is compiled
     /// where the shape and the limits are its constants ([`Self::planned`]), and at the open
     /// otherwise ([`Self::count`]). Refused when a limit is over the build's value or the arena is
-    /// past the address space; a refused plan is no plan to open by.
+    /// past the address space; a refused plan is no plan to open by. The rows of the session's
+    /// entities are judged here ([`entity_rows`]) and their refusal kept where the walk keeps it
+    /// (`lay_out_judged`).
     #[inline(never)]
     pub const fn lay_out(
         &mut self,
         shape: PlanShape,
         limits: &SessionLimits,
+    ) -> Result<(), ArenaRefused> {
+        let entities = match entity_rows(limits) {
+            Ok(_) => None,
+            Err(refused) => Some(refused),
+        };
+        self.lay_out_judged(shape, limits, entities)
+    }
+
+    /// [`Self::lay_out`] with the rows of the session's entities judged by its caller: `entities`
+    /// is the refusal that judgement found ([`entity_rows`]), kept at the walk's point for it,
+    /// after the refusals of the links' rows and before those of the held replies and the peers'
+    /// rows, so no refusal moves; `None` where it found none, or where the caller refuses the open
+    /// on it first (`lay_out_open`, by [`abi_rows`]), which then judges the rows once. Out of line,
+    /// so no frame of that judgement is on the stack under the walk's.
+    #[inline(never)]
+    pub(crate) const fn lay_out_judged(
+        &mut self,
+        shape: PlanShape,
+        limits: &SessionLimits,
+        entities: Option<ArenaRefused>,
     ) -> Result<(), ArenaRefused> {
         tried!(hold(
             ArenaLimit::MaxFaces,
@@ -2714,8 +2736,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 self.put(ArenaPart::HandedLegs, 1, rows);
             }
         }
-        // The rows of the session's own declarations and of its pending gets.
-        if let Err(refused) = entity_rows(limits) {
+        // The rows of the session's own declarations and of its pending gets, judged by the caller.
+        if let Some(refused) = entities {
             self.refuse(refused);
         }
         // The watchers' lists of the application's observer, lent with its tables
@@ -2994,8 +3016,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         at
     }
 
-    /// Keep `refused` as the plan's refusal unless it holds an earlier one.
-    #[inline(never)]
+    /// Keep `refused` as the plan's refusal unless it holds an earlier one. Written into the plan
+    /// where it is met: an out-of-line body would be handed it through a copy in its caller's
+    /// frame, a slot for each place the walk refuses at.
+    #[inline(always)]
     const fn refuse(&mut self, refused: ArenaRefused) {
         if self.refused.is_none() {
             self.refused = Some(refused);

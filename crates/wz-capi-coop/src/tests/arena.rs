@@ -1539,6 +1539,70 @@ fn the_plan_lays_out_the_key_arena_the_limits_state() {
     }
 }
 
+/// A refusal of the session's entity rows, judged before the walk, is kept where the walk kept
+/// it: after a refusal of the key arena met before it, and before one of the held queries met after
+/// it; and a walk handed the rows as judged lays the plan the walk that judges them lays. Turned
+/// red by a refusal of the entity rows kept ahead of the key arena's or behind the held queries',
+/// or by a walk that lays another plan once it is handed the judgement.
+#[test]
+fn the_entity_rows_judged_before_the_walk_keep_their_refusal_s_place() {
+    use crate::arena::PlanShape;
+    let shape = PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
+    let laid = |limits: &SessionLimits| ArenaPlan::planned(shape, limits);
+    let defaults = SessionLimits::defaults();
+    let mut judged = ArenaPlan::vacant();
+    assert_eq!(judged.lay_out_judged(shape, &defaults, None), Ok(()));
+    assert_eq!(Ok(judged), laid(&defaults));
+
+    let subscriptions = caps::MAX_SUBSCRIPTIONS + 1;
+    let mut over = SessionLimits::defaults();
+    if over
+        .select_max_subscriptions(Quota::at_most(subscriptions))
+        .is_err()
+    {
+        // A build that sizes the table by the limit has no such value in its domain.
+        return;
+    }
+    let entities = Err(ArenaRefused::Limit {
+        limit: ArenaLimit::MaxSubscriptions,
+        why: UnlentRows::OverCeiling {
+            value: subscriptions,
+            ceiling: caps::MAX_SUBSCRIPTIONS,
+        },
+    });
+    assert_eq!(laid(&over).err(), entities.err());
+    let mut handed = ArenaPlan::vacant();
+    assert_eq!(
+        handed.lay_out_judged(shape, &defaults, entities.err()),
+        entities
+    );
+    let key = caps::KEY_ARENA_BYTES + 1;
+    let mut both = over;
+    if both.select_key_arena_bytes(key).is_ok() {
+        assert_eq!(
+            laid(&both).err(),
+            Some(ArenaRefused::Limit {
+                limit: ArenaLimit::KeyArenaBytes,
+                why: UnlentRows::OverCeiling {
+                    value: key,
+                    ceiling: caps::KEY_ARENA_BYTES,
+                },
+            })
+        );
+    }
+    #[cfg(feature = "queryable")]
+    {
+        let finals = caps::MAX_PENDING_FINALS + 1;
+        let mut after = over;
+        if after
+            .select_max_pending_finals(Quota::at_most(finals))
+            .is_ok()
+        {
+            assert_eq!(laid(&after).err(), entities.err());
+        }
+    }
+}
+
 /// A listener lays out the peer tables of a face for each face it admits, a handshake
 /// among them, and for the dial role only when it dials; the buffers of a link for each of those
 /// and for each handshake it may take off its port besides; and the application's tables once,
