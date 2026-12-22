@@ -9765,6 +9765,67 @@
       "carry_forward_bullets": [
         "ST-7d next: the open's plan written in place (d1, measured next), the arena's refusals recorded by one out-of-line body, the doubled entity_rows judgment on the open path, place_session's policy and TLS copies, then HostPlan."
       ]
+    },
+    "Round 6814": {
+      "decision_summary": "A node holds its port only for the handshakes of links taken off it: a dial of its own, an open's extra endpoint or a gossip dial, no longer stops it accepting, so two nodes that dial each other no longer wait on each other's queued first message until the connect timeout.",
+      "changes_bullets": [
+        "wz-session-core LinkRole: Taken is a link taken off a port; Attached is a face dialled once beside the open (attach_face, a gossip dial_named) that owes no open; counts_as_handshake counts only Taken in its handshake.",
+        "wz-capi-coop: dial_named makes Attached faces; handshakes_full's check reads Taken; endpoint_up treats Taken and Attached alike.",
+        "zenoh-pico's accept task stops only during the handshake of a link it accepted, and its own dials run on the open's thread, so they never stop it accepting."
+      ],
+      "verification_bullets": [
+        "The hosted pico-dll-windows red reproduced on Windows x64 with the host-peer-all profile: z_test_peer_unicast FAIL (its subscriber counted too few messages); the same profile without gossip PASS; with this fix PASS.",
+        "Unit: a_census_counts_each_handshake_of_a_link_taken_off_a_port_while_it_runs; sim: two_nodes_of_one_handshake_each_that_dial_each_other_come_up_before_the_dials_deadline, red without the fix (faces up (0, 0) after 5 s), green with it.",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 13 compile.",
+        "size-verdict: nostd, pdef, api +0; ship +48 text; RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The open waits for gossip-dialled faces only up to scouting.delay, as upstream's orchestrator does: the next item."
+      ]
+    },
+    "Round 6815": {
+      "decision_summary": "Replacement BSS lands its three steps: a clone count only tests read is gone, the C locale is made where the process context is laid and read outside its lock, and the TLS library's allocations are carved by the TLSF the payload arena already links instead of a second allocator; RAM falls in all four images.",
+      "changes_bullets": [
+        "BSS-1 wz-runtime-coop link_cells: HELD_PAST_COUNT and held_past_count deleted; hold keeps its debug assertion.",
+        "BSS-2 wz-capi-pico: the C locale is made in Reserved::lay and held by the Context, freed by its drop; the first-read make (an allocation after the open) and the unix and windows C_LOCALE statics are deleted; a number is read with the locale handle copied under the lock and strtod called outside it.",
+        "BSS-3 wz-tls-mbedtls: Mbed TLS's calloc and free carve from a TLSF laid at the arena's head (the payload arena's parameters); memory_buffer_alloc.c, MBEDTLS_MEMORY_DEBUG, the refusing calloc and free, the platform's allocator words and the exit macro are deleted; the arena peak is counted by the two functions.",
+        "docs/size/steps/bss.md and register BSS: the library's static state read symbol by symbol, zenoh-pico's for the same work, the page threshold, the owner pool's lane (RL-6)."
+      ],
+      "verification_bullets": [
+        "size-verdict against the merge base: nostd -16, pdef -32, api +16, ship -32 flash; RAM -8, -8, -16, -16.",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 20 compile.",
+        "Windows x64: wz-capi-pico advanced process_pool tests 61 passed.",
+        "Lane: arena_exhaustion 1, the peak tests 2, chain_trust peak bound 1, tls_sessions 1, arena units 4; a_number_is_read_while_another_thread_holds_the_context 3/3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The owner pool's static (the largest part of .bss) is RL-6 step 3's; the TLS key store's slice table stays (a constant of the crypto library's source)."
+      ]
+    },
+    "Round 6816": {
+      "decision_summary": "Three reds on main are paid: the posix stream test reads an ordered close's loss as this side's, the lwip never-read-peer test runs in the form the link writes in, and the census allows the conformance protocol's session mode beside NodeRole as a different fact.",
+      "changes_bullets": [
+        "wz-runtime-posix stream test: an ordered close's loss is asserted as ClosedHere (the close semantics 6a9ab4f5223 set).",
+        "wz-link-lwip: build.rs relays the engine's link-owes declaration as cfg wz_runtime_link_owes; the never-read-peer test runs where links keep a frame's rest, and a new test bounds a whole-frame send by its wait (15d65f9d016 left owes_write only to links that keep a rest).",
+        "deploy/ssot_census.toml generated_twin: an allow row for shape:NodeRole=TmpReqSessionOpenSessionMode. The test protocol's session mode is the conformance document's numbered wire value, while NodeRole is a forwarding node's unnumbered hat, so the two are different facts and neither is derived from the other."
+      ],
+      "verification_bullets": [
+        "wz-runtime-posix a_close_leaves_its_peer_every_byte_the_stack_held_for_it: ran 1, ok.",
+        "wz-link-lwip --features alloc,tcp --lib: 101 passed.",
+        "ssot_generated_twin_gate --no-new: OK, 11 items, 10 red with 3665 bytes.",
+        "forms: 2 compile. No shipped code changes; images unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tests::listen::a_listeners_read_steps_each_face_that_holds_input_in_its_turn fails on main in the face and send-lock forms; the deterministic-tests lane owns it."
+      ]
     }
   },
   "inventory_entries": {

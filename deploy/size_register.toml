@@ -924,3 +924,7 @@ about = "PA: the payload pools as one arena, values as large as the memory with 
 [[document]]
 path = "docs/size/steps/listener-face-at-open.md"
 about = "A face a listener takes after the open allocates nothing: the pipeline's blocks are rows of the arena (replacement AO)"
+
+[[document]]
+path = "docs/size/steps/bss.md"
+about = "BSS: the library's static state in the context its first object lays, one word a fact the process keeps (replacement BSS)"

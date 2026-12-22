@@ -1820,6 +1820,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-storage/src/storage_volume.rs` | S6 | |
 | `crates/wz-switchboard-codegen/src/lib.rs` | S10 | |
 | `crates/wz-switchboard-schema/src/lib.rs` | S10 | |
+| `crates/wz-tls-mbedtls/src/arena.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/channel.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/datagram.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/es256.rs` | S9 | |
