@@ -1,0 +1,15 @@
+title = "the open's blank plan made in the place it is kept"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7d"
+change = "I4fb3286e8e750cf53569a37ba538e7bbe8f86e26"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Step 1 of ST-7d, on ST-7b's 7,640 B: s1 7,192 B estimated. from_config made the 448 B plan at
+# its frame and copied it into assemble_at's laid_out, so the plan stood twice on the chain.
+estimate = [-64, 64]
+deletes = ["from_config's ArenaPlan made in its frame and copied into laid_out"]
+adds = ["ArenaPlan::blank_in"]
+after = ["ST-7b"]
