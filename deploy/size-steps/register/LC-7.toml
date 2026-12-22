@@ -63,6 +63,12 @@ owner = "link-pick-1221"
 # 7c-2 (6912586d835): one numbers type, PlaceSn (section 12.6); TxNumbers, its three impls,
 #   as_numbers and ConduitTxSn deleted; a link conduit's numbers 24 B to 12 B where Sn is 32 bits.
 #   Ir: pending.
+# 7c-5 (5a26e91391f, 8b864ce04de): the link's lend, wait for room and hand-over one layer under
+#   the session's ask: LinkBody's and StreamFlow's entries that are a match or a branch and a
+#   call inlined (tx_lend, tx_slot_send, tx_offer, the room waits, tx_slot_abort), the flow's body
+#   the layer (lend_in, hand_over); the twelve heap cfg_attr of StreamFlow set by their callers.
+#   LinkBody's cold entries keep theirs. Clippy wz-runtime-coop (default, quic) rc 0; checks
+#   wz-capi-pico-lib, wz-session-mcu rc 0. Ir and four images: pending (d9).
 #   The send layers d9 read by line (get-lines3, Ir an op, compared stack in wz words): the put
 #   line's send 118 (wz dispatch_network_message_in 150 + push_within 115), append 65 (wz
 #   LinksLent 73 + TxRegion::lend 30 + tx_slot_send 120), encode+socket 53 (wz the write_face
