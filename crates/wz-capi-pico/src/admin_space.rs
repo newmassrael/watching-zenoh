@@ -365,12 +365,9 @@ impl Answerer {
         let Some(engine) = self.session.upgrade() else {
             return;
         };
-        let engine_ref: &crate::session::Engine = &engine;
-        let rows =
-            |at: usize| wz_capi_port::SessionApi::face_link_at(engine_ref, at).map(|(row, _)| row);
-        let faces = FaceRows::new(&rows);
+        let faces = EngineRows(&engine);
         let write =
-            |out: &mut dyn PieceOut| write_replies(out, &self.identity, faces, query.keyexpr);
+            |out: &mut dyn PieceOut| write_replies(out, &self.identity, &faces, query.keyexpr);
         let _ = with_written(&write, |records| {
             wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
                 send_records(out, records);
@@ -418,11 +415,23 @@ fn with_written<R>(
     None
 }
 
-wz_session_core::thin_fn! {
-    /// The rows of a session's established faces, read one at a time where the session keeps them
-    /// (`wz_capi_port::SessionApi::face_link_at`), with no copy of them all: the row at cursor
-    /// `at`, `None` past the last.
-    struct FaceRows: Fn(at: usize) -> Option<FaceLinkRow>;
+/// The rows of a session's established faces, read one at a time where the session keeps them
+/// (`wz_capi_port::SessionApi::face_link_at`), with no copy of them all. Named by a type
+/// parameter: a build's one implementor is called directly, the tests' rows by their own.
+trait FaceRows {
+    /// The row at cursor `at`; `None` past the last.
+    fn row_at(&self, at: usize) -> Option<FaceLinkRow>;
+}
+
+/// The faces of a session's engine.
+struct EngineRows<'a>(&'a crate::session::Engine);
+
+impl FaceRows for EngineRows<'_> {
+    // Out of line: the answer's walk and its documents read each face through this one body.
+    #[inline(never)]
+    fn row_at(&self, at: usize) -> Option<FaceLinkRow> {
+        wz_capi_port::SessionApi::face_link_at(self.0, at).map(|(row, _)| row)
+    }
 }
 
 /// A peer of the transport, as the documents name it.
@@ -443,10 +452,10 @@ impl Peer {
 /// The transport's peers: one for each unicast face, read off the row of its first link. The
 /// documents describe the unicast transport: a member of a joined group is a transport of its own,
 /// which the C surface lists and these documents do not.
-fn peers(faces: FaceRows<'_>) -> impl Iterator<Item = Peer> + '_ {
+fn peers<F: FaceRows>(faces: &F) -> impl Iterator<Item = Peer> + '_ {
     let mut at = 0usize;
     core::iter::from_fn(move || {
-        let row = faces.call(at)?;
+        let row = faces.row_at(at)?;
         // No engine holds a row at `usize::MAX`, so the walk ends there.
         at = at.saturating_add(1);
         Some(row)
@@ -481,7 +490,7 @@ const KEY_BYTES: usize = "@/".len() + 32 + "/pico/session/transports/0/peers/".l
 /// [`escape_pieces`]), so the records read back by splitting at them ([`send_records`]). Only a
 /// key the query reaches has its document written, so a narrow query pays for the documents it
 /// asked for and no others.
-fn write_replies(out: &mut dyn PieceOut, identity: &Identity, faces: FaceRows<'_>, query: &str) {
+fn write_replies<F: FaceRows>(out: &mut dyn PieceOut, identity: &Identity, faces: &F, query: &str) {
     let base = |key: &mut FixedText<KEY_BYTES>, tail: &str| {
         put(key, "@/");
         put(key, &identity.zid);
@@ -570,12 +579,12 @@ enum Depth {
 /// The document at `depth` ([`Depth`]), written by one body for every depth: the openings of
 /// the depths above the peers down to `depth`, the peers, then the same depths' closings. A
 /// document above the peers holds the transport, which is written only with `link`.
-fn tree_doc(
+fn tree_doc<F: FaceRows>(
     out: &mut dyn PieceOut,
     depth: Depth,
     identity: &Identity,
     link: Option<&TransportLink>,
-    faces: FaceRows<'_>,
+    faces: &F,
 ) {
     if depth == Depth::Root {
         put(out, "{\"session\":");
@@ -655,7 +664,7 @@ fn link_kind(protocol: &str) -> Option<LinkKind> {
 
 /// `[PEER, ...]`, one per established face. A peer pico cannot encode is left out, which only a
 /// face that came up after [`write_replies`] read the roles meets.
-fn peers_doc(out: &mut dyn PieceOut, faces: FaceRows<'_>) {
+fn peers_doc<F: FaceRows>(out: &mut dyn PieceOut, faces: &F) {
     put(out, "[");
     let mut first = true;
     for peer in peers(faces) {
@@ -718,11 +727,16 @@ mod tests {
     use core::cell::Cell;
     use wz_session_core::face::FaceSnapshot;
 
+    impl FaceRows for &[FaceLinkRow] {
+        fn row_at(&self, at: usize) -> Option<FaceLinkRow> {
+            self.get(at).copied()
+        }
+    }
+
     /// Every `(key, document)` [`write_replies`] writes, read back from its records.
     fn replies(identity: &Identity, faces: &[FaceLinkRow], query: &str) -> Vec<(String, String)> {
         let mut records = String::new();
-        let rows = |at: usize| faces.get(at).copied();
-        write_replies(&mut records, identity, FaceRows::new(&rows), query);
+        write_replies(&mut records, identity, &faces, query);
         let fields: Vec<&str> = records.split_terminator('\0').collect();
         let (pairs, rest) = fields.as_chunks::<2>();
         assert!(rest.is_empty(), "a record without its document: {rest:?}");
