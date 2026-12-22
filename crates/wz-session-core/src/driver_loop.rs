@@ -1712,9 +1712,9 @@ pub trait EventSink {
     /// for without: a read that waits for a send which waits for its peer to read, whose own read
     /// waits the same way, reads nothing until one of the sends gives up. A sink around another
     /// asks that one. Defaults to running it, for a host whose read makes every send.
-    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+    fn sends(&mut self, waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
         let _ = waits;
-        step();
+        step.call();
         true
     }
 

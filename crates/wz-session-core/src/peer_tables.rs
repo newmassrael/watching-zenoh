@@ -2320,7 +2320,14 @@ mod lent_tests {
         let sub = DeclKind::Subscriber;
         let mut said = |table: &mut RemoteDeclTable<BoxedDeclSink, BoxedUndeclSink>, declare| {
             let none = hashbrown::HashMap::new();
-            table.dispatch_declare_with_local(sub, &mut peer, &keys, &declare, &none, &|_| false);
+            table.dispatch_declare_with_local(
+                sub,
+                &mut peer,
+                &keys,
+                &declare,
+                &none,
+                crate::declare::remote::LocalMatch::new(&|_| false),
+            );
             peer.declared_count(&keys, sub)
         };
         let declare = |id| {

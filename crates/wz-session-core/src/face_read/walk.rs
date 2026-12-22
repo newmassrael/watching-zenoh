@@ -300,7 +300,7 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.hold();
     }
 
-    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+    fn sends(&mut self, waits: bool, step: crate::thin_call::Step<'_>) -> bool {
         self.0.sends(waits, step)
     }
 
@@ -1544,10 +1544,10 @@ mod tests {
                 self.0 += 1;
             }
 
-            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+            fn sends(&mut self, waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
                 self.1 += 1;
                 if waits {
-                    step();
+                    step.call();
                 }
                 waits
             }
@@ -1563,9 +1563,9 @@ mod tests {
         let mut asked = Asked(0, 0);
         let mut stepped = 0;
         Around(&mut asked).hold();
-        assert!(Around(&mut asked).sends(true, &mut || stepped += 1));
+        assert!(Around(&mut asked).sends(true, crate::thin_call::Step::new(&mut || stepped += 1)));
         assert!(
-            !Around(&mut asked).sends(false, &mut || stepped += 1),
+            !Around(&mut asked).sends(false, crate::thin_call::Step::new(&mut || stepped += 1)),
             "a step the hand did not run is told so"
         );
         assert_eq!((asked.0, asked.1), (1, 2));

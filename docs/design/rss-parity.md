@@ -397,12 +397,28 @@ functions lie and not what they are, so the images move by alignment alone, once
 | `capability_cost_gate.RUN_TEXT_SCRIPT`, `link_findings`'s committed default | deleted; the finding reads the plan a build was given | c |
 | `wz_package.Layout` default | the build's own plan (`package-plan`, then the link by it) | c |
 | `wz_cdylib_build::PICO_LINK_SCRIPTS` entry for the list | deleted: both links now name a plan by its content, so a new plan relinks without it | c |
-| `run_text.RUN_TEXT_SCRIPT` | kept as the Windows build's list, under that name | C4-5 |
-| `pico_windows_package.RUN_TEXT_LIST` | kept (D2) | C4-5 |
+| `run_text.RUN_TEXT_SCRIPT`, `run_text.py check`'s default list | deleted; `check` names its list | c |
+| `pico_windows_package.RUN_TEXT_LIST` | the one reader left: the path, and the selftest that holds the list's shape (D2) | C4-5 |
+| `lanes.toml` declarations of the list (C0hb, the three opcount lanes) | removed: none of their runs reads it | c |
 | `pico-compare.sh` `PICO_CMP_RUN_TEXT=committed`, `run-text`, `PICO_CMP_FAULT_ADD`; `perf_matrix.py` `run-text-check`'s default script, `pair_layout`'s committed fallback | the matrix lane's (D3) | b |
 | `lanes.toml` C0hb's declaration of the list (the matrix's selftest reads it) | the matrix lane's, with its selftest | b |
 
 When a, b and c are in, no Linux build reads the committed list, and one Windows build does.
+
+**Another GNU/Linux triple** (aarch64, i686) is laid out by the plan of the same build for the host:
+the trace runs on the host, so `wz_package.own_plan_of` and `capi_library_build.plan_of_build` build
+that first link too, trace it, and link the triple's compilation by its plan, held by `run_text.py
+same` and `check` like the host's; a link the plan does not lay out fails the build. Residue: the plan
+places functions by their names, so a function that exists on the triple alone (an arch's own
+intrinsic, a `cfg(target_arch)` body) lies where the linker puts it, as it did under the committed
+list, which was an x86-64 trace too. A trace on a machine of the triple is not a second path.
+
+**A pinning repository's `--release-form`** lays its library out the same way. `--print` built
+nothing before; with `--release-form` on GNU/Linux and no `--run-text` it now builds the first link,
+traces it (`pico-compare.sh package-plan`) and prints the link by that plan, and it says so on the
+first line of its stderr and in its help; the plan's path is the last line of stderr, under the
+target directory's `wz-capi-build/plan/`. `--run-text LIST` (the repository's own list) and
+`--without capi-run-text` (no layout) build nothing, as before.
 
 | image | a | b | c | RAM |
 |---|---|---|---|---|

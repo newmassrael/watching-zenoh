@@ -46,7 +46,6 @@ use crate::ext_header::{ext_identity, EXT_ENC_ZBUF};
 use crate::lent_layout::{chained, Layout};
 use crate::reply_stage::{PartsKind, ReplyParts};
 use crate::sample::QosLevel;
-use crate::tx_buf::WireWrite;
 
 /// The Reply body's header: `_Z_MID_Z_REPLY`, with no consolidation and no
 /// extension of its own (they ride the Put or Del inside it).
@@ -160,7 +159,7 @@ impl<'a> ResponseWriter<'a> {
     /// for the reply's parts.
     pub fn encode<K: SceSink<Error = CodecError>>(&self, sink: &mut K) -> Result<(), CodecError> {
         let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
-        let mut out = Layout::in_turn(&mut turn);
+        let mut out = Layout::in_turn(crate::tx_buf::InTurn::new(&mut turn));
         self.write_wire(&mut out)?;
         out.finish()
     }
@@ -245,7 +244,7 @@ impl<'a> ResponseWriter<'a> {
     }
 }
 
-impl WireWrite for ResponseWriter<'_> {
+impl ResponseWriter<'_> {
     /// The reply's bytes into `out`, each extension written from the field that states it: the
     /// envelope (its key, then the QoS, the responder and the timestamp stack, last as upstream's
     /// codec writes it (`commons/zenoh-codec/src/network/response.rs` @
@@ -258,7 +257,7 @@ impl WireWrite for ResponseWriter<'_> {
     /// line, so no caller holds a copy of it. Written by hand until the codec writes typed
     /// extensions (module doc); the codec's writer replaces it then.
     #[inline(never)]
-    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+    pub fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let parts = &self.parts;
         let name = self.key_name();
         // Every refusal comes before the first byte, so a sink in turn holds nothing of a refused
