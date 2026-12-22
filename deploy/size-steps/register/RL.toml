@@ -1,16 +1,37 @@
 title = "the shipped C library with no pointer in its constants: values, offsets and matches"
 design = "docs/size/steps/reloc-free.md"
 section = "2"
-status = "not-started"
+status = "folded"
+into = ["RL-1", "RL-2", "RL-3", "RL-4", "RL-6", "RL-8", "RL-9"]
 families = ["payload", "links", "text", "residue", "rest"]
 cases = ["*"]
-owner = "reloc-free-1219"
-# Read on the shared C library by section (note 1): .data.rel.ro 14,080 B and .rela.dyn 21,456 B at
-# 946d475d81, wz's own share to zenoh-pico's ~150 B and ~50 entries; static RAM 1,552 + 200 B of
-# process statics to one word each (RL-6). The estimate is the static images' .rodata the tables
-# lose, which hold no relocation there. Judged at the finished replacement (note 5).
+owner = "one-owner"
+# Target: the DLL's .data.rel.ro under zenoh-pico's 1,168 B. At the RL-3 step 1 tip (65db704116,
+# RL-1, RL-2, RL-4 step 1, RL-8 steps 1-2 and RL-9 in it) it is 8,864 B: 7,697 B to take off.
+# The steps left, by the bytes of the reading by trait (reloc-free.md 5.2; DLL share):
+#   RL-3 step 2, the scout port's call table           96
+#   RL-3 step 3, places of role-ranked types             0 (text: the open's refusal)
+#   RL-6 steps 1-4, the owner pool                       0 (not linked in the DLL; below)
+#   RL-8 the rest, 5.2's traits by type or enum      1,664
+#   RL-9 the rest, 10 borrowed closures                400
+#   RL-4 the rest, PROFILES, &str tables, whatami    1,744
+#   RL-5 pools' drops, marshalled free, descriptors    634
+#   RL-7 the generator's ErasedSink, *_ADMIT           712
+#   kept, the tables an outside API requires           598
+#   not yet read by symbol at 65db704116             3,016
+# Attributed: 5,250 B off, 3,614 B left; under 1,168 B needs the 3,016 B read and taken too.
+# Second target, zenoh-pico's structure: the process's static state is one word, all else in
+# the place the first open builds. So the RW pages within one page and .bss under zenoh-pico's
+# of the same form. The package library's .bss on main is 1,848 B; its second RW LOAD runs
+# 632 B into a next page, one RW page more. Its largest: owners::PROCESS 1,064 and
+# instruments::PROCESS 200. RL-6 step 4 (the pool built by the first open, the owners with it)
+# turns both into the one word: -1,256 B, past the 632 B over (estimate, measured at its tip).
+# Kept, each over 0 for a reason: core::fmt takes &mut dyn Write, one table a writer (430);
+# core::task needs a RawWakerVTable (32); std's thread spawn (64); the compiler's panic
+# Locations (72). The owner pool is linked where cfg wz_owners holds (the host builds): RL-6
+# step 1 takes PooledSession's table (88 B) there, steps 2-4 its static RAM and every
+# allocation after the open; on the DLL each is 0 B.
 estimate = [3000, 12000]
-# OwnerPool::PROCESS is RL-6's row now, taken by a live lane while this one has no worktree; the
-# socket's kept drop (Dropper, DropOf) is RL-3's.
+# The socket's kept drop (Dropper, DropOf) is RL-3's, OwnerPool::PROCESS RL-6's.
 deletes = ["SocketOps", "StreamTable::OPS", "DatagramTable::OPS"]
 after = ["RL-1"]

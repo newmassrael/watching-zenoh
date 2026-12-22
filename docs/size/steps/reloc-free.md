@@ -457,7 +457,10 @@ The steps, each landed as it is ready with its tests green:
    pool, under its lock, so an open meanwhile keeps them. Deleted: the linger (`LINGER_MS`, the
    `lingered` reading, `end` at a linger), the owner made where every owner holds a face
    (`choose`), where every owner is in a turn (`turn_begins`, `owe_held`) and beside a blocked one
-   (`block_here`), and `spawn` outside the open.
+   (`block_here`), and `spawn` outside the open. The pool and the process's instruments are
+   built in the place of the first open that needs them, the process's static state one word
+   that names it, as zenoh-pico keeps its state: `owners::PROCESS` (1,064 B of `.bss`) and
+   `instruments::PROCESS` (200 B) leave `.bss`, whose second RW page they overflow by 632 B.
 
 What step 4 changes in the tests, each rewritten to the new rule and none deleted:
 `owners_are_made_as_faces_come_and_never_past_the_width` (owners are the width's from the open,

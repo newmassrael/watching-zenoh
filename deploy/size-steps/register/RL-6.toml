@@ -43,5 +43,6 @@ deletes = [
     "the owner made in choose, turn_begins, owe_held and block_here",
     "spawn outside the open",
     "the driver's box in drive_owners and each owner's box in start_made",
+    "owners::PROCESS and instruments::PROCESS as statics: one word for both (step 4)",
 ]
 after = ["RL-1"]
