@@ -377,6 +377,29 @@ mod tests {
         assert_ne!(run, RunRef::of(b"abcdx"));
     }
 
+    /// A run lent as a walker hands what its own reader hands: its first slice and then its
+    /// rest's, in order, through the one callback it is given, so a run walked by another run is
+    /// read whole. Turned red by a walk that skips the first slice, hands the rest before it, or
+    /// does not hand the callback on to the rest.
+    #[test]
+    fn a_run_walked_as_a_rest_hands_its_first_slice_then_its_rest() {
+        let pieces = Pieces(&[&b"cd"[..], &b"e"[..]]);
+        let rest = Rest::walked(&pieces);
+        let Some(inner) = RunRef::along(b"ab", &rest) else {
+            return;
+        };
+        let mut handed = std::vec::Vec::new();
+        RunWalk::each(
+            &inner,
+            WalkBytes::new(&mut |slice: &[u8]| handed.push(slice.to_vec())),
+        );
+        assert_eq!(handed, [b"ab".to_vec(), b"cd".to_vec(), b"e".to_vec()]);
+        assert_eq!(RunWalk::len(&inner), 5);
+        let outer_rest = Rest::walked(&inner);
+        let outer = RunRef::along(b"_", &outer_rest).expect("a put's run holds a rest");
+        assert_eq!(outer, &b"_abcde"[..]);
+    }
+
     /// A walker that hands no byte leaves the run its first slice, lent flat, in every build.
     /// Turned red by `along` keeping an empty rest, which makes `flat` refuse a run of one slice.
     #[test]
