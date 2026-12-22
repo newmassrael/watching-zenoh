@@ -1,0 +1,22 @@
+title = "a lent row of the program's transport written where it lies"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7d"
+change = "If401aadeb469e7cfdc8a22ebb6189e1084a86973"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# s1's peak at aa9b6caa731 (7,176 B): place_session 3,936, assemble_unpublished 2,448,
+# SessionLinks::lend_program_queues 752, Link::over 32, new_machine 8. The lend is inlined down
+# to Rows::lend, which held the link Link::over returned before moving it into its row; each
+# row is now written field by field in its place. About -550 B on that branch; s1 then the
+# plan's branch, about 7,016.
+estimate = [-700, -400]
+deletes = [
+    "Link::over and Link::with_storage, the two bodies that made a link by value",
+    "Rows::push, which moved a row made in its caller's frame into the heap",
+    "the copy of write_fields! in session_actions.rs, now its own module",
+]
+adds = ["Link::write_over", "Row::write_over", "LentQueues::write_row", "Rows::push_with"]
+after = ["ST-7d11"]

@@ -11,6 +11,8 @@ owner = "stack-paths-1221"
 # from_config 320, lay_out_judged 400, put_table 80, put 40. d9's reading: seven 32 B refusals
 # in lay_out_judged's frame. Six of the limits are now judged by ArenaPlan::lent, out of line,
 # which writes a refusal into the plan; pool_rows' and the entity rows' are left. About -160 B.
+# Measured by d9 at aa9b6caa731: lay_out_judged 400 to 192, the plan's branch about 7,016, MT
+# .text -272; s1 7,176 (-48), its peak moved to the rows the links are lent (ST-7d12).
 estimate = [-160, 0]
 deletes = [
     "lay_out_judged's answers of six limit judgements, each holding a refusal",
