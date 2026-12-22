@@ -854,6 +854,10 @@ path = "docs/size/steps/query-decode.md"
 about = "Decoding one query by instructions beside zenoh-pico's: the five largest bodies, whose each is, and the bodies read twice"
 
 [[document]]
+path = "docs/size/steps/dec.md"
+about = "The receive decode as one straight read a message: zenoh-pico's decode line by line, the walk it replaces, targets and where it lives (replacement DEC)"
+
+[[document]]
 path = "docs/size/steps/get-order.md"
 about = "The get's order: one record written where it is read (replacement get-order)"
 
@@ -924,3 +928,11 @@ about = "PA: the payload pools as one arena, values as large as the memory with 
 [[document]]
 path = "docs/size/steps/listener-face-at-open.md"
 about = "A face a listener takes after the open allocates nothing: the pipeline's blocks are rows of the arena (replacement AO)"
+
+[[document]]
+path = "docs/size/steps/get.md"
+about = "GET: one get by instructions beside zenoh-pico's, layer by layer, what the run left unclassified and the steps that close it (replacement GET)"
+
+[[document]]
+path = "docs/size/steps/bss.md"
+about = "BSS: the library's static state in the context its first object lays, one word a fact the process keeps (replacement BSS)"

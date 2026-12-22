@@ -99,15 +99,171 @@ type Bound = ();
     feature = "link-peer",
     feature = "connectivity"
 ))]
-impl Binding for Option<binding::Bound> {
-    const UNBOUND: Self = None;
+use binding::zext_transfer_binding_options_t;
 
-    fn is_bound(&self) -> bool {
-        self.is_some()
+/// The doors of this ABI a binding is made of, under the names the binding calls them by.
+#[cfg(all(
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+mod port {
+    use wz_app_frame::transfer_endpoint::Outcome;
+
+    pub(super) use crate::abi::z_view_keyexpr_t;
+    pub(super) use crate::connectivity::{
+        z_closure_transport_event, z_loaned_transport_event_t, z_owned_closure_transport_event_t,
+        z_owned_transport_events_listener_t, z_transport_event_kind, z_transport_event_transport,
+        z_transport_zid,
+    };
+    pub(super) use crate::door_reads::{Clock, TimeBaseLoan};
+    // A core of an earlier minor version leaves both facts as the zeroed struct had them: off,
+    // which refuses the binding as a session that carries neither.
+    pub(super) use crate::e2e::session_facts as facts;
+    pub(super) use crate::ffi::catch;
+    pub(super) use crate::keyexpr::z_view_keyexpr_from_substr;
+    pub(super) use crate::pubsub::{
+        z_closure_sample, z_loaned_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t,
+        Z_SAMPLE_KIND_DELETE,
+    };
+    pub(super) use crate::result::ZEXT_ERR_POLICY_OFF as POLICY_OFF;
+    pub(super) use crate::session::z_loaned_session_t;
+
+    use crate::abi::z_owned_bytes_t;
+    use crate::connectivity::{
+        z_closure_transport_event_move, z_declare_transport_events_listener,
+        z_transport_events_listener_move, z_undeclare_transport_events_listener,
+    };
+    use crate::ext_interface::zext_interface_bytes_view;
+    use crate::keyexpr::z_view_keyexpr_loan;
+    use crate::link_peer::zext_sample_get_link_peer;
+    use crate::publication::{
+        zext_put, zext_put_options_t, zext_send_report_t, ZEXT_SEND_DROPPED, ZEXT_SEND_NO_ROUTE,
+    };
+    use crate::pubsub::{
+        z_closure_sample_move, z_declare_subscriber, z_sample_payload, z_subscriber_move,
+        z_undeclare_subscriber,
+    };
+    use crate::result::{ZResult, Z_OK};
+    use crate::zid::z_id_t;
+
+    /// Declare `subscriber` on `key`, handing it `closure`.
+    ///
+    /// # Safety
+    /// `session` is a loaned session; `key` a view of a live key.
+    pub(super) unsafe fn declare_subscriber(
+        session: &z_loaned_session_t,
+        subscriber: &mut z_owned_subscriber_t,
+        key: &z_view_keyexpr_t,
+        closure: &mut z_owned_closure_sample_t,
+    ) -> ZResult {
+        z_declare_subscriber(
+            session,
+            subscriber,
+            z_view_keyexpr_loan(key),
+            z_closure_sample_move(closure),
+            core::ptr::null(),
+        )
     }
 
-    fn now_ms(&self, given: u64) -> u64 {
-        self.as_ref().map_or(given, binding::Bound::now_ms)
+    /// Undeclare `subscriber`, leaving the gravestone, which a second undeclaration takes as done.
+    ///
+    /// # Safety
+    /// `subscriber` is one this ABI declared, or the gravestone.
+    pub(super) unsafe fn undeclare_subscriber(subscriber: &mut z_owned_subscriber_t) {
+        z_undeclare_subscriber(z_subscriber_move(subscriber));
+    }
+
+    /// Declare `listener` of the session's transports, handing it `closure`.
+    ///
+    /// # Safety
+    /// `session` is a loaned session.
+    pub(super) unsafe fn declare_listener(
+        session: &z_loaned_session_t,
+        listener: &mut z_owned_transport_events_listener_t,
+        closure: &mut z_owned_closure_transport_event_t,
+    ) -> ZResult {
+        z_declare_transport_events_listener(
+            session,
+            listener,
+            z_closure_transport_event_move(closure),
+            core::ptr::null(),
+        )
+    }
+
+    /// Undeclare `listener`, leaving the gravestone, which a second undeclaration takes as done.
+    ///
+    /// # Safety
+    /// `listener` is one this ABI declared, or the gravestone.
+    pub(super) unsafe fn undeclare_listener(listener: &mut z_owned_transport_events_listener_t) {
+        z_undeclare_transport_events_listener(z_transport_events_listener_move(listener));
+    }
+
+    /// The node at the far end of the link `sample` came over; `None` for a sample of the
+    /// session's own, which came over no link.
+    ///
+    /// # Safety
+    /// `sample` is a loaned sample of this ABI's.
+    pub(super) unsafe fn link_peer(sample: *const z_loaned_sample_t) -> Option<z_id_t> {
+        let mut peer = z_id_t { id: [0; 16] };
+        (zext_sample_get_link_peer(sample, &mut peer) == Z_OK).then_some(peer)
+    }
+
+    /// The bytes of `sample`'s payload, lent for the callback.
+    ///
+    /// # Safety
+    /// `sample` is a loaned sample of this ABI's, which outlives the bytes.
+    pub(super) unsafe fn payload<'a>(sample: *const z_loaned_sample_t) -> Option<&'a [u8]> {
+        let mut data = core::ptr::null();
+        let mut len = 0usize;
+        if zext_interface_bytes_view(z_sample_payload(sample), &mut data, &mut len) != Z_OK {
+            return None;
+        }
+        Some(super::bytes_arg(data, len))
+    }
+
+    /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it: a put
+    /// no link took to its node is unreachable; one dropped for congestion is put later; any other
+    /// the session took, or lost as the network loses one, which the protocol's answers and times
+    /// recover.
+    ///
+    /// # Safety
+    /// `session` is a loaned session; `key` a view of a live key.
+    pub(super) unsafe fn put(
+        session: &z_loaned_session_t,
+        key: &z_view_keyexpr_t,
+        bytes: &[u8],
+        node: Option<z_id_t>,
+    ) -> Outcome {
+        let mut report = zext_send_report_t {
+            struct_size: core::mem::size_of::<zext_send_report_t>(),
+            outcome: ZEXT_SEND_NO_ROUTE,
+            reserved: [0; 7],
+        };
+        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+        let copied = crate::bytes::z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+        if copied != Z_OK {
+            return Outcome::Unreachable;
+        }
+        let ext = zext_put_options_t {
+            destination: node.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
+            report: &mut report,
+            ..zext_put_options_t::default()
+        };
+        let code = zext_put(
+            session,
+            z_view_keyexpr_loan(key),
+            crate::bytes::z_bytes_move(&mut payload),
+            core::ptr::null(),
+            &ext,
+        );
+        match (code, report.outcome) {
+            // Congestion: the same sample is put again, and a receiver that takes none for its
+            // `stall_ms` is given up.
+            (_, ZEXT_SEND_DROPPED) => Outcome::Later,
+            (Z_OK, outcome) if outcome != ZEXT_SEND_NO_ROUTE => Outcome::Sent,
+            _ => Outcome::Unreachable,
+        }
     }
 }
 
@@ -568,6 +724,88 @@ pub unsafe extern "C" fn zext_transfer_endpoint_drop(this_: *mut zext_moved_tran
     crate::abi::obj_drop(this_.cast(), <zext_owned_transfer_endpoint_t>::facts());
 }
 
+/// Fill in the default binding options: the host's monotonic clock.
+///
+/// # Safety
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
+/// (`crate::option_defaults::write_defaults`).
+#[cfg(all(
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+#[no_mangle]
+pub unsafe extern "C" fn zext_transfer_binding_options_default(
+    this_: *mut zext_transfer_binding_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe { binding::options_default(this_) };
+}
+
+/// Bind the endpoint to `session`: the endpoint receives every sample of its channels' keys,
+/// `keys[n]` the key of the channel at `n` of the protocol's list (`count` of them, one for
+/// each channel), from the node at the far end of the link it came over; a transport of the
+/// session closed ends every transfer with its node; and `zext_transfer_endpoint_drive` puts what
+/// it owes, to one node over `zext_put`'s destination where the protocol says so. Its times are
+/// kept by the clock `options` names (null: the defaults), and the doors that hand it samples,
+/// puts or a time are refused on it from now on. The binding lasts until the endpoint is
+/// dropped, which undoes it first. `refusal` may be null; when it is not it holds the gravestone
+/// on success and the reason on `Z_EINVAL`.
+///
+/// Returns `Z_ERR_NULL` for a null endpoint, the gravestone, a null session or `keys` with a
+/// count, a null key, or a time base that is the gravestone; `Z_EINVAL` for an endpoint bound
+/// already, a count that is not the protocol's number of channels, a key that is not UTF-8 or
+/// that no put names (empty, or with a wildcard), or a `struct_size` short of the options;
+/// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set, a session whose engine names no
+/// link's node, and a time base in a build without the time base's doors; `ZEXT_ERR_POLICY_OFF`
+/// for a protocol that puts to one node on a session whose `targeted-publication` is off; the
+/// code of a declaration the session refused; `Z_OK` otherwise. Nothing is declared on an error.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `session` is null or a loaned session that outlives the
+/// endpoint; `keys` is readable for `count` pointers, each null or a NUL-terminated C string;
+/// `options` is null or a struct of its `struct_size`; `refusal` is null or writable.
+#[cfg(all(
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+#[no_mangle]
+pub unsafe extern "C" fn zext_transfer_endpoint_bind(
+    this_: *const zext_loaned_transfer_endpoint_t,
+    session: *const port::z_loaned_session_t,
+    keys: *const *const c_char,
+    count: usize,
+    options: *const zext_transfer_binding_options_t,
+    refusal: *mut z_owned_string_t,
+) -> ZResult {
+    binding::bind(word(this_), session, keys, count, options, refusal)
+}
+
+/// Drive a bound endpoint at its clock's now: let what waited for it happen, and put every sample
+/// it owes, saying what came of each; `next_ms` (may be null) receives how many milliseconds of
+/// the clock may pass before it is driven again, `UINT64_MAX` while nothing waits. A program
+/// drives it after its session's step, after a call that sends or cancels, and when `next_ms`
+/// has passed.
+///
+/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for an endpoint bound
+/// to no session; `Z_OK` otherwise.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `next_ms` is null or writable.
+#[cfg(all(
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+#[no_mangle]
+pub unsafe extern "C" fn zext_transfer_endpoint_drive(
+    this_: *const zext_loaned_transfer_endpoint_t,
+    next_ms: *mut u64,
+) -> ZResult {
+    binding::drive(word(this_), next_ms)
+}
+
 /// Let go of the endpoint a live handle holds, unbound from its links first.
 ///
 /// # Safety
@@ -620,6 +858,24 @@ pub unsafe extern "C" fn zext_internal_transfer_endpoint_check(
     );
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
+
+// Named for the reason `binding` is.
+#[cfg(all(
+    test,
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity",
+    feature = "peer",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "time-base"
+))]
+#[path = "transfer_endpoint/binding_tests.rs"]
+mod binding_tests;
 
 #[cfg(test)]
 mod tests {

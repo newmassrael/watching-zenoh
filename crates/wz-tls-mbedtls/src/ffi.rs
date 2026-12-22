@@ -164,6 +164,8 @@ macro_rules! locked_calls {
 
 locked_calls! {
     fn wz_tls_start(arena: *mut u8, len: usize) -> c_int;
+    #[cfg(feature = "vendored")]
+    fn wz_tls_started() -> c_int;
     fn wz_tls_arena_peak(bytes: *mut usize, blocks: *mut usize) -> c_int;
     fn wz_tls_arena_peak_reset();
     fn wz_tls_key_store(slots: *mut usize, keys: *mut usize);

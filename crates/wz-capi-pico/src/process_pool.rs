@@ -1503,6 +1503,11 @@ struct Context {
     /// The library's own log, which a sink the program sets is handed (`log-sink`).
     #[cfg(feature = "log-sink")]
     log: crate::log_sink::Log,
+    /// The C locale the advanced publisher's cache reads a time's number in ([`c_reader`]),
+    /// made as the context is laid so that no read after the open makes it: `None` where the C
+    /// library could not make it, and a number is then read as none.
+    #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+    c_locale: Option<crate::os::CLocale>,
 }
 
 impl Context {
@@ -1691,6 +1696,16 @@ impl Reserved {
         Some(unsafe { &(*context.as_ptr()).pools })
     }
 
+    /// The C locale of the context, the region reserved first when none is ([`Self::region`]):
+    /// `None` when no region could be reserved or its locale could not be made.
+    #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+    fn c_locale(&mut self) -> Option<&crate::os::CLocale> {
+        self.region()?;
+        let context = self.context?;
+        // SAFETY: as `pools`.
+        unsafe { (*context.as_ptr()).c_locale.as_ref() }
+    }
+
     /// Where the block of the context held came from, or `None`.
     #[cfg(test)]
     fn origin(&self) -> Option<Origin> {
@@ -1769,6 +1784,8 @@ impl Reserved {
             core::ptr::addr_of_mut!((*at).pools).write(Pools::unlaid());
             #[cfg(feature = "commit-rows")]
             core::ptr::addr_of_mut!((*at).late).write(None);
+            #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+            core::ptr::addr_of_mut!((*at).c_locale).write(crate::os::CLocale::made());
         }
         #[cfg(feature = "log-sink")]
         {
@@ -2492,6 +2509,16 @@ pub(crate) fn take_block(bytes: usize, holder: usize) -> Option<(NonNull<u8>, us
     RESERVED.with(|reserved| reserved.region()?.take_payload(bytes, holder))
 }
 
+/// A reader of numbers in the C locale of the library's context, copied under the lock it is held
+/// behind and read after it, so that a read waits for no other holder of the lock and takes it
+/// again from no path: `None` when no region could be reserved or its locale could not be made.
+/// It reads while the context stands: a time is read by the cache of an open session's advanced
+/// publisher, and the context is let go of by no release while a session is open (`release`).
+#[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+pub(crate) fn c_reader() -> Option<crate::os::CReader> {
+    RESERVED.with(|reserved| reserved.c_locale().map(crate::os::CLocale::reader))
+}
+
 /// The limits every session of this ABI opens under before its config states any: the snapshot
 /// `z_open` starts from (`crate::session::opening_limits`).
 #[cfg(any(test, feature = "object-pool"))]
@@ -2797,6 +2824,62 @@ fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
         unsafe { Context::let_go(context) }
     }
     true
+}
+
+/// A number read beside another thread of the host that holds the lock the context is held behind:
+/// the host's threads are the subject (`docs/deterministic-tests/system-layer.tsv`).
+#[cfg(all(test, feature = "advanced", feature = "os-host", any(unix, windows)))]
+mod lock_tests {
+    use super::*;
+
+    /// A number is read while another thread holds the lock the context is held behind: the read
+    /// takes the locale's handle under the lock and reads after it, so no holder of the lock keeps
+    /// a time from being read and no path of the read takes the lock again. Turned red by a read
+    /// under the lock (`c_reader` reading inside `RESERVED.with`), which waits here until the
+    /// test gives up on it.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
+    fn a_number_is_read_while_another_thread_holds_the_context() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        // A handle of the C library's is no thread's own: the reader thread is handed it.
+        struct Handed(crate::os::CReader);
+        // SAFETY: the locale is read by one thread at a time here, as the C library allows.
+        unsafe impl Send for Handed {}
+        let reader = Handed(c_reader().expect("the test binary's region and its C locale"));
+        let (held, is_held) = mpsc::channel();
+        let (go, may_go) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            RESERVED.with(|_| {
+                held.send(())
+                    .expect("the test waits for the lock to be held");
+                let _ = may_go.recv_timeout(Duration::from_secs(30));
+            });
+        });
+        is_held.recv().expect("the holder holds the lock");
+        let (read, was_read) = mpsc::channel();
+        let readers = std::thread::spawn(move || {
+            // Moved whole, as a closure moves only the field it names.
+            let handed = reader;
+            // SAFETY: a NUL-terminated literal and no end, and the locale is the test binary's
+            // context's, which is never let go while the test runs.
+            let number = unsafe { handed.0.strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
+            let _ = read.send(number);
+        });
+        let answered = was_read.recv_timeout(Duration::from_secs(10));
+        let _ = go.send(());
+        holder.join().expect("the holder lets go");
+        readers.join().expect("the reader ends");
+        assert_eq!(
+            answered,
+            Ok(1.5),
+            "the read waited for the lock another thread held"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3579,6 +3662,40 @@ mod tests {
             reserved.region().map(|pools| pools.table.base()),
             Some(base)
         );
+    }
+
+    /// The context makes the C locale as it is laid, and a number is read in it with a point.
+    /// Turned red by a lay that leaves the locale out (`Reserved::lay`), or a locale whose radix
+    /// is not the C one.
+    #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
+    fn the_context_makes_the_c_locale_as_it_is_laid() {
+        let plan = BUILT_PLAN.expect("the build's counts make pools");
+        let mut reserved = reserve_from_heap(&plan).expect("the test's heap has the memory");
+        let read = reserved.c_locale().map(|locale| {
+            // SAFETY: a NUL-terminated literal and no end, and the locale is the context's, which
+            // `reserved` holds.
+            unsafe {
+                locale
+                    .reader()
+                    .strtod(c"1.5".as_ptr(), core::ptr::null_mut())
+            }
+        });
+        assert_eq!(read, Some(1.5));
+    }
+
+    /// No C locale is read where the build's memory has no region to give. Turned red by a
+    /// locale read with no context laid.
+    #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
+    #[test]
+    fn no_c_locale_is_read_where_no_region_is_reserved() {
+        let mut reserved = Reserved::apart_from(|_| None);
+        assert!(reserved.c_locale().is_none());
     }
 
     /// The build's default pools hold what a pico program holds when the largest channel zenoh-pico's
