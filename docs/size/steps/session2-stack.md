@@ -259,9 +259,16 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 
 - **S2Q-4: the look holds its loop.** Each effect of the engine's I/O is carried by a body of its
   own, so the dial's chain holds the carry loop and the dial's own frame, not every effect's
-  values at once. `SessionState::look` from 3,056 to about 600 with the dial's frame **E**
-  (-1,800 to -2,600): the recovery about 7,700 and the open's dial about 7,900 **E**, the address's text still in them. It shortens
-  the open's chain of a link's session as well, by the same frame.
+  values at once. The measuring session read the frame slot by slot (Q5) **M**: 3,000 B of locals,
+  1,522 named; the dial's arm alone uses 1,920 of them and reaches the frame's end, all of it on a
+  group's join (`DirectIo::join`, `place_group_link`): `SessionInitParams` 1,088, two copies
+  of 584, the group's open answer 184. Next reach the dial's bound read (`life_times`, to 2,588)
+  and the bring-up (to 2,496). So S2Q-4 goes by those, each a step measured at its tip: the
+  group's join out of the look first (about -560 **E**), then `life_times` and the bring-up, then
+  the rest. `SessionState::look` to about 600 with the dial's frame at the end **E** (-1,800 to
+  -2,600): the recovery about 7,700 and the open's dial about 7,900 **E**, the address's text
+  still in them. It shortens the open's chain of a link's session as well, by the same frame. The
+  params value itself, read where it lies, is the ST lane's (ST-8d); S2Q-4 moves bodies only.
 - **S2Q-5: a dial hands the program its endpoint's own text.** Why the dial writes an address,
   read by line: the program's transport opens a link it is handed by its locator's text
   (`AppTransport::begin_open`, `app_transport.rs`, the port's `open` call); `AppLinks::begin`
@@ -359,8 +366,8 @@ green.
 - **Q3** (main session): the query speed run at S2Q-1's tip, the instructions a query takes beside
   zenoh-pico's.
 - **Q4** (measuring session): S2Q-1's tip read in the scene: answered, section 4 and 4.1.
-- **Q5** (measuring session): `SessionState::look`'s frame read value by value, as section 2 reads
-  the query's, so S2Q-4's estimate is one reading.
+- **Q5** (measuring session): `SessionState::look`'s frame read value by value: answered, section
+  4.1.
 - **Q6** (measuring session): the symbols whose bytes moved in S2Q-1's `.text`: answered, section 4.
 
 ## 9. The next share: the link's lend under the callback
