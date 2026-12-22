@@ -1,0 +1,16 @@
+title = "the code generator's sink and walk called by type, with no table"
+design = "docs/size/steps/reloc-free.md"
+section = "3.7"
+status = "not-started"
+families = ["rest"]
+cases = ["*"]
+owner = "one-owner"
+# Step of RL. Read on the MT twin x86_64 library of 65db704116: sce_forge_runtime's ErasedSink as
+# ByteSink (32 B) and bounded::write_walked's closure table (40 B). Generated code: asked of the
+# code generator, landed with the pin that carries it.
+estimate = [72, 72]
+deletes = [
+    "ErasedSink as a dyn ByteSink",
+    "write_walked's closure table",
+]
+after = ["RL-1"]

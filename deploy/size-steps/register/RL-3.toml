@@ -29,5 +29,6 @@ deletes = [
     "OneSocket::dropper",
     "the assert that a held socket's type is ranked",
     "the run-time refusal of a hold of a type of no rank (step 3)",
+    "LookupPort's seven call addresses (step 2)",
 ]
 after = ["RL-1"]

@@ -17,5 +17,7 @@ estimate = [2128, 4500]
 deletes = [
     "config_members' walk over &'static [Member]",
     "every Member and &str of the document's members in the image",
+    "PROFILES as a table of addresses (416 B)",
+    "the 86 &str and slice references of .data.rel.ro (1,376 B)",
 ]
 after = ["RL-1"]

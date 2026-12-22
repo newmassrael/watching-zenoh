@@ -432,7 +432,7 @@ branch's base.
 `owners_waker` (`direct.rs` :9958) is made once, by the open (`engine.rs` :14739), so it is within
 the rulings and stays.
 
-The steps, each landed as it is ready with its tests green:
+The steps, each landed as it is ready with its tests green, step 4 before step 3:
 
 1. **The reach.** `PooledSession` stays the trait a session answers the pool by, called by its type:
    `Reach::of::<S>(hold)` keeps the hold and the one function `calls::<S>` that matches the pool's
@@ -445,11 +445,17 @@ The steps, each landed as it is ready with its tests green:
    pool's list at the session's first give or owe and unlinked by its last reclaim. Deleted:
    `State::register`, `State::owed`, `seat`, the `Option<Registered>` returns of `given_back` and
    `unmarked` with the `unheld` lists, the owed's partition.
-3. **The owner's faces in the run places.** An owner walks the list and the rows marked its own;
-   what it kept of a face (`Owned`: the entry its set holds it by, room, owed) is the row's in its
-   run place, written only by the row's owner, as the mark says. Deleted: `OwnerLoop::entries`,
-   `Entry`, `OwnedRun::faces`, the path tasks' `given` and `faces` lists
-   (`path_tasks/reads.rs` :43, :46).
+3. **The owner's faces in the session's room, after step 4.** What an owner keeps of a face
+   (`Owned`: the entry its set holds it by, room, owed) lies in a room of the session's arena that
+   its open lays out beside the claims (`ArenaPlan::lay_claims`): a column for each owner of the
+   width and a place in it for each row of the plan (`claim_rows`), written by that owner alone.
+   A row handed from a stuck owner to another is in both columns until the first lets go of it, so
+   a chain of stuck owners keeps each one's entry, and no give is refused for want of a place.
+   The room's size is the plan's rows times the width, no constant chosen by hand; the width is
+   every owner there is once step 4 makes no owner past it, so this step follows step 4. An owner
+   walks the pool's list by number, a hold of the next session taken under the lock and its rows
+   turned with the lock let go of. Deleted: `OwnerLoop::entries`, `Entry`, `OwnedRun::faces`, the
+   path tasks' `given` and `faces` lists (`path_tasks/reads.rs` :43, :46).
 4. **The owners at the open.** The open of a session whose faces go to the pool makes the owners
    the width names that do not run, each with its set made by that session's stack (threads, or
    owners handed to the driver), and refuses a width past the capacity (the 2026-12-22 ruling). An

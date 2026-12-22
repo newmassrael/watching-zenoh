@@ -14,9 +14,21 @@ owner = "one-owner"
 # face in the session's rows alone. The heap pool of the first form was withdrawn (3.8). Step 3
 # (3.8.3, after RL-3) takes off the pool's allocations after the open, against the ruling of
 # 2026-12-19: each a place the build states, made at the open, a growth past it refused there.
-# Four steps (3.8.3): the reach, the register in the sessions, the owner's faces in the run
-# places, the owners at the open. Each records its deleted bodies, images, RAM and the RSS of
+# Four steps (3.8.3): the reach, the register in the sessions, the owners at the open, then
+# the owner's faces in the session's room. Each records its deleted bodies, images, RAM and the RSS of
 # the listening host's test.
+# RAM of RL-6 step 3 judged whole (estimates; d9 measures RSS at the tips): S sessions in the
+# pool, F the rows of a session's plan (claim_rows), W the width (2).
+#   step 3, each session's owner record room, F x W x 24 B   + S x F x 48 (W = 2)
+#   step 4, owners::PROCESS 1,064 + instruments 200 to a word  -1,256
+#   steps 2-3, heap gone: the register's and owed's Vecs, each
+#     owner's entries (an Entry ~96 B, 4 at least a Vec) and
+#     faces (an Owned ~32 B, 4 at least a Vec)                - S x (40 + W x 128) - W x 384
+#   step 4, owners past the width: a thread and its stack each  - each one made
+# Per session +48F against -296: at or under 0 for F <= 6; past it the 1,256 B and the 768 B
+# of entries pay while S x (48F - 296) <= 2,024 (F = 8: 23 sessions). The stacks of the extra
+# owners are the larger share wherever one was made (a blocked callback, a turn while every
+# other owner is in one).
 estimate = [384, 1420]
 deletes = [
     "Face",
