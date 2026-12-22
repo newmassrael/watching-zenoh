@@ -117,7 +117,11 @@ mod tests {
         assert_eq!(table.area(), unsafe { start.add(GRANULE + control) });
         assert_eq!(table.area_bytes(), 1024 - GRANULE - control);
         assert_eq!(table.free_bytes(), table.area_bytes());
-        let least = control + LEAST_BLOCK;
+        let least = CacheTable::control_bytes(GRANULE) + LEAST_BLOCK;
+        assert_eq!(
+            CacheTable::control_bytes(least),
+            CacheTable::control_bytes(GRANULE)
+        );
         // SAFETY: as above.
         assert!(unsafe { table_over(start, least - 1) }.is_none());
         // SAFETY: as above.
