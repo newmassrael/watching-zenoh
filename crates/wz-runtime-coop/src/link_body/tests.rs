@@ -202,6 +202,7 @@ fn datagram_in<'a>(place: &'a mut MaybeUninit<LinkBody>, wire: &Rc<Wire>) -> &'a
             RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
         )
+        .expect("the place holds the socket's type")
     })
 }
 
@@ -214,6 +215,7 @@ fn stream_in<'a>(place: &'a mut MaybeUninit<LinkBody>, wire: &Rc<Wire>) -> &'a m
             RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
         )
+        .expect("the place holds the socket's type")
     })
 }
 
@@ -471,6 +473,7 @@ fn stream_flow_in<'a, P: PlacedSockets>(
         RxRegion::own(vec![0u8; 64]),
         TxRegion::heap(2, 32),
     )
+    .expect("the place holds the socket's type")
 }
 
 /// The datagram flow over `wire` to `PEER`, made in `place` over the sockets of `P`.
@@ -485,6 +488,7 @@ fn datagram_flow_in<'a, P: PlacedSockets>(
         RxRegion::own(vec![0u8; 64]),
         TxRegion::heap(2, 32),
     )
+    .expect("the place holds the socket's type")
 }
 
 /// A place that carries no stream refuses a stream link made over it, where it is made: the
@@ -562,18 +566,24 @@ fn a_link_over_a_place_of_one_flow_answers_as_that_flow() {
 #[test]
 fn a_flow_made_by_value_is_the_link_of_its_kind() {
     let wire = Rc::new(Wire::default());
-    let datagram: LinkBody = LinkBody::from(StreamFlow::initiator_in(
-        Datagrams(Rc::clone(&wire)),
-        PEER,
-        RxRegion::own(vec![0u8; 64]),
-        TxRegion::heap(2, 32),
-    ));
+    let datagram: LinkBody = LinkBody::from(
+        StreamFlow::initiator_in(
+            Datagrams(Rc::clone(&wire)),
+            PEER,
+            RxRegion::own(vec![0u8; 64]),
+            TxRegion::heap(2, 32),
+        )
+        .expect("the place holds the socket's type"),
+    );
     assert!(matches!(&datagram, LinkBody::Flow(flow) if flow.is_datagram()));
-    let stream: LinkBody = LinkBody::from(StreamFlow::over(
-        Stream(Rc::clone(&wire)),
-        RxRegion::own(vec![0u8; 64]),
-        TxRegion::heap(2, 32),
-    ));
+    let stream: LinkBody = LinkBody::from(
+        StreamFlow::over(
+            Stream(Rc::clone(&wire)),
+            RxRegion::own(vec![0u8; 64]),
+            TxRegion::heap(2, 32),
+        )
+        .expect("the place holds the socket's type"),
+    );
     assert!(matches!(&stream, LinkBody::Flow(flow) if !flow.is_datagram()));
     stream.close(wz_session_core::link::CloseWait::Room);
     assert!(
@@ -605,11 +615,14 @@ fn a_link_its_owner_waits_for_names_its_sockets_wait() {
         datagram.assume_init_drop();
         stream.assume_init_drop();
     }
-    let by_value: LinkBody = LinkBody::from(StreamFlow::over(
-        Stream(Rc::clone(&wire)),
-        RxRegion::own(vec![0u8; 64]),
-        TxRegion::heap(2, 32),
-    ))
+    let by_value: LinkBody = LinkBody::from(
+        StreamFlow::over(
+            Stream(Rc::clone(&wire)),
+            RxRegion::own(vec![0u8; 64]),
+            TxRegion::heap(2, 32),
+        )
+        .expect("the place holds the socket's type"),
+    )
     .waited_by_owner();
     assert!(matches!(
         by_value.input_wait(),
@@ -647,11 +660,14 @@ fn a_stream_link_answers_what_its_stream_has_left_until_its_peers_expiry() {
         datagram.assume_init_drop();
         stream.assume_init_drop();
     }
-    let shared: Rc<LinkBody> = Rc::new(LinkBody::from(StreamFlow::over(
-        Stream(Rc::clone(&wire)),
-        RxRegion::own(vec![0u8; 64]),
-        TxRegion::heap(2, 32),
-    )));
+    let shared: Rc<LinkBody> = Rc::new(LinkBody::from(
+        StreamFlow::over(
+            Stream(Rc::clone(&wire)),
+            RxRegion::own(vec![0u8; 64]),
+            TxRegion::heap(2, 32),
+        )
+        .expect("the place holds the socket's type"),
+    ));
     assert_eq!(
         <Rc<LinkBody> as SessionDatagramLink>::expiry_left_ms(&shared),
         Some(1_500)

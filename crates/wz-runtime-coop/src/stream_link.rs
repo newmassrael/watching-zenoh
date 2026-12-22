@@ -1189,8 +1189,12 @@ impl<'a> StreamEnds<'a> {
 }
 
 /// The link a stack holds over the connected `socket` in the place `P`, receiving into `rx` and
-/// building its frames in `tx`.
-pub fn link_over<S, P, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamFlow<P, C>
+/// building its frames in `tx`; unsupported where the place holds no stream of its type.
+pub fn link_over<S, P, C>(
+    socket: S,
+    rx: RxRegion<C>,
+    tx: TxRegion<C>,
+) -> Result<StreamFlow<P, C>, LinkOpenError>
 where
     S: StreamSocket + 'static,
     P: PlacedSockets,
@@ -1206,7 +1210,7 @@ pub fn link_over_in<S, P, C>(
     socket: S,
     rx: RxRegion<C>,
     tx: TxRegion<C>,
-) -> &mut StreamFlow<P, C>
+) -> Result<&mut StreamFlow<P, C>, LinkOpenError>
 where
     S: StreamSocket + 'static,
     P: PlacedSockets,
@@ -2521,24 +2525,29 @@ enum OpeningFlow<P: PlacedSockets> {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
-    /// Over the connected `socket`.
-    pub(crate) fn stream<S: StreamSocket + 'static>(socket: S) -> Self
+    /// Over the connected `socket`; a link the build cannot open ([`LinkOpenError::Unsupported`])
+    /// where the place holds no stream of its type.
+    pub(crate) fn stream<S: StreamSocket + 'static>(socket: S) -> Result<Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
-        Self {
-            socket: ErasedSocket::stream(socket),
+        Ok(Self {
+            socket: ErasedSocket::stream(socket).ok_or(LinkOpenError::Unsupported)?,
             flow: OpeningFlow::Stream(carried::<P::Streams, _>(())),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
-        }
+        })
     }
 
     /// Over `socket`, its link bound to `peer`, or, with none, to whoever first opens a session.
-    /// Only through [`DatagramSocket::kept_by`], so never over a socket type with no value.
-    pub(crate) fn datagram<S: DatagramSocket + 'static>(socket: S, peer: Option<SocketAddr>) -> Self
+    /// Only through [`DatagramSocket::kept_by`], so never over a socket type with no value. A link
+    /// the build cannot open where the place holds no datagram socket of its type.
+    pub(crate) fn datagram<S: DatagramSocket + 'static>(
+        socket: S,
+        peer: Option<SocketAddr>,
+    ) -> Result<Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
@@ -2552,21 +2561,24 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
     pub(crate) fn shared_datagram<S: DatagramSocket + Send + Sync + 'static>(
         socket: S,
         peer: Option<SocketAddr>,
-    ) -> Self {
+    ) -> Result<Self, LinkOpenError> {
         S::kept_by(socket, |socket| {
             Self::over_datagram(ErasedSocket::shared_datagram(socket), peer)
         })
     }
 
-    fn over_datagram(socket: ErasedSocket<P, C, AnySide>, peer: Option<SocketAddr>) -> Self {
-        Self {
-            socket,
+    fn over_datagram(
+        socket: Option<ErasedSocket<P, C, AnySide>>,
+        peer: Option<SocketAddr>,
+    ) -> Result<Self, LinkOpenError> {
+        Ok(Self {
+            socket: socket.ok_or(LinkOpenError::Unsupported)?,
             flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
-        }
+        })
     }
 
     /// The same opening, of the link a group's datagrams leave by: it reads nothing, so no receive
@@ -3017,7 +3029,7 @@ impl<P: PlacedSockets> StreamFlow<P> {
         socket: S,
         rx_capacity: usize,
         tx: TxRegion,
-    ) -> Self {
+    ) -> Result<Self, LinkOpenError> {
         Self::over(socket, RxRegion::own(vec![0u8; rx_capacity]), tx)
     }
 }
@@ -3025,7 +3037,11 @@ impl<P: PlacedSockets> StreamFlow<P> {
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The link over the connected `socket`, receiving into `rx_buf` and building its frames in
     /// `tx`.
-    pub fn over<S: StreamSocket + 'static>(socket: S, rx_buf: RxRegion<C>, tx: TxRegion<C>) -> Self
+    pub fn over<S: StreamSocket + 'static>(
+        socket: S,
+        rx_buf: RxRegion<C>,
+        tx: TxRegion<C>,
+    ) -> Result<Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
@@ -3039,7 +3055,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         socket: S,
         rx_buf: RxRegion<C>,
         tx: TxRegion<C>,
-    ) -> &mut Self
+    ) -> Result<&mut Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
@@ -3048,21 +3064,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// The link over the connected `socket`, its batches framed by `framing`, receiving into
     /// `rx_buf`, whose first `held` bytes were read off the stream already (what followed a
-    /// handshake the link's maker ran in it), and building its frames in `tx`.
+    /// handshake the link's maker ran in it), and building its frames in `tx`. A link the build
+    /// cannot open ([`LinkOpenError::Unsupported`]) where the place holds no stream of its type.
     pub fn framed<S: StreamSocket + 'static>(
         socket: S,
         rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
         framing: StreamFraming,
-    ) -> Self
+    ) -> Result<Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
         let mut place = MaybeUninit::uninit();
-        Self::framed_in(&mut place, socket, rx_buf, held, tx, framing);
+        Self::framed_in(&mut place, socket, rx_buf, held, tx, framing)?;
         // SAFETY: `framed_in` wrote every field of the driver in `place`.
-        unsafe { place.assume_init() }
+        Ok(unsafe { place.assume_init() })
     }
 
     /// [`Self::framed`] written field by field in `place`, where the link stays, and lent: a
@@ -3075,18 +3092,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         held: usize,
         tx: TxRegion<C>,
         framing: StreamFraming,
-    ) -> &mut Self
+    ) -> Result<&mut Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
-        Self::erased_in(
-            place,
-            ErasedSocket::stream(socket),
-            rx_buf,
-            held,
-            tx,
-            framing,
-        )
+        let socket = ErasedSocket::stream(socket).ok_or(LinkOpenError::Unsupported)?;
+        Ok(Self::erased_in(place, socket, rx_buf, held, tx, framing))
     }
 
     /// [`Self::framed_in`] over a stream already held as a link holds its socket: written by no
@@ -5775,6 +5786,7 @@ mod tests {
         /// The link a stack makes over a fresh stream.
         fn made() -> StreamFlow {
             link_over(Named(Pipe::default()), buffer(), slots())
+                .expect("the place holds the socket's type")
         }
 
         let mut waited = made();
@@ -5867,7 +5879,8 @@ mod tests {
             OnNic(std::boxed::Box::new((Pipe::default(), Cell::new(0)))),
             buffer(),
             slots(),
-        );
+        )
+        .expect("the place holds the socket's type");
         let subject = link.link_subject().expect("a stream link reports itself");
         assert_eq!(subject.kind, Some(LinkKind::Tcp));
         assert!(
@@ -5895,7 +5908,8 @@ mod tests {
             OnNic(std::boxed::Box::new((elsewhere, Cell::new(0)))),
             buffer(),
             slots(),
-        );
+        )
+        .expect("the place holds the socket's type");
         assert_eq!(
             link.link_subject()
                 .and_then(|subject| subject.interfaces.clone()),
@@ -5907,7 +5921,8 @@ mod tests {
             OnNic(std::boxed::Box::new((Pipe::default(), Cell::new(0)))),
             buffer(),
             slots(),
-        );
+        )
+        .expect("the place holds the socket's type");
         held.hold_interfaces_to(InterfaceBounds {
             count: 0,
             ..InterfaceBounds::BUILD
@@ -5919,7 +5934,8 @@ mod tests {
             "a NIC past the bounds the link's stack was lent is not told"
         );
 
-        let control: StreamFlow = link_over(Pipe::<false>::default(), buffer(), slots());
+        let control: StreamFlow = link_over(Pipe::<false>::default(), buffer(), slots())
+            .expect("the place holds the socket's type");
         let subject = control
             .link_subject()
             .expect("a stream link reports itself");
@@ -6066,7 +6082,8 @@ mod tests {
             ))),
             buffer(),
             slots(),
-        );
+        )
+        .expect("the place holds the socket's type");
         let subject = named.link_subject().expect("a stream link reports itself");
         assert_eq!(subject.cert_common_name.as_deref(), Some("router.example"));
         assert!(named.link_subject().is_some());
@@ -6080,7 +6097,8 @@ mod tests {
             Certified(std::boxed::Box::new((Pipe::default(), None, Cell::new(0)))),
             buffer(),
             slots(),
-        );
+        )
+        .expect("the place holds the socket's type");
         let subject = unnamed
             .link_subject()
             .expect("a stream link reports itself");
@@ -6143,7 +6161,7 @@ mod tests {
         fn made(unread: bool) -> StreamFlow {
             let pipe = Pipe::default();
             pipe.unread.set(unread);
-            link_over(Sealed(pipe), buffer(), slots())
+            link_over(Sealed(pipe), buffer(), slots()).expect("the place holds the socket's type")
         }
 
         for owner_waits in [true, false] {
@@ -6203,7 +6221,8 @@ mod tests {
             }
         }
 
-        let link: StreamFlow = link_over(Named(Pipe::default()), buffer(), slots());
+        let link: StreamFlow = link_over(Named(Pipe::default()), buffer(), slots())
+            .expect("the place holds the socket's type");
         assert_eq!(link.room_wait(), Some(WaitOn::Socket(PIPE_HANDLE)));
         assert_eq!(
             link.input_wait(),
@@ -6280,6 +6299,7 @@ mod tests {
     /// A link whose buffer takes a batch of 32 bytes behind its length.
     fn link() -> Link {
         StreamFlow::over(Pipe::<false>::default(), buffer(), slots())
+            .expect("the place holds the socket's type")
     }
 
     /// A link whose buffers are its pipeline's, as `PipelineBuffers` opens one: a receive buffer of
@@ -6291,6 +6311,7 @@ mod tests {
             RxRegion::kept(1, len).expect("the heap has room"),
             TxRegion::lanes(len).expect("the heap has room"),
         )
+        .expect("the place holds the socket's type")
     }
 
     /// The queue an established session shapes a link's records into: `qos`, every lane two
@@ -6471,7 +6492,8 @@ mod tests {
     fn a_stream_link_written_where_it_lies_is_the_link_a_value_is() {
         let mut place = core::mem::MaybeUninit::<Link>::uninit();
         let at = place.as_ptr();
-        let link = Link::over_in(&mut place, Pipe::<false>::default(), buffer(), slots());
+        let link = Link::over_in(&mut place, Pipe::<false>::default(), buffer(), slots())
+            .expect("the place holds the socket's type");
         assert!(core::ptr::eq(link, at), "the link lies where it was handed");
         let value = self::link();
         assert_eq!(
@@ -6516,12 +6538,58 @@ mod tests {
         );
     }
 
+    /// A link over a stream of a type its place does not hold is refused at its open as one the
+    /// build cannot open, with no panic. The CONTROL is the same stream in a place that names it.
+    /// Turned red by an open that panics on a socket its place gives no rank, or that holds one.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_over_a_stream_its_place_does_not_hold_is_refused_as_unsupported() {
+        /// The test's pipe, as a stream no place of [`Tested`] names.
+        struct Unnamed(Pipe);
+
+        impl StreamSocket for Unnamed {
+            type Error = Broken;
+            type Carried = crate::erased_socket::Present;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends()
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0.shutdown();
+            }
+        }
+
+        let refused: Result<StreamFlow, LinkOpenError> =
+            link_over(Unnamed(Pipe::default()), buffer(), slots());
+        assert!(matches!(refused, Err(LinkOpenError::Unsupported)));
+        let named: Result<super::StreamFlow<OneOf<Tested, OneStream<Unnamed>>>, LinkOpenError> =
+            link_over(Unnamed(Pipe::default()), buffer(), slots());
+        assert!(
+            named.is_ok(),
+            "CONTROL: a place that names the stream holds it"
+        );
+    }
+
     /// A link of [`Link`]'s buffers over a stream that writes without waiting.
     type Trying = StreamFlow;
 
     /// A link as [`link`] makes one, over a stream that writes without waiting.
     fn trying() -> Trying {
         StreamFlow::over(Pipe::<true>::default(), buffer(), slots())
+            .expect("the place holds the socket's type")
     }
 
     pub(super) fn batch(bytes: &[u8]) -> Vec<u8> {
@@ -6915,6 +6983,7 @@ mod tests {
     #[cfg(feature = "session-unicast-accept")]
     fn pooled(pool: wz_session_core::byte_cells::CountedByteCells) -> Pooled {
         StreamFlow::over(Pipe::<false>::default(), RxRegion::pooled(pool), slots())
+            .expect("the place holds the socket's type")
     }
 
     /// Read the first batch of what `link` holds and take a share of its buffer, as a payload a
@@ -7154,7 +7223,8 @@ mod tests {
         let rest_and_next = [&first[1..], next.as_slice()].concat();
 
         let control: Link =
-            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), framing());
+            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), framing())
+                .expect("the place holds the socket's type");
         queue(&control, &first[..1]);
         assert_eq!(received(&control), None);
         queue(&control, &rest_and_next);
@@ -7176,6 +7246,7 @@ mod tests {
                 slots(),
                 framing(),
             )
+            .expect("the place holds the socket's type")
         };
         let (a, b) = (over_pool(), over_pool());
         queue(&a, &first[..1]);
@@ -7318,7 +7389,8 @@ mod tests {
         let stream = [message.as_slice(), next.as_slice()].concat();
         for piece in [stream.len(), 1] {
             let link: Link =
-                StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), framing());
+                StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), framing())
+                    .expect("the place holds the socket's type");
             for part in stream.chunks(piece) {
                 queue(&link, part);
             }
@@ -7337,7 +7409,8 @@ mod tests {
             0,
             slots(),
             framing(),
-        );
+        )
+        .expect("the place holds the socket's type");
         queue(&link, &stream);
         assert_eq!(received(&link), Some(without));
         assert_eq!(
@@ -7390,7 +7463,8 @@ mod tests {
         let (wire, _) = init_syn_with_auth();
         #[cfg_attr(not(feature = "handshake-sieve"), allow(unused_mut))]
         let mut link: Link =
-            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial());
+            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial())
+                .expect("the place holds the socket's type");
         #[cfg(feature = "handshake-sieve")]
         link.read_handshakes_through(false);
         queue(
@@ -7426,7 +7500,8 @@ mod tests {
         let other = sealed(&serial(), &[0x05; 60]);
         for unit in [damaged, other] {
             let link: Link =
-                StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial());
+                StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial())
+                    .expect("the place holds the socket's type");
             queue(&link, &[unit, sealed(&serial(), b"next")].concat());
             assert_eq!(received(&link).as_deref(), Some(&b"next"[..]));
             assert_eq!(link.lost(), None);
@@ -7547,7 +7622,8 @@ mod tests {
         );
         assert_eq!(control.pipe().writes.borrow().concat(), batch(b"first"));
         let link: Link =
-            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial());
+            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial())
+                .expect("the place holds the socket's type");
         assert_eq!(
             link.send_blocking(b"first", Reliability::Reliable),
             LinkSendOutcome::Sent
@@ -7699,6 +7775,7 @@ mod tests {
     #[cfg(feature = "posted-reads")]
     fn posting() -> StreamFlow {
         StreamFlow::over(Posting::default(), buffer(), slots())
+            .expect("the place holds the socket's type")
     }
 
     #[cfg(feature = "posted-reads")]
@@ -7944,6 +8021,7 @@ mod tests {
     #[cfg(feature = "posted-writes")]
     pub(super) fn sending() -> StreamFlow {
         StreamFlow::over(Sending::default(), buffer(), slots())
+            .expect("the place holds the socket's type")
     }
 
     /// Hand `link` a frame of `bytes` it lends ([`lend`]).
@@ -7979,7 +8057,8 @@ mod tests {
         stream.takes.set(Some(0));
         let seen = std::rc::Rc::clone(&stream.dropped_standing);
         let ring = TxRegion::slotted(table.claim().expect("its buffer"), 32);
-        let link: StreamFlow = StreamFlow::over(stream, buffer(), ring);
+        let link: StreamFlow =
+            StreamFlow::over(stream, buffer(), ring).expect("the place holds the socket's type");
         assert_eq!(send_frame(&link, b"stand"), LinkSendOutcome::Sent);
         assert_eq!(link.held::<Sending>().posts.get(), 1);
         drop(link);
@@ -8012,9 +8091,11 @@ mod tests {
 
         let pool = pool(1);
         let quiet: StreamFlow =
-            StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
+            StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots())
+                .expect("the place holds the socket's type");
         let talking: StreamFlow =
-            StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
+            StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots())
+                .expect("the place holds the socket's type");
         assert_eq!(posting_received(&quiet), None, "nothing arrived");
         assert_eq!(quiet.held::<Posting>().posts.get(), 0, "nothing posted");
         assert_eq!(quiet.held::<Posting>().in_call.get(), 1, "read in the call");
@@ -8906,7 +8987,8 @@ mod tests {
             )),
             ..PipeState::default()
         }));
-        let link = StreamFlow::over(pipe, buffer(), slots());
+        let link =
+            StreamFlow::over(pipe, buffer(), slots()).expect("the place holds the socket's type");
         let ends = endpoints(&link).expect("known from the connection");
         assert_eq!(ends.src.as_str(), "tcp/[fe80::2%2]:40000");
         assert_eq!(ends.dst.as_str(), "tcp/[::1]:7447");
@@ -9615,6 +9697,7 @@ mod tests {
             .map(|_| {
                 let (rx, tx) = tables.claim().expect("a link's buffers");
                 StreamFlow::over(Pipe::<true>::default(), rx, tx)
+                    .expect("the place holds the socket's type")
             })
             .collect();
         (tables, links)
@@ -10375,7 +10458,8 @@ mod tests {
     /// session drop a blocking message and settle its expiry.
     #[test]
     fn a_link_whose_one_frame_holds_its_sessions_open_batch_has_room() {
-        let link: StreamFlow = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(1, 32));
+        let link: StreamFlow = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(1, 32))
+            .expect("the place holds the socket's type");
         let open = link
             .tx_lend(16, Priority::DEFAULT)
             .expect("the one frame, for the session's open batch");
@@ -10537,21 +10621,27 @@ mod tests {
         /// [`trying_link`] with `slots` outbound slots.
         #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
         fn trying_link_of(slots: usize) -> crate::link_cells::CellRc<Heap> {
-            crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
-                Pipe::<true>::default(),
-                STREAM_RX_CAPACITY,
-                TxRegion::heap(slots, 2048),
-            )))
+            crate::link_cells::CellRc::try_boxed(Heap::from(
+                StreamFlow::with_buffers(
+                    Pipe::<true>::default(),
+                    STREAM_RX_CAPACITY,
+                    TxRegion::heap(slots, 2048),
+                )
+                .expect("the place holds the socket's type"),
+            ))
             .expect("the heap has room")
         }
 
         /// A link over a stream that cannot write without waiting.
         fn link() -> crate::link_cells::CellRc<Heap> {
-            crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
-                Pipe::<false>::default(),
-                STREAM_RX_CAPACITY,
-                TxRegion::heap(4, 2048),
-            )))
+            crate::link_cells::CellRc::try_boxed(Heap::from(
+                StreamFlow::with_buffers(
+                    Pipe::<false>::default(),
+                    STREAM_RX_CAPACITY,
+                    TxRegion::heap(4, 2048),
+                )
+                .expect("the place holds the socket's type"),
+            ))
             .expect("the heap has room")
         }
 
@@ -10848,11 +10938,14 @@ mod tests {
             use wz_session_core::link::STREAM_BATCH_LENGTH_BYTES;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = owned(
-                crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
-                    Pipe::<false>::default(),
-                    STREAM_RX_CAPACITY,
-                    TxRegion::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),
-                )))
+                crate::link_cells::CellRc::try_boxed(Heap::from(
+                    StreamFlow::with_buffers(
+                        Pipe::<false>::default(),
+                        STREAM_RX_CAPACITY,
+                        TxRegion::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),
+                    )
+                    .expect("the place holds the socket's type"),
+                ))
                 .expect("the heap has room"),
                 &runtime,
             );
@@ -11830,13 +11923,15 @@ mod tests {
             );
 
             let unresetting = |runtime: &CoopRuntime<Stopped>| {
-                let link =
-                    crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
+                let link = crate::link_cells::CellRc::try_boxed(Heap::from(
+                    StreamFlow::with_buffers(
                         Pipe::<true, false>::default(),
                         STREAM_RX_CAPACITY,
                         TxRegion::heap(4, 2048),
-                    )))
-                    .expect("the heap has room");
+                    )
+                    .expect("the place holds the socket's type"),
+                ))
+                .expect("the heap has room");
                 established(link, runtime)
             };
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
@@ -12266,11 +12361,14 @@ mod tests {
 
         /// An established session over a stream that takes every byte, on `runtime`'s clock.
         fn established(runtime: &CoopRuntime<Hand>) -> Owned {
-            let link = crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
-                Pipe::<false>::default(),
-                STREAM_RX_CAPACITY,
-                TxRegion::heap(4, 2048),
-            )))
+            let link = crate::link_cells::CellRc::try_boxed(Heap::from(
+                StreamFlow::with_buffers(
+                    Pipe::<false>::default(),
+                    STREAM_RX_CAPACITY,
+                    TxRegion::heap(4, 2048),
+                )
+                .expect("the place holds the socket's type"),
+            ))
             .expect("the heap has room");
             let Ok(opened) = owned_link(link) else {
                 panic!("a link made just now has one handle");

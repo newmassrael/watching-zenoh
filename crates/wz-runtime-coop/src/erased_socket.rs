@@ -1096,8 +1096,9 @@ impl<P: PlacedSockets, F: CellFlag> ErasedSocket<P, F, AnySide> {
 }
 
 impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
-    /// `socket`, a stream, held in the place.
-    pub fn stream<S: StreamSocket + 'static>(socket: S) -> Self
+    /// `socket`, a stream, held in the place; `None`, the socket dropped, where the place holds
+    /// no stream of its type ([`Self::hold`]).
+    pub fn stream<S: StreamSocket + 'static>(socket: S) -> Option<Self>
     where
         F: HoldsSocket<S>,
     {
@@ -1105,8 +1106,9 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         Self::hold::<S>(socket, SocketOps::stream::<S>())
     }
 
-    /// `socket`, a datagram socket, held in the place.
-    pub fn datagram<S: DatagramSocket + 'static>(socket: S) -> Self
+    /// `socket`, a datagram socket, held in the place; `None`, the socket dropped, where the place
+    /// holds no datagram socket of its type ([`Self::hold`]).
+    pub fn datagram<S: DatagramSocket + 'static>(socket: S) -> Option<Self>
     where
         F: HoldsSocket<S>,
     {
@@ -1118,16 +1120,18 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// either form of flag may hold (`HoldsSocket`): for a maker that names the socket's type
     /// and not the form.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn shared_datagram<S: DatagramSocket + Send + Sync + 'static>(socket: S) -> Self {
+    pub(crate) fn shared_datagram<S: DatagramSocket + Send + Sync + 'static>(
+        socket: S,
+    ) -> Option<Self> {
         const { assert!(W::DATAGRAMS, "a holder of streams holds no datagram socket") }
         Self::hold::<S>(socket, SocketOps::datagram::<S>())
     }
 
     /// `line`, a serial line, held in the place: only in a place that names no one stream type,
     /// whose stream holders match every stream by its rank, a holder of every flow read as a
-    /// stream's among them.
+    /// stream's among them; `None`, the line dropped, where the place holds no line of its type.
     #[cfg(feature = "serial")]
-    pub fn line<S: SerialDevice + 'static>(line: S) -> Self
+    pub fn line<S: SerialDevice + 'static>(line: S) -> Option<Self>
     where
         F: HoldsSocket<S>,
     {
@@ -1141,30 +1145,30 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// `socket`, whose calls are `ops`, written into the place and read from here on by its type's
-    /// rank among the place's. A type the place does not hold for the socket's flow is refused.
-    fn hold<S: 'static>(socket: S, ops: &'static SocketOps) -> Self {
+    /// rank among the place's. A socket of a type the place does not hold for its flow is refused:
+    /// `None`, the socket dropped, which the link's maker answers as a link the build cannot open
+    /// (`LinkOpenError::Unsupported`), never tried again. The set of
+    /// types is the composer's and fixed at build, so the refusal is never taken in a build whose
+    /// composer names every type it holds; a place that states it as types is RL-3's third step.
+    fn hold<S: 'static>(socket: S, ops: &'static SocketOps) -> Option<Self> {
         const {
             assert!(
                 Self::fits::<S>(),
                 "the socket does not fit the place its composer stated"
             );
         }
-        // A comparison of constants, which the compiler folds to the rank.
-        let rank = P::rank_of(TypeId::of::<S>(), ops.flow);
-        assert!(
-            rank.is_some(),
-            "the socket is not a type its place holds for its flow"
-        );
+        // A comparison of constants, which the compiler folds to the rank or to the refusal.
+        let rank = P::rank_of(TypeId::of::<S>(), ops.flow)?;
         let place = UnsafeCell::new(MaybeUninit::<P>::uninit());
         // SAFETY: the place is at least as long as `S` and aligned for it (checked above), and
         // nothing lies in it yet; the socket is moved in whole and dropped only by the drop of the
         // type at its rank, which is `S`.
         unsafe { place.get().cast::<S>().write(socket) };
-        Self {
+        Some(Self {
             place,
-            rank: rank.unwrap_or(0),
+            rank,
             held: PhantomData,
-        }
+        })
     }
 
     /// `f` handed the calls of the socket's type, a constant in each arm of the match over the

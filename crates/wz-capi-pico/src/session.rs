@@ -9489,6 +9489,45 @@ mod socket_place_tests {
         assert_eq!(align_of::<BuildPlace>(), align);
         assert_eq!(size_of::<BuildPlace>(), longest.next_multiple_of(align));
     }
+
+    /// Every socket the build's links hold has a rank in the place they hold it in, each read off
+    /// the stack or the family that holds it: no link of the build is refused at its open as one
+    /// the build cannot open. Turned red by a family composed beside the host's links whose socket
+    /// the place leaves out.
+    #[test]
+    fn every_socket_the_builds_links_hold_has_a_rank_in_its_place() {
+        use wz_capi_coop::held_sockets as held;
+        use wz_capi_coop::held_sockets::{Held, HeldSockets};
+        let host = SocketLinks::held();
+        let beside: &[Held] = &[
+            #[cfg(feature = "transport-link-serial")]
+            Held::of::<crate::coop_host::SerialStream>("a serial/ line", held::Flow::Line),
+            #[cfg(all(feature = "transport-link-unixpipe", unix))]
+            Held::of::<crate::coop_host::PipeStream>("a unixpipe/ FIFO pair", held::Flow::Stream),
+            #[cfg(feature = "transport-link-quic")]
+            Held::of::<crate::coop_host::QuicStream>("a quic/ connection", held::Flow::Stream),
+            #[cfg(all(feature = "raweth-transport", not(windows)))]
+            Held::of::<crate::coop_host::RawethSocket>(
+                "a reth/ group's socket",
+                held::Flow::Datagram,
+            ),
+        ];
+        #[cfg(feature = "link-dtls")]
+        let dtls =
+            wz_capi_coop::tls::dtls::held::<wz_runtime_posix::host::UdpSocket, SessionClockOf>();
+        #[cfg(not(feature = "link-dtls"))]
+        let dtls: [Held; 0] = [];
+        #[cfg(feature = "app-transport")]
+        let app = held::app();
+        #[cfg(not(feature = "app-transport"))]
+        let app: [Held; 0] = [];
+        let every = [host.as_ref(), beside, &dtls, &app].concat();
+        let unranked: std::vec::Vec<_> = held::unranked::<BuildPlace>(&every).collect();
+        assert!(
+            unranked.is_empty(),
+            "sockets the place gives no rank: {unranked:?}"
+        );
+    }
 }
 
 #[cfg(all(

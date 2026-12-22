@@ -10,6 +10,9 @@ use std::vec::Vec;
 
 use crate::session_drive::LinkProto;
 
+/// What a hold of a type its place names answers: the holder.
+const HELD: &str = "the place holds the socket's type";
+
 /// What the test sockets were asked, in order, by the name of the socket asked.
 type Journal = Rc<RefCell<Vec<(&'static str, &'static str)>>>;
 
@@ -261,8 +264,10 @@ impl<T: 'static> PlacedSockets for Laid<T> {
 fn a_socket_is_dropped_once_by_the_table_of_its_type() {
     let journal = Journal::default();
     let (stream_drops, port_drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-    let stream = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &stream_drops));
-    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &port_drops));
+    let stream =
+        ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &stream_drops)).expect(HELD);
+    let datagram =
+        ErasedSocket::<Place>::datagram(port("p", 4, &journal, &port_drops)).expect(HELD);
     assert_eq!(
         (stream_drops.get(), port_drops.get()),
         (0, 0),
@@ -282,9 +287,9 @@ fn a_socket_is_dropped_once_by_the_table_of_its_type() {
 fn each_call_reaches_the_socket_it_was_made_for() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let mut a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
-    let b = ErasedSocket::<Place>::stream(Probe::new("b", 5, &journal, &drops));
-    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops));
+    let mut a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops)).expect(HELD);
+    let b = ErasedSocket::<Place>::stream(Probe::new("b", 5, &journal, &drops)).expect(HELD);
+    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops)).expect(HELD);
     assert_eq!((a.flow(), p.flow()), (Flow::Stream, Flow::Datagram));
 
     assert_eq!(a.write(b"0123456789"), Ok(3));
@@ -342,10 +347,10 @@ fn each_call_reaches_the_socket_it_was_made_for() {
 fn a_datagram_socket_says_whether_it_is_sealed_and_a_stream_is_made() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let under_way = ErasedSocket::<Place>::datagram(port("u", 2, &journal, &drops));
-    let made = ErasedSocket::<Place>::datagram(port("m", 3, &journal, &drops));
-    let failed = ErasedSocket::<Place>::datagram(port("f", 0, &journal, &drops));
-    let stream = ErasedSocket::<Place>::stream(Probe::new("s", 4, &journal, &drops));
+    let under_way = ErasedSocket::<Place>::datagram(port("u", 2, &journal, &drops)).expect(HELD);
+    let made = ErasedSocket::<Place>::datagram(port("m", 3, &journal, &drops)).expect(HELD);
+    let failed = ErasedSocket::<Place>::datagram(port("f", 0, &journal, &drops)).expect(HELD);
+    let stream = ErasedSocket::<Place>::stream(Probe::new("s", 4, &journal, &drops)).expect(HELD);
     assert_eq!(under_way.sealed(), Ok(false));
     assert_eq!(made.sealed(), Ok(true));
     assert!(failed.sealed().is_err());
@@ -365,8 +370,8 @@ fn a_datagram_socket_says_whether_it_is_sealed_and_a_stream_is_made() {
 fn a_socket_that_reads_in_the_call_posts_nothing() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
-    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops));
+    let a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops)).expect(HELD);
+    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops)).expect(HELD);
     let mut buf = [0u8; 4];
     // SAFETY: the socket reads in the call, so no read stays posted into `buf`.
     assert_eq!(unsafe { a.read_posted(&mut buf) }, Ok(Some(1)));
@@ -394,8 +399,8 @@ fn a_socket_that_reads_in_the_call_posts_nothing() {
 fn a_stream_that_writes_in_the_call_leaves_nothing_standing() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
-    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops));
+    let a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops)).expect(HELD);
+    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops)).expect(HELD);
     // SAFETY: the stream writes in the call, so no write stands on the bytes.
     assert_eq!(unsafe { a.write_posted(b"hello") }, Ok(Some(3)));
     assert!(
@@ -414,8 +419,8 @@ fn a_stream_that_writes_in_the_call_leaves_nothing_standing() {
 fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let stream = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
-    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops));
+    let stream = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops)).expect(HELD);
+    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops)).expect(HELD);
     assert_eq!(
         stream.write(b""),
         Err(SocketFault {
@@ -452,7 +457,7 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
 fn a_datagram_socket_that_does_not_lend_is_asked_no_lend() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops));
+    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops)).expect(HELD);
     assert!(!datagram.lends_in_place());
     assert_eq!(
         datagram.lend_recv(&mut |_, _| true),
@@ -521,7 +526,8 @@ fn a_serial_line_is_held_as_a_stream_with_no_connection() {
         journal: journal.clone(),
         drops: drops.clone(),
         room: 2,
-    });
+    })
+    .expect(HELD);
     assert_eq!(line.flow(), Flow::Line);
     assert_eq!(line.write(b"abc"), Ok(2));
     let mut buf = [0u8; 4];
@@ -606,7 +612,7 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
 
     type Crossing = OneOf<Place, OneStream<Shared>>;
     let writes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let held = ErasedSocket::<Crossing, AtomicBool>::stream(Shared(writes.clone()));
+    let held = ErasedSocket::<Crossing, AtomicBool>::stream(Shared(writes.clone())).expect(HELD);
     let moved = std::boxed::Box::new(held);
     assert_eq!(moved.write(b"abc"), Ok(3));
     assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), 1);
@@ -745,8 +751,10 @@ fn answers<P: PlacedSockets, S: Side, D: Side>() -> (Vec<std::string::String>, J
     let drops = Rc::new(Cell::new(0));
     let mut answers = Vec::new();
     {
-        let mut a = ErasedSocket::<P, Cell<bool>, S>::stream(Probe::new("a", 3, &journal, &drops));
-        let p = ErasedSocket::<P, Cell<bool>, D>::datagram(port("p", 9, &journal, &drops));
+        let mut a = ErasedSocket::<P, Cell<bool>, S>::stream(Probe::new("a", 3, &journal, &drops))
+            .expect(HELD);
+        let p =
+            ErasedSocket::<P, Cell<bool>, D>::datagram(port("p", 9, &journal, &drops)).expect(HELD);
         let mut buf = [0u8; 4];
         answers.push(std::format!("{:?} {:?}", a.flow(), p.flow()));
         answers.push(std::format!("{:?}", a.write(b"0123456789")));
@@ -806,17 +814,24 @@ fn a_holder_of_the_type_its_place_names_answers_as_a_composed_places_holder_does
     );
 }
 
-/// A socket of another type than the one its place names for its flow is refused where it is
-/// held, before anything reads it as the place's type. Turned red by a hold that does not check
-/// the type, which would read the socket through another type's calls.
+/// A socket of a type its place does not hold for its flow is refused where it is held, with no
+/// panic: no holder, the socket dropped there once and never read, in a place that names one type
+/// for the flow and in one that composes several. Turned red by a hold that does not check the
+/// type, which would read the socket through another type's calls, or by a refusal that panics or
+/// keeps the socket.
 #[test]
-#[should_panic(expected = "the socket is not a type its place holds for its flow")]
-fn a_socket_of_another_type_is_refused_where_its_place_names_one() {
+fn a_socket_of_a_type_its_place_does_not_hold_is_refused_and_dropped() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let _held = ErasedSocket::<Fixed, Cell<bool>, StreamSide>::stream(Other(Probe::new(
+    let one = ErasedSocket::<Fixed, Cell<bool>, StreamSide>::stream(Other(Probe::new(
         "o", 3, &journal, &drops,
     )));
+    assert!(one.is_none());
+    assert_eq!(drops.get(), 1);
+    let composed = ErasedSocket::<Place>::stream(Other(Probe::new("c", 3, &journal, &drops)));
+    assert!(composed.is_none());
+    assert_eq!(drops.get(), 2);
+    assert!(journal.borrow().is_empty());
 }
 
 /// A holder of either flow keeps its socket's rank alone and is read through the view of its
@@ -830,9 +845,11 @@ fn a_holder_of_either_flow_is_read_through_its_sockets_flow() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
     {
-        let held_a = ErasedSocket::<Fixed>::stream(Probe::new("a", 3, &journal, &drops));
-        let held_o = ErasedSocket::<Both>::stream(Other(Probe::new("o", 5, &journal, &drops)));
-        let held_p = ErasedSocket::<Fixed>::datagram(port("p", 9, &journal, &drops));
+        let held_a =
+            ErasedSocket::<Fixed>::stream(Probe::new("a", 3, &journal, &drops)).expect(HELD);
+        let held_o =
+            ErasedSocket::<Both>::stream(Other(Probe::new("o", 5, &journal, &drops))).expect(HELD);
+        let held_p = ErasedSocket::<Fixed>::datagram(port("p", 9, &journal, &drops)).expect(HELD);
         // SAFETY: `held_a` and `held_o` hold streams, `held_p` a datagram socket.
         let (a, o, p) = unsafe {
             (

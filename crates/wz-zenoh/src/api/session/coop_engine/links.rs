@@ -1578,3 +1578,55 @@ mod family_tests {
         refused_to_listen_and_dial(&vsock_endpoint());
     }
 }
+
+/// The place the links of the build hold their sockets in.
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    /// Every socket the build's links hold has a rank in [`Place`], each read off the stack or the
+    /// family that holds it: no link of the build is refused at its open as one the build cannot
+    /// open. Turned red by a family composed beside the host's links whose socket the place leaves
+    /// out.
+    #[test]
+    fn every_socket_the_builds_links_hold_has_a_rank_in_its_place() {
+        use wz_capi_coop::held_sockets as held;
+        use wz_capi_coop::held_sockets::{Held, HeldSockets};
+        let host = Secured::held();
+        let beside: &[Held] = &[
+            #[cfg(any(
+                all(feature = "transport_unixsock-stream", not(windows)),
+                all(feature = "transport_vsock", target_os = "linux")
+            ))]
+            Held::of::<wz_runtime_posix::sock_stream::PosixSockStream>(
+                "a socket of another family",
+                held::Flow::Stream,
+            ),
+            #[cfg(feature = "transport_serial")]
+            Held::of::<wz_capi_coop::host_serial::SerialStream>("a serial/ line", held::Flow::Line),
+            #[cfg(all(
+                feature = "transport_unixpipe",
+                any(target_os = "linux", target_os = "android", target_os = "macos")
+            ))]
+            Held::of::<wz_capi_coop::host_unixpipe::PipeStream>(
+                "a unixpipe/ FIFO pair",
+                held::Flow::Stream,
+            ),
+            #[cfg(feature = "transport_quic")]
+            Held::of::<wz_capi_coop::quic::QuicConnection<Udp>>(
+                "a quic/ connection",
+                held::Flow::Stream,
+            ),
+        ];
+        #[cfg(feature = "app-transport")]
+        let app = held::app();
+        #[cfg(not(feature = "app-transport"))]
+        let app: [Held; 0] = [];
+        let every = [host.as_ref(), beside, &app].concat();
+        let unranked: Vec<_> = held::unranked::<Place>(&every).collect();
+        assert!(
+            unranked.is_empty(),
+            "sockets the place gives no rank: {unranked:?}"
+        );
+    }
+}

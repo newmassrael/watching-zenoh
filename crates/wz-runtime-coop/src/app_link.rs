@@ -1603,13 +1603,13 @@ where
             peer,
             reads_sources: on.is_none(),
         };
-        Opening::datagram(socket, Some(peer))
+        Opening::datagram(socket, Some(peer))?
     } else {
         Opening::stream(AppStreamSocket {
             held,
             local: on.unwrap_or(UNNAMED),
             peer,
-        })
+        })?
     };
     place.link(over, rx, tx, into)
 }
@@ -2609,7 +2609,7 @@ where
     ) -> Result<(), LinkOpenError> {
         let held = sender.held.ok_or(LinkOpenError::Unsupported)?;
         let tx = self.lent.group_ring(&self.group_rx)?;
-        let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED));
+        let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED))?;
         self.place
             .link(over.of_group(holds), RxRegion::absent(), tx, place)
     }

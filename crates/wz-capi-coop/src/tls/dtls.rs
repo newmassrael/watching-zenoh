@@ -58,6 +58,26 @@ pub type DtlsSockets<U, C> = OneOf<
     >,
 >;
 
+/// The sockets a `dtls/` link over the host's datagram sockets `U` holds in the place of the links
+/// it wraps ([`DtlsSockets`]): a dial's sealed socket and a port's peer's share of the port's
+/// socket.
+pub fn held<U, C>() -> [crate::held_sockets::Held; 2]
+where
+    U: DatagramSocket + 'static,
+    C: ClockSource + 'static,
+{
+    use crate::held_sockets::{Flow, Held};
+    type PortShare<U, C> = LinkSocket<
+        HostPort<U, C>,
+        <crate::LinkCount as CountKind>::Shared,
+        <crate::LinkCount as CountKind>::Ports,
+    >;
+    [
+        Held::of::<DtlsSocket<U, C>>("a dtls/ dial's sealed socket", Flow::Datagram),
+        Held::of::<PortShare<U, C>>("a dtls/ port's peer's socket", Flow::Datagram),
+    ]
+}
+
 /// The links `S` with `dtls/` links over the host's datagram sockets `U` beside them, counted as
 /// the engine's sessions count the parts of a link ([`with_dtls`]).
 pub type WithDtls<S, U, C> = DtlsLinks<S, HostDtls<U, C>, crate::LinkCount>;

@@ -3061,6 +3061,7 @@ mod tests {
                 64,
                 TxRegion::heap(2, 32),
             )
+            .expect("the place holds the socket's type")
         }
 
         fn armable() -> Loop {
@@ -3132,6 +3133,7 @@ mod tests {
                 RxRegion::absent(),
                 TxRegion::heap(2, 32),
             )
+            .expect("the place holds the socket's type")
         }
 
         assert_eq!(
@@ -4044,7 +4046,8 @@ mod tests {
             PEER,
             64,
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         assert_eq!(received(&link), None, "nothing arrived");
         assert_eq!(
             link.held::<PostingUdp>().posts.get(),
@@ -4135,7 +4138,8 @@ mod tests {
             PEER,
             64,
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         assert_eq!(received(&own), None);
         assert_eq!(
             (
@@ -4152,13 +4156,15 @@ mod tests {
             PEER,
             RxRegion::pooled(pool),
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         let talking: DatagramLink = DatagramLink::initiator_in(
             PostingUdp::default(),
             PEER,
             RxRegion::pooled(pool),
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         assert_eq!(received(&quiet), None, "nothing arrived");
         assert_eq!(quiet.held::<PostingUdp>().posts.get(), 0, "nothing posted");
         assert_eq!(
@@ -4253,6 +4259,7 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn driver<P: LoopPlace>(state: LoopState) -> LinkIn<P> {
         LinkIn::initiator_with_buffers(dialled::<P>(state), PEER, 64, TxRegion::heap(2, 32))
+            .expect("the place holds the socket's type")
     }
 
     /// ...or the slot profile's, whose two buffers are claimed from tables of the test's thread
@@ -4266,12 +4273,14 @@ mod tests {
             RxRegion::table(rx),
             TxRegion::whole(tx),
         )
+        .expect("the place holds the socket's type")
     }
 
     /// An accepting link in the place `P` over a loop of `state`, of the heap profile...
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn acceptor<P: LoopPlace>(state: LoopState) -> LinkIn<P> {
         LinkIn::acceptor_with_buffers(P::Socket::from(state), 64, TxRegion::heap(2, 32))
+            .expect("the place holds the socket's type")
     }
 
     /// ...or of the slot profile.
@@ -4283,6 +4292,7 @@ mod tests {
             RxRegion::table(rx),
             TxRegion::whole(tx),
         )
+        .expect("the place holds the socket's type")
     }
 
     /// A receive buffer and a frame buffer, claimed from tables of the calling thread's own. A
@@ -4402,6 +4412,7 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn lent_driver(socket: Lending) -> DatagramLink {
         DatagramLink::initiator_in(socket, PEER, RxRegion::absent(), TxRegion::heap(2, 32))
+            .expect("the place holds the socket's type")
     }
 
     /// ...or the slot profile's.
@@ -4409,6 +4420,7 @@ mod tests {
     fn lent_driver(socket: Lending) -> DatagramLink {
         let (_, tx) = slot_buffers();
         DatagramLink::initiator_in(socket, PEER, RxRegion::absent(), TxRegion::whole(tx))
+            .expect("the place holds the socket's type")
     }
 
     /// A link over a socket that lends each datagram where it queued it reads it there: the
@@ -4756,7 +4768,8 @@ mod tests {
     /// buffer is not the MTU, or one that judges the head of a datagram cut to it.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn a_handshake_past_the_zenoh_mtu_is_refused_as_zenoh_refuses_it<P: LoopPlace>() {
-        let link = LinkIn::<P>::acceptor(P::Socket::default());
+        let link =
+            LinkIn::<P>::acceptor(P::Socket::default()).expect("the place holds the socket's type");
         assert_eq!(link.link_rx_capacity(), UDP_RX_CAPACITY);
         let mut long = SYN.to_vec();
         long.resize(UDP_RX_CAPACITY + 1, 0);
@@ -4801,7 +4814,8 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn an_initiator_sends_to_its_peer_before_it_has_heard_from_it<P: LoopPlace>() {
         let link =
-            LinkIn::<P>::initiator_with_capacity(dialled::<P>(LoopState::default()), PEER, 64);
+            LinkIn::<P>::initiator_with_capacity(dialled::<P>(LoopState::default()), PEER, 64)
+                .expect("the place holds the socket's type");
         assert_eq!(link.peer(), Some(PEER));
         assert_eq!(
             link.send_blocking(b"init", Reliability::Reliable),
@@ -4818,7 +4832,8 @@ mod tests {
             PEER,
             64,
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         assert_eq!(
             link.link_mtu(),
             32,
@@ -4863,7 +4878,8 @@ mod tests {
             PEER,
             64,
             TxRegion::heap(1, 8),
-        );
+        )
+        .expect("the place holds the socket's type");
         let grant = link.tx_lend(4, Priority::Data).expect("a slot").grant;
         assert_eq!(
             link.tx_slot_send(grant.slot, 4, 5, Reliability::Reliable, Priority::Data),
@@ -4905,7 +4921,8 @@ mod tests {
                 PEER,
                 64,
                 TxRegion::heap(records, 32),
-            );
+            )
+            .expect("the place holds the socket's type");
             assert!(link.pace_fragments(Some(FragmentPacer::new(burst, gap_us))));
             link.pace_to(10_000);
             link
@@ -5133,7 +5150,8 @@ mod tests {
                 PEER,
                 64,
                 TxRegion::heap(4, 32),
-            );
+            )
+            .expect("the place holds the socket's type");
             assert!(
                 !link.pace_fragments(None),
                 "CONTROL: a link that keeps none"
@@ -5241,7 +5259,8 @@ mod tests {
             PEER,
             64,
             TxRegion::heap(1, 8),
-        );
+        )
+        .expect("the place holds the socket's type");
         let held = link.tx_lend(8, Priority::Data).expect("the whole ring");
         assert_eq!(
             link.send_blocking(b"init", Reliability::Reliable),
@@ -5276,7 +5295,8 @@ mod tests {
     fn a_driver_given_no_storage_lends_its_sessions_slots_of_what_its_buffer_receives<
         P: LoopPlace,
     >() {
-        let link = LinkIn::<P>::acceptor_with_capacity(P::Socket::default(), 64);
+        let link = LinkIn::<P>::acceptor_with_capacity(P::Socket::default(), 64)
+            .expect("the place holds the socket's type");
         let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
             link.tx_lend(64, Priority::Data)
                 .expect("a frame its session needs")
@@ -5310,14 +5330,16 @@ mod tests {
     /// `min(UDP_LINK_MTU)`, which answers 65,535 for the first three.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn a_link_with_storage_past_the_udp_mtu_sends_frames_of_that_mtu<P: LoopPlace>() {
-        let whole = LinkIn::<P>::initiator(dialled::<P>(LoopState::default()), PEER);
+        let whole = LinkIn::<P>::initiator(dialled::<P>(LoopState::default()), PEER)
+            .expect("the place holds the socket's type");
         assert_eq!(whole.link_mtu(), UDP_LINK_MTU);
         assert_eq!(
             whole.link_rx_capacity(),
             UDP_RX_CAPACITY,
             "it receives the largest datagram"
         );
-        let accepting = LinkIn::<P>::acceptor(P::Socket::default());
+        let accepting =
+            LinkIn::<P>::acceptor(P::Socket::default()).expect("the place holds the socket's type");
         assert_eq!(accepting.link_mtu(), UDP_LINK_MTU);
         let batch = usize::from(u16::MAX);
         let lent = LinkIn::<P>::initiator_with_buffers(
@@ -5325,7 +5347,8 @@ mod tests {
             PEER,
             batch,
             TxRegion::heap(wz_session_core::link::SESSION_TX_SLOTS, batch),
-        );
+        )
+        .expect("the place holds the socket's type");
         assert_eq!(lent.link_mtu(), UDP_LINK_MTU);
         assert_eq!(lent.link_rx_capacity(), batch);
         let short = LinkIn::<P>::initiator_with_buffers(
@@ -5333,7 +5356,8 @@ mod tests {
             PEER,
             64,
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         assert_eq!(
             short.link_mtu(),
             32,
@@ -5415,7 +5439,8 @@ mod tests {
             crate::stream_link::StreamFlow::<crate::erased_socket::OneDatagram<Sealing>>::initiator(
                 Sealing::default(),
                 PEER,
-            );
+            )
+.expect("the place holds the socket's type");
         assert_eq!(sealed.link_kind(), Some(LinkKind::Dtls));
         assert_eq!(
             sealed.link_ends().map(|ends| ends.kind),
@@ -5433,13 +5458,15 @@ mod tests {
             PEER,
             64,
             TxRegion::heap(2, 32),
-        );
+        )
+.expect("the place holds the socket's type");
         assert_eq!(short.link_mtu(), 32, "a shorter slot stays the bound");
         let plain =
             crate::stream_link::StreamFlow::<crate::erased_socket::OneDatagram<Loop>>::initiator(
                 Loop::default(),
                 PEER,
-            );
+            )
+            .expect("the place holds the socket's type");
         assert_eq!(plain.link_kind(), Some(LinkKind::Udp), "CONTROL");
         assert_eq!(plain.link_ends().map(|ends| ends.kind), Some(LinkKind::Udp));
         assert_eq!(plain.link_mtu(), UDP_LINK_MTU);
@@ -5766,6 +5793,7 @@ mod tests {
                 RxRegion::own(vec![0u8; 64]),
                 TxRegion::heap(2, 32),
             )
+            .expect("the place holds the socket's type")
         };
 
         let dialled = made(
@@ -5816,7 +5844,8 @@ mod tests {
             Some(PEER),
             RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         let subject = control
             .link_subject()
             .expect("a datagram link reports itself");
@@ -5890,6 +5919,7 @@ mod tests {
             RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
         )
+        .expect("the place holds the socket's type")
         .with_idle_wait_ms(1000)
         .waited_by_owner();
         waited.service();
@@ -5918,7 +5948,8 @@ mod tests {
             Some(PEER),
             RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         looped.service();
         assert_eq!(
             looped.held::<Named>().0.waits.get(),
@@ -5945,7 +5976,8 @@ mod tests {
             Some(PEER),
             RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
-        );
+        )
+        .expect("the place holds the socket's type");
         assert!(core::ptr::eq(link, at), "the link lies where it was handed");
         assert_eq!(link.peer(), Some(PEER));
         assert_eq!(link.link_rx_capacity(), 64);

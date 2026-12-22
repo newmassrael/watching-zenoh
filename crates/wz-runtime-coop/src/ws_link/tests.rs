@@ -94,7 +94,8 @@ fn open_with(framing: WsFraming, rx_len: usize) -> (Link, Rc<Wire>) {
         0,
         TxRegion::for_link(0, 300, 0),
         StreamFraming::Ws(framing),
-    );
+    )
+    .expect("the place holds the socket's type");
     (link, wire)
 }
 

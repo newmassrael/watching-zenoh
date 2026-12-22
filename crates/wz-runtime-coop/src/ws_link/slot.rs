@@ -137,7 +137,7 @@ where
             0,
             tx,
             StreamFraming::Ws(WsFraming::client_awaiting(keys, key)),
-        );
+        )?;
         out.write(LinkBody::Flow(flow));
         Ok(())
     }
@@ -332,7 +332,7 @@ where
                         held,
                         TxRegion::whole(tx),
                         StreamFraming::Ws(WsFraming::server()),
-                    );
+                    )?;
                     return Ok(Some(LinkBody::Flow(flow)));
                 }
             }
