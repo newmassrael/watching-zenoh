@@ -128,7 +128,9 @@ and `own_tx`, :513), `LinkSupply::OnUse`, `RegionBytes::Heap`, `RxBytes::Heap`,
 (`registry.rs:1061`-:1134) with `once_rows`'s made-on-use rows, and `LinkRooms::make`
 (`engine.rs:5634`). These are the same bodies section 10.5 of `docs/c-abi-no-heap-pools.md`
 names for step 5 of the replacement `NH-coop` (`link_cells::OnHeap` with
-`link_storage::HeapBuffers`); one lane takes them, which the coordinator names.
+`link_storage::HeapBuffers`): this replacement takes them (the coordinator, 2026-12-22), and
+`NH-coop` deletes them no more, so each body has one owner. `link_cells::OnHeap`, the kind
+whose source `HeapBuffers` is, goes with it.
 
 ## 5. Steps
 
