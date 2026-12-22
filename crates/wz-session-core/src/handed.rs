@@ -227,6 +227,42 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
     }
 }
 
+/// The places of a session's faces whose link is up, kept as of the count of the changes of the
+/// faces' links it was read at: what each take of a write or a get reads the faces it goes to
+/// from, read off the faces again only once a change of their links moved the count. A count that
+/// never moved reads no face up, as no link has come up at the open.
+pub struct FacesUp<const WORDS: usize>(Cell<FaceSlots<WORDS>>);
+
+impl<const WORDS: usize> FacesUp<WORDS> {
+    /// No face up, as of the first count.
+    pub const fn new() -> Self {
+        Self(Cell::new(FaceSlots::none(0)))
+    }
+
+    /// The faces up as of the count `generation`: the set kept where it was read at that count,
+    /// else the set `read` writes into an empty set marked with it, kept for the takes after.
+    pub fn at(
+        &self,
+        generation: u64,
+        read: impl FnOnce(&mut FaceSlots<WORDS>),
+    ) -> FaceSlots<WORDS> {
+        let kept = self.0.get();
+        if kept.as_of() == generation {
+            return kept;
+        }
+        let mut up = FaceSlots::none(generation);
+        read(&mut up);
+        self.0.set(up);
+        up
+    }
+}
+
+impl<const WORDS: usize> Default for FacesUp<WORDS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const WORDS: usize> PartialEq for FaceSlots<WORDS> {
     /// The same mark and the same places: a word one set never wrote names no place, as a word of
     /// zero bits does.
@@ -720,6 +756,36 @@ mod tests {
         assert!(taken.names(1, 9) && !taken.names(1, 10));
         assert!(!kept.names(1, 9), "the kept set reads as of its own mark");
         assert_eq!(taken.len(), 2);
+    }
+
+    /// The faces up are read once for each count of the links' changes: a take under the same
+    /// count reads the kept set and no face, one under a new count reads them again, and the first
+    /// count reads no face up. Turned red by a set read at every take or kept past a change.
+    #[test]
+    fn the_faces_up_are_read_once_for_each_change_of_the_links() {
+        let up = FacesUp::<WORDS>::new();
+        let mut reads = 0;
+        assert!(
+            up.at(0, |_| reads += 1).is_empty(),
+            "no face is up at the open"
+        );
+        let first = up.at(4, |set| {
+            reads += 1;
+            set.insert(3);
+        });
+        let again = up.at(4, |set| {
+            reads += 1;
+            set.insert(9);
+        });
+        assert_eq!(reads, 1);
+        assert!(again == first && again.contains(3) && !again.contains(9));
+        let moved = up.at(5, |set| {
+            reads += 1;
+            set.insert(9);
+        });
+        assert_eq!(reads, 2);
+        assert!(moved.contains(9) && !moved.contains(3));
+        assert_eq!(moved.as_of(), 5);
     }
 
     /// An arena of `bytes` the test never gives back.

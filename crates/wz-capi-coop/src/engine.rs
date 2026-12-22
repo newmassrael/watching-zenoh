@@ -8084,7 +8084,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// the faces up off the set and walks no face. Read anew after every change of a face's link,
     /// as the generation counts each.
     #[cfg(wz_reached_faces)]
-    faces_up: core::cell::Cell<DroppedOn>,
+    faces_up: wz_session_core::handed::FacesUp<{ crate::arena::FACE_SLOT_WORDS }>,
     /// What the write filters' plans stand on as the last hold left it
     /// ([`Self::publish_verdicts`]): a hold that moved it forgets every plan. A build that keeps
     /// the puts themselves forgets them with the verdicts (`HeldPuts::forget_all`).
@@ -12672,32 +12672,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_reached_faces)]
     fn faces_up(&self) -> DroppedOn {
-        let generation = self.engine.transport.links.generation();
-        let kept = self.engine.faces_up.get();
-        let unmoved = kept.as_of() == generation;
-        let read = || {
-            let mut up = DroppedOn::none(generation);
+        let read = |up: &mut DroppedOn| {
             for (at, place) in self.faces.placed() {
                 if FaceRec::up(place).is_some() {
                     up.insert(at);
                 }
             }
-            up
         };
+        let up = self
+            .engine
+            .faces_up
+            .at(self.engine.transport.links.generation(), read);
         // Every change of a face's link moves the generation: a test build reads the faces anew
-        // under a generation that stands, and finds them as the set kept them.
+        // at every take, and finds them as the kept set holds them.
         #[cfg(all(test, feature = "std"))]
-        if unmoved {
+        {
+            let mut fresh = DroppedOn::none(up.as_of());
+            read(&mut fresh);
             assert!(
-                kept == read(),
+                up == fresh,
                 "the faces up moved under a generation that stands"
             );
         }
-        if unmoved {
-            return kept;
-        }
-        let up = read();
-        self.engine.faces_up.set(up);
         up
     }
 
@@ -15649,7 +15645,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
             // No face is up at the open, whose links' generation is the first.
             #[cfg(wz_reached_faces)]
-            addr_of_mut!((*at).engine.faces_up).write(core::cell::Cell::new(DroppedOn::none(0)));
+            addr_of_mut!((*at).engine.faces_up).write(wz_session_core::handed::FacesUp::new());
             #[cfg(not(wz_prepared_puts))]
             addr_of_mut!((*at).engine.plans_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));

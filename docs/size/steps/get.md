@@ -821,8 +821,9 @@ Deleted: the walk of every placed face and its four judgements at each get and e
 
 Step S4a, the faces up. The links' generation (`LinkSupervisor::generation`) already counts every
 change that can move a face's up state: a link put in, brought up or ended, and a face placed or
-let go. The put's verdicts and prepared puts stand on the same count. The engine keeps the set of
-faces whose link is up, marked with the generation it was read at (`FaceWires::faces_up`). A take
+let go. The put's verdicts and prepared puts stand on the same count. The session core keeps the set
+of faces whose link is up, marked with the generation it was read at (`handed::FacesUp`, read by
+`FaceWires::faces_up`), in the layer that owns which faces a publish goes to. A take
 under the same generation reads the set and walks no face. The first take after a change reads the
 faces once and keeps the set again, so the walk runs once per route change, not once per get. A
 test build checks the kept set against a fresh read at every take whose generation stands.
