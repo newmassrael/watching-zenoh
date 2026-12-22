@@ -210,7 +210,7 @@ use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
 pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
 
-use crate::open_source::{Counted, JudgedInput, OpenEndpoints, OpenInput, OpenSource};
+use crate::open_source::{Counted, OpenEndpoints, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_session_control::ControlMsg;
 #[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
@@ -14832,7 +14832,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             MadeLinks(links),
             clock,
             entropy,
-            input.judged(),
+            input,
             policy,
             key_ids,
             storage,
@@ -14843,26 +14843,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's image is taken: the plan reads their shape before ([`LinksAt::shape`]), and the
     /// lend makes them at their place in the engine's transport and lends them there, so they are
     /// never a value of the open's frames and never moved. The input's endpoint texts were judged
-    /// before this frame ([`OpenInput::judged`]), so no reading of a text lies under it; what was
-    /// found is answered where the lend counts their rows.
+    /// where it was built (`OpenInput.judged`), so no reading of a text lies under this frame;
+    /// what was found is answered where the lend counts their rows.
     #[inline(never)]
     pub fn assemble_at<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
         clock: C,
         entropy: <L as LinksEntropy>::Source,
-        input: JudgedInput<'_>,
+        input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let OpenStorage { memory, plan } = storage;
-        let JudgedInput { input, judged } = input;
         let OpenInput {
             config,
             limits,
             endpoints,
             #[cfg(feature = "link-settings")]
             link_settings,
+            judged,
         } = input;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
         // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its

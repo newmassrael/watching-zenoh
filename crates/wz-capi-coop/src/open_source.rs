@@ -367,32 +367,10 @@ pub struct OpenInput<'a> {
     /// the session, which reads it where each link is made.
     #[cfg(feature = "link-settings")]
     pub link_settings: wz_session_core::link_settings::LinkStatements,
-}
-
-impl<'a> OpenInput<'a> {
-    /// This input with its endpoints' texts judged against the batch its config states
-    /// ([`OpenEndpoints::judge`]): what the open is assembled from, so every text is read before
-    /// the frame the session's image is taken in.
-    #[inline(always)]
-    pub fn judged(self) -> JudgedInput<'a> {
-        let judged = self.endpoints.judge(
-            #[cfg(feature = "link-settings")]
-            self.config.batch_size,
-        );
-        JudgedInput {
-            input: self,
-            judged,
-        }
-    }
-}
-
-/// An open's input whose endpoints' texts were judged ([`OpenInput::judged`]), the one form the
-/// open's assembly takes it in.
-pub struct JudgedInput<'a> {
-    /// The input.
-    pub(crate) input: OpenInput<'a>,
-    /// What judging its texts found.
-    pub(crate) judged: JudgedTexts,
+    /// What judging `endpoints` found against the batch `config` states
+    /// ([`OpenEndpoints::judge`]), judged where the input is built: before the open's frames, so
+    /// no reading of a text lies under them.
+    pub judged: JudgedTexts,
 }
 
 impl<'a> OpenInput<'a> {
@@ -406,6 +384,15 @@ impl<'a> OpenInput<'a> {
         dial: &'a [&'a str],
         listen: &'a [&'a str],
     ) -> Self {
+        let endpoints = OpenEndpoints {
+            dial,
+            listen,
+            groups: &[],
+        };
+        let judged = endpoints.judge(
+            #[cfg(feature = "link-settings")]
+            config.batch_size,
+        );
         Self {
             config: CoopConfig {
                 endpoints: Counted::of(dial.iter().copied()),
@@ -414,13 +401,10 @@ impl<'a> OpenInput<'a> {
                 ..config
             },
             limits,
-            endpoints: OpenEndpoints {
-                dial,
-                listen,
-                groups: &[],
-            },
+            endpoints,
             #[cfg(feature = "link-settings")]
             link_settings: wz_session_core::link_settings::LinkStatements::new(),
+            judged,
         }
     }
 

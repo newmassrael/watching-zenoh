@@ -1381,7 +1381,6 @@
         "wz-capi-coop::engine::open::Lent",
         "wz-capi-coop::engine::open::on_use::OpenHold",
         "wz-capi-coop::open_plan::PlannedOpen",
-        "wz-capi-coop::open_source::JudgedInput",
         "wz-capi-coop::open_source::OpenInput",
         "wz-capi-coop::scout::autoconnect::Connecting",
         "wz-capi-pico::advanced::AdvPubState",
