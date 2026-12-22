@@ -1,7 +1,9 @@
 title = "names at the doors and places in the open: the policy and limit tables"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3"
-status = "not-started"
+status = "branch"
+branch = "rl10-1223"
+change = "I4598368a7c173fafe0a4faf4fd50b0bb6678514b"
 families = ["text", "rest"]
 cases = ["*"]
 owner = "one-owner"
@@ -9,8 +11,15 @@ owner = "one-owner"
 # config-document, so each step is +0 there. 9,788 B of .rodata at fc4d44604c: the policy names
 # 3,201, the limit names 2,723, RUNTIME_LIMITS 512, POLICIES and HELD_AT 984, SESSION_LIMITS
 # 2,368. Estimate 1,840 B after (1,676 with the policy row packed). RAM: none moves.
+# Step 1 (rl10-1223): the open resolves by places alone (resolve_placed_into): the profile, the
+# document's sets and the caller's, and a profile's limits as (place, value) rows the build
+# writes; a refusal holds its places and is named only when read. Step 2 leaves the names in the
+# doors (the readers of a document and of a name) alone, and deletes the Read arms.
 estimate = [7900, 8100]
 deletes = [
+    "resolve_profile_into, the open's second resolution beside resolve_layers_into (step 1)",
+    "FoundLimit::is_read and LimitRow's admit and outside, which read the id (step 1)",
+    "a profile's limits found by their ids at the open (step 1)",
     "the Read arms of select_each and select_limit_each in the resolution",
     "select_stated_limit's search of a limit by its id inside the resolution",
     "HELD_AT as a table beside POLICIES",

@@ -652,17 +652,25 @@ the core's pico-form DLL `PolicyStatements::compose_into` is the empty body
 (`crates/wz-capi-pico/src/config_policy.rs`), so the tables of 7.3 are not in it. The steps of
 7.3 measure +0 in the four images and are read on the package library, as RL-4 step 1 is.
 
-The reference library's column of 7.2 is read from its source; until it is, the 9,788 B of 7.3
-are counted as the package's own feature (7.2), and the cell's comparison of like with like is
-the rest.
+The reference library's column of 7.2 is read from its source and from its library linked by
+the same recipe. Its sessions take their settings by number keys, its library reads no document
+(its build host turns the application's manifest into C, whose structures the program hands it),
+and its .rodata holds no name of a policy or of a document's key: the one text it takes by name
+is an endpoint's `key=value` options, 323 B. So the 9,788 B of 7.3 are a feature the package has
+and the reference has not; they stay on, and their target is the same feature with smaller
+bodies. The reference names at its build and opens by numbers; 7.3 names at the doors and opens
+by places, the same direction, and the cell's comparison of like with like is the rest.
 
 ### 7.2 What each library has, before its bytes
 
 | Feature | package library | reference library | wz bytes in the cell |
 |---|---|---|---|
-| policies stated by name (`zext_config_set_policy`, a document's `zext/policies`) | on, by contract | not read yet | 4,185 (7.3) |
-| limits stated by a document (`zext/limits`, a runtime's document) | on, by contract | not read yet | 5,603 (7.3) |
-| TLS over Mbed TLS | on | on | 5,807 against 6,795 of the same C files |
+| policies stated by name (`zext_config_set_policy`, a document's `zext/policies`) | on, by contract | none: number keys only, 0 B of policy names | 4,185 (7.3) |
+| limits stated by a document (`zext/limits`, a runtime's document) | on, by contract | none: no document read; capacities are fields of structures its build host generates from a manifest | 5,603 (7.3) |
+| endpoint options by `key=value` | on | on | 467 against 323 |
+| encoding names | on | on | 860 against 808 |
+| error sentences | on | none: result codes only | about 2,000 (7.4) |
+| TLS over Mbed TLS | on | on | 5,807 against 6,008 of the same C files |
 
 A feature the reference library has not is written here with its bytes and stays on: the
 package's profile turns `CONFIG_WZ_CAP_CONFIG_DOCUMENT` on as part of its contract, so the
@@ -748,7 +756,7 @@ text and compare it exactly.
 | Item | Bytes | Owner, structure |
 |---|---|---|
 | policy and limit tables | 9,788 | RL-10, 7.3 |
-| Mbed TLS (C) | 5,807 | none: under the reference's 6,795 of the same files |
+| Mbed TLS (C) | 5,807 | none: under the reference's 6,008 of the same files |
 | jump tables of the compiled machines and passes | 5,328 | none: the reference's are 5,380 |
 | `process_pool::Reserved::region`'s constant | 1,064 | not read yet: a value the code copies from .rodata, to be read in the map |
 | `place_session`'s constants | 728 | not read yet, as above |
