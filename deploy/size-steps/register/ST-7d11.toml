@@ -1,0 +1,20 @@
+title = "the walk's limits judged in the plan's own lent body"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7d"
+change = "Iff199ed3ea3ff40f5462f3ce97911aef142d6bf6"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# s1's peak at e7a43007076 (7,224 B): place_session 3,936, assemble_unpublished 2,448,
+# from_config 320, lay_out_judged 400, put_table 80, put 40. d9's reading: seven 32 B refusals
+# in lay_out_judged's frame. Six of the limits are now judged by ArenaPlan::lent, out of line,
+# which writes a refusal into the plan; pool_rows' and the entity rows' are left. About -160 B.
+estimate = [-160, 0]
+deletes = [
+    "lay_out_judged's answers of six limit judgements, each holding a refusal",
+    "peer_rows, whose one judgement is the reply payload's limit",
+]
+adds = ["ArenaPlan::lent_asked", "the *_limit readings of six limits", "chains_of"]
+after = ["ST-7d10"]
