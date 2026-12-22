@@ -113,9 +113,11 @@ callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engi
   body, which calls the writer. That cost the put path about 4 instructions an operation against
   the table it replaced. `WireWriter::of(message, T::write_wire)` makes the thin type of the
   message's address and its writer's own function (`WriteOf<T>`), so the call through it is the
-  writer itself. The seven sends whose writer is one type's `write_wire` (a reply, a Push and its
-  frames, a declaration, an interest, a query, a final response) are made so. Deleted: the seven
-  closures that only called `write_wire`.
+  writer itself. Six of the seven sends whose writer is one type's `write_wire` are made so (a
+  reply, a Push and its frames, a declaration, an interest, a final response). The query keeps
+  its closure: handed over as itself, its writer grew each get's send to a face by about 690 B on
+  the DLL images. A get's send to a face is one body (`#[inline(never)]`) for the walk over the
+  faces and the leg sent after a take. Deleted: the six closures that only called `write_wire`.
 
 #### 3.2.2 Borrowed closures (RL-9)
 

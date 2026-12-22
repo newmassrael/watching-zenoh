@@ -17727,10 +17727,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 true,
                 size,
                 class,
-                crate::tx_buf::WireWriter::of(
-                    &writer,
-                    crate::lent_request::RequestWriter::write_wire,
-                ),
+                // A closure, not `WireWriter::of`: the query's writer handed over as itself grows
+                // each get's send to a face by about 690 B, as measured on the DLL images.
+                crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
+                    writer.write_wire(out)
+                }),
             ),
         )?;
         #[cfg(feature = "transport-batching")]

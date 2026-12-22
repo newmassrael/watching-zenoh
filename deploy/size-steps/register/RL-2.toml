@@ -13,7 +13,9 @@ owner = "one-owner"
 # .data.rel.ro and 7 relocations, one per writer type; 49 places take a `&dyn WireWrite`. The
 # closures that only called a message's write_wire cost the put path about 4.1 Ir an operation;
 # WireWriter::of (3.2.1) calls the writer directly. The coordinator's measurement of the put path
-# (Ir an operation, 8 B) is recorded here when it is read.
+# (Ir an operation, 8 B) is recorded here when it is read. Measured on c4d6128dce (all seven
+# sends): pdef +328, api +312, ship +388 against the RL-3 base; with the query's closure kept
+# (6a266b2cc4): nostd -48, pdef +8, api -8, ship +100, RAM +0.
 estimate = [224, 448]
 deletes = [
     "WireWrite",
@@ -26,6 +28,6 @@ deletes = [
     "impl WireWrite for WrittenDeclaration",
     "impl WireWrite for PushWire",
     "every &dyn WireWrite parameter",
-    "the seven closures that only called a message's write_wire",
+    "the six closures that only called a message's write_wire",
 ]
 after = ["RL-1"]
