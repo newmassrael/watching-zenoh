@@ -3380,6 +3380,45 @@ mod egress_gate {
         assert_eq!(written(&link), before, "and nothing of it is written");
     }
 
+    /// A Put sent from a kept head is the gate's to judge as any Push is: refused on a key the
+    /// gate denies, answered as sent with nothing written, and written on one it admits. Turned
+    /// red by a kept send that leaves the gate out.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_kept_put_is_asked_of_the_gate() {
+        use crate::session_actions::{Probed, PushAsk, PushParts};
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        let none = crate::metadata::PushMetadata::default();
+        for (text, admitted) in [("lab/a", true), ("lab/secret/a", false)] {
+            let id = crate::wire_key::MappedId::new(7).expect("not zero");
+            let key = NamedKey::under(text, crate::named_key::Prefix::of(id, text))
+                .expect("a key under its declaration");
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(b"v"),
+                meta: &none,
+                head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
+            };
+            let kept = actions.kept_head(key, &parts).expect("the key's own head");
+            let before = written(&link);
+            assert_eq!(
+                actions.send_kept(
+                    key,
+                    &kept,
+                    crate::byte_run::RunRef::of(b"v"),
+                    SEND,
+                    PushAsk::Send(EgressAsk::Admission)
+                ),
+                Some(Ok(Probed::Sent)),
+                "{text}"
+            );
+            assert_eq!(written(&link) > before, admitted, "{text}");
+        }
+        assert_eq!(asked_of(&asked).len(), 2, "each put is asked once");
+    }
+
     /// A pass of a put whose Push is a chain of fragments asks its gate once and sends the chain in
     /// the same call (`PushAsk::Pass`), under a gate that admits one message whole. The CONTROL is
     /// the same Push offered, which no offer begins: nothing written, the gate asked whole all the
@@ -4922,6 +4961,164 @@ mod lent_frame_refusal {
                 qos.raw
             );
             assert!(runs() > before, "the parts are written in its place");
+        }
+    }
+
+    /// A head is kept only where the one judgement of a Push's form writes the Push from it: a
+    /// plain Put whose head names its key by the declaration alone and carries its QoS byte. A
+    /// Del, a Put that carries more than its QoS, a head of another declaration, a head of
+    /// another QoS where the build carries one, and no head are kept none. Turned red by a kept head that skips any of the
+    /// form's tests (`PushParts::form`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_head_is_kept_only_where_the_push_is_written_from_it() {
+        use crate::lent_push::PutHead;
+        use crate::sample::{QosLevel, SampleKind};
+        let link = DryLink::of_width(512, true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let plain = crate::metadata::PushMetadata::default();
+        let attached = crate::metadata::PushMetadata {
+            attachment: Some(b"a"),
+            ..Default::default()
+        };
+        let own = PutHead::new(7, QosLevel::DEFAULT);
+        let parts = |kind, meta, head| super::super::PushParts {
+            kind,
+            value: crate::byte_run::RunRef::of(b"v"),
+            meta,
+            head,
+        };
+        assert!(
+            actions
+                .kept_head(key, &parts(SampleKind::Put, &plain, own))
+                .is_some(),
+            "CONTROL: a plain Put of its own head"
+        );
+        for (name, kind, meta, head) in [
+            ("a Del", SampleKind::Del, &plain, own),
+            ("an attachment", SampleKind::Put, &attached, own),
+            (
+                "another declaration",
+                SampleKind::Put,
+                &plain,
+                PutHead::new(8, QosLevel::DEFAULT),
+            ),
+            ("no head", SampleKind::Put, &plain, None),
+        ] {
+            assert_eq!(
+                actions.kept_head(key, &parts(kind, meta, head)),
+                None,
+                "{name}"
+            );
+        }
+        // A build that carries no QoS writes every head at the default one.
+        #[cfg(feature = "pubsub-qos")]
+        assert_eq!(
+            actions.kept_head(
+                key,
+                &parts(
+                    SampleKind::Put,
+                    &plain,
+                    PutHead::new(7, QosLevel::from_raw(0x1a))
+                )
+            ),
+            None,
+            "another QoS"
+        );
+    }
+
+    /// A session that rewrites the keys it originates keeps no head: its Push is the owned
+    /// message's. Turned red by a kept head that leaves the rewrite out.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "routing-namespace",
+        feature = "codec-frame",
+        feature = "codec-declare"
+    ))]
+    #[test]
+    fn a_session_that_rewrites_its_keys_keeps_no_head() {
+        let (actions, _link) = super::bundle_in_namespace();
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let plain = crate::metadata::PushMetadata::default();
+        let parts = super::super::PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: crate::byte_run::RunRef::of(b"v"),
+            meta: &plain,
+            head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
+        };
+        assert!(actions.rewrites_originated_keys(), "CONTROL: it rewrites");
+        assert_eq!(actions.kept_head(key, &parts), None);
+    }
+
+    /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
+    /// that rides and the one that does not, and its parts' writer does not run. Turned red by a
+    /// kept send whose tail writes another byte than the one send of its parts, or one that
+    /// writes the parts.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_kept_put_is_the_frame_its_parts_make() {
+        use crate::session_actions::{EgressAsk, PushAsk};
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
+        for qos in [
+            crate::sample::QosLevel::DEFAULT,
+            crate::sample::QosLevel::from_raw(0x1a),
+        ] {
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(qos),
+                ..Default::default()
+            };
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(b"v"),
+                meta: &meta,
+                head: crate::lent_push::PutHead::new(7, qos),
+            };
+            let plain =
+                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+            let before = runs();
+            assert_eq!(
+                one_frame(&|actions| {
+                    let kept = actions.kept_head(key, &parts).expect("the key's own head");
+                    actions
+                        .send_kept(
+                            key,
+                            &kept,
+                            crate::byte_run::RunRef::of(b"v"),
+                            send,
+                            PushAsk::Send(EgressAsk::Admission),
+                        )
+                        .map(|sent| sent.map(|_| ()))
+                }),
+                plain,
+                "qos {:#04x}",
+                qos.raw
+            );
+            assert_eq!(runs(), before, "the kept head is written, not the parts");
         }
     }
 
@@ -12806,7 +13003,9 @@ mod group_tx_tests {
     /// the gate stays open for the next message, which leaves on the number after it, and the
     /// message is its sender's to count, not one the link lost. Turned red by a send that answers
     /// the socket's refusal for room as pushed, or by a place that counts the answered message
-    /// lost as well.
+    /// lost as well. Only a build that sends to groups (`session-multicast`) holds what a route is
+    /// to a group (`RouteGroup`), and so a give-up of a frame its socket let go.
+    #[cfg(feature = "session-multicast")]
     #[test]
     fn a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number() {
         let (group, socket) = group();
@@ -13299,7 +13498,7 @@ mod group_tx_tests {
                     lean: false,
                 },
                 FrameEmit {
-                    reliability: crate::reliability::Reliability::Reliable,
+                    class: crate::transport_tx::FrameClass::Reliable,
                     deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
@@ -17855,7 +18054,9 @@ mod ring_lend {
                 lean: false,
             },
             FrameEmit {
-                reliability: crate::reliability::Reliability::from_reliable_bool(reliable),
+                class: crate::transport_tx::FrameClass::of(
+                    crate::reliability::Reliability::from_reliable_bool(reliable),
+                ),
                 deadline: PushDeadline::new(false, &tx_queue()),
             },
             &Put { value },

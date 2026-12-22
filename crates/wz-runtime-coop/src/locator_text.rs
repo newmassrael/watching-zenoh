@@ -2740,7 +2740,8 @@ mod tests {
     /// A `quic/` text whose `rel` reads `0`, and wz's own `quic-datagram/` whatever its `rel`,
     /// name a link of datagrams alone: read at their socket address, the stream keys beside them
     /// not read, as upstream's link of datagrams reads none, and written back as upstream writes
-    /// that link's locator, `rel=0` alone. A key no link honours is still refused. Turned red by a
+    /// that link's locator, `rel=0` alone. A key no link honours is still refused, and a band is
+    /// read only where the build reads a link's QoS metadata. Turned red by a
     /// reader that opens a streamed link for `rel=0`, refuses a stream key beside it, or writes
     /// the locator without its `rel=0`.
     #[cfg(feature = "quic-datagram")]
@@ -2764,12 +2765,21 @@ mod tests {
                 QuicCarriage::Datagrams
             ))
         );
-        for text in [
-            "quic-datagram/127.0.0.1:7447?prio=1",
-            "quic-datagram/127.0.0.1:7447#root_ca_certificate=x",
-        ] {
-            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
-        }
+        std::assert_eq!(
+            parse_locator("quic-datagram/127.0.0.1:7447#root_ca_certificate=x"),
+            Err(DialRefused::Unsupported)
+        );
+        // A band the text states is the transport's key: a build with the QoS metadata of a link
+        // reads it beside the link of datagrams, and one without it refuses the text
+        // ([`metadata_part`]).
+        std::assert_eq!(
+            parse_locator("quic-datagram/127.0.0.1:7447?prio=1"),
+            if cfg!(feature = "session-extqos") {
+                Ok(datagrams)
+            } else {
+                Err(DialRefused::Unsupported)
+            }
+        );
         std::assert_eq!(
             parse_locator("quic/127.0.0.1:7447?rel=1"),
             Ok(Locator::quic(at, QuicStreams::DEFAULT)),
