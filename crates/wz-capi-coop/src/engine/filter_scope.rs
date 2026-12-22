@@ -481,6 +481,39 @@ impl<'k> Reach<'k> {
     }
 }
 
+#[cfg(all(test, feature = "std", feature = "query", wz_reached_faces))]
+mod every_face_tests {
+    use super::*;
+
+    /// A reach takes every face up, unread, only where it states no set, no filter and no node:
+    /// one that states any of them has its faces judged. Turned red by a `takes_every_face` that
+    /// passes over the filter, the set or the node.
+    #[test]
+    fn a_reach_takes_every_face_up_only_where_it_states_nothing() {
+        assert!(Reach::every().takes_every_face());
+        assert!(Reach::new(RowLinks::ANY, None).takes_every_face());
+        let filtered = Reach::new(
+            RowLinks::ANY,
+            Some(FilterMatch::counting(Plane::Subscribers, "demo/a")),
+        );
+        assert!(!filtered.takes_every_face());
+        #[cfg(feature = "link-sets")]
+        {
+            let only = Reach::new(
+                RowLinks::of(wz_session_core::link_restriction::LinkRestriction::Only(1)),
+                None,
+            );
+            assert!(!only.takes_every_face());
+        }
+        #[cfg(all(feature = "push", feature = "publish-target"))]
+        {
+            let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
+            let opts = PublishOptions::put().with_target_peer(node);
+            assert!(!Reach::every().of_publish(&opts).takes_every_face());
+        }
+    }
+}
+
 #[cfg(all(test, feature = "publish-target", feature = "push"))]
 mod tests {
     use super::*;
