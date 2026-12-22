@@ -64,12 +64,18 @@ fn upper_tester_program(out_dir: &Path) -> PathBuf {
         .parent()
         .expect("the library has a directory")
         .to_path_buf();
+    // The arm's headers, and the upper tester's own, which names the functions the program
+    // gives it and the one it calls.
+    let mut includes = arm.include_dirs().to_vec();
+    includes.push(wz_codegen_build::data_dir(
+        "crates/wz-conformance-ut-c/include",
+    ));
     compile_pico_program(
         &wz_codegen_build::data("crates/wz-conformance-ut-c/c/ut_pico.c"),
         &[archive],
         &[],
         out_dir,
-        &arm.include_dirs(),
+        &includes,
         &library_dir,
         "wz_capi_pico",
     )
