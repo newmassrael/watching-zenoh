@@ -1,5 +1,10 @@
 value = "4727cc1049c27d594b51607f871728e3af667783"
-at = 1797916987
+at = 1797917429
+
+[[prefixes]]
+items = [3385, 3386]
+verdict = "derive-failed"
+said = "the derive actions abi-file file-round size-view regen-codegen: abi-file failed (exit 1)"
 
 [[prefixes]]
 items = [3385, 3386, 3387]
