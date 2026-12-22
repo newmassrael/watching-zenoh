@@ -475,10 +475,36 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    pool, under its lock, so an open meanwhile keeps them. Deleted: the linger (`LINGER_MS`, the
    `lingered` reading, `end` at a linger), the owner made where every owner holds a face
    (`choose`), where every owner is in a turn (`turn_begins`, `owe_held`) and beside a blocked one
-   (`block_here`), and `spawn` outside the open. The pool and the process's instruments are
-   built in the place of the first open that needs them, the process's static state one word
-   that names it, as zenoh-pico keeps its state: `owners::PROCESS` (1,064 B of `.bss`) and
-   `instruments::PROCESS` (200 B) leave `.bss`, whose second RW page they overflow by 632 B.
+   (`block_here`), and `spawn` outside the open.
+4b. **The pool's places laid at the first start, as many as the width.** The width is fixed by
+   the first start that gives faces to the pool (4 made the owners there), so the places past it
+   are never used: of `owners::PROCESS` (1,064 B of `.bss`, 16 places), 816 B are the
+   per-owner arrays and slots at the capacity (`sets`, `turning`, `words` 8 B, `shares`,
+   `turns` 4 B, `live`, `blocked`, `made` 1 B, a `Slot` 16 B on Linux: 51 B a place, 816 B)
+   and about 248 B the lock, the wait, the list's head and the settings. The static keeps what a
+   program states before any start and a word naming the pool: the width named and read from the
+   variable, the read spin, the driver (about 32 B). The first start lays the pool whole for the width it resolves, in one
+   allocation of that open, and publishes it in the word; it is kept for the process, as
+   upstream's runtime pool is a static made at its first use
+   (`commons/zenoh-runtime/src/lib.rs` @ `pub static ref ZRUNTIME_POOL: ZRuntimePool = ZRuntimePool::new();`)
+   and each runtime in it built once (`OnceLock<Runtime>`). zenoh-pico keeps no pool: each
+   session's read task is its own thread, made by its start, and its library `.bss` is 1 B. A
+   width named after the pool is laid, past its places, is refused as a width past the capacity
+   is (`ReadTeamRefused::most` the places laid); one within them is kept, and its owners made at
+   the next start, as 4 makes them. The two tests that widen a pool of one after its start
+   (`a_turn_stuck_in_a_callback_holds_its_own_face_and_no_other`,
+   `a_wait_counted_for_faces_that_moved_ends_with_the_move`) start it at two and turn one owner
+   away from the faces. Unlike the form withdrawn
+   in 3.8 (the pool on the heap at the capacity, its bytes moved and none taken off), the places
+   past the width are taken off: `.bss` -1,032 B, and the heap of a process whose session starts
+   a pooled read about 216 + W x 51 B (318 B at the default 2), of one that starts none 0 B;
+   these are read from the layout, and the step measures them.
+   `.bss` falls from 1,944 B to about 912 B, under the RW page it overflowed by 632 B.
+   `instruments::PROCESS` (200 B) stays a static: its registry of clocks is read by every node
+   reading the time, with no handle (`wz_node_time::instruments::epoch`), which is the contract of
+   the clock-source doors, and the 632 B are paid by the pool alone. Deleted: the capacity's
+   arrays of `OwnerPool` and `State::slots` in `.bss`, `Held` and its first-lock making (the
+   pool is made whole by the start), the `environment` mutex (read once into the settings word).
 
 What step 4 changes in the tests, each rewritten to the new rule and none deleted:
 `owners_are_made_as_faces_come_and_never_past_the_width` (owners are the width's from the open,
