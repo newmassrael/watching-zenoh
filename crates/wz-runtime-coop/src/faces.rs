@@ -3252,7 +3252,7 @@ impl<T> PortRow<T> {
     }
 }
 
-/// The rows a session's ports are kept in ([`LinkSupervisor::init_at`]), one for each port the
+/// The rows a session's ports are kept in ([`LinkSupervisor::init_beside_links`]), one for each port the
 /// configuration lists, at its place in the list (`PortRow`): of the storage `P` of the
 /// session's own state, as its endpoints' texts are ([`EndpointTexts`]). Rows the open lent
 /// ([`Lent`], `Self::lent`), laid out with its plan, so a port the session listens on takes
@@ -3715,6 +3715,19 @@ pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Stor
     retired_totals: LinkTotals,
 }
 
+impl<L: SessionLinks<N>, K, N: CountKind, S: Storage> LinkSupervisor<L, K, N, S> {
+    /// The place of the links of the supervisor at `place` ([`Self::init_beside_links`]): the
+    /// open makes them there, where they stay, so they are no value of its frame.
+    ///
+    /// # Safety
+    /// `place` is aligned and valid for a supervisor.
+    #[inline(always)]
+    pub unsafe fn links_at(place: *mut Self) -> *mut L {
+        // SAFETY: the caller's; no reference is made.
+        unsafe { addr_of_mut!((*place).links) }
+    }
+}
+
 impl<L: SessionLinks<N>, K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>, N: CountKind>
     LinkSupervisor<L, K, N, OnUse>
 {
@@ -3736,22 +3749,19 @@ impl<
         S: SeqsGrow,
     > LinkSupervisor<L, K, N, S>
 {
-    /// The supervisor of a session's faces over `links`, written at `place`, where it stays, each
-    /// part once, so no supervisor is a value of the open's frame. The faces are the session's
-    /// table's, handed to each method that reads them; the ports' rows are `ports`, those the open
-    /// lent, or counted to the ports it lists (`listen`); the rows a read puts its waits in are the
-    /// reader's ([`WaitRows`]). Faces taken after the dial role's are numbered from 1.
-    ///
-    /// Inlined into the open, its one caller: a call would take `links` by value, a copy of what
-    /// the open already holds.
+    /// The supervisor of a session's faces over the links written at its place
+    /// ([`Self::links_at`]), its other parts written at `place`, where it stays, each once, so no
+    /// supervisor is a value of the open's frame. The faces are the session's table's, handed to
+    /// each method that reads them; the ports' rows are `ports`, those the open lent, or counted to
+    /// the ports it lists (`listen`); the rows a read puts its waits in are the reader's
+    /// ([`WaitRows`]). Faces taken after the dial role's are numbered from 1.
     ///
     /// # Safety
-    /// `place` is aligned and valid for writes of a supervisor, and reached by nothing else during
-    /// the call.
+    /// `place` is aligned and valid for writes of a supervisor, its links are written whole at
+    /// [`Self::links_at`], and it is reached by nothing else during the call.
     #[inline(always)]
-    pub unsafe fn init_at(
+    pub unsafe fn init_beside_links(
         place: *mut Self,
-        links: L,
         #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>,
     ) {
         // Every part named, no rest: a part the supervisor gains fails the build here until it is
@@ -3784,10 +3794,9 @@ impl<
                      #[cfg(feature = "lifetime-counts")]
                          retired_totals: _,
                  }: &Self| {};
-        // SAFETY: the caller's contract: each write is of one part of the place, aligned and valid
-        // for it, written once; the two markers hold no byte.
+        // SAFETY: the caller's contract: each write is of one part of the place beside the links,
+        // aligned and valid for it, written once; the two markers hold no byte.
         unsafe {
-            addr_of_mut!((*place).links).write(links);
             #[cfg(feature = "listen")]
             addr_of_mut!((*place).ports).write(Ports::over(ports.0));
             #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
@@ -5684,7 +5693,7 @@ mod tests {
     }
 
     /// A supervisor over `links`, its ports kept in `ports`, made where the open makes one
-    /// ([`LinkSupervisor::init_at`]) and handed to the test.
+    /// ([`LinkSupervisor::init_beside_links`]) and handed to the test.
     fn made_at_its_place<
         L: SessionLinks<N>,
         K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>,
@@ -5694,13 +5703,13 @@ mod tests {
         links: L,
         #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>,
     ) -> LinkSupervisor<L, K, N, S> {
-        let mut place = MaybeUninit::uninit();
+        let mut place = MaybeUninit::<LinkSupervisor<L, K, N, S>>::uninit();
         // SAFETY: the place is this frame's, aligned for a supervisor, reached by nothing else,
         // and read once written whole.
         unsafe {
-            LinkSupervisor::init_at(
+            LinkSupervisor::links_at(place.as_mut_ptr()).write(links);
+            LinkSupervisor::init_beside_links(
                 place.as_mut_ptr(),
-                links,
                 #[cfg(feature = "listen")]
                 ports,
             );
@@ -15257,9 +15266,9 @@ mod tests {
         let mut place = MaybeUninit::<LinkSupervisor<Net, TestFace>>::uninit();
         // SAFETY: the place is this frame's, aligned for a supervisor and reached by nothing else.
         unsafe {
-            LinkSupervisor::init_at(
+            LinkSupervisor::links_at(place.as_mut_ptr()).write(Net);
+            LinkSupervisor::init_beside_links(
                 place.as_mut_ptr(),
-                Net,
                 #[cfg(feature = "listen")]
                 ListenRows::counted(1),
             )

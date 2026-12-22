@@ -32,8 +32,8 @@ use crate::link_cells::CountKind;
 #[cfg(feature = "link-settings")]
 use crate::session_drive::LOOK_US;
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkBody, LinkListener, LinkWait, LinkWaits, Locator, PendingDial,
-    PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
+    BodyPlace, DialBegun, LinkBody, LinkListener, LinkWait, LinkWaits, LinksShape, Locator,
+    PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
 };
 use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -52,6 +52,52 @@ pub enum EitherLinks<A, B> {
     /// program's transport, which the session is handed.
     #[cfg(feature = "link-settings")]
     Both(BothStacks<A, B>),
+}
+
+/// Which stack of [`EitherLinks`] a session's links are to be, read before they are made
+/// ([`EitherLinks::shape_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EitherSide {
+    /// [`EitherLinks::Left`].
+    Left,
+    /// [`EitherLinks::Right`].
+    Right,
+    /// [`EitherLinks::Both`].
+    #[cfg(feature = "link-settings")]
+    Both,
+}
+
+impl<A, B> EitherLinks<A, B> {
+    /// The shape of links of `side`, read before they are made: the chosen stack's type's, or of
+    /// both side by side, as the links once made answer it.
+    pub const fn shape_of<N: CountKind>(side: EitherSide) -> LinksShape
+    where
+        A: SessionLinks<N>,
+        B: SessionLinks<N>,
+    {
+        match side {
+            EitherSide::Left => LinksShape::of_type::<A, N>(),
+            EitherSide::Right => LinksShape::of_type::<B, N>(),
+            #[cfg(feature = "link-settings")]
+            EitherSide::Both => LinksShape::of_type::<A, N>().beside(LinksShape::of_type::<B, N>()),
+        }
+    }
+
+    /// The shape these links answer: the chosen stack's own, or both side by side.
+    fn shape<N: CountKind>(&self) -> LinksShape
+    where
+        A: SessionLinks<N>,
+        B: SessionLinks<N>,
+    {
+        match self {
+            Self::Left(links) => LinksShape::of::<_, N>(links),
+            Self::Right(links) => LinksShape::of::<_, N>(links),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                LinksShape::of::<_, N>(&both.system).beside(LinksShape::of::<_, N>(&both.program))
+            }
+        }
+    }
 }
 
 /// The two stacks of [`EitherLinks::Both`].
@@ -772,12 +818,7 @@ where
     // The chosen stack's table of queues; of two, the one that keeps such a table.
     #[cfg(feature = "app-link")]
     fn program_queues(&self) -> bool {
-        match self {
-            Self::Left(links) => links.program_queues(),
-            Self::Right(links) => links.program_queues(),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => both.system.program_queues() || both.program.program_queues(),
-        }
+        self.shape::<N>().program_queues
     }
 
     // One session lends one table of rows: the stack that keeps it is lent it.
@@ -861,24 +902,11 @@ where
 
     // Both stacks place their links in the one session's cells, each large enough for either's.
     fn link_cell_bytes(&self) -> usize {
-        match self {
-            Self::Left(links) => links.link_cell_bytes(),
-            Self::Right(links) => links.link_cell_bytes(),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => crate::link_cells::larger_cell(
-                both.system.link_cell_bytes(),
-                both.program.link_cell_bytes(),
-            ),
-        }
+        self.shape::<N>().cell_bytes
     }
 
     fn links_take_cells(&self) -> bool {
-        match self {
-            Self::Left(links) => links.links_take_cells(),
-            Self::Right(links) => links.links_take_cells(),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => both.system.links_take_cells() || both.program.links_take_cells(),
-        }
+        self.shape::<N>().take_cells
     }
 
     fn lend_cells(&mut self, cells: N::Cells) {
@@ -1090,18 +1118,19 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Left(links) => links
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::left),
             Self::Right(links) => links
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::right),
             #[cfg(feature = "link-settings")]
             Self::Both(both) => both
                 .program
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::right),
         }
     }
@@ -1196,17 +1225,18 @@ where
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: LinkCarrier,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
                 .program
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::right),
             Self::Both(both) => both
                 .system
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::left),
-            _ => self.open_group(endpoint, group, options),
+            _ => self.open_group(endpoint, group, options, joined),
         }
     }
 
@@ -1817,6 +1847,35 @@ mod tests {
         }
     }
 
+    /// The shape read of a side before its links are made is the shape the links of that side
+    /// answer once made, so a plan laid out before the links are made holds them. Turned red by a
+    /// side read off the other stack, or a value that answers another stack's shape.
+    #[test]
+    fn a_sides_shape_is_the_shape_its_links_answer() {
+        assert_eq!(
+            Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Left),
+            LinksShape::of::<_, crate::link_cells::OneTask>(&left())
+        );
+        assert_eq!(
+            Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Right),
+            LinksShape::of::<_, crate::link_cells::OneTask>(&right())
+        );
+        assert_eq!(
+            [
+                Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Left).cell_bytes,
+                Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Right).cell_bytes
+            ],
+            [64, 128]
+        );
+        assert_eq!(
+            [
+                Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Left).take_cells,
+                Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Right).take_cells
+            ],
+            [false, true]
+        );
+    }
+
     /// The type's cells are the larger of its two stacks', so a cell laid out by the type alone
     /// holds a link of either; each value still answers its chosen stack's. Turned red by a
     /// constant read off one stack only.
@@ -1950,7 +2009,8 @@ mod tests {
             left().open_group(
                 group,
                 &read,
-                crate::group_transport::GroupOptions::default()
+                crate::group_transport::GroupOptions::default(),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             ),
             Err(LinkOpenError::Unsupported)
         ));
@@ -2945,6 +3005,11 @@ mod tests {
                 Err(LinkOpenError::Refused)
             ));
             assert_eq!(links.link_cell_bytes(), 128);
+            assert_eq!(
+                Both::shape_of::<crate::link_cells::OneTask>(crate::either_links::EitherSide::Both),
+                crate::session_drive::LinksShape::of::<_, crate::link_cells::OneTask>(&links),
+                "the side's shape is the shape of the links made of both"
+            );
             let waits = links.waits();
             assert!(matches!(waits.0, Sides::Both(..)), "both carry links");
             assert!(waits.wait_room(SOCKET, 0), "the system's room");
