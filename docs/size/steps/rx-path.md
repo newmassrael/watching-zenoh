@@ -268,7 +268,22 @@ Target: `poll` a message at 64 B from 0.0176 toward one in many receives (the re
 holds exactly the room a read filled costs one read that finds nothing (`EAGAIN`) before the wait,
 at most one a wait.
 
+### 4.2a Step 2's reading
+
+d9's reading of `bd94d430850` against `eb3ab692ba4`: where the receiver lags (callgrind, `strace`)
+the `poll` all but goes, one in 1,226 receives at 64 B against the reference's one in 64, and the
+receiving thread's Ir a message is 147.4 -> 141.6 at 8 B and 205.9 -> 176.5 at 64 B. Natively the
+receiver is ahead of its publisher: a receive takes one batch (2,036 B) and finds the socket empty
+after it, so `poll`/`recvfrom` stays 0.9 to 1.0 on both tips; that `poll` waits for the next
+batch and is no step of this note's. The read that finds nothing after a filled one (`EAGAIN`) is
+0.1 to 0.8 % of the receives, at most 4.6 cycles a message by an upper bound of its cost. Received
+equals put on every run: throughput and the cycles a message are the publisher's to set
+(`tx-sys.md`).
+
 ### 4.3 RX step 3, on step 2's reading: the seat waits on the kernel's set
+
+Held, on step 2's reading (4.2a): natively the `poll` left waits for a batch not yet sent, which
+no set saves. The design below stands for a reading of many links that still waits often.
 
 The cell is the wait a pass makes where a pass still waits: W2's entries put for every face, W4's
 `pollfd` written for each and the `poll` that walks them, W5's walk of what it found (section

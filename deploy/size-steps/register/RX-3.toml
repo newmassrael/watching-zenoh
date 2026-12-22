@@ -6,6 +6,7 @@ families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-1222"
 after = ["RX-2"]
+# Held on step 2's reading (rx-path.md 4.2a): natively the poll left waits for the next batch.
 # Taken only on step 2's reading (rx-path.md section 4.3); judged on the wait's Ir a message and
 # on poll and epoll_ctl a message, and finished only once no caller of poll_on is left on a host
 # that makes a set.
