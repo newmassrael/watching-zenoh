@@ -349,7 +349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .transport
             .life_times(named.as_str(), node.as_ref());
         // Its life walks the one endpoint named apart, once.
-        let life = (self.link_times(), LinkRole::Taken, 1);
+        let life = (self.link_times(), LinkRole::Attached, 1);
         if !self.push_face(held, life, super::link_sets::attached()) {
             return Err(Refusal::FacesFull);
         }
@@ -407,11 +407,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.faces
                 .placed()
                 .filter(|(_, place)| {
-                    place.id != DIAL_FACE
+                    place.life.role() == LinkRole::Taken
                         && matches!(place.life.phase(), LinkPhase::Handshaking { .. })
                 })
                 .count(),
-            "the census counts each handshake of a face beside the dial role's"
+            "the census counts each handshake of a link taken off a port"
         );
         pending >= self.engine.config.accept_pending
     }

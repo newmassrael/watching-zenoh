@@ -16813,7 +16813,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let dialled = match life.role() {
                     LinkRole::Dial => life.endpoint_row() == row,
                     LinkRole::Added { row: added } => usize::from(added) == row,
-                    LinkRole::Taken => false,
+                    LinkRole::Taken | LinkRole::Attached => false,
                 };
                 dialled && FaceRec::facts(place).is_some()
             })
