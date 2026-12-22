@@ -1115,9 +1115,20 @@ impl LinkKeys {
     }
 
     /// How many keys of the set come before `key`: its row among them ([`PickedWords`]).
-    const fn rank(self, key: LinkKey) -> usize {
+    pub const fn rank(self, key: LinkKey) -> usize {
         (self.0 & ((1 << key as u64) - 1)).count_ones() as usize
     }
+
+    /// Every key the build reads ([`LinkKey::TABLE`]).
+    pub const BUILT: Self = {
+        let mut keys = Self::NONE;
+        let mut rows: &[LinkKey] = &LinkKey::TABLE;
+        while let [key, rest @ ..] = rows {
+            keys = keys.with(*key);
+            rows = rest;
+        }
+        keys
+    };
 }
 
 /// The keys a link's statement reads of its endpoint (`link-settings`): its batch and whether it
@@ -1333,37 +1344,41 @@ impl crate::policy::EndpointPairRule {
     }
 }
 
-/// The raw value the walk took of each key read, as written: a reader that reads a key by rules of
-/// its own (a group's `join` list, its `bind` address) reads it from here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkWords<'a>([Option<&'a str>; LinkKey::BUILT]);
-
-impl Default for LinkWords<'_> {
-    fn default() -> Self {
-        Self([None; LinkKey::BUILT])
-    }
-}
-
-impl<'a> LinkWords<'a> {
-    /// The value taken of `key`, `None` where the span states none, `key` was not read, or the
-    /// build reads no such key.
-    #[inline]
-    pub fn get(&self, key: LinkKey) -> Option<&'a str> {
-        LinkKey::slot(key).and_then(|at| self.0.get(at).copied().flatten())
-    }
-}
-
-/// The words a walk took of a few keys, each in its row among them ([`read_link_words`]): for a
-/// reader that reads no other key, which holds room for those alone, not for every key of the
-/// build ([`LinkWords`]). `N` is the count of the keys read.
+/// The raw value a walk took of each key of a set, as written, each at its row among the keys
+/// of the set ([`LinkKeys::rank`]): a reader that reads a key by rules of its own (a group's
+/// `join` list, its `bind` address) reads it from here. `N` is the count of the set. A reading
+/// of every key keeps the set of every key the build reads ([`LinkWords`]); a reader of a few
+/// keys keeps those alone ([`read_link_words`]), so its frame holds room for those alone. Either
+/// is written by the one walk ([`walk_pairs`]) and its rows read by one body ([`Self::rows`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickedWords<'a, const N: usize> {
     keys: LinkKeys,
     words: [Option<&'a str>; N],
 }
 
+/// The words of every key the build reads: what a reading of every key keeps
+/// ([`LinkConfigRead::words`]).
+pub type LinkWords<'a> = PickedWords<'a, { LinkKey::BUILT }>;
+
+impl Default for LinkWords<'_> {
+    fn default() -> Self {
+        Self::of(LinkKeys::BUILT)
+    }
+}
+
 impl<'a, const N: usize> PickedWords<'a, N> {
-    /// The value taken of `key`, `None` where the span states none or `key` was not read.
+    /// No word yet of any key of `keys`, whose count is `N`.
+    #[inline]
+    pub fn of(keys: LinkKeys) -> Self {
+        debug_assert_eq!(keys.count(), N, "a row for each key kept");
+        Self {
+            keys,
+            words: [None; N],
+        }
+    }
+
+    /// The value taken of `key`, `None` where the span states none, `key` was not read or not
+    /// kept, or the build reads no such key.
     #[inline]
     pub fn get(&self, key: LinkKey) -> Option<&'a str> {
         if !self.keys.has(key) {
@@ -1372,21 +1387,29 @@ impl<'a, const N: usize> PickedWords<'a, N> {
         self.words.get(self.keys.rank(key)).copied().flatten()
     }
 
-    /// The values of the keys read that have a row, as a reading of every key reads them
-    /// ([`LinkConfigRead::row`]): a value its row refuses states nothing.
-    pub fn row(&self) -> LinkConfigRow {
+    /// The values of the keys kept that have a row ([`LinkConfigRead::row`]), and the first
+    /// value, in the table's order, that its row refuses ([`LinkConfigRead::bad`]), which states
+    /// nothing in the row.
+    pub fn rows(&self) -> (LinkConfigRow, Option<BadStreamBuffer<'a>>) {
         let mut row = LinkConfigRow::default();
-        for key in [
-            LinkKey::SoSndbuf,
-            LinkKey::SoRcvbuf,
-            LinkKey::BatchSize,
-            LinkKey::Batching,
-        ] {
-            if let Some(value) = self.get(key) {
-                let _ = key.read_into(&mut row, value);
+        let mut bad = None;
+        for key in LinkKey::TABLE {
+            if let Some(Err(refused)) = self
+                .get(key)
+                .and_then(|value| key.read_into(&mut row, value))
+            {
+                bad.get_or_insert(refused);
             }
         }
-        row
+        (row, bad)
+    }
+
+    /// Where a walk writes the words it takes of the kept keys.
+    fn at(&mut self) -> WordsAt<'_, 'a> {
+        WordsAt {
+            keys: self.keys,
+            words: &mut self.words,
+        }
     }
 }
 
@@ -1399,21 +1422,16 @@ pub fn read_link_words<const N: usize>(
     keys: LinkKeys,
     rule: PairRule,
 ) -> PickedWords<'_, N> {
-    debug_assert_eq!(keys.count(), N, "a row for each key read");
-    let mut picked = PickedWords {
-        keys,
-        words: [None; N],
-    };
-    walk_pairs(config, keys, rule, Some(WordsAt::Ranked(&mut picked.words)));
+    let mut picked = PickedWords::of(keys);
+    walk_pairs(config, keys, rule, Some(picked.at()));
     picked
 }
 
-/// Where a walk writes the words it takes ([`walk_pairs`]).
-enum WordsAt<'w, 'a> {
-    /// Each at its key's row of the build's table.
-    Table(&'w mut LinkWords<'a>),
-    /// Each at its key's row among the keys read ([`PickedWords`]).
-    Ranked(&'w mut [Option<&'a str>]),
+/// Where a walk writes the words it takes ([`walk_pairs`]): each kept key's at its row among
+/// the kept keys, of any count.
+struct WordsAt<'w, 'a> {
+    keys: LinkKeys,
+    words: &'w mut [Option<&'a str>],
 }
 
 /// What [`read_link_config`] read of a span.
@@ -1464,16 +1482,13 @@ pub fn read_link_config_in<'a, 'p>(
     rule: PairRule,
     place: &'p mut core::mem::MaybeUninit<LinkConfigRead<'a>>,
 ) -> &'p mut LinkConfigRead<'a> {
+    // A reading of every key: the walk keeps the words of every key the build reads.
     let read = place.write(LinkConfigRead::default());
-    let extent = walk_pairs(config, keys, rule, Some(WordsAt::Table(&mut read.words)));
+    let extent = walk_pairs(config, keys, rule, Some(read.words.at()));
     read.left = extent.left;
     read.malformed = extent.malformed;
     read.taken = extent.taken;
-    for (row, word) in LinkKey::TABLE.iter().zip(&read.words.0) {
-        if let Some(Err(bad)) = word.and_then(|value| row.read_into(&mut read.row, value)) {
-            read.bad.get_or_insert(bad);
-        }
-    }
+    (read.row, read.bad) = read.words.rows();
     read
 }
 
@@ -1550,13 +1565,11 @@ fn walk_pairs<'a>(
             }
             continue;
         };
-        let slot = match words.as_mut() {
-            Some(WordsAt::Table(words)) => words.0.get_mut(at),
-            Some(WordsAt::Ranked(words)) => match LinkKey::TABLE.get(at) {
-                Some(key) => words.get_mut(keys.rank(*key)),
-                None => None,
-            },
-            None => None,
+        let slot = match (words.as_mut(), LinkKey::TABLE.get(at)) {
+            (Some(kept), Some(key)) if kept.keys.has(*key) => {
+                kept.words.get_mut(kept.keys.rank(*key))
+            }
+            _ => None,
         };
         if let Some(word) = slot.filter(|word| word.is_none() || rule.repeated == RepeatedKey::Last)
         {
@@ -2408,7 +2421,8 @@ mod tests {
     /// A reading of a few keys keeps the word of each at its row among them, as a reading of every
     /// key takes it (the last of a key given twice where the rule takes the last), none of a key
     /// it was not asked for, and reads their row alike. Turned red by a word written at its key's
-    /// row of the build's table (`WordsAt::Ranked`), which the few rows have no room for.
+    /// row of the build's table rather than at its row among the keys kept (`walk_pairs`), which the
+    /// few rows have no room for.
     #[cfg(feature = "link-times")]
     #[test]
     fn a_reading_of_a_few_keys_keeps_their_words_alone() {
@@ -2429,7 +2443,7 @@ mod tests {
                 assert_eq!(picked.get(key), whole.words.get(key), "{key:?}");
             }
             assert_eq!(picked.get(LinkKey::SoSndbuf), None, "a key not asked for");
-            assert_eq!(picked.row(), whole.row);
+            assert_eq!(picked.rows(), (whole.row, whole.bad));
         }
         let picked = read_link_words::<5>(config, keys, PairRule::PICO);
         assert_eq!(

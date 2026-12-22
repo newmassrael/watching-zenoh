@@ -745,7 +745,7 @@ impl LinkSettings {
             Self::ENDPOINT_KEYS,
             PairRule::OF_THE_BUILD,
         );
-        let written = words.row();
+        let (written, _) = words.rows();
         let read_batch = self
             .with_batch_size(self.batch_size().or(written.batch))
             .with_unbatched(self.unbatched() || written.unbatched);
