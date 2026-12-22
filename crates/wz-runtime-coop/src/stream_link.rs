@@ -4127,8 +4127,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 }
 
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
-// each call through them and is the one link type: each entry with more than a field to read is out
-// of line on the heap profile, so the body's tag test calls it and copies none of it in.
+// each call through them and is the one link type. An entry that is a branch and a call is inlined
+// in the body's entry, so the frame is handed on in one layer; one with a body of its own is out of
+// line on the heap profile, so the body's tag test calls it and copies none of it in.
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
@@ -4139,10 +4140,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
-    // The room is the link's own answer (`Self::room_for`), waited for within `wait`. Out of
-    // line where the link is reached through its table, which the session asks through the
-    // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // The room is the link's own answer (`Self::room_for`), waited for within `wait`: a branch and
+    // a call, inlined in the body's entry and in `Self::wait_for_room_for`, its callers.
+    #[inline(always)]
     pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         if let Some(peer) = self.datagram() {
             return self.datagram_room(peer, wait);
@@ -4152,7 +4152,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The room and the slot are one take of the link's region, under its one hold: a slot of a
     // pool is not left free between the answer and the frame's acquire for another link to take.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A branch and a call, inlined in the body's entry, its one caller.
+    #[inline(always)]
     pub(crate) fn wait_for_room_lent(
         &self,
         class: Reliability,
@@ -4171,9 +4172,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.room_for(true, TxLane::of(priority), wait)
     }
 
-    // A frame carried apart asks for the room of its own carriage, not the streams'.
+    // A frame carried apart asks for the room of its own carriage, not the streams'. Branches and a
+    // call, inlined in the body's entry, its one caller.
     #[cfg(feature = "quic")]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    #[inline(always)]
     pub(crate) fn wait_for_room_for(
         &self,
         class: Reliability,
@@ -4313,8 +4315,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // A frame handed back is published in the ring, never refused: it leaves once every frame lent
     // before it has, whichever conduit each is of, so frames leave whole, one after another, in the
-    // order the session opened them.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // order the session opened them. A branch and a call, inlined in each entry that offers a frame
+    // (the body's, and the copying send's), so the offer is one layer under the link's entry.
+    #[inline(always)]
     pub(crate) fn tx_offer(
         &self,
         slot: TxSlot,
@@ -4335,8 +4338,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // over as bytes) is published as any frame is. Upstream's tx task writes a KeepAlive between
     // the batches it writes, at the control priority, outside the transmit pipeline
     // (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    // `let message: TransportMessage = KeepAlive.into();`).
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // `let message: TransportMessage = KeepAlive.into();`). A branch and a call, inlined in each entry
+    // that hands a frame over (the body's, and the copying send's `SlotLink`), so the hand-over is one
+    // layer under the link's entry.
+    #[inline(always)]
     pub(crate) fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -4366,7 +4371,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             not(any(feature = "quic", feature = "posted-writes"))
         )
     ))]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Inlined in the body's entry (`LinkBody::ring_park`), its one caller: the body moves there.
+    #[inline(always)]
     pub(crate) fn tx_slot_park(
         &self,
         slot: TxSlot,
