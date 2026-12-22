@@ -1991,7 +1991,7 @@ impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
 
 /// The socket a group the program joined sends by: what the group's one datagram link is over
 /// ([`SessionLinks::group_link_in`]). It reads nothing, as the group's receive half does.
-struct AppGroupSocket {
+pub struct AppGroupSocket {
     held: Arc<Held>,
     /// Whether the link keeps a datagram the program had no room for, and waits for the room
     /// itself: the socket then holds no send.
@@ -2198,9 +2198,13 @@ impl wz_session_core::app_link_table::KeepsStorage for KeptHold {
     }
 }
 
-/// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
-/// datagram socket ([`OneOf`]), which is all its links hold.
-pub type AppSockets = OneOf<OneStream<AppStreamSocket>, OneDatagram<AppDatagramSocket>>;
+/// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream, its
+/// datagram socket and the socket a joined group sends by ([`OneOf`]), which is all its links
+/// hold.
+pub type AppSockets = OneOf<
+    OneStream<AppStreamSocket>,
+    OneOf<OneDatagram<AppDatagramSocket>, OneDatagram<AppGroupSocket>>,
+>;
 
 impl AppLinks {
     /// Links over `transport`, as the session whose bound it carries opens them.
