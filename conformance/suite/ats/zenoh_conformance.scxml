@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- Written by wz-conformance-suite (ats::suite_document) from pics.toml, pixit.toml,
+     configurations.toml, the purposes and ats/ats.toml. Its test holds this file equal to
+     what they give. A module parameter's value is a placeholder the test system replaces. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-suite" name="zenoh_conformance">
+  <sce:import kind="feature-model" src="pics_features.scxml" as="Pics"/>
+  <sce:module-parameter id="T_VERSION" type="uint8" value="9"/>
+  <sce:module-parameter id="T_FSN_RES" type="uint8" value="8"/>
+  <sce:module-parameter id="T_RID_RES" type="uint8" value="8"/>
+  <sce:module-parameter id="T_BATCH_UNICAST" type="uint16" value="1"/>
+  <sce:module-parameter id="T_BATCH_MCAST" type="uint16" value="1"/>
+  <sce:module-parameter id="T_LEASE" type="uint64" value="1"/>
+  <sce:module-parameter id="T_KA_PER_LEASE" type="uint64" value="1"/>
+  <sce:module-parameter id="T_FRAG_MAX" type="uint64" value="1"/>
+  <sce:module-parameter id="X_TEST_METHOD" type="string[11]" value="coordinated"/>
+  <sce:module-parameter id="X_IUT_LOCATORS" type="string[256]" value=""/>
+  <sce:module-parameter id="X_LT_LOCATORS" type="string[256]" value=""/>
+  <sce:module-parameter id="X_TEST_LINK_INTERFACE" type="string[64]" value=""/>
+  <sce:module-parameter id="X_TMP_CHANNEL_KIND" type="string[17]" value="network-interface"/>
+  <sce:module-parameter id="X_TMP_CHANNEL" type="string[64]" value=""/>
+  <sce:module-parameter id="X_IUT_BATCH_UNICAST" type="uint64" value="0"/>
+  <sce:module-parameter id="X_IUT_BATCH_MCAST" type="uint64" value="0"/>
+  <sce:module-parameter id="X_IUT_LEASE" type="uint64" value="0"/>
+  <sce:module-parameter id="X_IUT_KA_PER_LEASE" type="uint64" value="0"/>
+  <sce:module-parameter id="X_IUT_FRAG_MAX" type="uint64" value="0"/>
+  <sce:module-parameter id="X_UT_STACK_BYTES" type="uint64" value="0"/>
+  <sce:module-parameter id="X_UT_HEAP_BYTES" type="uint64" value="0"/>
+  <sce:module-parameter id="X_UT_TASKS" type="uint64" value="0"/>
+  <sce:module-parameter id="X_LINK_RATE_CONTROL" type="string[14]" value="receive-window"/>
+  <sce:module-parameter id="X_PAUSE_SENDER" type="string[64]" value=""/>
+  <sce:module-parameter id="X_TIMER_TOLERANCE_MS" type="uint64" value="0"/>
+</scxml>

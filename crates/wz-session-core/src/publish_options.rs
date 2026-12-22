@@ -414,6 +414,49 @@ impl<'a> PublishOptions<'a> {
         self
     }
 
+    /// Whether the publish states a set of links (`with_links`): never in a build without
+    /// `publish-statements`, whose options hold none, so an engine reads it whatever the build.
+    #[inline(always)]
+    pub fn states_links(&self) -> bool {
+        #[cfg(feature = "publish-statements")]
+        {
+            self.links.is_restricted()
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
+            false
+        }
+    }
+
+    /// Whether the publish states a retry (`with_admission_retry`): never in a build without
+    /// `publish-statements`, whose options hold none, so an engine reads it whatever the build.
+    #[inline(always)]
+    pub fn states_admission_retry(&self) -> bool {
+        #[cfg(feature = "publish-statements")]
+        {
+            self.admission_retry.is_some()
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
+            false
+        }
+    }
+
+    /// Whether the publish states the all-or-none form (`with_atomic_tx`): never in a build
+    /// without `publish-statements`, whose options hold none, so an engine reads it whatever the
+    /// build.
+    #[inline(always)]
+    pub fn states_atomic_tx(&self) -> bool {
+        #[cfg(feature = "publish-statements")]
+        {
+            self.atomic_tx
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
+            false
+        }
+    }
+
     /// Address the publish to the node `zid` names alone ([`Self::target_peer()`]). The entry point
     /// admits it by the session's policy before it reaches an engine, and an engine that cannot
     /// send to one node refuses it by name.
@@ -1914,6 +1957,51 @@ mod plain_put_tests {
         );
     }
 
+    /// Each statement is read by itself, where `statement` names only the first: an engine that
+    /// carries out some of them asks each in turn. Turned red by an accessor that answers another
+    /// statement's field, or one that answers a statement the defaults do not make.
+    #[cfg(feature = "publish-statements")]
+    #[test]
+    fn each_statement_a_publish_makes_is_read_by_itself() {
+        let retry = AdmissionRetry::new(2, 7).expect("both numbers set");
+        let one = LinkRestriction::only([1u8]).expect("one slot in range");
+        let read = |opts: PublishOptions<'_>| {
+            (
+                opts.states_links(),
+                opts.states_admission_retry(),
+                opts.states_atomic_tx(),
+            )
+        };
+        assert_eq!(
+            read(PublishOptions::put()),
+            (false, false, false),
+            "CONTROL"
+        );
+        assert_eq!(read(PublishOptions::del()), (false, false, false));
+        assert_eq!(
+            read(PublishOptions::put().with_links(one)),
+            (true, false, false)
+        );
+        assert_eq!(
+            read(PublishOptions::put().with_admission_retry(retry)),
+            (false, true, false)
+        );
+        assert_eq!(
+            read(PublishOptions::put().with_atomic_tx()),
+            (false, false, true)
+        );
+        assert_eq!(
+            read(
+                PublishOptions::put()
+                    .with_links(one)
+                    .with_admission_retry(retry)
+                    .with_atomic_tx()
+            ),
+            (true, true, true),
+            "each is read where an earlier one is stated too"
+        );
+    }
+
     /// A publish addressed to one node names it as its statement, leaves the plain lane, which
     /// writes to every face, and keeps the node through a clone and through the options kept past
     /// their call. Turned red by a target that goes unnamed, or one a kept copy drops.
@@ -2081,6 +2169,10 @@ mod plain_put_tests {
     fn a_build_without_the_statements_states_none() {
         assert_eq!(PublishOptions::put().statement(), None);
         assert_eq!(PublishOptions::del().statement(), None);
+        let put = PublishOptions::put();
+        assert!(!put.states_links());
+        assert!(!put.states_admission_retry());
+        assert!(!put.states_atomic_tx());
         assert_eq!(
             PublishOptions::put().plain_put_params().is_some(),
             SENDS_PLAIN_PUTS

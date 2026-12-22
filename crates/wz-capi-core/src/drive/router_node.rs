@@ -499,7 +499,7 @@ pub(crate) fn refused_ask(stance: &OpenStance) -> Option<&'static str> {
 }
 
 /// The group a router node joined: the locator it reports for it and the face that serves it.
-struct JoinedGroup {
+struct RouterGroup {
     /// `udp/<group>:<port>` with the socket keys of the endpoint, the port being the one the
     /// group is on, which an endpoint that named port 0 did not state.
     locator: String,
@@ -543,7 +543,7 @@ async fn join_group(
     join: &GroupJoin,
     zid: SessionZid,
     link_conf: LinkConf,
-) -> Result<JoinedGroup, OpenError> {
+) -> Result<RouterGroup, OpenError> {
     let Some(ResolvedGroup {
         link: GroupLinkSpec::Udp { group, port, opts },
         ..
@@ -603,7 +603,7 @@ async fn join_group(
         *opts,
         None,
     );
-    Ok(JoinedGroup {
+    Ok(RouterGroup {
         locator,
         face,
         reads_shm: join.is_shm,
@@ -1116,7 +1116,7 @@ async fn run_router(
     // What the group's members send the router rides the face loop; what the router forwards
     // into the group goes out through the forwarder, which holds the group's producer.
     let (mcast_ingress, mcast_members, mcast_group_subs, group_stop) = match group {
-        Some(JoinedGroup {
+        Some(RouterGroup {
             face,
             reads_shm,
             #[cfg(feature = "access-acl-multicast")]

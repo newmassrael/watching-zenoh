@@ -3466,7 +3466,8 @@ impl ArenaMemory for Recorded {
 }
 
 /// An open whose endpoint's text is longer than a row is refused before it takes anything: the
-/// texts are judged against their rows before the image is taken (`OpenEndpoints::admit`), so
+/// texts are judged before the open's frame and counted against their rows before the image is
+/// taken (`OpenEndpoints::judge`, `OpenEndpoints::admit`), so
 /// the refusal has nothing to give back. A refusal after the lend letting go of what it was lent
 /// once is the udp ports' book's (`an_open_refused_at_its_ports_book_gives_its_arena_back_once`).
 /// Turned red by the texts judged after the take, whose refusal then reserves a block.

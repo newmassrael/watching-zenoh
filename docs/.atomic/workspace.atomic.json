@@ -9567,6 +9567,204 @@
       "carry_forward_bullets": [
         "ST-7b (endpoint checks as a stage before the image is taken), ST-7c (with the st-4c gains), ST-7d (assemble_at split by branch)."
       ]
+    },
+    "Round 6804": {
+      "decision_summary": "The perf matrix reads, from the profile's own config.h declaration, whether arm X has a UDP unicast listener; where it has none (a pico-equal profile: pico 1.10.2 cannot listen on UDP unicast), arm X's udp cells are not applicable in the trace and the run alike instead of lost.",
+      "changes_bullets": [
+        "scripts/host-bench/perf_matrix.py: external_record reads ZEXT_FEATURE_UDP_LISTEN as udp_listener (true/false/null); not_applicable takes it and sets (X, udp) aside with its reason when false; cmd_run passes it.",
+        "selftest: not_applicable's three cases and binary_name; external_record's reading of 0, 1 and an absent macro."
+      ],
+      "verification_bullets": [
+        "perf_matrix.py --selftest: 328/328 arms pass.",
+        "Static gates 14 (python_floor_lint included) and wz-verify 4 rc 0.",
+        "The Windows runner has no package arm X path; nothing to change there."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The host-peer-admin smaps measurement is rerun on this core once landed."
+      ]
+    },
+    "Round 6805": {
+      "decision_summary": "Hosted reds of run 50885141645 repaid: a handshake's lent entry is built only where the handshake encoder that writes it is (storage-profile), the pico ffi tests' leg builds the supervision feature they now need, and the lock-form table drops two gap rows a leg now pays.",
+      "changes_bullets": [
+        "wz-session-core lent_layout: Entry, EntryBody and Layout::entry under all(storage-profile, any(codec-init-body, codec-open-body)); the codec-join arm had no user.",
+        "run-ci leg of wz-capi-pico ffi::tests: names the supervision feature (a45ab58f550 put the tests behind it).",
+        "lock-form gaps: the two rows lock_form_gate reported stale removed."
+      ],
+      "verification_bullets": [
+        "Reproduced C1ca on main; after the fix the leg's tests ran=10 pass; clippy -D warnings for codec-open-body, codec-init-body and the default build rc 0.",
+        "ffi::tests with supervision ran=3 pass; row_table --check PASS.",
+        "lock_form_gate --check rc 0 on the merged branch.",
+        "Already green on main: C1/C2 limits.rs (edaefcdba53) and C2 token-group dead code."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "silent_skip_gate on blocked_callback.rs:427/460 and pico-dll-windows z_test_peer_unicast (13 of 15 samples) stay open with their own owners."
+      ]
+    },
+    "Round 6806": {
+      "decision_summary": "LC-5a, the link-choice replacement's next step: a pushed message is written inside push where its conduit is taken (TxRoute::write folded in), and a conduit's try is built only where something tries it; with LC-4 under it the four images shrink and the put path drops about 15 instructions per put.",
+      "changes_bullets": [
+        "wz-session-core transport_tx: TxRoute::write folded into push; try_with_conduit under any(transport-batching, wz_link_keeps); try_conduit adds wz_chain_to_end and the kept-chain condition.",
+        "A cold wait (2917aaa2fd1) and an inlined loop in the callers (e68213e1a95) were measured worse and reverted in the branch (82ed420011d and aec9dcbb373).",
+        "bundle_tests: the conduit-mark test hands push a WireWriter (push takes one since RL-9)."
+      ],
+      "verification_bullets": [
+        "size-verdict (LC-4 and LC-5a against their merge base): nostd -32, pdef -48, api -48, ship -48, RAM +0.",
+        "Twin (measured): put Ir per put 8 B 1,857.8 to 1,842.8, 64 B 1,881.3 to 1,866.3; push and write 775 to 645 B.",
+        "wz-capi-coop --all-features --lib: no failure outside the known list; wz-session-core --all-features --lib: pass.",
+        "session-core clippy -D warnings rc 0 in the tx-lend-only, default, transport-batching, scB, kept-chain and scA forms; bundle_tests in the link-loss-detail form 116 passed.",
+        "forms: re-judged after the merge."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LC-6 continues: the layers above the send body (door 308 Ir, face walk 490 Ir at lc5c) against the reference's 165."
+      ]
+    },
+    "Round 6807": {
+      "decision_summary": "A blocked-callback test decides by a constant whether its build can name a run's width: where it holds fewer receive owners than a run names, it judges the refusal of that width instead of returning on an empty helper, so no default-run test bails out without a verdict.",
+      "changes_bullets": [
+        "wz-capi-c coop_engine tests blocked_callback: const RUNS = MOST_RECEIVE_OWNERS >= WIDTH; the two lease tests judge name_read_team(3)'s refusal when !RUNS; run() and dialers_lost_to_silence() lose their Option; each branch prints which verdict it reached."
+      ],
+      "verification_bullets": [
+        "blocked_callback:: ran=2 pass on the default form (the lease branch) and with WZ_LIMIT_MOST_RECEIVE_OWNERS=2 (the refusal branch, both printed).",
+        "clippy -p wz-capi-c --all-targets -D warnings rc 0.",
+        "silent_skip_gate --check OK on main plus this change.",
+        "forms: see the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6808": {
+      "decision_summary": "A publish's statements are read through accessors every core build answers, so the cooperative library's lib build with link-report and no publish-statements compiles again: the build error came in with 724f2db3bbc, which read three option fields only publish-statements makes.",
+      "changes_bullets": [
+        "wz-session-core PublishOptions: states_links, states_admission_retry and states_atomic_tx answer in every build (false without publish-statements, inline), beside target_peer, node_fallback and states_link_report.",
+        "wz-capi-coop statements.rs: its six reads go through those accessors.",
+        "Tests: each_statement_a_publish_makes_is_read_by_itself; a_build_without_the_statements_states_none gains three asserts."
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-capi-coop --features listen,link-report: rc 101 before, rc 0 after.",
+        "session-core tests: the new test ran=1 pass; the no-statements build's test ran=1 pass (no-default-features, alloc).",
+        "clippy -D warnings: session-core default and publish-statements; capi-coop default and listen,link-report: rc 0.",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list.",
+        "forms: 3 compile; size: nostd +0, pdef +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No lib-only leg holds wz-capi-coop's host forms; the hole that let this through is open (test legs unify dev-dependency features)."
+      ]
+    },
+    "Round 6809": {
+      "decision_summary": "ST-7c's first part, ST-4c's steps folded into the open-in-stages replacement: the open's first stack peak falls from 10,072 to 7,880 B on the twin (ST-7a's endpoint extent and ST-4c's assemble_at and place_session frames add up without overlap), no 215 B copy is left, and the second peak stays at 11,720 B.",
+      "changes_bullets": [
+        "The folded ST-4c steps (assemble_at and place_session frames) on ST-7a.",
+        "docs/size: ST-7c.toml with the measured numbers; open-stages.md section 5 records ST-7a 9,000 M and ST-7c's first part 7,880 M; ST-7b's target 6,900 E and ST-7d's 5,600 E."
+      ],
+      "verification_bullets": [
+        "Twin stack (measured, base 2224ad142fd): s1 10,072 to 7,880 (-2,192); place_session 3,936 to 3,728; assemble_at 3,328 to 2,416; s2 11,720 unchanged.",
+        "size-verdict against the merge base: nostd -16, pdef -32, api +96, ship +176, RAM +0 (a structural step; recorded in its row).",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; wz-capi-pico --lib 760 passed.",
+        "forms: pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "1,256 B to ST-7's target of 6,624: ST-7b (judge before assemble_at, refused once as measured +1,628 and being reshaped) and ST-7d (split assemble_at and place_session into stages).",
+        "HostPlan~OpenPlan second form (1,249 B) joins ST-7's bodies to delete."
+      ]
+    },
+    "Round 6810": {
+      "decision_summary": "The conformance suite's upper tester serves the lower tester over one connection: an executor answers each test management frame, indicates what a held entity sees, answers a malformed frame and counts lost observations, and a C program of the pico API drives it; the program compiles in the crate's tests and the images are unchanged.",
+      "changes_bullets": [
+        "wz-conformance-ut executor: no indication for an entity no longer held; unreadable (malformed with a readable number), lost (after a hello, when above 0) and close (releases every entity, queued queries included).",
+        "wz-conformance-ut-c: serve.rs and wzut_serve (one TCP connection, a 2 ms read poll); c/ut_pico.c, the pico API program; a get's state is owned by its closure alone and freed where the closure drops (pico's z_get contract, api.c and primitives.c read).",
+        "pico_program.rs compiles ut_pico.c in cargo test against the rendered config.h in the default and the coop forms, the way wz-capi-pico's C tests do; no new job or leg.",
+        "The TMP codecs regenerated with the observations-lost unit; deploy/crate_layers.toml gives the C upper tester's library its form and peer."
+      ],
+      "verification_bullets": [
+        "wz-conformance-ut-c --lib 25 passed (adapter, observer, frame, serve, pico_program); wz-conformance-ut executor and handle ran=34 pass; clippy rc 0.",
+        "crate_layer --check, upstream census, no-allocator population, SPDX --check: rc 0.",
+        "size-verdict: nostd, pdef, api, ship +0, RAM +0; forms: 5 compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Linking ut_pico.c against the library under test and running it against the lower tester is the next step (CF-2 S5)."
+      ]
+    },
+    "Round 6811": {
+      "decision_summary": "One fact, one type: four twin types take names of their own, a hold that can never be built is Infallible, and two field copies (ProgramCalls, QueryFields) are deleted for the one body that already reads the same facts; the census of second forms and type twins shrinks and the images are unchanged.",
+      "changes_bullets": [
+        "Renames: GroupSend to GroupWay (session-core), JoinedGroup to RouterGroup (capi-core), KeyexprRow to KeyexprAggregate (capture), RowCell to FaceLinkCell (runtime-coop).",
+        "TimeBaseHold is core::convert::Infallible.",
+        "Deleted bodies: ProgramCalls (PortCalls::of_program reads the program) and QueryFields (read into QueryOptions by reach_stated and levels_stated).",
+        "deploy/ssot_census.toml: second_form 239 rows and 340,374 B, type_twin 240,163 B; the HostPlan and OpenPlan pair is a red row owned by the stack lane's ST-7d, which deletes HostPlan."
+      ],
+      "verification_bullets": [
+        "SSOT gates (second_form, type_twin, value_table, fact_owner --check): pass.",
+        "size-verdict: nostd, pdef, api, ship +0, RAM +0.",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "HostPlan and OpenPlan: ST-7d deletes HostPlan (its register row names it)."
+      ]
+    },
+    "Round 6812": {
+      "decision_summary": "The C library gains the transfer endpoint as a build switch: twenty-three doors in wz-capi-c answer from the one body wz-capi-pico already holds, a missing transfer answers a code of its own, and a default build is unchanged in all four images.",
+      "changes_bullets": [
+        "wz-capi-c feature transfer-endpoint: 23 doors over wz-capi-pico/src/transfer_endpoint/body.rs, the one body; WZ_CAPI_C_E_NOT_FOUND = -114, named in the door header and the result tables.",
+        "SSOT rows for the transfer endpoint point at body.rs.",
+        "wz-capi-pico transfer_receiver.rs test: its storage is zeroed where it is laid (the layer-direction gate's red on main)."
+      ],
+      "verification_bullets": [
+        "size-verdict: nostd, pdef, api, ship +0, RAM +0.",
+        "wz-capi-pico --lib (result tables and the transfer endpoint's tests): rc 0; forms: 30 compile.",
+        "layer_direction and the door header gate: pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The consumer session is told the landing commit; C1cc and C1ch run after the landing.",
+        "stream_supervision.rs:1232 holds the same storage pattern the layer-direction gate does not name; its lane reads it."
+      ]
+    },
+    "Round 6813": {
+      "decision_summary": "Replacement ST step 7b lands: an open's judgment of its inputs is a small Copy value on OpenInput, read in place, and the group rows are read into their row by reference instead of moving each join four times by value; the open's main-thread stack peak falls by 1,360 B.",
+      "changes_bullets": [
+        "OpenInput.judged: the judgment is a field made by OpenInput::of and pico's place_session; JudgedTexts is Option<FirstRefused{role,row,why}>, a small Copy value; judge and admit are out of line; admit builds the one refusal it answers; the refusal order is unchanged.",
+        "GroupRows::over: read_joins is deleted; JoinsToRead (two references) writes each join into its row's field (read_into, out of line).",
+        "Deleted bodies: JudgedInput, read_joins and its closure, the judged texts' owned refusal bodies.",
+        "docs/size/steps ST-7b row and note section 5 record the two forms' measures; ST-7d's deletions name HostPlan and its take."
+      ],
+      "verification_bullets": [
+        "Main-thread stack (MT twin, measuring session, merge base f1fd4603227): s1 peak 9,000 to 7,640 B; place_session 3,872, assemble_at 2,448; s2 11,720 unchanged; read_joins' frame 1,712 to read_into's 1,104.",
+        "size-verdict against the merge base: nostd +32, pdef +64, api -16, ship +176 flash; RAM +0 (a structural step's change, recorded in the ST-7b row).",
+        "wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 24 compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ST-7d next: the open's plan written in place (d1, measured next), the arena's refusals recorded by one out-of-line body, the doubled entity_rows judgment on the open path, place_session's policy and TLS copies, then HostPlan."
+      ]
     }
   },
   "inventory_entries": {

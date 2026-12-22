@@ -56,19 +56,19 @@ pub(in crate::engine) fn refused_of_publish(
     #[cfg(wz_publish_statements)]
     {
         #[cfg(feature = "link-sets")]
-        let links_refused = opts.links.is_restricted() && refuses_links();
+        let links_refused = opts.states_links() && refuses_links();
         #[cfg(not(feature = "link-sets"))]
         let links_refused = {
             let _ = refuses_links;
-            opts.links.is_restricted()
+            opts.states_links()
         };
         if links_refused {
             return Err(StatementNotHonoured::Links);
         }
-        if opts.admission_retry.is_some() && refuses_retry() {
+        if opts.states_admission_retry() && refuses_retry() {
             return Err(StatementNotHonoured::AdmissionRetry);
         }
-        if opts.atomic_tx && refuses_atomic() {
+        if opts.states_atomic_tx() && refuses_atomic() {
             return Err(StatementNotHonoured::AtomicTx);
         }
         #[cfg(not(feature = "publish-target"))]
@@ -122,8 +122,8 @@ fn reports_sends(opts: &PublishOptions<'_>) -> bool {
     #[cfg(not(feature = "publish-targets"))]
     let (to_a_set, to_a_list) = (false, false);
     cfg!(wz_write_reports)
-        && !opts.atomic_tx
-        && (opts.admission_retry.is_none() || to_a_list)
+        && !opts.states_atomic_tx()
+        && (!opts.states_admission_retry() || to_a_list)
         && !to_a_set
 }
 
