@@ -390,3 +390,68 @@ fn a_dial_of_another_pre_shared_key_is_refused() {
     let other = psk_material(b"fedcba9876543210fedcba9876543210");
     assert!(dial_of(&other).is_err(), "another key");
 }
+
+/// A channel written where its maker keeps it (`HostTls::from_session_in`) is the one made by
+/// value: the session's material makes it whole there, and an endpoint whose material cannot make
+/// its dial refuses it, with nothing left there to let go of. The CONTROL is the same material
+/// made by value. Turned red by a value made in place that carries other halves, or an endpoint's
+/// refusal lost on the way there.
+#[test]
+fn a_channel_made_in_place_is_the_one_made_by_value() {
+    use core::mem::MaybeUninit;
+    use wz_platform::tls_material::{EndpointTls, SessionTls, TlsRole};
+
+    type Channel = HostTls<host::TcpDial, host::Clock>;
+    let whole = SessionTls {
+        session: tls_material(),
+        endpoints: Vec::new(),
+    };
+    let by_value = Channel::from_session(host::TcpDial::DEFAULT, &whole, 10_000, &host::Clock)
+        .unwrap_or_else(|_| panic!("CONTROL: the session's material"));
+    let mut place = MaybeUninit::uninit();
+    assert!(
+        Channel::from_session_in(
+            host::TcpDial::DEFAULT,
+            &whole,
+            10_000,
+            &host::Clock,
+            &mut place
+        )
+        .is_ok(),
+        "the session's material makes it in place"
+    );
+    // SAFETY: written whole by the `Ok` above.
+    let in_place = unsafe { place.assume_init() };
+    assert!(by_value.carries_any(), "CONTROL: a channel of the material");
+    assert_eq!(in_place.carries_any(), by_value.carries_any());
+    let refused = SessionTls {
+        session: tls_material(),
+        endpoints: vec![EndpointTls {
+            endpoint: "tls/127.0.0.1:7447".to_owned(),
+            row: 0,
+            role: TlsRole::Dial,
+            tls: CapiTlsConfig {
+                root_ca_pem: Some(b"no certificate".to_vec()),
+                refuse_empty_roots: true,
+                ..CapiTlsConfig::default()
+            },
+            dials: true,
+            handshake_timeout_ms: None,
+        }],
+    };
+    assert!(
+        Channel::from_session(host::TcpDial::DEFAULT, &refused, 10_000, &host::Clock).is_err(),
+        "CONTROL: the endpoint's material refuses the value made by value"
+    );
+    assert!(
+        Channel::from_session_in(
+            host::TcpDial::DEFAULT,
+            &refused,
+            10_000,
+            &host::Clock,
+            &mut MaybeUninit::uninit()
+        )
+        .is_err(),
+        "and the one made in place"
+    );
+}

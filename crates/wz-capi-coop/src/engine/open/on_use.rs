@@ -31,7 +31,7 @@ pub(in crate::engine) const fn image_block_layout<
     >())
 }
 
-/// Count the session opened with `config` from `from` by its plan (`OpenFrom::plan`), then take
+/// Count the session opened with `config` by its plan (`plan`, `Session::assemble_at`), then take
 /// its image of `memory`: the session's own state, which holds the places of its values and the
 /// budget its keys are counted against, and the place of its engine. Each table of the session is
 /// counted as the plan counts its rows and takes them at its first row; the ABI's places, the
@@ -55,7 +55,7 @@ pub(in crate::engine) fn lend_session<
     M: LinksAt<L, C>,
 >(
     links: M,
-    from: &OpenFrom<'_>,
+    plan: &RegionPlan,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
     #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,
@@ -80,14 +80,6 @@ pub(in crate::engine) fn lend_session<
         clock,
         handles,
     } = asks;
-    #[cfg(any(feature = "runtime-plan", test))]
-    let mut laid_out = core::mem::MaybeUninit::uninit();
-    let plan = from.plan(
-        #[cfg(any(feature = "runtime-plan", test))]
-        limits,
-        #[cfg(any(feature = "runtime-plan", test))]
-        &mut laid_out,
-    )?;
     // The texts of the endpoints, each judged against the rows the plan counts for its role before
     // the open takes anything: a text that has no row, or states what its reader refuses, is
     // refused here with nothing to give back.

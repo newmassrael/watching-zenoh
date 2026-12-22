@@ -599,6 +599,27 @@ fn configured_max_delta(
     Ok(bound_of(NodeClockLimits { max_forward_step }))
 }
 
+/// The bound of a node's clock its creator resolved before building it
+/// ([`PlacedNodeHlc::bound_configured_by`]), which [`PlacedNodeHlc::for_node_bounded`] builds
+/// the clock with: the bound, or why it is refused where the node builds no clock over it.
+pub struct NodeClockBound {
+    #[cfg(feature = "time-hlc")]
+    max_delta: Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused>,
+}
+
+/// The bound a node's configuration states, `max_delta_ms`, or where it states none the one
+/// `limits` hold as the environment moves it: the one resolution every constructor reads.
+#[cfg(feature = "time-hlc")]
+fn resolved_max_delta(
+    limits: NodeClockLimits,
+    max_delta_ms: Option<usize>,
+) -> Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused> {
+    match max_delta_ms {
+        Some(ms) => configured_max_delta(ms),
+        None => max_delta_at_open(limits),
+    }
+}
+
 /// The bound `limits` hold, `CLOCK_MAX_FORWARD_STEP_MS`, as the clock's word.
 #[cfg(feature = "time-hlc")]
 fn bound_of(limits: NodeClockLimits) -> wz_session_core::ntp64::Ntp64 {
@@ -673,12 +694,55 @@ impl PlacedNodeHlc {
         limits: NodeClockLimits,
         max_delta_ms: Option<usize>,
     ) -> Self {
+        let bound = NodeClockBound {
+            #[cfg(feature = "time-hlc")]
+            max_delta: resolved_max_delta(limits, max_delta_ms),
+        };
+        Self::for_node_bounded(zid, whatami, enabled, policy, bound)
+    }
+
+    /// The bound [`Self::for_node_configured_by`] would build the clock of the same node with,
+    /// resolved once, before the clock is built ([`Self::for_node_bounded`]): for a creator that
+    /// refuses a bound the node does not honour before it takes anything, and builds the clock
+    /// where it keeps it after. Refused only where a clock would be built over it, as that
+    /// constructor records the refusal ([`Self::clock_refused`]): a node that builds none is not
+    /// refused for a bound it would never use.
+    #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
+    pub fn bound_configured_by(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        limits: NodeClockLimits,
+        max_delta_ms: Option<usize>,
+    ) -> Result<NodeClockBound, MaxDeltaRefused> {
         #[cfg(feature = "time-hlc")]
         {
-            let max_delta = match max_delta_ms {
-                Some(ms) => configured_max_delta(ms),
-                None => max_delta_at_open(limits),
-            };
+            let builds = wz_session_core::sample::TimestampZid::new(zid).is_some()
+                && (enabled.get(whatami) || cfg!(feature = "pubsub-ts-stack"));
+            match resolved_max_delta(limits, max_delta_ms) {
+                Err(refused) if builds => Err(refused),
+                max_delta => Ok(NodeClockBound { max_delta }),
+            }
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            Ok(NodeClockBound {})
+        }
+    }
+
+    /// [`Self::for_node_configured_by`] over the bound its creator resolved
+    /// ([`Self::bound_configured_by`]), for the same node: the bound is read once.
+    #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
+    pub fn for_node_bounded(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        policy: &SessionPolicy,
+        bound: NodeClockBound,
+    ) -> Self {
+        #[cfg(feature = "time-hlc")]
+        {
+            let max_delta = bound.max_delta;
             let stamping = policy.clock_quality_stamping();
             #[cfg(feature = "clock-source")]
             {

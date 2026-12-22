@@ -215,7 +215,11 @@ impl<'w> Layout<'w> {
     }
 
     /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    // Its one writer is the handshake's (`handshake_encode`), built with the storage profile.
+    #[cfg(all(
+        feature = "storage-profile",
+        any(feature = "codec-init-body", feature = "codec-open-body")
+    ))]
     #[inline(never)]
     pub(crate) fn entry(&mut self, entry: Entry<'_>, more: bool) {
         let Ok(()) = entry.put(self, more);
@@ -263,10 +267,9 @@ const EXT_FLAG_Z: u8 = 0x80;
 
 /// One extension entry as [`Layout::entry`] writes it: the header the entry is held with, whose
 /// encoding bits and `Z` bit the write states again, and the body.
-#[cfg(any(
-    feature = "codec-init-body",
-    feature = "codec-open-body",
-    feature = "codec-join"
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Entry<'e> {
@@ -277,10 +280,9 @@ pub(crate) struct Entry<'e> {
 }
 
 /// The body of an extension entry, borrowed where it is held: a VLE, a ZBuf's bytes, or none.
-#[cfg(any(
-    feature = "codec-init-body",
-    feature = "codec-open-body",
-    feature = "codec-join"
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EntryBody<'e> {
@@ -294,10 +296,9 @@ pub(crate) enum EntryBody<'e> {
     Bare(u8),
 }
 
-#[cfg(any(
-    feature = "codec-init-body",
-    feature = "codec-open-body",
-    feature = "codec-join"
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 impl<'e> Entry<'e> {
     /// The entry written into `w`: its header, with the encoding its body is written in and the
