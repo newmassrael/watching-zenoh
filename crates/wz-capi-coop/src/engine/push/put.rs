@@ -562,6 +562,9 @@ impl<'l, 'a> Leg<'l, 'a> {
     /// ([`Session::send_on_links`]), under the name `sender` where it names one
     /// (`Session::chain_sender`); one that names none is made under the name its caller set,
     /// if any.
+    // Inlined where each face keeps its place: a leg is sent there from the pass alone
+    // (`Session::send_alone`), so the pass is the link half's one frame.
+    #[cfg_attr(wz_face_places, inline(always))]
     pub(in crate::engine) fn send_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
         self,
         actions: &LinkActions<C, D>,
