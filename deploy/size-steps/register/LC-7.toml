@@ -40,6 +40,14 @@ owner = "link-pick-1221"
 #   `send_place:: kept push_of probe` 63 passed, all features 188; capi-coop face form
 #   `plain_put:: put` 119; clippy session-core (default, all features), session-mcu and
 #   capi-coop face form rc 0. Four images: pending (c9).
+# 7b-3 (0504b7429bf): send_prepared's one-face branch deleted with leg_unheld_at and
+#   leg_at_place: every put's passes are legs_unheld, the passes' one frame, its first pass
+#   (unheld_pass) inlined in it and the wait's passes in legs_until_room; set_places is the one
+#   walk of a set, the pass's and held_past_first's, which reads the set's bits and no other
+#   row (one face, one turn). Test a_kept_put_to_one_face_reads_one_row_and_takes_its_place_once
+#   (rows_walked 1 a put, place_tries 1 a put); face form `plain_put:: put` 119 passed, group
+#   form 147; clippy default and face form rc 0. Ir against 7ec0dcdf686: pending (d9); the
+#   finish asks it at or under the one-face branch's.
 #   The send layers d9 read by line (get-lines3, Ir an op, compared stack in wz words): the put
 #   line's send 118 (wz dispatch_network_message_in 150 + push_within 115), append 65 (wz
 #   LinksLent 73 + TxRegion::lend 30 + tx_slot_send 120), encode+socket 53 (wz the write_face
