@@ -16261,18 +16261,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::walk_face_legs`] of a first pass whose set names the one place `at`
-    /// ([`DroppedOn::only`]), not judged whole: the face's leg sent as the walk sends each, with
-    /// no set read.
+    /// ([`DroppedOn::only`]): the face's leg sent as the walk sends each, with no set read.
     #[cfg(all(wz_face_places, feature = "push"))]
     #[inline(always)]
     pub(super) fn leg_at_place(
         &self,
         droppable: bool,
+        whole: bool,
         reached: &DroppedOn,
         at: usize,
         leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<usize, FanoutError> {
-        let mut walk = self.place_walk(droppable, false);
+        let mut walk = self.place_walk(droppable, whole);
         if let Some(ended) = self.send_on_place(&mut walk, at, reached, None, leg) {
             return ended;
         }
@@ -16385,13 +16385,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// found up, past the first, judged by a try of its send place, as a droppable leg's first pass
     /// tries it (`Self::on_face_legs`), and nothing sent on any. The first is judged last, by the
     /// try its own leg is sent under (`Self::walk_face_legs`), so a publish to one face takes that
-    /// face's place once. `Some` of whether the caller is told where it is dropped, on every face,
-    /// counted once; `None` where every face past the first takes it.
+    /// face's place once, and a set of one face ([`DroppedOn::only`]) has none past it to read.
+    /// `Some` of whether the caller is told where it is dropped, on every face, counted once;
+    /// `None` where every face past the first takes it.
     #[cfg(all(wz_face_places, wz_drops_whole))]
     pub(super) fn held_past_first(&self, reached: &DroppedOn) -> Option<bool> {
         let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
         let mut told = None;
-        let walked = if behind.judges_whole(&self.rooms) {
+        let walked = if behind.judges_whole(&self.rooms) || reached.only().is_some() {
             None
         } else {
             Some(self.direct.walked_at())

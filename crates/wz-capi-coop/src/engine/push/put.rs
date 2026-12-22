@@ -2352,15 +2352,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
     ) -> Result<usize, FanoutError> {
         let wait = SendWait::of(droppable);
-        // A put judged on all of its faces together judges them before any is sent
-        // (`Self::held_past_first`), one face or more.
-        #[cfg(wz_drops_whole)]
-        let lead = reached
-            .only()
-            .filter(|_| !(droppable && self.drops_whole()));
-        #[cfg(not(wz_drops_whole))]
-        let lead = reached.only();
-        let sent = match lead {
+        let sent = match reached.only() {
             Some(at) => self.leg_unheld_at(Leg::Kept(leg), reached, at, &wait),
             None => self.legs_unheld(Leg::Kept(leg), reached, &wait),
         };
@@ -3166,27 +3158,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sender: self.chain_sender(),
             droppable: wait.droppable(),
         };
-        // Under `every-face` the first pass of a put that may be dropped judges every face
-        // before any is sent, the first by the try its own leg is sent under
-        // (`Self::held_past_first`), and sends to none where one drops it. Once none does,
-        // each further face's place is waited for, so no face drops it behind a sender that
-        // took a place since. Only a first pass judges so, and the passes after it never do.
-        #[cfg(wz_drops_whole)]
-        let whole = legs.droppable && self.drops_whole();
-        #[cfg(wz_drops_whole)]
-        if whole {
-            if let Some(told) = self.held_past_first(reached) {
-                return if told {
-                    Err(FanoutError::HeldConduit)
-                } else {
-                    Ok(0)
-                };
-            }
-            #[cfg(all(test, feature = "std"))]
-            self.judged_whole();
-        }
-        #[cfg(not(wz_drops_whole))]
-        let whole = false;
+        let whole = match self.judged_whole_first(legs) {
+            Ok(whole) => whole,
+            Err(answer) => return answer,
+        };
         // The first pass is the put's own call: a put whose every face took it, the most of them,
         // waits for nothing and goes through no pass of the wait. Every pass is the one body
         // (`Self::unheld_pass`), which walks the faces and sends each its leg in its own frame.
@@ -3198,10 +3173,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.legs_until_room(legs, first, no_room)
     }
 
+    /// Whether the first pass of a put's legs (`Self::legs_unheld`) is judged on all of its faces
+    /// together, `Err` of what the put answers where that judgement drops it. Under `every-face`
+    /// the first pass of a put that may be dropped judges every face before any is sent, the first
+    /// by the try its own leg is sent under (`Self::held_past_first`), and sends to none where one
+    /// drops it. Once none does, each further face's place is waited for, so no face drops it
+    /// behind a sender that took a place since. Only a first pass judges so, and the passes after
+    /// it never do.
+    #[cfg(wz_face_places)]
+    #[inline(always)]
+    fn judged_whole_first(
+        &self,
+        legs: UnheldLegs<'_, '_>,
+    ) -> Result<bool, Result<usize, FanoutError>> {
+        #[cfg(wz_drops_whole)]
+        let whole = legs.droppable && self.drops_whole();
+        #[cfg(wz_drops_whole)]
+        if whole {
+            if let Some(told) = self.held_past_first(legs.reached) {
+                return Err(if told {
+                    Err(FanoutError::HeldConduit)
+                } else {
+                    Ok(0)
+                });
+            }
+            #[cfg(all(test, feature = "std"))]
+            self.judged_whole();
+        }
+        #[cfg(not(wz_drops_whole))]
+        let whole = {
+            let _ = legs;
+            false
+        };
+        Ok(whole)
+    }
+
     /// [`Self::legs_unheld`] of a put whose take reached the one face at place `at`
-    /// ([`DroppedOn::only`]), not judged whole: its first pass is that face's leg, sent as a pass
-    /// sends each (`Self::leg_at_place`) with no set walked, and a face with no room for it is
-    /// waited for as every pass's is (`Self::legs_until_room`).
+    /// ([`DroppedOn::only`]): its first pass, judged as every first pass is
+    /// (`Self::judged_whole_first`), is that face's leg, sent as a pass sends each
+    /// (`Self::leg_at_place`) with no set walked, and a face with no room for it is waited for as
+    /// every pass's is (`Self::legs_until_room`).
     #[cfg(wz_face_places)]
     #[inline(always)]
     fn leg_unheld_at(
@@ -3218,8 +3229,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sender: self.chain_sender(),
             droppable: wait.droppable(),
         };
+        let whole = match self.judged_whole_first(legs) {
+            Ok(whole) => whole,
+            Err(answer) => return answer,
+        };
         let mut no_room = DroppedOn::none(reached.as_of());
-        let first = self.leg_at_place(legs.droppable, reached, at, &mut |tx| {
+        let first = self.leg_at_place(legs.droppable, whole, reached, at, &mut |tx| {
             self.leg_on_link(legs, FaceSend::Probe, None, tx, &mut no_room)
         });
         if no_room.is_empty() {
