@@ -302,6 +302,9 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
 /// buffers as the lent table the plan counts, none taken yet: the transport's tables are counted
 /// from the plan and asked of no lender. Turned red by a transport lent a table of chains on use,
 /// or sized or counted to another length or count than the plan's (`TransportRows::counted`).
+// Where chains grow (`grow-with-peers`) the plan sizes none: each grows up to the session's bound
+// on a message, its count bounded by the chains a Router holds (`TransportRows::growing_chains`).
+#[cfg(not(feature = "grow-with-peers"))]
 #[test]
 fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
     use wz_runtime_coop::reassembly_rx::LENT_CHAINS;

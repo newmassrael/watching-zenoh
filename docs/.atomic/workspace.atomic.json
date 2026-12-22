@@ -9161,6 +9161,59 @@
         "Remaining Linux readers of crates/wz-capi-pico/link/run-text.ld belong to step c: crates/.cargo/capi-run-text.toml, wz-cdylib-build pico.rs, capability_cost_gate.py, capi_library_build.py selftest text, run_text.py's Linux default and selftest, and scripts/lib/lanes.toml C0hb and the opcount lanes.",
         "The tracer is not declared as a tool of the package lanes in bx.toml; step a needs it."
       ]
+    },
+    "Round 6782": {
+      "decision_summary": "Four of the 14 tests always failing in wz-capi-coop --all-features --lib tested a fixed pool while the build's chains grow to max_message_size (grow-with-peers, 12726aec28e). The product is right; the tests' cfg was wrong. They now run only where chains do not grow, as the rest of their files do.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests: face_routers pool-of-one tests and their helper, on_use sized_by_the_plan, sim::links_keep_nothing gain not(grow-with-peers)."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: test result: FAILED. 2257 passed; 10 failed; 30 ignored; 0 measured; 0 filtered out; finished in 85.67s; 14 -> 10 failing, 0 new.",
+        "nondefault_legs forms --judge: 2 of 2 compile, rc 0.",
+        "The growing form stays covered by face_rejoin::a_growing_session_rejoins."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "10 remain: 4 relisten_heap and 2 promised_put_heap (tables-on-use, owner question), 2 listener_heap (extension chain copies, fix in progress), atomic_tx and link_sets (bisecting)."
+      ]
+    },
+    "Round 6783": {
+      "decision_summary": "C4-2 step a: the size gate reads the release form's first link; the release case no longer carries the committed run-text list. Step b (package-plan, 3355) landed first so the matrix self-tests stay green.",
+      "changes_bullets": [
+        "scripts/lib/capability_cost_gate.py: release_form drops capi-run-text; case_build no longer calls first_link.",
+        "docs/design/rss-parity.md 7.6: order b, declaration, a, c."
+      ],
+      "verification_bullets": [
+        "capability_cost_gate --selftest 262/262 rc 0.",
+        "capability_cost_gate --check: the same findings on origin/main (compiler locks, export-count pins); none about run-text, plan or .text.run.",
+        "size-verdict vs merge base: nostd -4, pdef 0, api -39, ship 0 flash; RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step c (release links its own plan; Linux readers of the committed list go to 0, Windows keeps it until C4-5) follows."
+      ]
+    },
+    "Round 6784": {
+      "decision_summary": "Test determinism: the quiet-read count tests that a second thread drove (connection arriving, input held, datagram sorted behind a walk) move into the world; each act runs as a hook on the read's own thread. det-move and det-next moved the earlier host tests the same way. Test code only; product bytes unchanged.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests: quiet_read.rs, sim.rs (Dialler, team helpers gated by their users), listen_host.rs (five tests and helpers deleted), app_listen.rs.",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs: cfg(test) hooks only; Takes::walk_holds and the hold_walk spin deleted.",
+        "docs/deterministic-tests/counting-tests.md 3.5."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib (at the det-harn merge): 2256 passed, 14 failed, all already failing on main; 0 new.",
+        "nondefault_legs forms --judge: 30 of 30 compile at 489c01478fc (forms 9, 12, 18, 24, 30 fixed on the way)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The two chain-staged host tests stay: a second thread holds the face's slot by design."
+      ]
     }
   },
   "inventory_entries": {
