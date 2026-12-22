@@ -177,6 +177,23 @@ A table of `&str` holds an address and a length per name. The names of a table b
 so the compiler makes no `switch.table` of addresses. The `locator_grammar` option table keeps its
 facts per option as integers beside the offsets.
 
+#### 3.4.1 The config document's members (RL-4, step 1)
+
+Read on the Linux build of the shipped library (coordinator's reading, 2026-12-22): the members a
+pico config's document walk knows (`wz-capi-pico/src/config_members.rs`) were seven tables of
+`Member { name: &str, node: Node }`, 40 B a member with two pointers, `Node::Object` a slice of
+the next table: 1,360 B and 768 B of `.data.rel.ro`, the largest two records tables of the image.
+
+The tables stay as they are written, read only while the build is compiled: a `const fn` places
+them as one `static TABLE` of plain values, every object's members together in one array named by
+their first place and count (`u8`), and every name in one text named by its start and length
+(`u16`, `u8`), a name the text already holds, whole or as part of another, named where it is.
+The walk reads `TABLE`; nothing of it is relocated. A test reads the placed table back against the
+written one, member by member.
+
+Deleted: the walk's `&'static [Member]` and `&'static Member`, and every `Member` and `&str` the
+image held for it.
+
 ### 3.5 Entity descriptors by index (RL-5)
 
 The pico doors' descriptors (`SUBSCRIBER`, `QUERYABLE`, `TOKEN`, the listeners, their `*_FACTS` and
