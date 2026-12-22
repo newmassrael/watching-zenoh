@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hosted reds of run 50885141645 repaid: a handshake's lent entry is built only where the handshake encoder that writes it is (storage-profile), the pico ffi tests' leg builds the supervision feature they now need, and the lock-form table drops two gap rows a leg now pays.
+'''
+changes = '''
+- wz-session-core lent_layout: Entry, EntryBody and Layout::entry under all(storage-profile, any(codec-init-body, codec-open-body)); the codec-join arm had no user.
+- run-ci leg of wz-capi-pico ffi::tests: names the supervision feature (a45ab58f550 put the tests behind it).
+- lock-form gaps: the two rows lock_form_gate reported stale removed.
+'''
+verification = '''
+- Reproduced C1ca on main; after the fix the leg's tests ran=10 pass; clippy -D warnings for codec-open-body, codec-init-body and the default build rc 0.
+- ffi::tests with supervision ran=3 pass; row_table --check PASS.
+- lock_form_gate --check rc 0 on the merged branch.
+- Already green on main: C1/C2 limits.rs (edaefcdba53) and C2 token-group dead code.
+'''
+carry = '''
+- silent_skip_gate on blocked_callback.rs:427/460 and pico-dll-windows z_test_peer_unicast (13 of 15 samples) stay open with their own owners.
+'''
