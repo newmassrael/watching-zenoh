@@ -11438,6 +11438,19 @@ register = ["C9-fin-a", "OI-2", "WW-E"]
 why = "8 of the chart's 8 states are the enum's variants"
 
 [[generated_twin]]
+key = "shape:NodeRole=TmpReqSessionOpenSessionMode"
+count = 2
+bytes = 93
+allow = "the mode the test protocol's document numbers on the wire, against the hats a forwarding node builds: a plain client session builds none"
+sites = [
+  "crates/wz-open-plan/src/node_role.rs:14",
+  "out/wz-conformance-ut/tmp_req_session_open_session_mode.rs:17",
+]
+source = "out/wz-conformance-ut/tmp_req_session_open_session_mode.rs"
+register = []
+why = "3 members, the same set, in 2 crates"
+
+[[generated_twin]]
 key = "table:crates/wz-capi-pico/src/link_settings.rs#ZEXT_DISPATCH_OVERLOAD"
 count = 2
 bytes = 74

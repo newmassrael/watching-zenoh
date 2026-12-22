@@ -29,7 +29,10 @@ use core::marker::PhantomData;
 use core::mem::{size_of, MaybeUninit};
 use core::ops::Deref;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicUsize, Ordering};
+// The debug build's generation of owners, and the tests.
+#[cfg(any(test, debug_assertions))]
+use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::Ordering;
 
 // The model checker's word in a build with it, whose reads a search of the handles' counts takes
 // apart (`crate::atomic`).
@@ -56,8 +59,7 @@ struct CellHead<F: CellFlag = Cell<bool>> {
     /// The handles that name the value, counted in [`ONE_HANDLE`]s, above the place of the value
     /// ([`Slot::PLACE`]): one word, as the count alone was, so a cell is no larger for the place.
     /// A clone may name a value of no cell, so nothing bounds the count but the word: one held at
-    /// its most keeps its value for good, and the clone past it is counted
-    /// ([`held_past_count`]).
+    /// its most keeps its value for good.
     word: CountWord,
     owner: Owner<F>,
     whole: DropWhole,
@@ -622,11 +624,6 @@ const ONE_HANDLE: usize = 1usize.wrapping_shl(PLACE_BITS);
 
 /// The place bits of a head's word.
 const PLACE_MASK: usize = ONE_HANDLE.wrapping_sub(1);
-
-/// How often a cell was held by a clone past the most its count holds, in this process. Read and
-/// written apart, not as one step: handles are not `Send`, and the count only says that it
-/// happened.
-static HELD_PAST_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Where after the start of its cell a value lies whose alignment is `1 << place`: the head's
 /// size, rounded up to that alignment, as `repr(C)` lays a slot out.
@@ -1294,30 +1291,16 @@ impl<T: ?Sized, N: CountKind> Deref for CellRc<T, N> {
     }
 }
 
-/// How often, in this process, a cell was held by a clone past the most its count holds, which
-/// keeps that cell's value for good. Never, but for a program that holds more handles than its
-/// address space has room for; a test build stops at the first.
-pub fn held_past_count() -> usize {
-    HELD_PAST_COUNT.load(Ordering::Relaxed)
-}
-
 /// Count one more handle on the cell `head` heads; past the most its count holds, keep the count
-/// there, which keeps the value for good ([`let_go`]), and count the clone
-/// ([`held_past_count`]). Out of line: the one body of every handle's clone.
+/// there, which keeps the value for good ([`let_go`]); a debug build stops there. Out of line: the
+/// one body of every handle's clone.
 #[inline(never)]
 fn hold<N: CountKind>(head: &CellHead<N::Flag>) {
     let was = N::update(&head.word, |word| word.checked_add(ONE_HANDLE));
-    let past = was.checked_add(ONE_HANDLE).is_none();
     debug_assert!(
-        !past,
+        was.checked_add(ONE_HANDLE).is_some(),
         "a cell was held by more handles than its count holds"
     );
-    if past {
-        HELD_PAST_COUNT.store(
-            HELD_PAST_COUNT.load(Ordering::Relaxed).saturating_add(1),
-            Ordering::Relaxed,
-        );
-    }
 }
 
 impl<T: ?Sized, N: CountKind> Clone for CellRc<T, N> {
@@ -1379,8 +1362,8 @@ pub struct CellRef<T: ?Sized, N: CountKind = OneTask> {
 }
 
 /// The generation the last owner made in this process was given ([`next_generation`]): read and
-/// written apart, as `HELD_PAST_COUNT` is, since a race only lets two owners share one, which a
-/// debug check then does not tell apart.
+/// written apart, not as one step, since a race only lets two owners share one, which a debug
+/// check then does not tell apart.
 #[cfg(debug_assertions)]
 static OWNER_GENERATION: AtomicUsize = AtomicUsize::new(0);
 
@@ -2382,21 +2365,17 @@ mod tests {
         let _ = handle.clone();
     }
 
-    /// A clone past the most a count holds is counted, and the count stays at its most. Turned
-    /// red by a clone that passes the count uncounted, or one that wraps it.
+    /// A clone past the most a count holds keeps the count at its most, which keeps the value for
+    /// good. Turned red by a clone that wraps the count.
     #[cfg(not(debug_assertions))]
     #[test]
-    fn a_clone_past_the_count_is_counted_and_keeps_the_count() {
+    fn a_clone_past_the_count_keeps_the_count() {
         let handle = CellRc::try_boxed(7u32).expect("the heap has room");
         count_at_its_most(&handle);
-        let before = held_past_count();
         let clone = handle.clone();
         assert_eq!(
-            (held_past_count(), CellRc::handles(&clone)),
-            (
-                before.saturating_add(1),
-                usize::MAX.wrapping_shr(PLACE_BITS)
-            )
+            (CellRc::handles(&clone), *clone),
+            (usize::MAX.wrapping_shr(PLACE_BITS), 7)
         );
     }
 
