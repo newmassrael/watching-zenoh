@@ -661,9 +661,7 @@ impl Codegen {
     }
 
     /// Codegen the `sce:kind="algorithm"` documents `stems` of `resource_dir` as ONE set, with
-    /// every document they import (`sce-codegen generate --with-imports`), each into
-    /// `$OUT_DIR/{stem}.rs` with its inner attributes stripped, as [`Self::emit_algorithm`]
-    /// writes one.
+    /// every document they import, as [`Self::emit_set`] writes a set.
     ///
     /// A set is what the generator reads the calls between documents from: an algorithm another
     /// document of the set calls is emitted without `#[inline]`, since its caller is in the same
@@ -672,11 +670,19 @@ impl Codegen {
     /// would carry it, and the hint on a leaf already inlined changes its caller's code (the
     /// keyexpr walk, +161 B in the pico library at SCE 7e81eea4a3c). The C11 lane emits the
     /// same documents as one set too (`scripts/c11-lane.sh`).
+    pub fn emit_algorithm_set(&self, stems: &[&str], resource_dir: &Path, out_dir: &Path) {
+        self.emit_set(stems, resource_dir, out_dir);
+    }
+
+    /// Codegen the documents `stems` of `resource_dir`, of any kinds, as ONE set, with every
+    /// document they import (`sce-codegen generate --with-imports`), each into
+    /// `$OUT_DIR/{stem}.rs` with its inner attributes stripped, and answer the names of the files
+    /// written, so a directory that holds one set alone can drop what the set no longer makes.
     ///
     /// The generator writes into a directory of its own first, so every file it wrote, an
     /// imported document's included, is the listing of that directory and none is missed by
     /// the strip.
-    pub fn emit_algorithm_set(&self, stems: &[&str], resource_dir: &Path, out_dir: &Path) {
+    pub fn emit_set(&self, stems: &[&str], resource_dir: &Path, out_dir: &Path) -> Vec<String> {
         let scratch = ScratchDir::new(&format!(
             "wz-codegen-set-{}",
             stems.first().copied().unwrap_or("empty")
@@ -699,7 +705,7 @@ impl Codegen {
         if let Err(refusal) = self.codegen.run(args) {
             panic!("sce-codegen generate --with-imports for {stems:?}: {refusal}");
         }
-        copy_stripped(staging, out_dir);
+        copy_stripped(staging, out_dir)
     }
 
     /// Codegen the instance of the generic `sce:kind="algorithm"` document `stem` of
@@ -801,11 +807,12 @@ impl Codegen {
 }
 
 /// Every `.rs` file the generator wrote into `staging`, its inner attributes stripped, copied
-/// into `out_dir`. The generator's side artifacts are left behind (see the sourcemap note in
-/// xtask).
-fn copy_stripped(staging: &Path, out_dir: &Path) {
+/// into `out_dir`, and the names of those files. The generator's side artifacts are left behind
+/// (see the sourcemap note in xtask).
+fn copy_stripped(staging: &Path, out_dir: &Path) -> Vec<String> {
     let written =
         std::fs::read_dir(staging).unwrap_or_else(|e| panic!("read {}: {e}", staging.display()));
+    let mut names = Vec::new();
     for entry in written {
         let from = entry
             .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()))
@@ -814,10 +821,13 @@ fn copy_stripped(staging: &Path, out_dir: &Path) {
             continue;
         }
         strip_inner_attrs_file(&from);
-        let to = out_dir.join(from.file_name().expect("a generated file has a name"));
+        let name = from.file_name().expect("a generated file has a name");
+        let to = out_dir.join(name);
         std::fs::copy(&from, &to)
             .unwrap_or_else(|e| panic!("copy {} to {}: {e}", from.display(), to.display()));
+        names.push(name.to_string_lossy().into_owned());
     }
+    names
 }
 
 /// The `--type-arg NAME=TYPE` flags that bind a root document's type parameters, one pair per
@@ -884,7 +894,7 @@ fn write(path: &Path, contents: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::type_arg_flags;
+    use super::{copy_stripped, read, type_arg_flags};
 
     #[test]
     fn each_type_argument_binds_as_one_flag_in_the_order_given() {
@@ -897,5 +907,20 @@ mod tests {
     #[test]
     fn no_type_argument_adds_no_flag() {
         assert!(type_arg_flags(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_set_copies_each_rust_file_stripped_and_names_it_alone() {
+        let staging = tempfile::tempdir().expect("staging");
+        let out = tempfile::tempdir().expect("out");
+        std::fs::write(
+            staging.path().join("a.rs"),
+            "#![allow(dead_code)]\n//! head\npub struct A;",
+        )
+        .expect("write");
+        std::fs::write(staging.path().join("sce_sourcemap.json"), "{}").expect("write");
+        assert_eq!(copy_stripped(staging.path(), out.path()), ["a.rs"]);
+        assert_eq!(read(&out.path().join("a.rs")), "pub struct A;");
+        assert!(!out.path().join("sce_sourcemap.json").exists());
     }
 }

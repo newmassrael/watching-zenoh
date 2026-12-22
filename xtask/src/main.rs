@@ -269,6 +269,57 @@ const CODEC_GATES: &[(&str, &str)] = &[
     ("linkstate_list", "codec-linkstate"),
 ];
 
+/// The codecs of the test management protocol the upper tester reads and writes
+/// (`crates/wz-conformance-ut`): every document of [`TMP_CODEC_DOCUMENTS`] as one set, into the
+/// crate's own directory, which holds that set alone, so a file the set no longer makes is
+/// removed. The documents are written by `wz-conformance-suite` (`tmp_codec`) from the
+/// protocol's definition, and its tests hold the committed ones to it.
+fn regen_conformance(root: &Path) {
+    let codegen = wz_codegen_build::Codegen::from_manifest(&root.join("crates/wz-conformance-ut"));
+    let sources = repo_relative(root, &root.join(TMP_CODEC_DOCUMENTS));
+    let mut stems: Vec<String> = std::fs::read_dir(root.join(TMP_CODEC_DOCUMENTS))
+        .unwrap_or_else(|e| panic!("read {TMP_CODEC_DOCUMENTS}: {e}"))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| panic!("read {TMP_CODEC_DOCUMENTS}: {e}"))
+                .path()
+        })
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("scxml"))
+        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+        .collect();
+    stems.sort();
+    assert!(
+        !stems.is_empty(),
+        "xtask: {TMP_CODEC_DOCUMENTS} holds no document"
+    );
+    let stems: Vec<&str> = stems.iter().map(String::as_str).collect();
+    let out = root.join(OUT).join("wz-conformance-ut");
+    mkdir(&out);
+    let written = codegen.emit_set(&stems, &sources, &out);
+    let entries = std::fs::read_dir(&out).unwrap_or_else(|e| panic!("read {}: {e}", out.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|e| panic!("read {}: {e}", out.display()))
+            .path();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        if name.is_some_and(|name| !written.contains(&name)) {
+            std::fs::remove_file(&path)
+                .unwrap_or_else(|e| panic!("remove {}: {e}", path.display()));
+        }
+    }
+    println!(
+        "xtask: regenerated {} files of {} documents into {}",
+        written.len(),
+        stems.len(),
+        out.display()
+    );
+}
+
+/// The directory of the test management protocol's codec documents.
+const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
+
 /// Regenerate the binary-path statecharts + buffer-pools (R311y22b) via the
 /// SAME `wz_codegen_build::Codegen` the per-crate build.rs scripts used, so the
 /// committed bytes are byte-identical to the old build-time emit (same
@@ -857,11 +908,13 @@ fn main() {
         "codecs" => regen_codecs(&root),
         "statecharts" => regen_statecharts_and_pools(&root),
         "switchboards" => regen_switchboards(&root),
+        "conformance" => regen_conformance(&root),
         "regen" => {
-            let legs: [(&str, Leg); 3] = [
+            let legs: [(&str, Leg); 4] = [
                 ("codecs", regen_codecs),
                 ("statecharts", regen_statecharts_and_pools),
                 ("switchboards", regen_switchboards),
+                ("conformance", regen_conformance),
             ];
             for (name, leg) in legs {
                 let start = std::time::Instant::now();
@@ -871,7 +924,7 @@ fn main() {
         }
         other => {
             eprintln!(
-                "xtask: unknown target '{other}' (expected: codecs | statecharts | switchboards | regen)"
+                "xtask: unknown target '{other}' (expected: codecs | statecharts | switchboards | conformance | regen)"
             );
             std::process::exit(2);
         }
