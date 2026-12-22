@@ -3017,7 +3017,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 /// wire cannot carry is answered by the Err in its place (`MulticastReplySink`).
 struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(&'t GroupTx<K, C>);
 
-impl<K: ?Sized + DynSink, C: ClockSource + 'static> MemberReplies for StageReplies<'_, K, C> {
+impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
     // Out of line: the one body that encodes every kind of reply onto the group, whichever door
     // the reply comes by.
     #[inline(never)]
@@ -3776,7 +3776,7 @@ impl<
                 ask,
                 &mut AnswerProgress::start(tables),
                 self.slot.row().facts().answering,
-                &StageReplies(tx),
+                MemberReplies::new(&|reply| StageReplies(tx).offer(reply)),
             );
             return;
         }
@@ -3904,7 +3904,7 @@ impl<
             &ask,
             progress,
             self.slot.row().facts().answering,
-            &StageReplies(tx),
+            MemberReplies::new(&|reply| StageReplies(tx).offer(reply)),
         );
         // Without `group-answer-resume` an answer put off to its frame's end is written there
         // once, and stops at the reply the socket refused as one written at once does.
