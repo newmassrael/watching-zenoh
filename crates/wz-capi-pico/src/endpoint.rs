@@ -112,7 +112,8 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
     // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
     #[cfg(feature = "link-tls-psk")]
     if crate::tls_config::reads_tls_keys(view.scheme) {
-        crate::tls_config::LocatorTls::read(endpoint).link_locator(&mut LocatorText::new())?;
+        crate::tls_config::LocatorTls::read_in(endpoint, &mut core::mem::MaybeUninit::uninit())
+            .link_locator(&mut LocatorText::new())?;
     }
     let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
     let port_zero = matches!(
