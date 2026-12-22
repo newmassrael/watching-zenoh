@@ -5821,6 +5821,13 @@ unsafe fn place_session(
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
         Err(code) => return Err(code),
     };
+    // The endpoints' texts judged here, before the assembly's frame, by the batch the config
+    // states below.
+    let endpoints = unicast_endpoints(&dial_views, &listen_text, groups);
+    let judged = endpoints.judge(
+        #[cfg(feature = "link-settings")]
+        pico_unicast_batch(limits),
+    );
     let assembled = Engine::assemble_timed(
         clocked,
         entropy,
@@ -5938,11 +5945,12 @@ unsafe fn place_session(
             // The session limits the config states, which the engine's tables are held to, where
             // the reading stated them: the open writes them once, into the session.
             limits,
-            endpoints: unicast_endpoints(&dial_views, &listen_text, groups),
+            endpoints,
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
             #[cfg(feature = "link-settings")]
             link_settings,
+            judged,
         },
         policy,
         key_ids,

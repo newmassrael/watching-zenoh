@@ -216,6 +216,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/task.rs` | S8 | |
 | `crates/wz-capi-c/src/time_base.rs` | S8 | |
 | `crates/wz-capi-c/src/timestamp.rs` | S8 | |
+| `crates/wz-capi-c/src/transfer_endpoint.rs` | S8 | |
 | `crates/wz-capi-c/src/zenoh_ext.rs` | S8 | |
 | `crates/wz-capi-c/src/zid.rs` | S8 | |
 | `crates/wz-capi-coop/src/admin_space.rs` | S7 | |
@@ -570,6 +571,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/door_links.rs` | S7 | |
 | `crates/wz-capi-pico/src/drive_mode.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e.rs` | S12 | |
+| `crates/wz-capi-pico/src/e2e/handle_word.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_verdict.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_sender.rs` | S12 | |
@@ -701,6 +703,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/token_state.rs` | S7 | |
 | `crates/wz-capi-pico/src/transfer_endpoint.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_endpoint/binding.rs` | S12 | |
+| `crates/wz-capi-pico/src/transfer_endpoint/body.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_sender.rs` | S12 | |
 | `crates/wz-capi-pico/src/transmit_hold.rs` | S7 | |
@@ -1817,6 +1820,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-storage/src/storage_volume.rs` | S6 | |
 | `crates/wz-switchboard-codegen/src/lib.rs` | S10 | |
 | `crates/wz-switchboard-schema/src/lib.rs` | S10 | |
+| `crates/wz-tls-mbedtls/src/arena.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/channel.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/datagram.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/es256.rs` | S9 | |

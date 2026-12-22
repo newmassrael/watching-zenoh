@@ -38,7 +38,7 @@
 
 [totals.type_twin]
 items = 409
-bytes = 240344
+bytes = 240163
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -6123,8 +6123,8 @@ why = "6 members, the same set, in 2 crates"
 #   go: the struct is the ABI, the levels are the core's.
 
 [totals.second_form]
-items = 243
-bytes = 341629
+items = 239
+bytes = 340374
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -6226,21 +6226,6 @@ register = []
 why = "3 field(s) copied by rows"
 
 [[second_form]]
-key = "form:wz-session-core::pubsub::RowRef~wz-session-core::session_tables::SubscriberRow"
-count = 2
-bytes = 392
-linked = { api = 160, client = 182, peer = 182 }
-images = ["api", "client", "peer"]
-folds = ["decl", "interest"]
-sites = [
-  "crates/wz-session-core/src/pubsub.rs:2866",
-  "crates/wz-session-core/src/session_tables.rs:2233",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "3 field(s) copied by any_row, each_row_mut"
-
-[[second_form]]
 key = "form:wz-session-core::query::QueryableRef~wz-session-core::session_tables::SubscriberRow"
 count = 2
 bytes = 937
@@ -6254,21 +6239,6 @@ sites = [
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
 why = "5 field(s) copied by queryable_ref"
-
-[[second_form]]
-key = "form:wz-session-core::session_tables::LivelinessSubscriberRow~wz-session-core::session_tables::SubscriberRow"
-count = 2
-bytes = 340
-linked = { api = 160, client = 182, peer = 182 }
-images = ["api", "client", "peer"]
-folds = ["decl", "interest"]
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:2233",
-  "crates/wz-session-core/src/session_tables.rs:2319",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "5 field(s) copied by liveliness"
 
 [[second_form]]
 key = "form:wz-session-core::metadata::PushMetadata~wz-session-core::publish_options::PublishOptions"
@@ -6673,7 +6643,7 @@ register = ["D7-G2"]
 why = "3 field(s) copied by ended"
 
 [[second_form]]
-key = "form:wz-app-schema::transfer_options::Options~wz-capi-pico-ext::transfer_endpoint::zext_transfer_endpoint_options_t"
+key = "form:wz-app-schema::transfer_options::Options~wz-capi-pico-ext::transfer_endpoint::body::zext_transfer_endpoint_options_t"
 count = 2
 bytes = 3629
 linked = { api = 0, client = 0, peer = 0 }
@@ -6681,9 +6651,9 @@ images = []
 allow = "the C ABI struct is the options in the form the extension library exports"
 sites = [
   "crates/wz-app-schema/src/transfer_options.rs:16",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:232",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:191",
 ]
-source = "crates/wz-capi-pico/src/transfer_endpoint.rs"
+source = "crates/wz-capi-pico/src/transfer_endpoint/body.rs"
 register = []
 why = "20 field(s) copied by endpoint_options"
 
@@ -6714,20 +6684,6 @@ sites = [
 source = "crates/wz-capi-c/src/advanced.rs"
 register = []
 why = "3 field(s) copied by ze_closure_miss_loan"
-
-[[second_form]]
-key = "form:wz-capi-c::app_transport::wz_capi_c_transport_t~wz-capi-coop::program_port::ProgramCalls"
-count = 2
-bytes = 250
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-c/src/app_transport.rs:122",
-  "crates/wz-capi-coop/src/program_port.rs:53",
-]
-source = "crates/wz-capi-c/src/app_transport.rs"
-register = ["OP-8"]
-why = "6 field(s) copied by wz_capi_c_transport_new"
 
 [[second_form]]
 key = "form:wz-capi-c::config::ConfigState~wz-capi-c::session::coop_engine::ConfigKeeps"
@@ -7013,20 +6969,6 @@ sites = [
 source = "crates/wz-open-plan/src/open_plan.rs"
 register = []
 why = "3 field(s) copied by of"
-
-[[second_form]]
-key = "form:wz-capi-coop::program_port::ProgramCalls~wz-capi-pico::app_transport::zext_transport_t"
-count = 2
-bytes = 250
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-coop/src/program_port.rs:53",
-  "crates/wz-capi-pico/src/app_transport.rs:128",
-]
-source = "crates/wz-capi-pico/src/app_transport.rs"
-register = ["OP-8"]
-why = "6 field(s) copied by zext_transport_new"
 
 [[second_form]]
 key = "form:wz-capi-coop::scout::autoconnect::AutoconnectSockets~wz-capi-coop::scout_port::AskSockets"
@@ -7997,6 +7939,19 @@ sites = [
 source = "crates/wz-open-plan/src/open_plan.rs"
 register = []
 why = "4 field(s) copied by endpoint_tls"
+
+[[second_form]]
+key = "form:wz-open-plan::open_plan::OpenPlan~wz-zenoh::api::session::coop_engine::links::HostPlan"
+count = 2
+bytes = 1249
+sites = [
+  "crates/wz-open-plan/src/open_plan.rs:1718",
+  "crates/wz-zenoh/src/api/session/coop_engine/links.rs:199",
+]
+source = "crates/wz-open-plan/src/open_plan.rs"
+register = []
+why = "8 field(s) copied by take"
+
 
 [[second_form]]
 key = "form:wz-open-plan::policy_statement::PolicyStatement~wz-router-core::interceptor::InterceptorConfig"
@@ -9137,18 +9092,6 @@ sites = [
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
 why = "3 field(s) copied by facts"
-
-[[second_form]]
-key = "form:wz-session-core::session_tables::RowFacts~wz-session-core::session_tables::SubscriberRow"
-count = 2
-bytes = 1442
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:2233",
-  "crates/wz-session-core/src/session_tables.rs:4861",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = ["ONE-decl-body"]
-why = "5 field(s) copied by write_listener"
 
 [[second_form]]
 key = "form:wz-session-core::sink::FrameRange~wz-session-core::sink::PlainSample"
@@ -11085,56 +11028,56 @@ register = []
 why = "one list of codes, 3 or more of one name and value, in 2 places"
 
 [[value_table]]
-key = "table:crates/wz-capi-pico/src/transfer_endpoint.rs#ZEXT_TRANSFER"
+key = "table:crates/wz-capi-pico/src/transfer_endpoint/body.rs#ZEXT_TRANSFER"
 count = 2
 bytes = 435
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-app-schema/src/transfer_endpoint/receiving.rs:36",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:137",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:114",
 ]
 source = "crates/wz-app-schema/src/transfer_endpoint/receiving.rs"
 register = []
 why = "one list of codes, 8 or more of one name and value, in 2 places"
 
 [[value_table]]
-key = "table:crates/wz-capi-pico/src/transfer_endpoint.rs#ZEXT_TRANSFER_CLASS"
+key = "table:crates/wz-capi-pico/src/transfer_endpoint/body.rs#ZEXT_TRANSFER_CLASS"
 count = 2
 bytes = 323
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-app-schema/src/transfer_plan.rs:24",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:72",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:49",
 ]
 source = "crates/wz-app-schema/src/transfer_plan.rs"
 register = []
 why = "one list of codes, 7 or more of one name and value, in 2 places"
 
 [[value_table]]
-key = "table:crates/wz-capi-pico/src/transfer_endpoint.rs#ZEXT_TRANSFER_END"
+key = "table:crates/wz-capi-pico/src/transfer_endpoint/body.rs#ZEXT_TRANSFER_END"
 count = 2
 bytes = 463
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-app-schema/src/transfer_endpoint.rs:271",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:113",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:90",
 ]
 source = "crates/wz-app-schema/src/transfer_endpoint.rs"
 register = []
 why = "one list of codes, 9 or more of one name and value, in 2 places"
 
 [[value_table]]
-key = "table:crates/wz-capi-pico/src/transfer_endpoint.rs#ZEXT_TRANSFER_PUT"
+key = "table:crates/wz-capi-pico/src/transfer_endpoint/body.rs#ZEXT_TRANSFER_PUT"
 count = 2
 bytes = 176
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-app-schema/src/transfer_endpoint.rs:184",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:89",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:66",
 ]
 source = "crates/wz-app-schema/src/transfer_endpoint.rs"
 register = []
@@ -11507,6 +11450,19 @@ sites = [
 source = "sources/session/unicast_link.scxml"
 register = ["C9-fin-a", "OI-2", "WW-E"]
 why = "8 of the chart's 8 states are the enum's variants"
+
+[[generated_twin]]
+key = "shape:NodeRole=TmpReqSessionOpenSessionMode"
+count = 2
+bytes = 93
+allow = "the mode the test protocol's document numbers on the wire, against the hats a forwarding node builds: a plain client session builds none"
+sites = [
+  "crates/wz-open-plan/src/node_role.rs:14",
+  "out/wz-conformance-ut/tmp_req_session_open_session_mode.rs:17",
+]
+source = "out/wz-conformance-ut/tmp_req_session_open_session_mode.rs"
+register = []
+why = "3 members, the same set, in 2 crates"
 
 [[generated_twin]]
 key = "table:crates/wz-capi-pico/src/link_settings.rs#ZEXT_DISPATCH_OVERLOAD"

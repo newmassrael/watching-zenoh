@@ -1421,14 +1421,16 @@ memory = { floor_mb = 4096, want_mb = 4096 }
 # the inputs alone and refuses a read they miss (`bx --action regen-codegen --learn` names it), so
 # the list is what the run reads and no more: the SCXML sources and the pinned SCE, the xtask and the
 # crates it compiles (with the one file of the session core the switchboard generator compiles),
-# the node deployment's capacities, the switchboards' documents, the toolchain pin and the scripts
-# the run sources. Nothing it compiles `include!`s `out/**`, so the outputs are no input.
+# the node deployment's capacities, the switchboards' documents, the test management protocol's
+# codec documents, the toolchain pin and the scripts the run sources. Nothing it compiles
+# `include!`s `out/**`, so the outputs are no input.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
 inputs = [
     ".cargo/**",
     ".gitmodules",
     "Cargo.toml",
+    "conformance/suite/tmp/**",
     "crates/wz-ap-demo-app/sources/**",
     "crates/wz-ap-demo-app/wz-switchboard.yaml",
     "crates/wz-codegen-build/**",

@@ -1546,7 +1546,7 @@ impl Took {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct RouteGroup {
     #[cfg(feature = "session-multicast")]
-    of: GroupSend,
+    of: GroupWay,
 }
 
 /// The ways a group's frames go out ([`RouteGroup`]); the numbers are the route's one byte, a
@@ -1554,7 +1554,7 @@ pub(crate) struct RouteGroup {
 #[cfg(all(feature = "session-multicast", any(wz_emits_bytes, wz_ring_place)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
-enum GroupSend {
+enum GroupWay {
     #[default]
     Not = 0,
     #[cfg(all(feature = "alloc", wz_data_send))]
@@ -1568,7 +1568,7 @@ impl RouteGroup {
     /// build that sends to none.
     pub(crate) const GROUP: Self = Self {
         #[cfg(feature = "session-multicast")]
-        of: GroupSend::AtOnce,
+        of: GroupWay::AtOnce,
     };
 
     /// The route of a message dispatched as a group's where `group`, else a unicast session's: a
@@ -1582,9 +1582,9 @@ impl RouteGroup {
     pub(crate) const fn of_message(group: bool) -> Self {
         Self {
             of: if group {
-                GroupSend::InPlace
+                GroupWay::InPlace
             } else {
-                GroupSend::Not
+                GroupWay::Not
             },
         }
     }
@@ -1596,7 +1596,7 @@ impl RouteGroup {
     pub(crate) const fn gives_up_room(self) -> bool {
         #[cfg(feature = "session-multicast")]
         {
-            !matches!(self.of, GroupSend::Not)
+            !matches!(self.of, GroupWay::Not)
         }
         #[cfg(not(feature = "session-multicast"))]
         {
@@ -2675,7 +2675,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[inline(always)]
     pub(crate) fn links_wait(&self) -> bool {
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        if self.group.of == GroupSend::InPlace {
+        if self.group.of == GroupWay::InPlace {
             return true;
         }
         R::LINKS_WAIT_FOR_ROOM

@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A transport a program supplies, as every ABI over this engine makes it: a C program's function
-//! pointers as the port the engine's links call ([`ProgramCalls`],
-//! `wz_session_core::app_transport::PortCalls`), or a Rust program's port made the same calls
+//! pointers as the port the engine's links call (`wz_session_core::app_transport::PortCalls`), or a Rust program's port made the same calls
 //! ([`transport_over`]), and its table held under the platform's lock.
 //!
 //! Each C ABI names the calls and their answers in its own vocabulary (the pico ABI's
@@ -13,10 +12,9 @@
 //! ownership of the handle it gives the program.
 
 use wz_session_core::app_link_table::{AppLinkTable, DatagramFacts, ProgramEvent};
-use wz_session_core::app_transport::{AppPort, AppTransport, PortCalls, TransportHold};
+use wz_session_core::app_transport::{AppPort, AppTransport, TransportHold};
 pub use wz_session_core::app_transport::{
-    DropFn, LinkFn, OpenFn, ProgramCalls, SendFn, LINK_CLOSED, LINK_FAILED, LINK_OK,
-    LINK_WOULD_BLOCK,
+    DropFn, LinkFn, OpenFn, PortCalls, SendFn, LINK_CLOSED, LINK_FAILED, LINK_OK, LINK_WOULD_BLOCK,
 };
 
 /// The program says the link the session asked to open is up.
@@ -31,11 +29,11 @@ pub const EVENT_WRITABLE: u8 = 2;
 /// binds the transport to its drive thread by it (`AppTransport::bind_drive`), and a transport made
 /// without one calls the program from any thread. The door places it in the program's storage.
 pub fn transport(
-    calls: ProgramCalls,
+    calls: PortCalls,
     facts: DatagramFacts,
     thread: Option<fn() -> usize>,
 ) -> AppTransport {
-    let transport = AppTransport::new(table_of(facts), PortCalls::of_program(calls));
+    let transport = AppTransport::new(table_of(facts), calls);
     match thread {
         Some(thread) => transport.with_thread_reader(thread),
         None => transport,
@@ -116,13 +114,15 @@ mod tests {
     #[test]
     fn the_programs_drop_runs_once_with_the_transport() {
         let drops = AtomicUsize::new(0);
-        let calls = |drop: Option<DropFn>| ProgramCalls {
-            context: core::ptr::from_ref(&drops).cast_mut().cast(),
-            open: refuse_open,
-            send: refuse_send,
-            close: ignore,
-            drained: None,
-            drop,
+        let calls = |drop: Option<DropFn>| {
+            PortCalls::of_program(
+                core::ptr::from_ref(&drops).cast_mut().cast(),
+                refuse_open,
+                refuse_send,
+                ignore,
+                None,
+                drop,
+            )
         };
         let made = transport(calls(Some(count_drop)), DatagramFacts::default(), None);
         assert_eq!(drops.load(Ordering::SeqCst), 0, "held, not dropped");

@@ -437,7 +437,7 @@ pub struct AnchorInterval {
     pub records: usize,
     /// The internal token this extent belongs to.
     ///
-    /// `pub(crate)` for [`KeyexprRow::space`]'s reason: it is a small integer
+    /// `pub(crate)` for [`KeyexprAggregate::space`]'s reason: it is a small integer
     /// with no meaning outside this crate's walk, and what a document gets is
     /// the KIND beside it.
     pub(crate) token: usize,
@@ -445,7 +445,7 @@ pub struct AnchorInterval {
 
 /// One resolved keyexpr's row in the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyexprRow {
+pub struct KeyexprAggregate {
     /// The literal keyexpr, after alias resolution.
     pub keyexpr: String,
     /// Indexed by [`Direction`] — `[A→B, B→A]`.
@@ -535,7 +535,7 @@ pub struct KeyexprRow {
     pub(crate) space: usize,
 }
 
-impl KeyexprRow {
+impl KeyexprAggregate {
     /// Both directions summed.
     pub fn totals(&self) -> KeyexprCounts {
         let mut t = self.per_direction[0];
@@ -1315,7 +1315,7 @@ pub struct ThroughputTable {
     anchor_space: usize,
     /// R311y919 — the KIND of the space above, which is what a document reports.
     anchor_kind: crate::AnchorSpace,
-    rows: BTreeMap<String, KeyexprRow>,
+    rows: BTreeMap<String, KeyexprAggregate>,
     /// R2457 (open-debt item 702) — keyed by CAUSE as well as by space and id,
     /// so the two failures [`UnresolvedCause`] separates cannot merge into one
     /// row on their way to a document.
@@ -1923,16 +1923,19 @@ impl ThroughputTable {
             Ok(keyexpr) => {
                 let space = self.anchor_space;
                 let kind = self.anchor_kind;
-                let row = self.rows.entry(keyexpr.clone()).or_insert(KeyexprRow {
-                    keyexpr,
-                    per_direction: [KeyexprCounts::default(); 2],
-                    first_anchor: anchor,
-                    last_anchor: anchor,
-                    anchors_exact: true,
-                    anchors: kind,
-                    anchor_intervals: Vec::new(),
-                    space,
-                });
+                let row = self
+                    .rows
+                    .entry(keyexpr.clone())
+                    .or_insert(KeyexprAggregate {
+                        keyexpr,
+                        per_direction: [KeyexprCounts::default(); 2],
+                        first_anchor: anchor,
+                        last_anchor: anchor,
+                        anchors_exact: true,
+                        anchors: kind,
+                        anchor_intervals: Vec::new(),
+                        space,
+                    });
                 row.per_direction[dir_index(direction)].add(&counts);
                 // R311y918 — the pair belongs to the space that OPENED it. A
                 // record from another space cannot extend an interval it is not
@@ -2016,8 +2019,8 @@ impl ThroughputTable {
         Some((row.totals().payload_bytes.saturating_mul(10_000) / total) as u32)
     }
 
-    pub fn rows(&self) -> Vec<&KeyexprRow> {
-        let mut rows: Vec<&KeyexprRow> = self.rows.values().collect();
+    pub fn rows(&self) -> Vec<&KeyexprAggregate> {
+        let mut rows: Vec<&KeyexprAggregate> = self.rows.values().collect();
         rows.sort_by(|a, b| {
             let (ta, tb) = (a.totals(), b.totals());
             tb.payload_bytes
@@ -2060,7 +2063,7 @@ impl ThroughputTable {
     }
 
     /// One resolved keyexpr's row, if it has one.
-    pub fn row(&self, keyexpr: &str) -> Option<&KeyexprRow> {
+    pub fn row(&self, keyexpr: &str) -> Option<&KeyexprAggregate> {
         self.rows.get(keyexpr)
     }
 
@@ -4931,7 +4934,7 @@ pub(crate) mod tests {
     ///
     /// # What this is really about
     ///
-    /// [`KeyexprRow::first_anchor`] and [`KeyexprRow::last_anchor`] read as a
+    /// [`KeyexprAggregate::first_anchor`] and [`KeyexprAggregate::last_anchor`] read as a
     /// span and are emitted as one by both surfaces. They are not: an anchor is
     /// `PassiveFrame::stream_offset`, which is a byte offset ABSOLUTE WITHIN A
     /// DIRECTION on a stream link and a PACKET INDEX on a datagram one — two

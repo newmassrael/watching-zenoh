@@ -14841,7 +14841,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::assemble`] of the links `links` makes where the engine keeps them, once the
     /// session's image is taken: the plan reads their shape before ([`LinksAt::shape`]), and the
     /// lend makes them at their place in the engine's transport and lends them there, so they are
-    /// never a value of the open's frames and never moved.
+    /// never a value of the open's frames and never moved. The input's endpoint texts were judged
+    /// where it was built (`OpenInput.judged`), so no reading of a text lies under this frame;
+    /// what was found is answered where the lend counts their rows.
     #[inline(never)]
     pub fn assemble_at<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
@@ -14859,6 +14861,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             endpoints,
             #[cfg(feature = "link-settings")]
             link_settings,
+            judged,
         } = input;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
         // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its
@@ -15119,13 +15122,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             open::LendAsks {
                 #[cfg(any(
                     feature = "app-transport",
-                    feature = "link-settings",
                     feature = "lookup-walk",
                     feature = "queryable"
                 ))]
                 config: &config,
                 limits,
                 texts: &endpoints,
+                judged,
                 #[cfg(feature = "reassembly-router")]
                 policy: &policy,
                 #[cfg(feature = "group")]
@@ -16841,7 +16844,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let dialled = match life.role() {
                     LinkRole::Dial => life.endpoint_row() == row,
                     LinkRole::Added { row: added } => usize::from(added) == row,
-                    LinkRole::Taken => false,
+                    LinkRole::Taken | LinkRole::Attached => false,
                 };
                 dialled && FaceRec::facts(place).is_some()
             })
