@@ -698,11 +698,11 @@ listening. The transmit slot, the receive buffer and the writer's rows are the s
 role. R4 of the twin read the anonymous gap the same in pub and sub (+128) and in ping and pong
 (+148). So pc5's split between the dialling roles (over) and the listening ones (at par) does not
 come from an anonymous row that a dialler holds more. It comes from the file-backed share of the
-dial path or from the reference's listener holding more, which the smaps split decides. One
-dial-only cost is in the code: a host named by a name goes through the resolver (`getaddrinfo`,
-the NSS libraries and their files, an allocator arena), and a numeric host does not
-(`crates/wz-runtime-posix/src/net.rs` @ `numeric_address`). The harness's endpoint text decides
-whether this cost applies; if it does, the cell is how wz resolves a name, not the image.
+dial path or from the reference's listener holding more, which the smaps split decides. The
+resolver is not the cost: both sides of the harness dial a numeric host (`tcp/127.0.0.1`), which
+wz reads without `getaddrinfo` (`crates/wz-runtime-posix/src/net.rs` @ `numeric_address`). What
+is left to tell apart, by the split of each mapping: the text pages the dial path touches, the
+threads and their stacks, or anonymous pages held only by a dialling open.
 
 **Further structural steps, opened as rows only if the split shows anonymous pages** (KiB,
 estimates):
