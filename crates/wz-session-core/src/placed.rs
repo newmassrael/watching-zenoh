@@ -228,6 +228,68 @@ impl Laid {
     }
 }
 
+/// A place that holds nothing yet, lent to the making of a value that is to lie there (a link's
+/// records in its owner's row, a link's parameters in its kernel), which writes it whole there
+/// ([`Self::write`]) rather than handing it back by value through its frames.
+pub struct ValuePlace<'r, D>(&'r mut core::mem::MaybeUninit<D>);
+
+impl<'r, D> ValuePlace<'r, D> {
+    /// The place `at`, which holds nothing.
+    #[inline(always)]
+    pub fn new(at: &'r mut core::mem::MaybeUninit<D>) -> Self {
+        Self(at)
+    }
+
+    /// `value` written whole at the place.
+    #[inline(always)]
+    pub fn write(self, value: D) -> ValueWritten<'r, D> {
+        ValueWritten(self.0.write(value))
+    }
+}
+
+/// A value written at its place ([`ValuePlace::write`]), owned by this one until the making it
+/// is part of is whole ([`Self::keep`]): a making refused after it was written drops it where it
+/// lies, so no place is left holding half of what was made.
+pub struct ValueWritten<'r, D>(&'r mut D);
+
+impl<D> ValueWritten<'_, D> {
+    /// The making is whole: the value stays at its place, its owner's to drop.
+    #[inline(always)]
+    pub fn keep(self) {
+        core::mem::forget(self);
+    }
+
+    /// Where the value lies.
+    #[inline(always)]
+    pub fn lies_at(&self) -> NonNull<D> {
+        NonNull::from(&*self.0)
+    }
+}
+
+impl<D> Deref for ValueWritten<'_, D> {
+    type Target = D;
+
+    #[inline(always)]
+    fn deref(&self) -> &D {
+        self.0
+    }
+}
+
+impl<D> core::ops::DerefMut for ValueWritten<'_, D> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut D {
+        self.0
+    }
+}
+
+impl<D> Drop for ValueWritten<'_, D> {
+    fn drop(&mut self) {
+        // SAFETY: the value was written whole at its place (`ValuePlace::write`) and is owned by
+        // this one alone, which nothing reads after this.
+        unsafe { core::ptr::drop_in_place::<D>(&mut *self.0) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +515,43 @@ mod tests {
             ),
             "the value as a trait is the value where it lies"
         );
+    }
+
+    /// A value written at its place is dropped there, once, when the making is refused after it,
+    /// so no place is left holding half of what was made; kept, it stays whole at the place, the
+    /// owner's; a place never written holds nothing to drop. Turned red by `ValueWritten`'s drop
+    /// left out (the refused making's value leaks at the place, which the next making overwrites),
+    /// or run on a kept making (the owner's value dropped under it).
+    #[test]
+    fn a_value_written_at_its_place_goes_with_a_refused_making() {
+        let dropped = Cell::new(0);
+        let mut place = core::mem::MaybeUninit::uninit();
+        {
+            let _never_written = ValuePlace::new(&mut place);
+        }
+        assert_eq!(
+            dropped.get(),
+            0,
+            "CONTROL: a place never written drops nothing"
+        );
+        let written = ValuePlace::new(&mut place).write(Counted(&dropped, 0));
+        assert_eq!(
+            dropped.get(),
+            0,
+            "CONTROL: written whole, nothing dropped yet"
+        );
+        drop(written);
+        assert_eq!(
+            dropped.get(),
+            1,
+            "a refused making drops the value where it lies"
+        );
+        ValuePlace::new(&mut place)
+            .write(Counted(&dropped, 0))
+            .keep();
+        assert_eq!(dropped.get(), 1, "a whole making leaves it at the place");
+        // SAFETY: the kept value is whole at the place, and this is its one drop.
+        unsafe { place.assume_init_drop() };
+        assert_eq!(dropped.get(), 2, "the owner's drop is the kept value's one");
     }
 }

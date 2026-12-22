@@ -168,9 +168,7 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{LinksEntropy, SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
-use wz_runtime_coop::transport::{
-    LinkCalls, RecordsPlace, RecordsWritten, TransportFaces, WireMaking,
-};
+use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
@@ -185,6 +183,7 @@ use wz_session_core::entropy::EntropySource;
 ))]
 use wz_session_core::face_send::mark_of_place;
 use wz_session_core::face_send::Holder;
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 // What a droppable put meets of a held face's place, a put's alone.
 #[cfg(all(feature = "push", not(wz_one_link)))]
 use wz_session_core::face_send::Behind;
@@ -11309,8 +11308,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
         &self,
         _face: FaceId,
         actions: LinkHandle<C, D>,
-        records: RecordsPlace<'r, Self::Dispatch>,
-    ) -> (RecordsWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
+        records: ValuePlace<'r, Self::Dispatch>,
+    ) -> (ValueWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
         let written = records.write(direct::FaceRecords {
             // The face's record holds its set before its link is made.
             face: self.face,
@@ -14339,12 +14338,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The parameters a link's session is opened with, with a cookie key of its own.
+    /// The cookie key of a link's session, its own for the attempt ([`Self::link_params`]).
     /// [`TransportRefusal::EntropyUnavailable`] when the platform gives no cookie key for the
     /// attempt: a refusal of the link's making, as the transport's are.
-    // Always inlined: the parameters are built in the frame of the making of the link.
+    // Always inlined: the key is drawn in the frame of the making of the link.
     #[inline(always)]
-    fn link_params(&mut self) -> Result<SessionInitParams, TransportRefusal> {
+    fn link_key(&mut self) -> Result<CookieKey, TransportRefusal> {
         // The cookie key of the attempt is drawn before the parameters are read off the config:
         // drawn among them, its refusal would leave every field read before it in a temporary
         // of its own, moved again into the parameters once the key is there. A build whose
@@ -14356,10 +14355,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let drawn = CookieKey::draw_hashed_by(&mut self.entropy, crate::tls::sha256_two);
         #[cfg(not(feature = "tls-mbedtls"))]
         let drawn = CookieKey::draw(&mut self.entropy);
-        let cookie_signing_key = drawn.map_err(|_| TransportRefusal::EntropyUnavailable)?;
+        drawn.map_err(|_| TransportRefusal::EntropyUnavailable)
+    }
+
+    /// The parameters a link's session is opened with, `cookie_signing_key` its own
+    /// ([`Self::link_key`]), written at `place`, the kernel's of the row the link is made in
+    /// (`kernel_params`), so they are never a value of the making's frames.
+    // Always inlined: the parameters are written from the frame of the making of the link.
+    #[inline(always)]
+    fn link_params<'p>(
+        &self,
+        cookie_signing_key: CookieKey,
+        place: ValuePlace<'p, SessionInitParams>,
+    ) -> ValueWritten<'p, SessionInitParams> {
         // The parameters the tokio engine gives a session (`wz-capi-core`'s `init_params`), with a
         // cookie key of its own per attempt.
-        let params = SessionInitParams {
+        place.write(SessionInitParams {
             whatami: self.config.whatami,
             zid: self.transport.wire_zid,
             seq_num_res: self.config.sn_resolution,
@@ -14384,8 +14395,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "region-name"))]
             region: None,
             // A key is judged where it is made, so a link's session sends it as it is held.
-        };
-        Ok(params)
+        })
     }
 }
 
