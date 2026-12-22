@@ -2895,7 +2895,7 @@ mod asked {
     /// group as the Err in its place, the member's Final after it, so the get ends inside its
     /// timeout. The CONTROL is the same reply with a schema of that length, which comes whole.
     /// Turned red by a reply the group's writer refused that is dropped with nothing in its place
-    /// (`GroupPush::reply`).
+    /// (`GroupTx::reply`).
     #[test]
     fn a_members_reply_past_a_fields_bound_reaches_the_get_as_its_err() {
         use wz_session_core::query_sink::AnswerParts;
