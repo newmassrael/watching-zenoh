@@ -191,8 +191,8 @@ The coordinator's reading of d9's R4 (2026-12-22): the library's code pages are 
 three cells, but its anonymous memory is 272 to 324 KiB against the reference product's 148 to
 168 KiB, 124 to 148 KiB more. The threads' stacks are the stack lane's (`ST`); what a session's
 image, its arena and the buffers the open takes hold of it is this replacement's to account for.
-Nothing below is measured yet: the table is the split to fill, the classes are read off the code,
-and section 8.3 is what d9 is asked to measure.
+Sections 8.1 to 8.4 are read off the code; section 8.3 is what d9 measured (R4, M1 to M5), and
+sections 8.5 to 8.7 place d9's written pages on the rows of the block and set the steps.
 
 ### 8.1 The classes
 
@@ -207,7 +207,7 @@ written is no RAM on a host.
 | K1 thread stacks | a mapping of the thread stack size (8 MiB by default) behind a guard page, one a thread | `ST` |
 | K2 the main heap | `[heap]` (the program break) | split by K4 to K7 |
 | K3 the allocator's other arenas | the per-thread arenas glibc makes for a thread that allocates (64 MiB of address space each, most `---p`) | split by K4 to K7 |
-| K4 the session's arena | its block: `AllocatorMemory` in the pico ABI (`crates/wz-capi-pico/src/process_pool.rs:2162`, `REGION_MEMORY`), a mapping of its own where glibc serves a block that large by `mmap`, else inside K2 or K3; `HostPages` in the zenoh-c ABI (`crates/wz-capi-c/src/session/coop_engine.rs:1620`), a mapping of its own | this replacement |
+| K4 the session's block | on a host, in the pico ABI as in the zenoh-c ABI, `HostPages`: a mapping of its own, fresh pages said zero (`crates/wz-capi-pico/src/session.rs:4451`, `PRESET_MEMORY`; the process pools' region is the same memory, `process_pool.rs:2145`); `AllocatorMemory` only off a host (`process_pool.rs:2162`, `session.rs:4593`) | this replacement |
 | K5 the state and the engine | where the tables take their memory on use, an allocation each apart from the arena (`tables-on-use` in `crates/wz-capi-coop/Cargo.toml`), and `OwnHandle` (`crates/wz-capi-coop/src/arena.rs:5053`) | this replacement |
 | K6 the buffers a link takes | in the pico ABI's form (`LinkSupply::OnUse`), `HeapBuffers`: a receive buffer and `LINK_TX_SLOTS` slots each link, taken of the allocator as the link opens (`crates/wz-runtime-coop/src/link_storage.rs:336`) | this replacement (A4) |
 | K7 the process pools and the tables taken on use | the ABI's object pools (`process_pool.rs`) and the on-use columns (`on_use::take_rows`) | the on-use answer, and `NH-coop` for the pools |
@@ -217,12 +217,11 @@ written is no RAM on a host.
 
 - K4 with `HostPages`: fresh pages said zero (`ArenaMemory::reserves_zeroed`, `arena.rs:4722`),
   laid over as they lie, so a row the session does not use is never written and never resident
-  (`arena.rs:4774`-:4780). Its `Size` is the reservation and its `Private_Dirty` the rows used.
-- K4 with `AllocatorMemory`: not said zero (`arena.rs:4755`-:4761), so the open writes every row
-  that must read empty (the head of a region, the tables of buffers) and no other. Whether the
-  rest is resident depends on where glibc found the block: a block of its own `mmap` is fresh
-  pages, one carved from K2 or K3 may lie on pages written before. This is the first suspect of
-  the gap: the pico ABI's arena, its tables written empty at the open, on the allocator.
+  (`arena.rs:4774`-:4780). Its `Size` is the reservation and its `Private_Dirty` the rows used. It
+  is the pico ABI's block on a host too (section 8.5), so the first suspect of section 8 as it was
+  first written, an arena on the allocator, is not the gap: the gap is which rows are written.
+- K4 with `AllocatorMemory` (off a host): not said zero (`arena.rs:4755`-:4761), so the open writes
+  every row that must read empty and no other.
 - K5 and `OwnHandle`: zeroed allocations (`take_block(layout, true)`, `arena.rs:5067`); glibc's
   `calloc` writes the zeros of a block it carves from pages used before and not of a fresh one.
 - K6: each buffer zeroed as it is taken (`zeroed_bytes`, `records.rs:592`, :724), then written
@@ -250,11 +249,110 @@ Each item in the cells of R4, for wz and the reference product, at R4's moment:
 
 ### 8.4 What follows from the split
 
-- A class written at the open that the session does not use (K4 on the allocator, K5's zeros) is
-  this replacement's to make reserved and not written: the arena on fresh pages in the pico ABI
-  too, with the rows laid over as they lie, as `HostPages` does in the zenoh-c ABI. That is a
-  step of its own after the measurement (A5, numbered when the figures are in).
+- A class written at the open that the session does not use is this replacement's to leave
+  unwritten: on fresh pages a row that is empty at zero needs no write. Section 8.5 names the rows
+  and section 8.7 the steps.
 - A class that grows with the faces (K6) is A3's and A4's, whose rows lie in the arena from the
   open: written only as a face uses them.
 - K1 goes to `ST`; K3, if it is the allocator's arenas of threads that allocate, is the allocations
   after the open that this replacement deletes and the stack lane's thread count, read together.
+
+### 8.5 Where d9's written pages lie
+
+The twin d9 measured is `pico-ship-dll` (`deploy/image_forms.toml`) under
+`configs/profiles/host-peer-admin.conf`, whose `CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y` leaves
+`tables-on-use` off: the open lays the session's tables out in one block (a region), the head
+(the state's region and the engine), the application's rows after it, and the arena last
+(`crate::image::take_with_arena`, `crates/wz-capi-coop/src/image.rs`), on `HostPages`. So d9's
+range of 868 pages (dial) or 976 (listen) above the read thread's stack is that one block whole,
+the listen's pages 868 to 974 among them: the arena is the block's last bytes, so an arena row is
+named from the block's end and a head part from its start. The process pools' region (2,416 pages)
+is the mapping above it.
+
+Four probes print the parts (`--ignored` measurements, run once through bx; none is a check):
+
+- `wz-capi-pico` `session::preset_region_tests::the_block_of_each_shape_by_part_measured`,
+  pico's own types, the twin's features, the profile's four `CONFIG_WZ_LIMIT_*` lines as
+  `WZ_LIMIT_*`: engine 12,944 B; the dial role's block 2,854,880 B (697 pages), its head and
+  application rows 2,200,288 B, its arena 654,592 B (places 44,256 B of it); the listener's block
+  3,259,920 B (796 pages), arena 1,059,632 B (places 99,616 B).
+- `wz-capi-coop` `engine::image_layout::print_the_parts_of_a_sessions_image`,
+  `tests::arena_host::print_where_each_row_of_a_sessions_block_lies` and
+  `engine::registry::placed::tests::print_where_each_column_of_the_application_rows_lies`, the same
+  form over the coop tests' types (`HostLinks`, `PortCallbacks`): the head by field, the
+  application rows by column, the arena by row. Their offsets differ from pico's by the types (the
+  ABI's places are none under `PortCallbacks`), not by the order.
+
+d9's blocks are 697,696 B (dial) and 735,744 B (listen) larger than the pico probe's. The twin's
+build holds its profile's whole `WZ_LIMIT_*` environment, the probe four lines of it; where the
+difference lies is Q1, which the pico probe run in d9's build tree answers. Until then the head is
+placed from the block's start, the arena from its end, and the application rows between.
+
+| d9's pages (dial; listen) | part | bytes | written |
+|---------------------------|------|------:|---------|
+| 0, 2-4; 0, 2-5 | head: the count (48 B), the state's region (13,552 B: the registry's half, the state's places, the key arena), the engine (12,944 B: its half 1.9 KB, the faces' table, `prepared` 8,472 B, the verdicts 548 B) | 26,5xx | at the open: the count, the key arena's head, and the engine field by field (`engine/open/region.rs`), its zero fields too |
+| 7-11 | application rows: the watchers' columns, the keys' index (332 x 8) and rows (332 x 40) | 16,192 | as a key is declared |
+| 11-13, 15-19; same | the entities' index (232 x 8) and rows (232 x 192) | 46,400 | as an entity is declared |
+| 25 (rtt, listen) | the write filters' index (132 x 8) and rows (132 x 160) | 22,176 | as a publisher is declared |
+| 36-37 (rtt) | the pending gets' index (10,008 x 8) | 80,064 | as a get waits |
+| 633, 639, 642-643; 649 | the pending gets' rows (10,008 x 208, `MAX_PENDING_QUERIES` 10,000) and the held replies (8 x 1,432): 2,093,120 B in coop's layout, more in the twin's (Q1); which of their rows these pages hold is Q2 | 2,093,120 | at run time |
+| arena's first 11; 12 | the faces' rooms, the runtime's span, the ABI's places (the twin's 44,256 / 99,616 B less those), the endpoint texts, the receive and transmit rows | - | rooms and runtime at the open; the link rows not (the twin reads and sends through the pools) |
+| 790; 868-869, 871-872 | the reassembly chains (2 or 3 x 300,000, `PICO_FRAG_MAX_BYTES`) | 600,000; 900,000 | at run time, which chain's which bytes is Q2 |
+| 865-867; 954-959 | the peers' alias and declaration pools, the row directory, the read waits, the port's row, and the dial role's face row (6,528) | 10,0xx; 33,1xx | at the open and the first peer |
+| -; 961, 963-964, 966, 968, 970, 972, 974 | the listener's 11 face places, 6,528 B each, one page of each written | 71,808 | at the open, though one face is taken: the places are said zero until a face takes one (`engine/open/region.rs:388`), so what writes each is Q3 |
+
+The process pools' region: page 0 the context's head (`process_pool.rs:1674`); 3, 94-95 and 99 the
+marks and slots of the kinds the session took; 922-923 the payload allocator's control words and
+its free block's head (`crates/wz-heap/src/tlsf.rs:151`-:160, `NONE` written in every second-level
+word); 2414-2415 the free block's last word (`write_free`, `tlsf.rs:506`).
+
+Q1 to Q3 go to d9: the pico probe in the twin's build tree (Q1), and a write watch on the pages
+633 to 649, 790 and 868 to 974 at the open and at the first put (Q2, Q3).
+
+### 8.6 The target, by role
+
+d9's present KiB of the read thread's mapping and its parts (R4, section 1 of d9's split), the
+reference product's being its read thread's stack alone; the reference's whole anonymous memory is
+148 to 168 KiB, wz's 272 to 324. The block and the pools are the class wz has and the reference has
+not, so this replacement's target is the share of the gap that is theirs: the gap less the stack's
+(`ST`, 4 to 8) and less the library's own rest (RELRO 12, `.bss` 4, a page mapped 4, the main
+stack 4 to 12, other lanes').
+
+| role | stack (ST) | block | pools | block and pools now | target | what stays written |
+|------|-----:|------:|------:|------:|------:|---|
+| pub (dial) | 12 | 88 | 36 | 124 | 40 | head 2 pages, the rows of one key, one entity, one filter, the dial face's row, pools 3 |
+| ping (dial) | 16 | 96 | 36 | 132 | 44 | the same and one get |
+| sub (listen) | 16 | 140 (Rss 104) | 36 | 140 Rss | 44 | the same, the port and the one face taken |
+| pong (listen) | 20 | 156-160 (Rss 120-124) | 36 | 156-160 Rss | 48 | the same and one get |
+
+The targets are the pages the open and one face must write, each table's first row on its own page
+at most. They bring each role under the reference only with `ST`'s 4 to 8 and the library's rest
+taken too; if those stay, this replacement goes on to the floor (the head and the pools' context,
+about 16 KiB).
+
+### 8.7 The steps, and the bodies each deletes
+
+Each step lands as it is ready, is measured by d9's split of R4 again, and records its deltas in
+`deploy/size-steps/register/AO.toml`.
+
+- **A5** (this one): the four probes of section 8.5 and this section. Deletes nothing.
+- **A6, rows empty at zero are not written** (fresh pages read zero):
+  - the payload allocator's control: `NONE` encoded so that an empty second-level word is zero,
+    and the free block that ends at the area's end with no last word; deletes the open's loop over
+    the control words (`tlsf.rs:151`-:160) and the last word of that block (`write_free`'s
+    `.write(bytes)`, `tlsf.rs:515`, for it). Pools 36 to about 24.
+  - the engine: a field whose value at the open is all zero bytes is not written over the zeroed
+    image; deletes those writes of the open (`engine/open/region.rs`, the engine's fields) and
+    leaves `prepared` and the verdicts unwritten until used. Head 4-5 pages to 2-3.
+  - what writes the listener's face places at the open (Q3), deleted so that a place is written by
+    the face that takes it: listen -40 KiB.
+- **A7, the rows written first lie together**: the application rows' columns laid out with every
+  index column first and together after the head, the rows' columns after them and the pending
+  gets' last; a table's slots taken from its first row, so the rows a session uses first lie on
+  each column's first page. Deletes the present order of the columns (`CoopTables::places`,
+  `app_lines` in `engine/registry/placed.rs`) and, if Q2 shows the pending gets' rows taken
+  from the far end, that order of their free slots. Application rows 9-14 pages to 3-4.
+- **A2 to A4**: as section 5; A2 starts once `NH-ext-chain` has landed.
+
+A6 goes first: it is the largest share for the listen roles and touches no layout. A7 changes the
+layout of the application rows, so it follows A6's measure.
