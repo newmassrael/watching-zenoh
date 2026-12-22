@@ -352,57 +352,57 @@ Together -680 to -1,227 against +1,568: short by 340 at the best. What is left i
 (+451), the body the kept put is: its share is read once LC-6a returns the head from the take, when the
 kept leg's arguments are the head and the payload alone.
 
-### 12.1 The finished structure: one put, one body, to its frame
+### 12.1 The target structure: the compared stack's body and pico's
 
-Measured by d9 (callgrind, the sending thread, from the put's door to the `sendto` it ends in;
-perf stat raw counts, the sending thread's user instructions a message):
+The target is not wz's layers made thinner but the bodies of the two stacks wz is measured against,
+in the same form (the package's MT build, the sending thread, from the put's door to the `sendto`
+it ends in). The compared stack («비교 대상»; it is not named in this repository) and zenoh-pico are
+read layer by layer, and each wz layer is set against what they do in its place.
 
-| | wz Ir a put | reference Ir a put | wz user instr | reference user instr | IPC wz / reference |
-|---|---:|---:|---:|---:|---:|
-| 8 B | 1,997 | 1,323 | 2,099 | 1,337 | 2.90 / 3.35 |
-| 64 B | 2,018 | 1,477 | 2,128 | 1,496 | 2.73 / 2.85 |
+**The compared stack** (d9, 8 B): 1,323 Ir a put in four layers, self Ir: one static send body
+from the put to the link (418), its frame append (202), the publisher's put row (124) and three
+lock calls (160); the rest is in what those call (the encode of the payload, the socket write),
+which wz calls too. Above its send body it passes three frames (165 Ir).
 
-70% (8 B) to 87% (64 B) of the user cycles a message costs over the reference is instructions, so
-the target is the count: **at most 1,323 Ir a put at 8 B and 1,477 at 64 B**, -674 and -541 from
-here. The kernel's share is the same on both sides.
+**zenoh-pico**, `z_publisher_put` read line by line (its Ir in the same form is d9's to measure):
 
-The reference spends it in one static send path (`transport_tx_static_until_accepted`, 418 self),
-its frame append (202), the put's row (124) and three lock calls (160). wz spends it in layers,
-each with its own prologue, spills and moved arguments:
+| body | lines | what it judges | locks |
+|---|---|---|---|
+| `_z_publisher_put_impl` | `src/api/api.c` 1481-1576 | options NULL (1491), encoding NULL (1504), the session open (1514, a weak upgrade), the transport multicast (1554), the write filter active (1556, one load) | the session's count, up and down (1514, 1568) |
+| `_z_write` | `src/net/primitives.c` 170-205 | the locality remote (178), the sample's kind (181), the send's result (192), local delivery (199) | |
+| `_z_send_n_msg` | `src/transport/common/tx.c` 486-526 | the transport's type (499), the mode client (502), peers (504), the batch holding the peer lock (505), one peer or all (508) | the peers' lock (506) |
+| `_z_transport_tx_send_n_msg` | `tx.c` 286-306 | the batch holding the transmit lock, and the lock taken or dropped by congestion (292-297) | the transmit lock (293) |
+| `_z_transport_tx_send_n_msg_inner`, `_flush_or_incr_batch`, `_flush_buffer` | `tx.c` 223-250, 160-172, 139-158 | a batch open (227: else the buffer, the SN and the frame header, 229-232), the encode fitting (236), express (238), batching (163), one socket or the peers' (142) | |
 
-| layer (self Ir, 8 B) | what it is | folded by |
+Five bodies, some twenty judgement sites, two locks and the session's count. No plan: each put
+reads its publisher's facts where they lie and encodes the message whole.
+
+**wz against both**, layer by layer, for a publisher's kept put with NULL options (Ir self, 8 B, at
+lc6c2 `d2601f5a95f`; the bodies are those of 12.2):
+
+| wz layer, now | Ir now | the compared stack | pico | target | wz bodies it deletes |
+|---|---:|---|---|---:|---|
+| the door: `z_publisher_put`, `write_family` and its side calls, `publish_stated`, `life_refusal`, `Session::publish_filtered` | 308 | the put row, 124 | `_z_publisher_put_impl`, `_z_write` | 124 | `publish_stated` and `Session::publish_filtered` on this path, the options' readings for NULL options, the life and word checks (the plan's read answers them, as pico's session count and filter load do) |
+| `put_on_links` | ~150 | none | none (`_z_write` calls the send) | 0 | `put_on_links` on this path: the door calls the plan's read |
+| the walk: `legs_unheld`, `unheld_pass`, `walk`, `face_leg`, `leg_place_of`, `send_alone`, `Leg::send_to` | 425 | in its send body | `_z_send_n_msg`: one transport, its peers walked in the socket write | in the send body | for a plan of one face, the walk and the leg's frames; a walk is a loop of the send body only where more faces are reached |
+| the leg's send: `KeptLeg::send_as`, `put_written`, `dispatch_network_message_in` | 68 + 88 + 212 | the send body, 418 | `_z_transport_tx_send_n_msg` and its inner body | 418 | `put_written` as a layer; of the dispatch, every judgement the target bodies do not make (the stage and what it decides, the Control barrier, block-first) |
+| the frame: `TxRoute::push`, `PlaceState::push_within` | 127 + 92 | the append, 202 | the inner body's encode and batch | 202 | one of the two layers |
+| locks: the puts' lock, the face's place, the conduit's lock | in the above | three, 160 | two and the session's count | 160 | none past three |
+
+Target, a put: **1,323 Ir at 8 B and 1,477 at 64 B**. The other cases:
+
+| case | path | target |
 |---|---|---|
-| `write_family` 181, `publish_stated` 75, `publish_filtered` 13, `z_publisher_put` 25 | the capi-pico door, its options and statements read for a bare put that has none | LC-6f |
-| `put_on_links` 148 (with `put_on_faces` inlined in the DLL) | the doors' one body, the take and the faces reached | LC-6b |
-| `legs_unheld` 89, its closures 58 and 86, `walk_lent_legs` 194 | the walk of the faces' legs, each under its face's send place | LC-6c |
-| `send_as` 84, `put_by` 144, `dispatch_network_message_in` 212 | a leg's send: the Push's form, the gate, the message made and dispatched | LC-6d |
-| `CoopRuntime::write` 88, `TxRoute::push` (LC-5a), `push_within` 92 | the conduit's take and the place's write | LC-6e |
+| a publisher's put with options | the door reads the options (as pico does at 1489-1509), no plan stands; the take decides it and sends it through the same send body | the kept put's Ir and the options' readings; d9 measures the same form |
+| a put to the groups | `put_prepared_group` and `GroupPut`, a send of its own; pico sends its multicast transport through the same `_z_send_n_msg` | the group's send in the same send body as a face's; d9 measures the group form |
 
-The finished structure: a bare put of a publisher whose plan stands is one static body from the
-door to the place's write: the filter's word, the session's take, the one face the plan reached
-(a loop only where the build has more than one), the head the plan kept, and the frame appended
-under the conduit's lock. Every layer above is either that body or a cold path beside it (a put
-with options, more faces than one, a face with no room, a link that rewrites its keys).
+So a step of 6e-3 and 6d is judged by one rule: it deletes a judgement the two bodies do not make,
+or a frame they do not have, and records the gap left to 1,323. The gap now:
 
-The measured put is a kept plan's: `put_on_links` reads the plan (`put_prepared`) and sends its
-legs (`legs_unheld`); `put_on_faces` runs only on a take, so folding it moves no Ir of this put.
-The door and the walk are 423 and 536 at the core measured above; at lc5c (51292015f98) they are
-308 and 408, and the change between the two is d9's to bisect. Each step is judged against its own
-base's measure. No line of either is large (8 to 24 Ir): the cost is the frames (about 15 Ir a
-function, some 105 over the seven), compares and branches, and spills.
-
-| step | deletes | Ir a put (8 B), estimated | measured |
-|---|---|---:|---:|
-| LC-6a | `kept_head_on`, its closure, `SessionLinkActions::kept_head` | 0 (once a way) | pending |
-| LC-6c | on every pass of a put's legs: its `on` closure called through `dyn LentLeg`, the frame of `walk_lent_legs`; every pass one body (`unheld_pass`) with the walk and the leg inlined in it, `legs_unheld` one body. Left to delete at the finished replacement: `walk_lent_legs`'s `dyn` walk, taken by the promise passes alone (`promise_faces`, `send_under_promises`) | -100 to -200 | |
-| LC-6f | the door's side calls made one judgement: `::of` 36, `take_moved_bytes` 30, `targets_admitted` 17, `retain_live` 14, the two drops 19 (116 at bd94d430850), and `publish_stated`, `publish_filtered` on a bare put: the door reads its publisher's way and calls the one body | -150 to -250 | |
-| LC-6d | `dispatch_network_message_in` and `put_by` on a kept put's path: the kept head and the payload go to the conduit's take with no `OutboundMessage` made; `SiteSend`'s drop (70) and `leg_place_of` (32) on the walk's face | -150 to -250 | |
-| LC-6e | `CoopRuntime::write` as a layer: the place's append in the take's body | -40 to -80 | |
-| LC-6b | `put_on_faces` as a body of its own (the take's path; no Ir of a kept put) | 0 | |
-
-Together -440 to -780 against -674 (8 B) and -541 (64 B): the low end does not reach the
-reference, so each step is measured (Ir a put, both sizes, and the four images) before the next
-is cut, and the estimate of the steps after it is restated from what it measured.
+| step | Ir a put, 8 B | gap |
+|---|---:|---:|
+| lc6c2 (6c) | 1,782.8 | 459.8 |
+| 6e-2 | 1,780.8 | 457.8 |
 
 ### 12.2 The layers above the send, and what each judges
 
@@ -496,6 +496,9 @@ instead of sending its own legs, and `legs_unheld` is the body's. Each step is m
 put, both sizes, and the four images).
 
 ### 12.4 LC-6e-3 and LC-6d: judgements a standing plan answers, folded into it
+
+Each step below is judged by 12.1's rule: what it deletes is a judgement or a frame the compared
+stack's body and pico's do not have, and it records the gap left.
 
 **6e-3, the door.** A publisher's write with NULL options, no statements, no retry and no sample
 judge (`config-e2e`) is the only write a plan can stand for: every judgement of the door then has
