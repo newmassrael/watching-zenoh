@@ -88,8 +88,9 @@ pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
+    M: LinksAt<L, C>,
 >(
-    links: &mut L,
+    links: M,
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
@@ -113,7 +114,6 @@ pub(in crate::engine) fn lend_session<
         statements,
         tables,
         clock,
-        #[cfg(feature = "app-transport")]
         handles,
     } = asks;
     #[cfg(any(feature = "runtime-plan", test))]
@@ -178,6 +178,27 @@ pub(in crate::engine) fn lend_session<
         memory,
     )?;
     let arena = SessionArena::over(tail);
+    let engine_at = claim.value().as_ptr();
+    // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
+    // of its lock lies inside it and is not null.
+    let core = unsafe { Session::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
+    // The links, made where the engine keeps them and lent there, never a value of this frame;
+    // let go of there on a refusal below, before the image they lie in goes back.
+    // SAFETY: the place of the links lies in the engine's place, valid for writes of them, aligned
+    // for them, reached by nothing else until the engine is handed out, and held by the claim
+    // past the links' hold.
+    let mut made = unsafe {
+        LinksMade::make(
+            links,
+            clock,
+            LinkSupervisor::links_at(addr_of_mut!((*core).engine.transport.links)),
+        )
+    };
+    let links = made.links();
+    // The session's waits where the program's transport lends the links no wake to take them
+    // over: taken first, so a heap that refuses what they keep takes nothing more of the open.
+    #[cfg(not(feature = "app-transport"))]
+    let waits = session_waits(links, handles)?;
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid() };
@@ -411,10 +432,6 @@ pub(in crate::engine) fn lend_session<
             &crate::arena::of_limits!(crate::arena::table_rows, limits)?,
         )
     };
-    let engine_at = claim.value().as_ptr();
-    // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
-    // of its lock lies inside it and is not null.
-    let core = unsafe { Session::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
     let TransportTables {
         links: records,
         #[cfg(feature = "group")]
@@ -452,6 +469,8 @@ pub(in crate::engine) fn lend_session<
     // The ports go to the links last: their book is the heap's, the open's last refusal.
     #[cfg(feature = "udp-listen")]
     links.lend_ports(ports).map_err(heap_refused)?;
+    // Nothing refuses from here: the engine holds the links.
+    made.held();
     // SAFETY: `engine_at` is the engine's place the claim holds, valid for writes of an engine that
     // stays there, and `core` the place of its state beside its lock, inside it: nothing refuses
     // from here, each field below is written once, from the local it was made in or by the parts'
@@ -552,7 +571,6 @@ pub(in crate::engine) fn lend_session<
         room,
         #[cfg(feature = "connectivity")]
         watchers,
-        #[cfg(feature = "app-transport")]
         waits,
         beside: LentBeside {
             #[cfg(feature = "group")]
