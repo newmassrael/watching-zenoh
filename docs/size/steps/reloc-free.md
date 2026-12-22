@@ -169,6 +169,29 @@ forwarders, and the `dropper` of a type go; `OneSocket` keeps the identity. A ty
 does not name cannot be held, as today. The scout port's call table is the same shape, one
 implementor per build: it is called by its type.
 
+#### 3.3.1 Every socket a place holds, by its rank (RL-3, step 1)
+
+A place states the socket types it holds as its leaves: `OneStream`, `OneDatagram` (a stack's
+`StackSockets` of one type a flow), and a serial line's `OneLine`, nested in `OneOf`. Each type
+has a rank, counted across the nesting (`PlacedSockets::TYPES`, `rank_of`), and a holder keeps
+its socket's rank in the byte beside the place where it kept the table's address. Every call
+of the holder is `PlacedSockets::with_table`: a match over the rank whose arms each hand the
+type's calls as a constant (`SocketOps::stream`, `datagram`, `line`), so the call in each arm
+is that type's own function, called directly, and no table is laid in the image. A flow a branch
+of the nesting holds no socket of is pruned with no rank read; a place that names one type for
+the holder's flow has one arm, as it had one type before. The drop is the same match.
+
+The set of types is now the composer's statement, not only their room: a socket of a type its
+place does not rank is refused where it is held, as one of a type other than the one a stack's
+place names already was. The program's transport holds a joined group's own socket, which its
+place (`AppSockets`) now names; the stacks' groups are held as their own datagram socket and a
+raw Ethernet group's socket is named by the composer that joins one (`capi-pico`).
+
+Deleted: the holder's table pointer (`ErasedSocket::by`) and its read (`ErasedSocket::table`),
+`Dropper` and `DropOf`, `SideOf` with its `ONE` and `HELD_TABLE`, and the `dropper` of
+`OneSocket`. `SocketOps` stays as the calls a match hands, never laid. The scout port's call table
+is step 2.
+
 ### 3.4 Names as one text and offsets (RL-4)
 
 A table of `&str` holds an address and a length per name. The names of a table become one
@@ -408,7 +431,7 @@ requires stays, named.
 | closures left (`reached`, `lend_push`, `receive_lent`, `step_link_answer`, `tell_miss`, `declarations_of_record`, `send_keep_alive`, `refuse_unplaced`, `declares_at`, close's `call_mut`) | ~400 | 1 each | thin callback | RL-9 |
 | pools' drops (`row_pool::drop_value`, `drop_as`, `bounded::drop_row`) | ~90 | 1 a pool's type | the pool generic over its row | RL-5 |
 | a capi-pico door trait over `Debug` (`note`, `settle`, `by_member`, `tell_reason`), `core` `place` (400 B type) | 96 | read in the step | as read | RL-8 |
-| `erased_socket` tables (6 of 104 B, 4 of 72 B, drops) and the scout port's | ~1,250 | 2 to 6 a place | match of the place's types (3.3) | RL-3 |
+| `erased_socket` tables (6 of 104 B, 4 of 72 B, drops) and the scout port's | ~1,250 | 2 to 6 a place | match of the place's types (3.3) | RL-3 1 (3.3.1), branch; the scout port's, step 2 |
 | `placed_channel`'s free of a marshalled value (3) | 144 | 3 kinds | match on the kind | RL-5 |
 | code generator's `ErasedSink`, `write_walked` | 72 | 1 | asked of the generator | RL-7 |
 | waker tables (`RawWakerVTable`: engine reader, input, parked wait, `alloc` `Wake`, no-op) | ~160 | 5 waker kinds | one waker kind of the engine; `core::task` needs one table | kept: 32 |
