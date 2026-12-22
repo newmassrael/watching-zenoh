@@ -3135,10 +3135,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the put reaches was sent (`SendWait::answer`). A sender that waits for no room
     /// (`Self::waits_for_no_room`), a callback's put on the session's reader among them, is
     /// refused the put by a face that had no room (`FanoutError::NoRoom`).
-    // Inlined into each caller: the first pass of a kept put's legs is the put's own body down
-    // to its face's send, and only a pass that waits for room calls a body apart.
     #[cfg(wz_face_places)]
-    #[inline(always)]
     pub(in crate::engine) fn legs_unheld(
         &self,
         leg: Leg<'_, '_>,
@@ -3173,37 +3170,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_drops_whole))]
         let whole = false;
-        // The first pass is the put's own call, its walk of the faces and the leg it sends each
-        // inlined here: a put whose every face took it, the most of them, waits for nothing and
-        // goes through no pass of the wait.
+        // The first pass is the put's own call: a put whose every face took it, the most of them,
+        // waits for nothing and goes through no pass of the wait. Every pass is the one body
+        // (`Self::unheld_pass`), which walks the faces and sends each its leg in its own frame.
         let mut no_room = DroppedOn::none(reached.as_of());
-        let first = self.unheld_pass::<true>(legs, Ok(0), false, None, whole, &mut no_room);
+        let first = self.unheld_pass(legs, Ok(0), false, None, whole, &mut no_room);
         if no_room.is_empty() {
             return first;
         }
-        self.legs_after_first(legs, first, no_room)
-    }
-
-    /// The passes of [`Self::legs_unheld`] after its first, which left the faces `no_room`
-    /// had no room for the put: each waits for room and offers the leg again to those faces
-    /// (`Self::until_room`), the walk of a pass made through the one body every such pass shares
-    /// (`Self::walk_lent_legs`).
-    #[cfg(wz_face_places)]
-    #[cold]
-    #[inline(never)]
-    fn legs_after_first(
-        &self,
-        legs: UnheldLegs<'_, '_>,
-        first: Result<usize, FanoutError>,
-        no_room: DroppedOn,
-    ) -> Result<usize, FanoutError> {
         let mut kept = first;
         self.until_room(
-            legs.reached.as_of(),
-            legs.wait,
+            reached.as_of(),
+            wait,
             (first, no_room),
             crate::engine::room_wait::EachPass::new(&mut |spent, again, no_room| {
-                kept = self.unheld_pass::<false>(legs, kept, spent, again, false, no_room);
+                kept = self.unheld_pass(legs, kept, spent, again, false, no_room);
                 kept
             }),
             |_| {
@@ -3216,11 +3197,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A pass of [`Self::legs_unheld`] over the faces `legs` reached, those of `again` after the
     /// first, the faces with no room put in `no_room`, a first pass judged `whole` where so: what
     /// the last leg that failed came to, of this pass or of those before it (`outcome`), else
-    /// `Ok(0)`. The faces are walked in the caller's body where `INLINE` (`Self::walk_face_legs`),
-    /// else through the walk every later pass shares (`Self::walk_lent_legs`).
+    /// `Ok(0)`.
+    // Out of line: every pass of a put's legs, the first and those that wait for room, is this one
+    // body, the walk of the faces and the send of each face's leg inlined in it
+    // (`Self::walk_face_legs`), so no leg is sent through a closure called by pointer.
     #[cfg(wz_face_places)]
-    #[inline(always)]
-    fn unheld_pass<const INLINE: bool>(
+    #[inline(never)]
+    fn unheld_pass(
         &self,
         legs: UnheldLegs<'_, '_>,
         outcome: Result<usize, FanoutError>,
@@ -3271,23 +3254,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
         // one's is, and takes the place as one does.
         let first_droppable = legs.droppable && again.is_none();
-        let pass = if INLINE {
-            self.walk_face_legs(
-                first_droppable,
-                whole,
-                legs.reached,
-                again.map(Again::faces),
-                &mut on,
-            )
-        } else {
-            self.walk_lent_legs(
-                first_droppable,
-                whole,
-                legs.reached,
-                again.map(Again::faces),
-                &mut on,
-            )
-        };
+        let pass = self.walk_face_legs(
+            first_droppable,
+            whole,
+            legs.reached,
+            again.map(Again::faces),
+            &mut on,
+        );
         if pass.is_err() {
             pass
         } else {
