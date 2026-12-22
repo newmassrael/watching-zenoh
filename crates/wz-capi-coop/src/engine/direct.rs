@@ -3821,14 +3821,16 @@ struct TagLaid<P> {
     field: P,
 }
 
-/// The place of the one field `P` of a variant of the enum at `this`, which is laid out by its
-/// tag (`repr(u8)`), whatever variant it holds: written while `this` holds a variant of no field,
-/// whose padding it is, it leaves that value whole.
+/// The place of the one field `P` of the variant whose constructor is `_variant`, of the enum at
+/// `this`, which is laid out by its tag (`repr(u8)`), whatever variant it holds: written while
+/// `this` holds a variant of no field, whose padding it is, it leaves that value whole. The
+/// constructor's type says the field is a `P`; the variant is made of its place and its tag
+/// (`write_tag`), never by the constructor's call.
 ///
 /// # Safety
 ///
-/// `E` is `repr(u8)` and has a variant whose one field is a `P`.
-unsafe fn field_place<E, P>(this: *mut E) -> *mut core::mem::MaybeUninit<P> {
+/// `E` is `repr(u8)` and `_variant` is the constructor of one of its variants.
+unsafe fn field_place<E, P>(this: *mut E, _variant: fn(P) -> E) -> *mut core::mem::MaybeUninit<P> {
     // SAFETY: by the caller's contract the variant is laid out as `TagLaid<P>` (RFC 2195), and a
     // `MaybeUninit<P>` as a `P`.
     unsafe { core::ptr::addr_of_mut!((*this.cast::<TagLaid<core::mem::MaybeUninit<P>>>()).field) }
@@ -3863,7 +3865,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         *self = Self::Empty;
         // SAFETY: `RowRecords` is `repr(u8)` and `Link`'s one field is the records; the place is
         // borrowed from `self` for as long as the answer.
-        unsafe { &mut *field_place::<Self, LinkRecords<C, SinkOf<L>, Abi>>(self) }
+        unsafe { &mut *field_place(self, Self::Link) }
     }
 
     /// The row holding the link's records written at [`Self::link_place`].
@@ -18857,7 +18859,7 @@ mod tag_laid_tests {
     fn a_field_written_at_its_place_and_then_its_tag_is_the_variant() {
         let mut laid = Laid::Empty;
         // SAFETY: `Laid` is `repr(u8)` and `Held`'s one field is a `[u64; 4]`.
-        unsafe { (*super::field_place::<Laid, [u64; 4]>(&mut laid)).write([1, 2, 3, 4]) };
+        unsafe { (*super::field_place(&mut laid, Laid::Held)).write([1, 2, 3, 4]) };
         assert_eq!(
             laid,
             Laid::Empty,
