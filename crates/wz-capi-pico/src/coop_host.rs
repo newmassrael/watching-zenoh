@@ -137,21 +137,22 @@ mod os_host {
         wz_capi_coop::quic::with_quic(links, (), tls)
     }
 
+    /// The host's datagram socket a `dtls/` link's session runs over.
+    #[cfg(feature = "link-dtls")]
+    pub(crate) type DtlsDatagram = wz_runtime_posix::host::UdpSocket;
+
     /// The sockets a `dtls/` link holds, in the place of the links it wraps: a dial's session and
     /// a port's, each over a socket of the host's, timed on `C`.
     #[cfg(feature = "link-dtls")]
-    pub(crate) type DtlsSockets<C> =
-        wz_capi_coop::tls::dtls::DtlsSockets<wz_runtime_posix::host::UdpSocket, C>;
+    pub(crate) type DtlsSockets<C> = wz_capi_coop::tls::dtls::DtlsSockets<DtlsDatagram, C>;
 
     /// The sessions of the `dtls/` links over the host's UDP sockets, timed on `C`.
     #[cfg(feature = "link-dtls")]
-    pub(crate) type HostDtls<C> =
-        wz_capi_coop::tls::dtls::HostDtls<wz_runtime_posix::host::UdpSocket, C>;
+    pub(crate) type HostDtls<C> = wz_capi_coop::tls::dtls::HostDtls<DtlsDatagram, C>;
 
     /// The links `S` with `dtls/` links over the host's UDP sockets beside them.
     #[cfg(feature = "link-dtls")]
-    pub(crate) type WithDtls<S, C> =
-        wz_capi_coop::tls::dtls::WithDtls<S, wz_runtime_posix::host::UdpSocket, C>;
+    pub(crate) type WithDtls<S, C> = wz_capi_coop::tls::dtls::WithDtls<S, DtlsDatagram, C>;
 
     /// The sessions the `dtls/` links beside the host's sockets open over its UDP sockets, each
     /// made of the key its endpoint states in `tls`, a dial bound on every interface of the peer's

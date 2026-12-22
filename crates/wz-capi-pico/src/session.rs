@@ -9514,7 +9514,7 @@ mod socket_place_tests {
         ];
         #[cfg(feature = "link-dtls")]
         let dtls =
-            wz_capi_coop::tls::dtls::held::<wz_runtime_posix::host::UdpSocket, SessionClockOf>();
+            wz_capi_coop::tls::dtls::held::<crate::coop_host::DtlsDatagram, SessionClockOf>();
         #[cfg(not(feature = "link-dtls"))]
         let dtls: [Held; 0] = [];
         #[cfg(feature = "app-transport")]
