@@ -10,6 +10,7 @@ owner = "stack-paths-1221"
 estimate = [-300, 0]
 deletes = [
     "endpoint_extent's whole LinkConfigRead on the judging and writing paths",
+    "the LinkConfigRead of a metadata span or a material pair judged alone",
     "the admission's call in the lend and the second reading of each text",
     "the copy of the statements and the config's slot and copies in assemble_at",
     "assemble_at's one frame of every branch",

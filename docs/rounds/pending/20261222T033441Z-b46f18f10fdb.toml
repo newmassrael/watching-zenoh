@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-7a, step 1 of the open path's structural replacement: an endpoint's text is walked once by config_extent, which keeps no value and returns only what is left, whether it is malformed and what it took, so the readers that needed only those no longer build a whole link config reading; the deepest open stack falls from 10,072 to 9,000 B on the twin.
+'''
+changes = '''
+- wz-session-core: walk_pairs, one body walking a span's pairs, called by read_link_config (which fills values) and config_extent (which keeps none).
+- endpoint_extent (dtls included), metadata_malformed, open_source::without_material, group_locator::read_metadata and EndpointView::metadata_unread read the extent alone.
+- tests: the_extent_of_a_span_is_what_its_reading_tells (13 spans, two keys, two rules).
+- deploy/size-steps/register/ST-7a.toml and the note's deleted bodies.
+'''
+verification = '''
+- Twin stack (measured, merge base 9224477a524): s1 10,072 to 9,000; endpoint_extent 1,056 to 144; s2 11,752 unchanged.
+- size-verdict against the merge base: nostd -16, pdef +0, api +0, ship +80, RAM +0 (a structural step).
+- Named tests: session-core locator_grammar, group_locator, endpoint 47 passed; runtime-coop locator_text 29 and 31 (dtls); capi-coop open_source 10.
+- wz-capi-coop --all-features --lib and wz-session-core --all-features --lib: no failure outside the known list.
+'''
+carry = '''
+- ST-7b (endpoint checks as a stage before the image is taken), ST-7c (with the st-4c gains), ST-7d (assemble_at split by branch).
+'''

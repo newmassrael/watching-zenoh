@@ -52,8 +52,8 @@ use wz_session_core::locator::{QuicCarriage, QuicStreams};
 #[cfg(feature = "endpoint-metadata")]
 use wz_session_core::locator_grammar::pairs;
 use wz_session_core::locator_grammar::{
-    read_extent, read_link_config, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys, PairRule,
-    UnknownKey, BATCH_KEYS, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
+    config_extent, read_extent, read_link_config, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys,
+    PairRule, UnknownKey, BATCH_KEYS, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
 };
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{
@@ -387,7 +387,7 @@ pub fn endpoint_extent(endpoint: &str) -> Option<&str> {
     {
         let view = read_endpoint(endpoint);
         if view.scheme == Scheme::Dtls {
-            let read = read_link_config(view.config, TLS_PSK_KEYS, PairRule::OF_THE_BUILD);
+            let read = config_extent(view.config, TLS_PSK_KEYS, PairRule::OF_THE_BUILD);
             let refused = read.malformed && PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
             return (!refused).then_some(view.locator);
         }
@@ -399,7 +399,7 @@ pub fn endpoint_extent(endpoint: &str) -> Option<&str> {
     let Some(keys) = config_keys_of(view.scheme) else {
         return Some(endpoint);
     };
-    let read = read_link_config(view.config, keys, PairRule::OF_THE_BUILD);
+    let read = config_extent(view.config, keys, PairRule::OF_THE_BUILD);
     if read.malformed || metadata_malformed(view.metadata) {
         return None;
     }
@@ -448,7 +448,7 @@ pub fn config_keys_of(scheme: Scheme) -> Option<LinkKeys> {
 /// (`metadata_part`), and one of zenoh's rule that honours none refuses a span it holds.
 fn metadata_malformed(metadata: &str) -> bool {
     !cfg!(feature = "endpoint-metadata")
-        && read_link_config(metadata, LinkKeys::NONE, PairRule::OF_THE_BUILD).malformed
+        && config_extent(metadata, LinkKeys::NONE, PairRule::OF_THE_BUILD).malformed
 }
 
 /// The host a text to listen on names, where [`parse_listen_locator`] finds no address in it:
