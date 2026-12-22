@@ -2853,6 +2853,22 @@ impl PushParts<'_> {
     pub fn takes_head(&self, key: crate::named_key::NamedKey<'_>) -> bool {
         matches!(self.form(key), Some(PushForm::Head(_)))
     }
+
+    /// The head the Push is written from on `key`, kept for every plain Put of its publisher
+    /// there ([`SessionLinkActions::send_kept`]): what the one judgement of its form
+    /// ([`Self::form`]) answers, the same over every link. `None` for a Push not written from its
+    /// head. A session that rewrites the keys it originates
+    /// ([`SessionLinkActions::rewrites_originated_keys`]) writes none from it, which its caller
+    /// asks of the session.
+    pub fn kept_head(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+    ) -> Option<crate::lent_push::KeptHead> {
+        match self.form(key)? {
+            PushForm::Head(head) => Some(crate::lent_push::KeptHead(*head)),
+            _ => None,
+        }
+    }
 }
 
 /// The QoS byte a Push is sent with: the one its sender gave, and the default one where it gave
@@ -6170,7 +6186,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::batch_envelope_bytes`], and [`Self::negotiated_sn_mask`], with the peer's caps
     /// read under one hold of their mutex instead of two, for the reliable frames;
     /// [`Self::negotiated_tx_limits_for`] answers for either class. A send reads them off the
-    /// link it leaves by, past the gate that published them (`TxRoute::write`).
+    /// link it leaves by, past the gate that published them (`TxRoute::push`).
     ///
     /// The budget is what one frame may carry, not the batch size: the batch size counts the
     /// envelope the link and the compression wrap put around the frame, and a frame that
@@ -11398,7 +11414,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         //
         // The frame budget and SN ring the message is sent with are the link's, settled before
         // its gate first opens and read where the frame is written, off the link it leaves by
-        // (`TxRoute::write`): the gate is all a send asks here.
+        // (`TxRoute::push`): the gate is all a send asks here.
         let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         if !self.sends_open() {
             // R2825 — no link can take it: upstream's `no-link` drop.
@@ -11582,7 +11598,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             deadline.of_sender(self.chain_sender())
         };
-        // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
+        // Room is asked where a frame opens (`TxRoute::push`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
         // A control-plane message (a declaration, an OAM) is a BARRIER between the data staged
@@ -11650,7 +11666,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         // From the lock on, the message is the transmit state's: the conduit's windows decide
         // whether it joins the open frame, and it is written in one walk for every build and both
-        // kinds of frame (`TxRoute::write`). Its room is not yet asked for out of the deadline it
+        // kinds of frame (`TxRoute::push`). Its room is not yet asked for out of the deadline it
         // carries, and its SN is not taken here but where the frame is written, so `sn` stays
         // zero until then.
         #[cfg(feature = "transport-batching")]
@@ -11925,7 +11941,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg_attr(feature = "transport-qos", inline(never))]
     #[cfg_attr(not(feature = "transport-qos"), inline(always))]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
-        // One conduit: the place sent the message's frame as it wrote it (`TxRoute::write`).
+        // One conduit: the place sent the message's frame as it wrote it (`TxRoute::push`).
         #[cfg(not(feature = "transport-qos"))]
         {
             let _ = priority;
@@ -14819,26 +14835,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The head `parts` write their Put on `key` from over this link, kept for every plain Put of
-    /// their publisher there ([`Self::send_kept`]): what the one judgement of a Push's form
-    /// (`PushParts::form`) answers, where this link writes a Push from borrowed parts at all,
-    /// which a link that rewrites the keys it originates does not
-    /// ([`Self::rewrites_originated_keys`]). `None` for a Push not written from its head.
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub fn kept_head(
-        &self,
-        key: crate::named_key::NamedKey<'_>,
-        parts: &PushParts<'_>,
-    ) -> Option<crate::lent_push::KeptHead> {
-        match parts.form(key)? {
-            PushForm::Head(head) if !self.rewrites_originated_keys() => {
-                Some(crate::lent_push::KeptHead(*head))
-            }
-            _ => None,
-        }
-    }
-
-    /// A Put of `value` on `key` from the head [`Self::kept_head`] kept, sent as `send` says and
+    /// A Put of `value` on `key` from the head [`PushParts::kept_head`] kept, sent as `send` says and
     /// asked as `how` says, as [`Self::send_put`] sends one: the head written as it was judged,
     /// its form not asked again. Where the link's egress gate may refuse the Put or give it
     /// another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.

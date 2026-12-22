@@ -115,7 +115,8 @@ pub const WZ_CAPI_C_E_VALUE_TOO_LARGE: ZResult = -100;
 /// A bounded thing of the observation plane has no room (`wz_capi_c`'s own code, for
 /// the reason the one above is): the clocks a program may register are all taken, a full
 /// event log under `drop-newest` refused an event, or the buffer a program offered is
-/// smaller than the record. Not `Z_EUNAVAILABLE`, which says a resource could not be
+/// smaller than the record; or an endpoint of a transfer protocol holds as many messages or
+/// receivers as its shape does. Not `Z_EUNAVAILABLE`, which says a resource could not be
 /// obtained and is not the same as one that is full and would take the same call again
 /// after room is made. Outside zenoh-c's `Z_E*` range for the same reason.
 pub const WZ_CAPI_C_E_FULL: ZResult = -101;
@@ -162,6 +163,10 @@ pub const WZ_CAPI_C_E_READ_TASK_RUNS: ZResult = -111;
 pub const WZ_CAPI_C_E_NOT_DRIVE_THREAD: ZResult = -112;
 /// A step made from inside a step, or from inside a call into the program's transport.
 pub const WZ_CAPI_C_E_STEP_REENTERED: ZResult = -113;
+/// Nothing of what a door names is there: no channel of the name, no message of the number, no
+/// place holding what the door acts on, or no event or sample to hand out
+/// (`wz_capi_c_transfer_endpoint_*`). Outside zenoh-c's `Z_E*` range, as the codes above are.
+pub const WZ_CAPI_C_E_NOT_FOUND: ZResult = -114;
 /// An unclassified failure (`Z_EGENERIC` = `INT8_MIN`). zenoh-c spells its
 /// catch-all as the type's minimum rather than as another small negative, so the
 /// value is transcribed rather than chosen.
@@ -200,6 +205,7 @@ mod tests {
             WZ_CAPI_C_E_READ_TASK_RUNS,
             WZ_CAPI_C_E_NOT_DRIVE_THREAD,
             WZ_CAPI_C_E_STEP_REENTERED,
+            WZ_CAPI_C_E_NOT_FOUND,
             Z_EGENERIC,
         ];
         for (i, a) in errs.iter().enumerate() {

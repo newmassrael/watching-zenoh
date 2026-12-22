@@ -1,0 +1,1354 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! `wz_capi_c_transfer_endpoint_*`: the endpoint of a transfer protocol, the node that sends and
+//! receives messages larger than a sample as a protocol the program describes says. A wz-own door
+//! zenoh-c has no counterpart of, behind `transfer-endpoint`, off by default.
+//!
+//! The doors are the pico ABI's `zext_transfer_endpoint_*` under this library's names and result
+//! codes: the body of every door, the structs it reads and writes and the numbers it takes are the
+//! pico ABI's file (`body`), which this module takes in by `#[path]`, so the two libraries cannot
+//! differ in what an endpoint does. What is this module's own is the names, the codes (`codes`),
+//! and the ownership of the handle by this library's rule (`crate::abi`).
+//!
+//! An endpoint may be bound to a session (`binding`, the pico ABI's file too), which then carries
+//! its samples and keeps its time; what is this library's own of a binding is the doors of a
+//! session it is made of (`port`): a subscriber, a transport listener and a put to one node.
+
+use std::ffi::{c_char, c_void};
+
+use crate::abi::{check_owned, retire, z_owned_string_t, Handle};
+use crate::ffi::guarded;
+use crate::handle_word::{adopt_in, behind, bytes_arg, free_held, locked, utf8_arg};
+use crate::option_defaults::write_defaults;
+use crate::result::ZResult;
+use crate::sized::{read_in, Out, SizedIn, SizedOut};
+use crate::string::{clear_refusal, write_refusal};
+use crate::zid::z_id_t;
+
+#[path = "../../wz-capi-pico/src/transfer_endpoint/body.rs"]
+mod body;
+
+// The binding is made of the transport listener's doors, which a build without zenoh-c's unstable
+// API leaves out.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[path = "../../wz-capi-pico/src/transfer_endpoint/binding.rs"]
+mod binding;
+
+use body::*;
+
+/// The codes of this ABI the body answers with.
+mod codes {
+    use crate::result::{
+        WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_UNSUPPORTED, Z_EDESERIALIZE, Z_EINVAL,
+        Z_ENULL, Z_EPARSE, Z_OK,
+    };
+
+    pub(super) use crate::result::ZResult;
+
+    pub(super) const OK: ZResult = Z_OK;
+    /// A null argument, or the gravestone.
+    pub(super) const NULL: ZResult = Z_ENULL;
+    /// An argument the door does not take.
+    pub(super) const INVALID: ZResult = Z_EINVAL;
+    /// Nothing of what the door names is there.
+    pub(super) const NOT_FOUND: ZResult = WZ_CAPI_C_E_NOT_FOUND;
+    /// A protocol, or options, no endpoint is made of; the refusal says why. A protocol is a
+    /// document the program hands over, refused as a segment sender's profile is.
+    pub(super) const REFUSED: ZResult = Z_EPARSE;
+    /// A reserved byte set.
+    pub(super) const UNSUPPORTED: ZResult = WZ_CAPI_C_E_UNSUPPORTED;
+    /// No room for another message or receiver.
+    pub(super) const FULL: ZResult = WZ_CAPI_C_E_FULL;
+    /// A payload that is no message of its channel.
+    pub(super) const WIRE: ZResult = Z_EDESERIALIZE;
+}
+
+/// What binds an endpoint to a session: the binding's.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+type Bound = Option<binding::Bound>;
+
+/// What binds an endpoint to a session: nothing, in a build without the doors a binding is made of.
+#[cfg(feature = "zenoh-c-no-unstable-api")]
+type Bound = ();
+
+/// The doors of this ABI a binding is made of, under the names the binding calls them by.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+mod port {
+    use wz_app_frame::transfer_endpoint::Outcome;
+    use wz_capi_port::FanoutError;
+    use wz_session_core::session_zid::SessionZid;
+
+    pub(super) use crate::abi::{
+        z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t, z_owned_subscriber_t,
+        z_view_keyexpr_t, Z_SAMPLE_KIND_DELETE,
+    };
+    pub(super) use crate::events::{
+        z_closure_transport_event, z_loaned_transport_event_t, z_owned_closure_transport_event_t,
+        z_owned_transport_events_listener_t, z_transport_event_kind, z_transport_event_transport,
+        z_transport_zid,
+    };
+    pub(super) use crate::keyexpr::z_view_keyexpr_from_substr;
+    pub(super) use crate::result::WZ_CAPI_C_E_POLICY_OFF as POLICY_OFF;
+    pub(super) use crate::sub::z_closure_sample;
+
+    use super::codes::{ZResult, NULL};
+    use super::z_id_t;
+    use crate::abi::{
+        z_moved_bytes_t, z_moved_closure_sample_t, z_moved_subscriber_t, z_owned_bytes_t,
+    };
+    use crate::events::{
+        z_declare_transport_events_listener, z_moved_closure_transport_event_t,
+        z_moved_transport_events_listener_t, z_undeclare_transport_events_listener,
+    };
+    use crate::keyexpr::z_view_keyexpr_loan;
+    use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
+    use wz_session_core::publish_options::PublishOptions;
+
+    /// What a binding asks of its session.
+    pub(super) struct Facts {
+        /// Whether the session's engine names the node at the far end of the link each sample came
+        /// over: this library's engine does, in a build with the endpoint.
+        pub(super) link_peer_carried: bool,
+        /// Whether a put may be addressed to one node (`targeted-publication`).
+        pub(super) targeted_publication: bool,
+    }
+
+    /// What `session` carries for a binding; `Err` with the code of a session that is gone.
+    ///
+    /// # Safety
+    /// `session` is a loaned session.
+    pub(super) unsafe fn facts(session: *const z_loaned_session_t) -> Result<Facts, ZResult> {
+        let held = crate::session::session_handle(session).ok_or(NULL)?;
+        Ok(Facts {
+            link_peer_carried: true,
+            targeted_publication: held.session_policy().targeted_publication(),
+        })
+    }
+
+    /// A callback's body, a panic in it stopped at the C boundary it was called across.
+    pub(super) fn catch<R>(body: impl FnOnce() -> R) -> Option<R> {
+        crate::ffi::guard_val(None, || Some(body()))
+    }
+
+    /// Declare `subscriber` on `key`, handing it `closure`.
+    ///
+    /// # Safety
+    /// `session` is a loaned session; `key` a view of a live key.
+    pub(super) unsafe fn declare_subscriber(
+        session: &z_loaned_session_t,
+        subscriber: &mut z_owned_subscriber_t,
+        key: &z_view_keyexpr_t,
+        closure: &mut z_owned_closure_sample_t,
+    ) -> ZResult {
+        z_declare_subscriber(
+            session,
+            subscriber,
+            z_view_keyexpr_loan(key),
+            core::ptr::from_mut(closure).cast::<z_moved_closure_sample_t>(),
+            core::ptr::null_mut(),
+        )
+    }
+
+    /// Undeclare `subscriber`, leaving the gravestone, which a second undeclaration takes as done.
+    ///
+    /// # Safety
+    /// `subscriber` is one this ABI declared, or the gravestone.
+    pub(super) unsafe fn undeclare_subscriber(subscriber: &mut z_owned_subscriber_t) {
+        z_undeclare_subscriber(core::ptr::from_mut(subscriber).cast::<z_moved_subscriber_t>());
+    }
+
+    /// Declare `listener` of the session's transports, handing it `closure`.
+    ///
+    /// # Safety
+    /// `session` is a loaned session.
+    pub(super) unsafe fn declare_listener(
+        session: &z_loaned_session_t,
+        listener: &mut z_owned_transport_events_listener_t,
+        closure: &mut z_owned_closure_transport_event_t,
+    ) -> ZResult {
+        z_declare_transport_events_listener(
+            session,
+            listener,
+            core::ptr::from_mut(closure).cast::<z_moved_closure_transport_event_t>(),
+            core::ptr::null(),
+        )
+    }
+
+    /// Undeclare `listener`, leaving the gravestone, which a second undeclaration takes as done.
+    ///
+    /// # Safety
+    /// `listener` is one this ABI declared, or the gravestone.
+    pub(super) unsafe fn undeclare_listener(listener: &mut z_owned_transport_events_listener_t) {
+        z_undeclare_transport_events_listener(
+            core::ptr::from_mut(listener).cast::<z_moved_transport_events_listener_t>(),
+        );
+    }
+
+    /// The node at the far end of the link `sample` came over; `None` for a sample of the
+    /// session's own, which came over no link.
+    ///
+    /// # Safety
+    /// `sample` is a loaned sample of this ABI's.
+    pub(super) unsafe fn link_peer(sample: *const z_loaned_sample_t) -> Option<z_id_t> {
+        crate::sample::link_peer(sample).map(|zid| z_id_t::from_wire(zid.as_slice()))
+    }
+
+    /// The bytes of `sample`'s payload, lent for the callback.
+    ///
+    /// # Safety
+    /// `sample` is a loaned sample of this ABI's, which outlives the bytes.
+    pub(super) unsafe fn payload<'a>(sample: *const z_loaned_sample_t) -> Option<&'a [u8]> {
+        crate::bytes::bytes_slice(crate::sample::z_sample_payload(sample))
+    }
+
+    /// What came of a put the session's fan-out answered `sent` of: one dropped for congestion,
+    /// or whose retry was spent with no link having had room, is put later; one the session took is
+    /// sent, whether or not the network then loses it, which the protocol's answers and times
+    /// recover; one the session refused is unreachable.
+    pub(super) fn outcome_of(sent: Result<usize, FanoutError>) -> Outcome {
+        match sent {
+            Ok(_) => Outcome::Sent,
+            Err(FanoutError::HeldConduit | FanoutError::RetrySpent) => Outcome::Later,
+            Err(_) => Outcome::Unreachable,
+        }
+    }
+
+    /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it: a put
+    /// addressed to a node no established link of the session reaches, or that the session's
+    /// `targeted-publication` refuses, is sent nothing and is unreachable; any other is as
+    /// [`outcome_of`] reads the session's answer.
+    ///
+    /// # Safety
+    /// `session` is a loaned session; `key` a view of a live key.
+    pub(super) unsafe fn put(
+        session: &z_loaned_session_t,
+        key: &z_view_keyexpr_t,
+        bytes: &[u8],
+        node: Option<z_id_t>,
+    ) -> Outcome {
+        let Some(held) = crate::session::session_handle(session) else {
+            return Outcome::Unreachable;
+        };
+        let target_peer = match node {
+            Some(id) => {
+                let Ok(zid) = SessionZid::new(&id.id) else {
+                    return Outcome::Unreachable;
+                };
+                let admitted = wz_session_core::peer_target::admit_publication_by(
+                    Some(zid.as_slice()),
+                    held.session_policy(),
+                );
+                if admitted.is_err()
+                    || !wz_capi_port::reaches_node(held.engine_ref(), zid.as_slice(), false)
+                {
+                    return Outcome::Unreachable;
+                }
+                Some(zid)
+            }
+            None => None,
+        };
+        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+        if crate::bytes::z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len())
+            != super::codes::OK
+        {
+            return Outcome::Unreachable;
+        }
+        let statement = match target_peer {
+            Some(zid) => PublishOptions::default().with_target_peer(zid),
+            None => PublishOptions::default(),
+        };
+        match crate::put::put_published(
+            session,
+            z_view_keyexpr_loan(key),
+            core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
+            core::ptr::null_mut(),
+            Ok(statement),
+        ) {
+            Ok(sent) => outcome_of(sent),
+            Err(_) => Outcome::Unreachable,
+        }
+    }
+
+    /// The time base a binding is handed, by pointer: this library's loan in a build with the time
+    /// base's doors, and in one without, where no program can make one, a pointer only ever null.
+    #[cfg(feature = "time-base")]
+    pub(super) type TimeBaseLoan = *const crate::time_base::wz_capi_c_loaned_time_base_t;
+    /// The time base a binding is handed, by pointer: this library's loan in a build with the time
+    /// base's doors, and in one without, where no program can make one, a pointer only ever null.
+    #[cfg(not(feature = "time-base"))]
+    pub(super) type TimeBaseLoan = *const std::ffi::c_void;
+
+    /// The clock a binding keeps its endpoint's times by: the program's time base, held, or the
+    /// host's monotonic clock from the bind.
+    pub(super) enum Clock {
+        #[cfg(feature = "time-base")]
+        Program(wz_node_time::time_base::TimeBaseHold),
+        Host(wz_host_sync::Instant),
+    }
+
+    impl Clock {
+        /// The clock of `time_base`: a hold of it, or the host's clock from now for a null one.
+        /// `Err` with `NULL` for the gravestone, and in a build without the time base's doors
+        /// `UNSUPPORTED` for any time base at all.
+        ///
+        /// # Safety
+        /// `time_base` is null or a loan of a live time base.
+        pub(super) unsafe fn of(time_base: TimeBaseLoan) -> Result<Self, ZResult> {
+            if time_base.is_null() {
+                return Ok(Self::Host(wz_host_sync::Instant::now()));
+            }
+            #[cfg(feature = "time-base")]
+            {
+                crate::time_base::hold_of(time_base)
+                    .map(|hold| Self::Program(wz_node_time::time_base::TimeBaseHold::clone(&hold)))
+                    .ok_or(NULL)
+            }
+            #[cfg(not(feature = "time-base"))]
+            {
+                Err(super::codes::UNSUPPORTED)
+            }
+        }
+
+        /// Whole milliseconds from the clock's origin.
+        pub(super) fn now_ms64(&self) -> Option<u64> {
+            match self {
+                #[cfg(feature = "time-base")]
+                Self::Program(hold) => Some(hold.now_ns() / 1_000_000),
+                Self::Host(origin) => {
+                    Some(u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX))
+                }
+            }
+        }
+    }
+}
+
+/// `zext_transfer_class_t` under this library's name.
+pub type wz_capi_c_transfer_class_t = zext_transfer_class_t;
+/// `zext_transfer_to_t` under this library's name.
+pub type wz_capi_c_transfer_to_t = zext_transfer_to_t;
+/// `zext_transfer_put_outcome_t` under this library's name.
+pub type wz_capi_c_transfer_put_outcome_t = zext_transfer_put_outcome_t;
+/// `zext_transfer_event_kind_t` under this library's name.
+pub type wz_capi_c_transfer_event_kind_t = zext_transfer_event_kind_t;
+/// `zext_transfer_end_t` under this library's name.
+pub type wz_capi_c_transfer_end_t = zext_transfer_end_t;
+/// `zext_transfer_answer_t` under this library's name.
+pub type wz_capi_c_transfer_answer_t = zext_transfer_answer_t;
+/// `zext_transfer_failure_t` under this library's name.
+pub type wz_capi_c_transfer_failure_t = zext_transfer_failure_t;
+/// `zext_transfer_abort_reason_t` under this library's name.
+pub type wz_capi_c_transfer_abort_reason_t = zext_transfer_abort_reason_t;
+/// `zext_transfer_has_t` under this library's name.
+pub type wz_capi_c_transfer_has_t = zext_transfer_has_t;
+/// `zext_transfer_endpoint_shape_t` under this library's name.
+pub type wz_capi_c_transfer_endpoint_shape_t = zext_transfer_endpoint_shape_t;
+/// `zext_transfer_endpoint_options_t` under this library's name.
+pub type wz_capi_c_transfer_endpoint_options_t = zext_transfer_endpoint_options_t;
+/// `zext_transfer_recipient_t` under this library's name.
+pub type wz_capi_c_transfer_recipient_t = zext_transfer_recipient_t;
+/// `zext_transfer_put_t` under this library's name.
+pub type wz_capi_c_transfer_put_t = zext_transfer_put_t;
+/// `zext_transfer_endpoint_event_t` under this library's name.
+pub type wz_capi_c_transfer_endpoint_event_t = zext_transfer_endpoint_event_t;
+
+/// An owned endpoint: the handle in its one word, null for the gravestone.
+#[repr(C)]
+pub struct wz_capi_c_owned_transfer_endpoint_t {
+    pub(crate) handle: Handle,
+}
+
+/// A loaned endpoint: the owned layout, so the loan is a pointer cast.
+#[repr(C)]
+pub struct wz_capi_c_loaned_transfer_endpoint_t {
+    pub(crate) handle: Handle,
+}
+
+/// A moved endpoint.
+#[repr(C)]
+pub struct wz_capi_c_moved_transfer_endpoint_t {
+    pub(crate) _this: wz_capi_c_owned_transfer_endpoint_t,
+}
+
+crate::abi::owned_type!(handle wz_capi_c_owned_transfer_endpoint_t, wz_capi_c_moved_transfer_endpoint_t);
+
+impl wz_capi_c_owned_transfer_endpoint_t {
+    fn null_value() -> Self {
+        Self {
+            handle: std::ptr::null_mut(),
+        }
+    }
+}
+
+/// The handle word of a loaned endpoint.
+fn word(this_: *const wz_capi_c_loaned_transfer_endpoint_t) -> *const *mut c_void {
+    this_.cast::<*mut c_void>()
+}
+
+/// The bytes of storage an endpoint of `shape` takes, written to `out`.
+///
+/// The pico ABI's `zext_transfer_endpoint_storage_size`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `shape` is null or a struct of `struct_size` readable bytes; `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_storage_size(
+    shape: *const wz_capi_c_transfer_endpoint_shape_t,
+    out: *mut usize,
+) -> ZResult {
+    body::storage_size(shape, out)
+}
+
+/// Fill in the default endpoint options, the pico ABI's `zext_transfer_endpoint_options_default`.
+///
+/// # Safety
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_options_default(
+    this_: *mut wz_capi_c_transfer_endpoint_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &ENDPOINT_DEFAULTS) };
+}
+
+/// An endpoint of the transfer protocol `protocol_json` describes, holding as much at once as
+/// `shape` says, the messages it receives in the `len` bytes at `storage`, made as `options` says
+/// (null: the defaults); `refusal` (may be null) holds the reason of a `Z_EPARSE`.
+///
+/// The pico ABI's `zext_transfer_endpoint_new_in`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or writable; `storage` is null or writable for `len` bytes, left to the
+/// endpoint until it is dropped; `shape` and `options` are null or structs of their `struct_size`;
+/// `protocol_json` is null or a NUL-terminated C string; `refusal` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_new_in(
+    this_: *mut wz_capi_c_owned_transfer_endpoint_t,
+    storage: *mut u8,
+    len: usize,
+    shape: *const wz_capi_c_transfer_endpoint_shape_t,
+    protocol_json: *const c_char,
+    options: *const wz_capi_c_transfer_endpoint_options_t,
+    refusal: *mut z_owned_string_t,
+) -> ZResult {
+    body::new_in(
+        this_.cast(),
+        storage,
+        len,
+        shape,
+        protocol_json,
+        options,
+        refusal,
+    )
+}
+
+/// The place of the channel called `name` in the protocol's list, written to `out`.
+///
+/// The pico ABI's `zext_transfer_endpoint_find_channel`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `name` is null or a NUL-terminated C string; `out` is
+/// null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_find_channel(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    name: *const c_char,
+    out: *mut usize,
+) -> ZResult {
+    body::find_channel(word(this_), name, out)
+}
+
+/// Hand the endpoint, at `now_ms`, the sample received on the key of the channel at `channel`.
+///
+/// The pico ABI's `zext_transfer_endpoint_receive`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `payload` is readable for `len` bytes; `from` is null or
+/// a node id.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_receive(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    channel: usize,
+    payload: *const u8,
+    len: usize,
+    from: *const z_id_t,
+    now_ms: u64,
+) -> ZResult {
+    body::receive(word(this_), channel, payload, len, from, now_ms)
+}
+
+/// Send the `len` bytes at `message`, the message the protocol knows by `target`, to the `count`
+/// receivers at `recipients`.
+///
+/// The pico ABI's `zext_transfer_endpoint_send`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `message` is readable for `len` bytes and left as it is
+/// until the message is over; `recipients` is readable for `count` of them; `out_message` and
+/// `refusal` are null or writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_send(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    message: *const u8,
+    len: usize,
+    target: u64,
+    recipients: *const wz_capi_c_transfer_recipient_t,
+    count: usize,
+    out_message: *mut u32,
+    refusal: *mut z_owned_string_t,
+) -> ZResult {
+    let to = (recipients, count);
+    body::send_message(
+        word(this_),
+        (message, len),
+        target,
+        None,
+        to,
+        out_message,
+        refusal,
+    )
+}
+
+/// Send a message as `wz_capi_c_transfer_endpoint_send` does, with the key the protocol's
+/// messages state.
+///
+/// The pico ABI's `zext_transfer_endpoint_send_keyed`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// As `wz_capi_c_transfer_endpoint_send`'s.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_send_keyed(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    message: *const u8,
+    len: usize,
+    target: u64,
+    key: u64,
+    recipients: *const wz_capi_c_transfer_recipient_t,
+    count: usize,
+    out_message: *mut u32,
+    refusal: *mut z_owned_string_t,
+) -> ZResult {
+    let to = (recipients, count);
+    body::send_message(
+        word(this_),
+        (message, len),
+        target,
+        Some(key),
+        to,
+        out_message,
+        refusal,
+    )
+}
+
+/// No link reaches the node `node` names any more, at `now_ms`.
+///
+/// The pico ABI's `zext_transfer_endpoint_node_gone`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `node` is null or a node id.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_node_gone(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    node: *const z_id_t,
+    now_ms: u64,
+) -> ZResult {
+    body::node_gone(word(this_), node, now_ms)
+}
+
+/// Give up the message sent that `message` names.
+///
+/// The pico ABI's `zext_transfer_endpoint_cancel`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_cancel(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    message: u32,
+    reason: u64,
+) -> ZResult {
+    body::cancel(word(this_), message, reason)
+}
+
+/// Give up, at `now_ms`, the message being received in the transfer `id` of the sender
+/// `sender` names.
+///
+/// The pico ABI's `zext_transfer_endpoint_cancel_received`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `sender` is null or readable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_cancel_received(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    id: u64,
+    sender: *const u64,
+    reason: u64,
+    now_ms: u64,
+) -> ZResult {
+    body::cancel_received(word(this_), id, sender, reason, now_ms)
+}
+
+/// Let what waited for `now_ms` happen.
+///
+/// The pico ABI's `zext_transfer_endpoint_poll`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_poll(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    now_ms: u64,
+) -> ZResult {
+    body::poll(word(this_), now_ms)
+}
+
+/// When the endpoint next has something to do, written to `out`.
+///
+/// The pico ABI's `zext_transfer_endpoint_get_next_due`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_get_next_due(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    out: *mut u64,
+) -> ZResult {
+    body::get_next_due(word(this_), out)
+}
+
+/// The sample the endpoint owes next, written to `out`.
+///
+/// The pico ABI's `zext_transfer_endpoint_next_put`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_next_put(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    out: *mut wz_capi_c_transfer_put_t,
+) -> ZResult {
+    body::next_put(word(this_), out)
+}
+
+/// Say, at `now_ms`, what came of the sample `wz_capi_c_transfer_endpoint_next_put` last wrote.
+///
+/// The pico ABI's `zext_transfer_endpoint_settle`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_settle(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    outcome: wz_capi_c_transfer_put_outcome_t,
+    now_ms: u64,
+) -> ZResult {
+    body::settle(word(this_), outcome, now_ms)
+}
+
+/// What came of a message since the last event, written to `out`.
+///
+/// The pico ABI's `zext_transfer_endpoint_next_event`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_next_event(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    out: *mut wz_capi_c_transfer_endpoint_event_t,
+) -> ZResult {
+    body::next_event(word(this_), out)
+}
+
+/// The program's word, at `now_ms`, on the transfer offered that holds `place`.
+///
+/// The pico ABI's `zext_transfer_endpoint_admit`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_admit(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    place: u32,
+    answer: wz_capi_c_transfer_answer_t,
+    room: u64,
+    now_ms: u64,
+) -> ZResult {
+    body::admit(word(this_), place, answer, room, now_ms)
+}
+
+/// The program's word, at `now_ms`, on the message received whole in `place`.
+///
+/// The pico ABI's `zext_transfer_endpoint_judge`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_judge(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    place: u32,
+    reason: wz_capi_c_transfer_abort_reason_t,
+    now_ms: u64,
+) -> ZResult {
+    body::judge(word(this_), place, reason, now_ms)
+}
+
+/// Give back, at `now_ms`, the message received whole in `place`.
+///
+/// The pico ABI's `zext_transfer_endpoint_give_back`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_give_back(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    place: u32,
+    now_ms: u64,
+) -> ZResult {
+    body::give_back(word(this_), place, now_ms)
+}
+
+/// Borrow an endpoint. The loaned form has the owned layout, so this is a pointer cast.
+///
+/// # Safety
+/// `this_` is null or an owned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_loan(
+    this_: *const wz_capi_c_owned_transfer_endpoint_t,
+) -> *const wz_capi_c_loaned_transfer_endpoint_t {
+    this_.cast::<wz_capi_c_loaned_transfer_endpoint_t>()
+}
+
+/// The moved form of an endpoint, for `wz_capi_c_transfer_endpoint_drop`: a cast, which nulls
+/// nothing.
+///
+/// # Safety
+/// `this_` is null or an owned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_move(
+    this_: *mut wz_capi_c_owned_transfer_endpoint_t,
+) -> *mut wz_capi_c_moved_transfer_endpoint_t {
+    this_.cast::<wz_capi_c_moved_transfer_endpoint_t>()
+}
+
+/// `zext_transfer_binding_options_t` under this library's name.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+pub type wz_capi_c_transfer_binding_options_t = binding::zext_transfer_binding_options_t;
+
+/// Fill in the default binding options, the pico ABI's `zext_transfer_binding_options_default`:
+/// the host's monotonic clock.
+///
+/// # Safety
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_binding_options_default(
+    this_: *mut wz_capi_c_transfer_binding_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe { binding::options_default(this_) };
+}
+
+/// Bind the endpoint to `session`, which then carries its samples and keeps its time: the pico
+/// ABI's `zext_transfer_endpoint_bind`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `session` is null or a loaned session that outlives the
+/// endpoint; `keys` is readable for `count` pointers, each null or a NUL-terminated C string;
+/// `options` is null or a struct of its `struct_size`; `refusal` is null or writable.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_bind(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    session: *const crate::abi::z_loaned_session_t,
+    keys: *const *const c_char,
+    count: usize,
+    options: *const wz_capi_c_transfer_binding_options_t,
+    refusal: *mut z_owned_string_t,
+) -> ZResult {
+    binding::bind(word(this_), session, keys, count, options, refusal)
+}
+
+/// Drive a bound endpoint at its clock's now, the pico ABI's `zext_transfer_endpoint_drive`; its
+/// cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `next_ms` is null or writable.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_drive(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    next_ms: *mut u64,
+) -> ZResult {
+    binding::drive(word(this_), next_ms)
+}
+
+/// Release an endpoint and leave the gravestone: the storage and every message sent are the
+/// program's again once this returns, and an endpoint bound to a session is unbound first. A second
+/// drop, and a drop of the gravestone, do nothing.
+///
+/// # Safety
+/// `this_` is null or a moved endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_drop(
+    this_: *mut wz_capi_c_moved_transfer_endpoint_t,
+) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_transfer_endpoint_t,
+        wz_capi_c_moved_transfer_endpoint_t,
+        wz_capi_c_internal_transfer_endpoint_null,
+        wz_capi_c_internal_transfer_endpoint_check,
+        wz_capi_c_transfer_endpoint_drop,
+    );
+    let _ = guarded(|| {
+        // SAFETY: the caller's contract; a live handle is the state `adopt_in` boxed, let go of
+        // once, here.
+        unsafe { retire(this_, |endpoint| free_endpoint(endpoint.handle)) };
+        codes::OK
+    });
+}
+
+/// Let go of the endpoint a live handle holds, unbound from its session first.
+///
+/// # Safety
+/// `handle` is a live handle of the type, let go of once.
+unsafe fn free_endpoint(handle: *mut c_void) {
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    if let Some(state) = behind::<State>(&handle) {
+        binding::unbind(state);
+    }
+    free_held::<State>(handle);
+}
+
+/// Write the gravestone.
+///
+/// # Safety
+/// `this_` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_internal_transfer_endpoint_null(
+    this_: *mut wz_capi_c_owned_transfer_endpoint_t,
+) {
+    if !this_.is_null() {
+        // SAFETY: the caller's contract.
+        unsafe { *this_ = wz_capi_c_owned_transfer_endpoint_t::null_value() };
+    }
+}
+
+/// Whether the slot holds an endpoint.
+///
+/// # Safety
+/// `this_` is null or an owned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_internal_transfer_endpoint_check(
+    this_: *const wz_capi_c_owned_transfer_endpoint_t,
+) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { check_owned(this_) }
+}
+
+/// The binding's doors over sessions of the simulated world.
+#[cfg(all(
+    test,
+    not(feature = "zenoh-c-no-unstable-api"),
+    feature = "app-transport",
+    feature = "config-drive",
+    feature = "session-step"
+))]
+mod binding_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::{
+        WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
+    };
+    use crate::string::{
+        z_internal_string_check, z_string_data, z_string_drop, z_string_len, z_string_loan,
+    };
+
+    /// Control messages on one key and pieces on another, each piece put to its receiver: the
+    /// protocol the pico ABI's tests of the same body move their messages by.
+    pub(super) const PROTOCOL: &str = concat!(
+        r#"{"name":"asked","transfer":{"layouts":{"#,
+        r#""control":{"record":[{"name":"op","bytes":1},{"name":"id","bytes":2},"#,
+        r#"{"name":"by","bytes":2},{"name":"for","bytes":2},{"name":"about","bytes":2},"#,
+        r#"{"name":"bytes","bytes":4},{"name":"word","bytes":1},{"name":"ms","bytes":2}]},"#,
+        r#""chunk":{"record":[{"name":"id","bytes":2},{"name":"at","bytes":2},"#,
+        r#"{"name":"end","bytes":1}]}},"#,
+        r#""channels":{"control":{"layout":"control","classes":{"#,
+        r#""offer":{"when":{"op":1},"roles":{"id":"id","sender":"by","receiver":"for","#,
+        r#""target":"about","total":"bytes","lease_ms":"ms"}},"#,
+        r#""answer":{"when":{"op":2},"roles":{"id":"id","sender":"by","receiver":"for","#,
+        r#""result":"word","retry_ms":"ms"}},"#,
+        r#""end":{"when":{"op":3},"roles":{"id":"id","sender":"by","receiver":"for","moved":"bytes"}},"#,
+        r#""end_answer":{"when":{"op":4},"roles":{"id":"id","sender":"by","receiver":"for","#,
+        r#""result":"word","moved":"bytes"}},"#,
+        r#""abort":{"when":{"op":5},"roles":{"id":"id","sender":"by","receiver":"for","#,
+        r#""reason":"word"}},"#,
+        r#""abort_answer":{"when":{"op":6},"roles":{"id":"id","sender":"by","receiver":"for"}}}},"#,
+        r#""pieces":{"layout":"chunk","to":"node","classes":{"#,
+        r#""piece":{"roles":{"id":"id","index":"at","last":"end"}}}}},"#,
+        r#""pieces":{"size":"first","order":"strict"},"id":{"lsb":0,"width":4},"#,
+        r#""results":{"accepted":1,"busy":2,"no_room":3,"invalid_size":5},"#,
+        r#""reasons":{"broken":7,"lease":8},"#,
+        r#""target":{"keys":"targets"},"total_max":1024}}"#,
+        "\0"
+    );
+
+    /// The number the message is announced by.
+    pub(super) const TARGET: u64 = 5;
+
+    /// The longest message the receiving end takes.
+    pub(super) const PLACE_BYTES: usize = 200;
+
+    /// The node known by `number`.
+    fn zid(number: u64) -> z_id_t {
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&number.to_le_bytes());
+        id[15] = 0x5A;
+        z_id_t { id }
+    }
+
+    /// The text of a refusal, the slot dropped; empty for the gravestone.
+    pub(super) unsafe fn take_text(slot: &mut z_owned_string_t) -> String {
+        if !z_internal_string_check(slot) {
+            return String::new();
+        }
+        let text = z_string_loan(slot);
+        let bytes = bytes_arg(z_string_data(text).cast::<u8>(), z_string_len(text));
+        let out = String::from_utf8_lossy(bytes).into_owned();
+        z_string_drop(core::ptr::from_mut(slot).cast());
+        out
+    }
+
+    fn shape(messages: usize, places: usize) -> wz_capi_c_transfer_endpoint_shape_t {
+        wz_capi_c_transfer_endpoint_shape_t {
+            messages,
+            receivers: messages,
+            places,
+            place_bytes: PLACE_BYTES,
+            ..wz_capi_c_transfer_endpoint_shape_t::default()
+        }
+    }
+
+    fn options(me: u64) -> wz_capi_c_transfer_endpoint_options_t {
+        wz_capi_c_transfer_endpoint_options_t {
+            me,
+            piece_bytes: 10,
+            continues: 1,
+            ..wz_capi_c_transfer_endpoint_options_t::default()
+        }
+    }
+
+    /// An endpoint made through the door over `storage` of `protocol`, or the code and the
+    /// refusal it answered, the slot then the gravestone.
+    unsafe fn made(
+        storage: &mut [u8],
+        shape: &wz_capi_c_transfer_endpoint_shape_t,
+        protocol: &str,
+        options: &wz_capi_c_transfer_endpoint_options_t,
+    ) -> Result<wz_capi_c_owned_transfer_endpoint_t, (ZResult, String)> {
+        let mut owned = wz_capi_c_owned_transfer_endpoint_t {
+            handle: core::ptr::NonNull::<c_void>::dangling().as_ptr(),
+        };
+        let mut refusal = crate::string::null_string();
+        let code = wz_capi_c_transfer_endpoint_new_in(
+            &mut owned,
+            storage.as_mut_ptr(),
+            storage.len(),
+            shape,
+            protocol.as_ptr().cast(),
+            options,
+            &mut refusal,
+        );
+        let said = take_text(&mut refusal);
+        if code == Z_OK {
+            assert!(said.is_empty(), "{said}");
+            Ok(owned)
+        } else {
+            assert!(!wz_capi_c_internal_transfer_endpoint_check(&owned));
+            Err((code, said))
+        }
+    }
+
+    /// Hand every sample `from` owes to `to`, each settled as sent; how many there were.
+    unsafe fn carry(
+        from: *const wz_capi_c_loaned_transfer_endpoint_t,
+        from_node: u64,
+        to: *const wz_capi_c_loaned_transfer_endpoint_t,
+        now: u64,
+    ) -> usize {
+        let mut carried = 0;
+        loop {
+            let mut put = wz_capi_c_transfer_put_t::default();
+            let code = wz_capi_c_transfer_endpoint_next_put(from, &mut put);
+            if code == WZ_CAPI_C_E_NOT_FOUND {
+                assert!(put.bytes.is_null() && put.len == 0);
+                return carried;
+            }
+            assert_eq!(code, Z_OK);
+            let bytes = core::slice::from_raw_parts(put.bytes, put.len).to_vec();
+            let settled = wz_capi_c_transfer_endpoint_settle(from, ZEXT_TRANSFER_PUT_SENT, now);
+            assert_eq!(settled, Z_OK);
+            let sender = zid(from_node);
+            let read = wz_capi_c_transfer_endpoint_receive(
+                to,
+                put.channel,
+                bytes.as_ptr(),
+                bytes.len(),
+                &sender,
+                now,
+            );
+            assert_eq!(read, Z_OK);
+            carried += 1;
+        }
+    }
+
+    /// Every event `this_` holds, in order.
+    unsafe fn events(
+        this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    ) -> Vec<wz_capi_c_transfer_endpoint_event_t> {
+        let mut told = Vec::new();
+        loop {
+            let mut event = wz_capi_c_transfer_endpoint_event_t::default();
+            let code = wz_capi_c_transfer_endpoint_next_event(this_, &mut event);
+            if code == WZ_CAPI_C_E_NOT_FOUND {
+                assert_eq!(event.kind, ZEXT_TRANSFER_EVENT_NONE);
+                return told;
+            }
+            assert_eq!(code, Z_OK);
+            told.push(event);
+        }
+    }
+
+    /// A message sent by one endpoint through this library's doors is received whole by another,
+    /// given back, and its sender told the receiver has it before the message is over: the
+    /// send, receive and settle of the pico ABI's endpoint, under this library's names and codes.
+    /// Turned red by a door that reaches another body than the pico ABI's, or a code of the pico
+    /// ABI's answered here (`WZ_CAPI_C_E_NOT_FOUND` read as the end of the puts and events).
+    #[test]
+    fn two_endpoints_move_a_message_through_the_doors() {
+        // SAFETY: every pointer is a live local; each endpoint is dropped once, at the end.
+        unsafe {
+            let mut needed = 0usize;
+            let receiving = shape(0, 1);
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_storage_size(&receiving, &mut needed),
+                Z_OK
+            );
+            assert_eq!(needed, PLACE_BYTES);
+            let mut room = vec![0u8; needed];
+            let mut low =
+                made(&mut [], &shape(1, 0), PROTOCOL, &options(1)).expect("the sender is made");
+            let mut high =
+                made(&mut room, &receiving, PROTOCOL, &options(2)).expect("the receiver is made");
+            let (sender, receiver) = (
+                wz_capi_c_transfer_endpoint_loan(&low),
+                wz_capi_c_transfer_endpoint_loan(&high),
+            );
+
+            let mut channel = usize::MAX;
+            let name = c"pieces";
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_find_channel(sender, name.as_ptr(), &mut channel),
+                Z_OK
+            );
+            assert_eq!(channel, 1);
+
+            let whole: Vec<u8> = (0..45u8).collect();
+            let to = [wz_capi_c_transfer_recipient_t {
+                number: 2,
+                node: zid(2),
+            }];
+            let mut number = u32::MAX;
+            let sent = wz_capi_c_transfer_endpoint_send(
+                sender,
+                whole.as_ptr(),
+                whole.len(),
+                TARGET,
+                to.as_ptr(),
+                to.len(),
+                &mut number,
+                core::ptr::null_mut(),
+            );
+            assert_eq!(sent, Z_OK);
+            assert_ne!(number, u32::MAX, "the number its events name it by");
+
+            let mut received = Vec::new();
+            let mut told = Vec::new();
+            for _ in 0..64 {
+                let puts = carry(sender, 1, receiver, 0) + carry(receiver, 2, sender, 0);
+                for event in events(receiver) {
+                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
+                        received.push(
+                            core::slice::from_raw_parts(event.whole, event.whole_len).to_vec(),
+                        );
+                        assert_eq!(
+                            wz_capi_c_transfer_endpoint_give_back(receiver, event.place, 0),
+                            Z_OK
+                        );
+                    }
+                }
+                told.extend(events(sender));
+                if puts == 0 {
+                    break;
+                }
+            }
+            assert_eq!(received, [whole], "the message is received whole, once");
+            let ends: Vec<_> = told
+                .iter()
+                .filter(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+                .map(|event| (event.message, event.receiver, event.end))
+                .collect();
+            assert_eq!(ends, [(number, 2, ZEXT_TRANSFER_END_RELEASED)]);
+            let last = told.last().expect("the sender is told");
+            assert_eq!(
+                (last.kind, last.message),
+                (ZEXT_TRANSFER_EVENT_OVER, number)
+            );
+
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut high));
+            assert!(!wz_capi_c_internal_transfer_endpoint_check(&low));
+            assert!(!wz_capi_c_internal_transfer_endpoint_check(&high));
+            // A second drop of the gravestone does nothing.
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
+        }
+    }
+
+    /// Each door refuses in this library's codes: null arguments and the gravestone with
+    /// `Z_ENULL`, a protocol no endpoint is made of with `Z_EPARSE` and its reason, a reserved
+    /// byte set with `WZ_CAPI_C_E_UNSUPPORTED`, a name or an event not there with
+    /// `WZ_CAPI_C_E_NOT_FOUND`, and a shape larger than storage with `Z_EINVAL`. Turned red by a
+    /// code of the pico ABI's (`Z_ERR_CONFIG_INVALID_VALUE`, `ZEXT_ERR_NOT_FOUND`) answered here.
+    #[test]
+    fn the_doors_refuse_in_this_library_s_codes() {
+        // SAFETY: every pointer is a live local or null, as each door takes.
+        unsafe {
+            let mut needed = 0usize;
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_storage_size(core::ptr::null(), &mut needed),
+                Z_ENULL
+            );
+            let mut room = vec![0u8; PLACE_BYTES];
+            let short = made(
+                &mut room[..PLACE_BYTES - 1],
+                &shape(0, 1),
+                PROTOCOL,
+                &options(2),
+            );
+            assert_eq!(short.err().map(|(code, _)| code), Some(Z_EINVAL));
+
+            let refused = made(
+                &mut room,
+                &shape(0, 1),
+                "{\"name\":\"none\"}\0",
+                &options(2),
+            );
+            let (code, said) = refused
+                .err()
+                .expect("a document that is no protocol is refused");
+            assert_eq!(code, Z_EPARSE);
+            assert!(said.starts_with("transfer protocol: "), "{said}");
+
+            let mut reserved = options(2);
+            reserved.reserved = 1;
+            let unsupported = made(&mut room, &shape(0, 1), PROTOCOL, &reserved);
+            assert_eq!(
+                unsupported.err().map(|(code, _)| code),
+                Some(WZ_CAPI_C_E_UNSUPPORTED)
+            );
+
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_new_in(
+                    core::ptr::null_mut(),
+                    room.as_mut_ptr(),
+                    room.len(),
+                    &shape(0, 1),
+                    PROTOCOL.as_ptr().cast(),
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                ),
+                Z_ENULL
+            );
+
+            let mut owned = made(&mut room, &shape(0, 1), PROTOCOL, &options(2)).expect("made");
+            let this_ = wz_capi_c_transfer_endpoint_loan(&owned);
+            let mut at = 0usize;
+            let name = c"nowhere";
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_find_channel(this_, name.as_ptr(), &mut at),
+                WZ_CAPI_C_E_NOT_FOUND
+            );
+            assert!(events(this_).is_empty());
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_give_back(this_, 0, 0),
+                WZ_CAPI_C_E_NOT_FOUND
+            );
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut owned));
+
+            let gone = wz_capi_c_transfer_endpoint_loan(&owned);
+            assert_eq!(wz_capi_c_transfer_endpoint_poll(gone, 0), Z_ENULL);
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_poll(core::ptr::null(), 0),
+                Z_ENULL
+            );
+            let mut put = wz_capi_c_transfer_put_t::default();
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_next_put(gone, &mut put),
+                Z_ENULL
+            );
+            assert!(!wz_capi_c_internal_transfer_endpoint_check(
+                core::ptr::null()
+            ));
+        }
+    }
+
+    /// The default is written by its own row through the one writer, no further than the
+    /// program's `struct_size`, and states what the endpoint's own defaults state. Turned red by a
+    /// door that writes another row than the pico ABI's.
+    #[test]
+    fn the_options_default_to_the_endpoint_s() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &ENDPOINT_DEFAULTS,
+            &wz_capi_c_transfer_endpoint_options_t::default(),
+            |a, b| a == b,
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { wz_capi_c_transfer_endpoint_options_default(at) },
+        );
+    }
+
+    /// The numbers the body takes and writes, by the suffix their header names share.
+    fn values() -> Vec<(&'static str, u64)> {
+        vec![
+            ("CLASS_OFFER", u64::from(ZEXT_TRANSFER_CLASS_OFFER)),
+            ("CLASS_ANSWER", u64::from(ZEXT_TRANSFER_CLASS_ANSWER)),
+            ("CLASS_PIECE", u64::from(ZEXT_TRANSFER_CLASS_PIECE)),
+            ("CLASS_END", u64::from(ZEXT_TRANSFER_CLASS_END)),
+            (
+                "CLASS_END_ANSWER",
+                u64::from(ZEXT_TRANSFER_CLASS_END_ANSWER),
+            ),
+            ("CLASS_ABORT", u64::from(ZEXT_TRANSFER_CLASS_ABORT)),
+            (
+                "CLASS_ABORT_ANSWER",
+                u64::from(ZEXT_TRANSFER_CLASS_ABORT_ANSWER),
+            ),
+            ("TO_KEY", u64::from(ZEXT_TRANSFER_TO_KEY)),
+            ("TO_NODE", u64::from(ZEXT_TRANSFER_TO_NODE)),
+            ("PUT_SENT", u64::from(ZEXT_TRANSFER_PUT_SENT)),
+            ("PUT_UNREACHABLE", u64::from(ZEXT_TRANSFER_PUT_UNREACHABLE)),
+            ("PUT_LATER", u64::from(ZEXT_TRANSFER_PUT_LATER)),
+            ("EVENT_NONE", u64::from(ZEXT_TRANSFER_EVENT_NONE)),
+            ("EVENT_RECEIVED", u64::from(ZEXT_TRANSFER_EVENT_RECEIVED)),
+            ("EVENT_FAILED", u64::from(ZEXT_TRANSFER_EVENT_FAILED)),
+            (
+                "EVENT_RECEIVER_ENDED",
+                u64::from(ZEXT_TRANSFER_EVENT_RECEIVER_ENDED),
+            ),
+            ("EVENT_OVER", u64::from(ZEXT_TRANSFER_EVENT_OVER)),
+            ("EVENT_OFFERED", u64::from(ZEXT_TRANSFER_EVENT_OFFERED)),
+            ("END_RELEASED", u64::from(ZEXT_TRANSFER_END_RELEASED)),
+            ("END_SENT", u64::from(ZEXT_TRANSFER_END_SENT)),
+            ("END_UNCONFIRMED", u64::from(ZEXT_TRANSFER_END_UNCONFIRMED)),
+            ("END_REFUSED", u64::from(ZEXT_TRANSFER_END_REFUSED)),
+            ("END_UNANSWERED", u64::from(ZEXT_TRANSFER_END_UNANSWERED)),
+            ("END_ABORTED", u64::from(ZEXT_TRANSFER_END_ABORTED)),
+            ("END_GONE", u64::from(ZEXT_TRANSFER_END_GONE)),
+            ("END_CANCELLED", u64::from(ZEXT_TRANSFER_END_CANCELLED)),
+            ("END_STALLED", u64::from(ZEXT_TRANSFER_END_STALLED)),
+            ("ANSWER_NONE", u64::from(ZEXT_TRANSFER_ANSWER_NONE)),
+            ("ANSWER_ACCEPTED", u64::from(ZEXT_TRANSFER_ANSWER_ACCEPTED)),
+            ("ANSWER_NO_ROOM", u64::from(ZEXT_TRANSFER_ANSWER_NO_ROOM)),
+            ("ANSWER_BUSY", u64::from(ZEXT_TRANSFER_ANSWER_BUSY)),
+            (
+                "ANSWER_UNSUPPORTED",
+                u64::from(ZEXT_TRANSFER_ANSWER_UNSUPPORTED),
+            ),
+            (
+                "ANSWER_INVALID_SIZE",
+                u64::from(ZEXT_TRANSFER_ANSWER_INVALID_SIZE),
+            ),
+            (
+                "ANSWER_INVALID_PARAMETER",
+                u64::from(ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER),
+            ),
+            ("ANSWER_NOT_HELD", u64::from(ZEXT_TRANSFER_ANSWER_NOT_HELD)),
+            ("FAILURE_BROKEN", u64::from(ZEXT_TRANSFER_FAILURE_BROKEN)),
+            (
+                "FAILURE_INCOMPLETE",
+                u64::from(ZEXT_TRANSFER_FAILURE_INCOMPLETE),
+            ),
+            ("FAILURE_ABORTED", u64::from(ZEXT_TRANSFER_FAILURE_ABORTED)),
+            ("FAILURE_LEASE", u64::from(ZEXT_TRANSFER_FAILURE_LEASE)),
+            (
+                "FAILURE_CANCELLED",
+                u64::from(ZEXT_TRANSFER_FAILURE_CANCELLED),
+            ),
+            ("FAILURE_VERSION", u64::from(ZEXT_TRANSFER_FAILURE_VERSION)),
+            ("FAILURE_GONE", u64::from(ZEXT_TRANSFER_FAILURE_GONE)),
+            (
+                "FAILURE_REJECTED",
+                u64::from(ZEXT_TRANSFER_FAILURE_REJECTED),
+            ),
+            (
+                "ABORT_REASON_NONE",
+                u64::from(ZEXT_TRANSFER_ABORT_REASON_NONE),
+            ),
+            (
+                "ABORT_REASON_BROKEN",
+                u64::from(ZEXT_TRANSFER_ABORT_REASON_BROKEN),
+            ),
+            (
+                "ABORT_REASON_LEASE",
+                u64::from(ZEXT_TRANSFER_ABORT_REASON_LEASE),
+            ),
+            (
+                "ABORT_REASON_GONE",
+                u64::from(ZEXT_TRANSFER_ABORT_REASON_GONE),
+            ),
+            ("HAS_SENDER", u64::from(ZEXT_TRANSFER_HAS_SENDER)),
+            ("HAS_TARGET", u64::from(ZEXT_TRANSFER_HAS_TARGET)),
+            ("HAS_TOTAL", u64::from(ZEXT_TRANSFER_HAS_TOTAL)),
+            ("HAS_REASON", u64::from(ZEXT_TRANSFER_HAS_REASON)),
+            ("HAS_RESULT", u64::from(ZEXT_TRANSFER_HAS_RESULT)),
+            ("HAS_KEY", u64::from(ZEXT_TRANSFER_HAS_KEY)),
+        ]
+    }
+
+    /// Every `WZ_CAPI_C_TRANSFER_*` the header defines has the value of the body's number of the
+    /// same name, and every number of the body is defined: the header states this library's names
+    /// of the pico ABI's numbers, which no Rust test reads otherwise. The code of a thing not
+    /// there is the header's too. Turned red by a number added to the body and not the header,
+    /// or a header value that differs.
+    #[test]
+    fn the_header_states_the_body_s_numbers() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/include/wz_capi_c.h");
+        let header = std::fs::read_to_string(path).expect("the header");
+        let mut defined: Vec<(String, u64)> = header
+            .lines()
+            .filter_map(|line| line.strip_prefix("#define WZ_CAPI_C_TRANSFER_"))
+            .map(|rest| {
+                let (name, value) = rest.split_once(' ').expect("a name and a value");
+                let digits = value
+                    .trim_end_matches(')')
+                    .rsplit(')')
+                    .next()
+                    .expect("a cast value");
+                (name.to_string(), digits.parse().expect("a number"))
+            })
+            .collect();
+        defined.sort();
+        let mut values: Vec<(String, u64)> = values()
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect();
+        values.sort();
+        assert_eq!(defined, values);
+        let not_found = format!("#define WZ_CAPI_C_E_NOT_FOUND ({WZ_CAPI_C_E_NOT_FOUND})");
+        assert!(header.lines().any(|line| line == not_found), "{not_found}");
+    }
+}

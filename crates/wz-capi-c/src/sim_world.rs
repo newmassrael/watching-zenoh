@@ -40,6 +40,11 @@ use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5}
 use crate::drive_mode::{wz_capi_c_config_drive, WZ_CAPI_C_DRIVE_APPLICATION};
 use crate::result::{ZResult, WZ_CAPI_C_E_LINK_FULL, Z_OK};
 use crate::session::{session_handle, z_open, z_session_drop, z_session_loan};
+#[cfg(all(
+    feature = "transfer-endpoint",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+use crate::session::{z_close, z_session_loan_mut};
 use crate::session_step::wz_capi_c_session_step;
 
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
@@ -449,6 +454,19 @@ impl World {
             "{listeners} listeners, {streams} streams, {owing} of {count} transports owing, \
              {holding} sessions holding input, a step refused {refused:?}"
         )
+    }
+
+    /// Close `node` (`z_close`), on the test's thread, which steps it: its links close, and the
+    /// other end of each is told. The turns step it no more; the code the close answered.
+    #[cfg(all(
+        feature = "transfer-endpoint",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    pub(crate) fn close(&self, node: &mut Node) -> ZResult {
+        let key = node.key();
+        self.state().stepped.retain(|&session| session != key);
+        // SAFETY: a session the open wrote, which stands until `end` lets go of it.
+        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null_mut()) }
     }
 
     /// Let go of `nodes`, in order, then of the program's reference to every transport: each

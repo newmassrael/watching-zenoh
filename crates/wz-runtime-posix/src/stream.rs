@@ -1423,9 +1423,11 @@ mod tests {
         /// PRECONDITIONS fail it as a premise that does not hold, never pass it: the build's linger
         /// (`LINK_CLOSE_LINGER_US`) outlasts the peer's delay, and the stack held bytes for the
         /// peer when the close began. No step races another: the peer ends its stream only after
-        /// it read this end's, and this end's close ends only at the peer's end. Turned red by a
-        /// close that lets go of its peer at the keep-alive interval once all is written, or tells
-        /// the loss as anything but its peer's end
+        /// it read this end's, and this end's close ends only at the peer's end. The link is lost
+        /// as this side's close ended in order (`LostCause::ClosedHere`): its peer had it all and
+        /// ended its own, and a link that ends on both sides names the end whose close began it.
+        /// Turned red by a close that lets go of its peer at the keep-alive interval once all is
+        /// written, or tells the loss as anything but its own close's end
         /// (`wz_runtime_coop::stream_link::StreamFlow::close_turn`).
         #[cfg(all(feature = "alloc", target_os = "linux"))]
         #[test]
@@ -1500,7 +1502,11 @@ mod tests {
             });
             link.close(wz_session_core::link::CloseWait::PeerEnd);
             let took = started.elapsed();
-            assert_eq!(link.lost(), Some(LostCause::PeerClosed), "the peer ended");
+            assert_eq!(
+                link.lost(),
+                Some(LostCause::ClosedHere),
+                "the close ended in order, its peer having ended its own"
+            );
             drop(link);
             let got = peer
                 .join()

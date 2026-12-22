@@ -1,0 +1,17 @@
+title = "receive decode: one straight read a message, its known extensions read into fields where they lie, the rest skipped"
+design = "docs/size/steps/dec.md"
+section = "8"
+status = "not-started"
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "red-b9a0-1219"
+# Judged on decode Ir a get (asking 2,235 to <= 1,300, answering 1,730 to <= 780) and the decode
+# chain's frames (3,024 to <= 400 B on x86-64), the four images <= 0 at completion. S0 is a
+# spike that does not land; S1 is a request to SCE (note section 5), the coordinator's to route.
+# S0 measured (59f6684b516 over 76754640715; note section 8.0): get Ir -6.8%, RAM 0, images
+# nostd +1,228 (text +1,072, rodata +156), pdef +2,504, api +2,504, ship +2,456: the straight
+# reads (Request +2,059, Response +2,739) stood beside the old read_request (-994) and
+# read_response (-1,626), not all deleted. S1 completes when SCE's straight read replaces the
+# walker's body, no old read_request / read_response body is left, and each image <= its base.
+estimate = [0, 3500]
+deletes = ["walk_chain_with for a participant's read", "ChainAdmit::admit_judged", "judge_entry_body", "RuleScan", "ChainAdmit::refuse_body", "QueryExtEntryView::read_into", "ExtEntryView::read_into", "ChainAdmission::show", "ChainAdmission::admitted", "decode_source_info_payload", "decode_responder_ext_body"]

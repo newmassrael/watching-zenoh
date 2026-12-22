@@ -6,9 +6,10 @@ families = ["heap"]
 cases = ["*"]
 owner = "nohp-pools-1219"
 estimate = [0, 200]
-deletes = ["CoopConfig::counted", "EndpointList for Vec<String>", "EndpointTextList::strings", "OpenSource for FnOnce() -> CoopConfig", "Session::listening", "Session::face_snapshots", "Telling::standing_faces", "GroupJoin::endpoint: String", "LookSockets::interface: Option<String>", "GroupRx<Vec<u8>>", "Promised::Owned(Box<OwnedPush>)", "program_port::PortLock box", "wz-runtime-coop faces, once_rows, pump_rows, transport and dial behind alloc", "HeapByteCells", "link_cells::OnHeap", "link_storage::HeapBuffers", "wz_heap::take_block of the chunks' pool"]
+deletes = ["CoopConfig::counted", "EndpointList for Vec<String>", "EndpointTextList::strings", "OpenSource for FnOnce() -> CoopConfig", "Session::listening", "Session::face_snapshots", "Telling::standing_faces", "GroupJoin::endpoint: String", "LookSockets::interface: Option<String>", "GroupRx<Vec<u8>>", "Promised::Owned(Box<OwnedPush>)", "program_port::PortLock box", "wz-runtime-coop faces, once_rows, pump_rows, transport and dial behind alloc", "HeapByteCells", "wz_heap::take_block of the chunks' pool"]
 # Steps, in order (docs/c-abi-no-heap-pools.md section 10.7): 2 D, 3 F, 4 P of wz-capi-coop,
 # 5 P below it (wz-runtime-coop's five modules built without alloc, then the three stores' heap
-# forms deleted), 6 A and extern crate alloc off. Each measured step's deltas are its landing's.
+# forms deleted; link_cells::OnHeap and link_storage::HeapBuffers are AO's), 6 A and extern
+# crate alloc off. Each measured step's deltas are its landing's.
 # The owner pool's P lines (engine.rs ready_set and the driver's box, direct.rs reached,
 # owners.rs, path_tasks/reads.rs) are RL-6 step 3's, given it by the coordinator.

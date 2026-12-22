@@ -777,6 +777,24 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         crate::FilteredPut::Sent(Err(crate::FanoutError::NoPush))
     }
 
+    /// A bare put of the entity holding write filter `filter`, sent from the plan a take of that
+    /// filter kept where one stands, as that take sent it, with nothing of the session taken but
+    /// the place it is sent under; `None` where none stands, with nothing taken or sent. A plan
+    /// stands for everything a bare put's door would judge (the session open and started, the
+    /// entity's word saying nothing more than its row's `facts`), so a door asks for it before it
+    /// judges the write, and sends one that finds none through [`Self::publish_filtered`]. The
+    /// provided answer is `None`: an engine that keeps no plan.
+    #[cfg(feature = "push")]
+    fn publish_kept(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> Option<Result<usize, crate::FanoutError>> {
+        let _ = (filter, payload, facts);
+        None
+    }
+
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
     /// entity's put and delete go through. The filter's record keeps the entity's key and how the
     /// wire names it, as the entity was declared with them, so the
@@ -784,7 +802,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
     /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
     /// own (`FilteredWrite::Options`) goes the general way. A bare one (`FilteredWrite::Bare`)
-    /// goes as its filter's row keeps it: the plain way the row keeps
+    /// is decided by a take, which reads no plan ([`Self::publish_kept`] reads it), and goes as its
+    /// filter's row keeps it: the plain way the row keeps
     /// ([`SessionApi::keep_write_filter_plain`]) where it is plain on the node, else it is answered
     /// `NotPlain`, nothing sent, and its caller, which knows all its entity's writes carry, sends
     /// it with options of its own. A write with options is never answered `NotPlain`. The provided

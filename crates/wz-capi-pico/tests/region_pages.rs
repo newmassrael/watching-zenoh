@@ -236,6 +236,75 @@ fn page_entries(start: usize, end: usize) -> Vec<u64> {
         .collect()
 }
 
+/// The bytes of each page of `[start, end)` the process holds as its own that are not zero, by page
+/// index, the pages it does not hold left out: what was written where, a byte written zero aside.
+/// Read byte by byte as volatile, as a thread of the session may write a page while it is read.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn written_bytes(start: usize, end: usize) -> Vec<(usize, usize)> {
+    present_pages(start, end)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, held)| *held)
+        .map(|(page, _)| {
+            let first = start + page * PAGE;
+            let written = (first..(first + PAGE).min(end))
+                // SAFETY: the page is mapped readable and present (`present_pages`), and a byte is
+                // read whole.
+                .filter(|&at| unsafe { std::ptr::read_volatile(at as *const u8) } != 0)
+                .count();
+            (page, written)
+        })
+        .collect()
+}
+
+/// The pages the image head lies on in a pico form at most: its head is 27,296 B
+/// (`docs/size/steps/listener-face-at-open.md`, section 8.5.1).
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+const HEAD_PAGES: usize = 8;
+
+/// The spans of `bytes` that are not zero, each `(first, last)` by offset, two spans fewer than
+/// `gap` zero bytes apart joined: where in the image head the open's writes lie, to be read
+/// against the layout of its fields.
+fn nonzero_spans(bytes: &[u8], gap: usize) -> Vec<(usize, usize)> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (at, _) in bytes.iter().enumerate().filter(|(_, byte)| **byte != 0) {
+        match spans.last_mut() {
+            Some((_, last)) if at - *last <= gap => *last = at,
+            _ => spans.push((at, at)),
+        }
+    }
+    spans
+}
+
+/// The image head's bytes, `HEAD_PAGES` pages from `start` and none past `end`, a page the
+/// process does not hold read as zero and not touched.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn head_bytes(start: usize, end: usize) -> Vec<u8> {
+    let head_end = (start + HEAD_PAGES * PAGE).min(end);
+    let present = present_pages(start, head_end);
+    (start..head_end)
+        .map(|at| {
+            if present[(at - start) / PAGE] {
+                // SAFETY: the page is mapped readable and present, and a byte is read whole.
+                unsafe { std::ptr::read_volatile(at as *const u8) }
+            } else {
+                0
+            }
+        })
+        .collect()
+}
+
+/// `written` as `page:bytes` by page index, and the sum of the bytes.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn written_runs(written: &[(usize, usize)]) -> (usize, String) {
+    let sum = written.iter().map(|(_, bytes)| bytes).sum();
+    let each: Vec<String> = written
+        .iter()
+        .map(|(page, bytes)| format!("{page}:{bytes}"))
+        .collect();
+    (sum, each.join(","))
+}
+
 /// The runs of held pages of `present`, each `first-last` by page index (`first` alone for a
 /// run of one), in page order: where in a reservation its resident pages lie.
 fn held_runs(present: &[bool]) -> String {
@@ -350,6 +419,12 @@ impl Beside {
                 resident_pages(start, end) * PAGE,
                 read_pages(start, end) * PAGE,
             );
+            println!(
+                "region-pages: map {point} {name} pages={}",
+                held_runs(&present_pages(start, end))
+            );
+            let (sum, each) = written_runs(&written_bytes(start, end));
+            println!("region-pages: written {point} {name} bytes={sum} pages={each}");
         }
     }
 }
@@ -483,9 +558,19 @@ fn stated(
 fn print_rows(session: &z_owned_session_t) {
     let (held, rows) = stated(session);
     println!("region-pages: rows total={}", held.total_bytes);
+    // A row of the block starts where the rows before it in the block end, read as the open lays
+    // them one after another; a row outside the block names no place in it.
+    let mut from = 0;
     for (part, basis, row) in rows {
+        let at = if OUTSIDE_THE_BLOCK.contains(&part.as_str()) {
+            String::from("outside")
+        } else {
+            let at = from;
+            from += row.total_bytes;
+            format!("{at} page={}", at / PAGE)
+        };
         println!(
-            "region-pages: row count={} entry_bytes={} bytes={} basis={basis:?} part={part:?}",
+            "region-pages: row count={} entry_bytes={} bytes={} from={at} basis={basis:?} part={part:?}",
             row.count, row.entry_bytes, row.total_bytes,
         );
     }
@@ -526,6 +611,13 @@ fn report(point: &str, faces: usize, reservation: Option<(usize, usize)>, before
         "region-pages: map {point} pages={}",
         held_runs(&present_pages(start, end))
     );
+    let (sum, each) = written_runs(&written_bytes(start, end));
+    println!("region-pages: written {point} bytes={sum} pages={each}");
+    let spans: Vec<String> = nonzero_spans(&head_bytes(start, end), 16)
+        .iter()
+        .map(|(first, last)| format!("{first}-{last}"))
+        .collect();
+    println!("region-pages: head-spans {point} {}", spans.join(","));
 }
 
 /// A config of `mode` with `endpoint` under `key`.
@@ -650,6 +742,20 @@ fn a_listening_sessions_resident_pages_measured() {
         written_before,
     } = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
     report("open", 0, reservation, written_before);
+    // A second session of the same process, dialling the first: what one more session takes of
+    // the pools both lie beside and of its own reservation.
+    let second = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
+    std::thread::sleep(SETTLE);
+    report(
+        "second-session",
+        1,
+        second.reservation,
+        second.written_before,
+    );
+    report("second-session-peer", 1, reservation, written_before);
+    beside.report("second-session");
+    unsafe { close(second.session) };
+    std::thread::sleep(SETTLE);
     let mut clients = Vec::new();
     while clients.len() < wz_session_core::caps::MAX_FACES.min(MOST_CLIENTS) {
         let Some(client) = dial(&endpoint, clients.is_empty()) else {
@@ -839,6 +945,50 @@ fn the_written_pages_are_the_rolled_up_maps_anonymous() {
     let rollup = "00400000-7fff [rollup]\nRss: 900 kB\nPss: 800 kB\nAnonymous:\t  412 kB\n";
     assert_eq!(anonymous_kib(rollup), Some(412));
     assert_eq!(anonymous_kib("Rss: 900 kB\n"), None, "no anonymous line");
+}
+
+/// The bytes not zero are read as spans, two closer than the gap joined. Turned red by a span
+/// that ends past its last byte not zero, or by two spans the gap holds left apart.
+#[test]
+fn the_bytes_not_zero_are_read_as_spans() {
+    let mut bytes = vec![0u8; 64];
+    for at in [3, 4, 10, 40, 63] {
+        bytes[at] = 1;
+    }
+    assert_eq!(nonzero_spans(&bytes, 8), [(3, 10), (40, 40), (63, 63)]);
+    assert_eq!(
+        nonzero_spans(&bytes, 0),
+        [(3, 3), (4, 4), (10, 10), (40, 40), (63, 63)]
+    );
+    assert!(nonzero_spans(&[0; 8], 8).is_empty());
+}
+
+/// The bytes written are summed and listed by page, and a page of none is listed with none.
+/// Turned red by a sum of another column or a page listed by its bytes in place of its index.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+#[test]
+fn the_written_bytes_are_listed_by_page() {
+    assert_eq!(
+        written_runs(&[(0, 12), (3, 0), (9, 4096)]),
+        (4108, String::from("0:12,3:0,9:4096"))
+    );
+    assert_eq!(written_runs(&[]), (0, String::new()));
+}
+
+/// Of the pages a block holds, the bytes not zero are counted on the page they lie on. Turned red
+/// by a count of a page's zero bytes, or of a byte on the page after it.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+#[test]
+fn the_bytes_a_block_wrote_are_counted_on_their_page() {
+    let mut block = vec![0u8; 4 * PAGE];
+    let first = (block.as_ptr() as usize).div_ceil(PAGE) * PAGE - block.as_ptr() as usize;
+    block[first] = 1;
+    block[first + 7] = 2;
+    block[first + PAGE + 1] = 3;
+    let start = block.as_ptr() as usize + first;
+    let written = written_bytes(start, start + 2 * PAGE);
+    assert_eq!(written.iter().find(|(page, _)| *page == 0), Some(&(0, 2)));
+    assert_eq!(written.iter().find(|(page, _)| *page == 1), Some(&(1, 1)));
 }
 
 /// The present bit is read off the page map: a block whose pages this test wrote has each of

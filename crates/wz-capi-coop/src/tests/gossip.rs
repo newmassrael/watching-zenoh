@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_codecs::whatami::WhatAmIMatcher;
-use wz_router_core::gossip::GossipPolicy;
+use wz_router_core::gossip::{GossipPolicy, SCOUTING_DELAY_MS};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -24,16 +25,24 @@ use wz_session_core::WhatAmI;
 use super::redial_heap::counted;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim};
 use super::{client_config, config_zid};
-use crate::{CoopConfig, DialSet};
+use crate::{CoopConfig, DialSet, GossipAsk};
 
 /// The host `10.0.0.{last}` of the world.
 fn host(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
-/// The policy a peer gossips under where its configuration states none of the keys.
-fn shipped() -> Option<GossipPolicy> {
-    Some(GossipPolicy::shipped(WhatAmI::Peer))
+/// The policy a peer gossips under where its configuration states none of the keys, its open
+/// waiting upstream's `scouting/delay` for the nodes the gossip names.
+fn shipped() -> Option<GossipAsk> {
+    Some(GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer)))
+}
+
+/// A peer that gossips and dials no node it is told of (an autoconnect that names no role).
+fn dialling_nobody() -> Option<GossipAsk> {
+    let mut nobody = GossipPolicy::shipped(WhatAmI::Peer);
+    nobody.autoconnect = WhatAmIMatcher::empty();
+    Some(GossipAsk::of(nobody))
 }
 
 /// A peer of the world on the host `10.0.0.{last}`, the node `id`, listening on a port the
@@ -44,7 +53,7 @@ fn peer(
     last: u8,
     id: u8,
     dial: Option<&str>,
-    gossip: Option<GossipPolicy>,
+    gossip: Option<GossipAsk>,
 ) -> (HandedSession, String) {
     let at = host(last);
     let engine = sim.open_ip_on(
@@ -72,8 +81,8 @@ fn peer(
 /// `c`, once each holds its face to the hub.
 fn hub_and_two(
     sim: &Sim,
-    b: Option<GossipPolicy>,
-    c: Option<GossipPolicy>,
+    b: Option<GossipAsk>,
+    c: Option<GossipAsk>,
 ) -> (HandedSession, HandedSession, HandedSession) {
     let (hub, hub_at) = peer(sim, 2, 0xa1, None, shipped());
     let (b, _) = peer(sim, 3, 0xb2, Some(&hub_at), b);
@@ -156,13 +165,11 @@ fn two_peers_that_each_dial_a_hub_come_to_hold_a_face_to_each_other() {
 /// B only over a face of their own.
 #[test]
 fn two_peers_stay_apart_where_gossip_introduces_neither() {
-    let mut nobody = GossipPolicy::shipped(WhatAmI::Peer);
-    nobody.autoconnect = WhatAmIMatcher::empty();
     for (b_gossips, c_gossips, case) in [
         (None, shipped(), "B does not gossip"),
         (
-            Some(nobody),
-            Some(nobody),
+            dialling_nobody(),
+            dialling_nobody(),
             "neither dials a node it is told of",
         ),
     ] {
@@ -242,7 +249,7 @@ fn a_peer_told_of_a_node_at_an_endpoint_it_dials_holds_one_face_to_it() {
 /// node that announces itself as `whatami` comes up on it, in a world of `seed`. The listener is
 /// read on the test's thread, each of its reads counted; the node dialling it is a stand-in of the
 /// world, whose work is left out of the count.
-fn a_face_counted(seed: u64, whatami: WhatAmI, gossip: Option<GossipPolicy>) -> u64 {
+fn a_face_counted(seed: u64, whatami: WhatAmI, gossip: Option<GossipAsk>) -> u64 {
     let sim = Sim::new(seed);
     let at = host(2);
     let listener = sim.open_ip_on(
@@ -318,7 +325,7 @@ fn a_peer_that_gossips_takes_a_peers_face_with_nothing_allocated_for_gossip() {
 /// peer are the world's, handed to it, their work left out of the count; the second peer dials
 /// nobody it is told of, so the face between the two is the counted session's dial alone.
 #[cfg(not(feature = "grow-with-peers"))]
-fn an_introduction_counted(seed: u64, gossip: Option<GossipPolicy>) -> u64 {
+fn an_introduction_counted(seed: u64, gossip: Option<GossipAsk>) -> u64 {
     let sim = Sim::new(seed);
     let (hub, hub_at) = peer(&sim, 2, 0xa1, None, shipped());
     let at = host(3);
@@ -334,9 +341,7 @@ fn an_introduction_counted(seed: u64, gossip: Option<GossipPolicy>) -> u64 {
             .dial(vec![hub_at.clone()])
             .listen(vec![format!("tcp/{at}:0")]),
     );
-    let mut nobody = GossipPolicy::shipped(WhatAmI::Peer);
-    nobody.autoconnect = WhatAmIMatcher::empty();
-    let (other, other_at) = peer(&sim, 4, 0xc3, Some(&hub_at), Some(nobody));
+    let (other, other_at) = peer(&sim, 4, 0xc3, Some(&hub_at), dialling_nobody());
     sim.turns_until("the hub to hold both", || {
         hub.faces_up() == 2 && other.faces_up() == 1
     });
@@ -374,4 +379,131 @@ fn a_peer_told_of_a_node_dials_it_with_nothing_allocated_for_gossip() {
              ({with} allocations with gossip, {without} without)"
         );
     });
+}
+
+/// How long a session's dial of one endpoint may take, in the tests below: long beside the
+/// window its open waits for the nodes its gossip names ([`SCOUTING_DELAY_MS`]).
+const DIAL_MS: u64 = 5_000;
+
+/// The hub, B and X, peers that gossip, B and X dialling the hub alone and listening, once B and
+/// X hold a face to each other: the hub was told where each listens, and tells a node that comes
+/// up on it. With the endpoint each is bound to.
+fn hub_b_and_x(sim: &Sim) -> [(HandedSession, String); 3] {
+    let (hub, hub_at) = peer(sim, 2, 0xa1, None, shipped());
+    let (b, b_at) = peer(sim, 3, 0xb2, Some(&hub_at), shipped());
+    let (x, x_at) = peer(sim, 5, 0xd4, Some(&hub_at), shipped());
+    sim.turns_until("B and X to hold a face to each other", || {
+        b.faces_up() == 2 && x.faces_up() == 2
+    });
+    [(hub, hub_at), (b, b_at), (x, x_at)]
+}
+
+/// The session that gossips under `gossip` and dials the hub and B, each a peer of its own,
+/// opened on the world whose waits at rest spend its clock: handed to the world once open, with
+/// how long its open took on the world's clock, in milliseconds.
+fn opened_beside(
+    sim: &Sim,
+    hub_at: &str,
+    b_at: &str,
+    gossip: Option<GossipAsk>,
+) -> (HandedSession, u64) {
+    sim.spend_idle_waits();
+    let since = sim.clock().now_us();
+    let engine = sim.open_ip_on(
+        host(4),
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc3),
+                gossip,
+                dial_set: DialSet::Every,
+                open_timeout_ms: DIAL_MS,
+                ..config
+            })
+            .dial(vec![hub_at.to_owned(), b_at.to_owned()]),
+    );
+    let took_ms = (sim.clock().now_us() - since) / 1_000;
+    (sim.hand(engine), took_ms)
+}
+
+/// A peer told by the hub of X, a node that reads nothing more, waits for its face to X no
+/// longer than `scouting/delay` and returns with the face still in its handshake, as zenoh's
+/// open waits for a node its gossip names no longer than that
+/// (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`). The session's own
+/// endpoints, the hub and B, are up when it returns. CONTROL: it did wait for X, the window
+/// spent. Turned red by an open that counts the face to a node its gossip named among the faces
+/// it waits for to their end (`AddedFaces::besides_pending`): it then returns at that face's
+/// dial deadline.
+#[test]
+fn an_open_waits_for_a_node_its_gossip_names_no_longer_than_its_scouting_delay() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let [(_hub, hub_at), (_b, b_at), (mut x, _)] = hub_b_and_x(&sim);
+        x.stand_still();
+        let (session, took_ms) = opened_beside(&sim, &hub_at, &b_at, shipped());
+        assert_eq!(
+            session.faces_up(),
+            2,
+            "seed {seed:#x}: the open returns with the hub and B up, X not"
+        );
+        assert!(
+            took_ms >= SCOUTING_DELAY_MS,
+            "seed {seed:#x}: CONTROL: the open waited for X ({took_ms} ms)"
+        );
+        assert!(
+            took_ms < 2 * SCOUTING_DELAY_MS,
+            "seed {seed:#x}: the open waited {took_ms} ms for a node its gossip named, past its \
+             {SCOUTING_DELAY_MS} ms scouting delay"
+        );
+    });
+}
+
+/// A node the hub tells the peer of that answers within `scouting/delay` is up when the open
+/// returns, as zenoh's open returns once the nodes its gossip named are connected, the delay
+/// unspent. The session's second endpoint is refused at once, so nothing but the faces its
+/// gossip dials, to B and X, holds the open past it. Turned red by an open that does not wait for the faces it dials to the nodes its
+/// gossip names (`AddedFaces::told_pending`), which returns with X still in its handshake.
+#[test]
+fn a_node_its_gossip_names_that_answers_within_the_delay_is_up_when_the_open_returns() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let [(_hub, hub_at), (_b, _), (_x, _)] = hub_b_and_x(&sim);
+        let refused = format!("tcp/{}:7447", host(9));
+        let (session, took_ms) = opened_beside(&sim, &hub_at, &refused, shipped());
+        assert_eq!(
+            session.faces_up(),
+            3,
+            "seed {seed:#x}: the hub, and B and X its gossip named, are up when the open returns"
+        );
+        assert!(
+            took_ms < SCOUTING_DELAY_MS,
+            "seed {seed:#x}: the open spent its scouting delay ({took_ms} ms) on a node that answered"
+        );
+    });
+}
+
+/// The open waits for each endpoint of its own to its dial's end whether or not the session
+/// gossips: B, one of the endpoints it dials, reads nothing more, and the open returns past twice
+/// the gossip's window with B not up, as zenoh-pico's open adds each of its peers before it
+/// returns. The form without gossip is the zenoh-pico preset's. Turned red by the gossip's window
+/// bounding the wait for the open's own endpoints.
+#[test]
+fn an_open_waits_for_its_own_endpoints_past_the_gossips_window() {
+    for (gossip, case) in [(None, "without gossip"), (shipped(), "with gossip")] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [(_hub, hub_at), (mut b, b_at), (_x, _)] = hub_b_and_x(&sim);
+            b.stand_still();
+            let (session, took_ms) = opened_beside(&sim, &hub_at, &b_at, gossip);
+            assert!(
+                took_ms > 2 * SCOUTING_DELAY_MS,
+                "{case}, seed {seed:#x}: the open returned after {took_ms} ms, before B's dial ended"
+            );
+            assert!(
+                session.faces_up() >= 1,
+                "{case}, seed {seed:#x}: CONTROL: the hub is up"
+            );
+        });
+    }
 }

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# What the abstract test suite of the zenoh conformance test suite realises so far, in the SCE
+# test profile documents beside this file. crates/wz-conformance-suite (ats) defines every
+# field, holds the file to the purposes, and writes pics_features.scxml and
+# zenoh_conformance.scxml from it and the proformas.
+#
+# `parts` names the parts of the purposes (purposes/<part>.toml) the suite realises: each of
+# their purposes has its test case, cases/<id in lower case, hyphens as underscores>.scxml, and
+# an execution in the suite. `guard` is the time limit of a test case (SCE test profile P11);
+# `guards` gives a purpose of a realised part a limit of its own.
+
+format = "wz-conformance-ats"
+format_version = 1
+parts = []
+guard = "60s"

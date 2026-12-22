@@ -20,6 +20,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, IpEngine, Sim};
+use super::DoorPut;
 use super::{CatchAll, Command};
 use crate::EngineHold;
 
@@ -1523,10 +1524,7 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
             wz_session_core::publish_options::QosLevels::of_plain(&params),
         ));
         assert!(
-            matches!(
-                engine.publish_filtered(filter, b"v", bare),
-                FilteredPut::Sent(_)
-            ),
+            matches!(engine.put_as_door(filter, b"v", bare), FilteredPut::Sent(_)),
             "CONTROL: the plain way the row keeps"
         );
         let takes = || engine.takes.core.load(Ordering::SeqCst);
@@ -1546,7 +1544,7 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
         assert_eq!(answer, Some(7));
         assert_eq!(takes() - before, 1, "one hold for every step");
         assert_eq!(
-            engine.publish_filtered(filter, b"v", bare),
+            engine.put_as_door(filter, b"v", bare),
             FilteredPut::NotPlain,
             "withdrawn: no plain way is left"
         );

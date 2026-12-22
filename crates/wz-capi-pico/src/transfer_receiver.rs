@@ -1874,14 +1874,11 @@ mod tests {
         // SAFETY: as above; the time base is held by the receiver until its drop.
         unsafe {
             let mut time_base: zext_owned_time_base_t = core::mem::zeroed();
+            // All zero, as a C program gives it.
+            let base_storage: &mut crate::time_base::zext_time_base_storage_t =
+                alloc::boxed::Box::leak(alloc::boxed::Box::new(core::mem::zeroed()));
             assert_eq!(
-                zext_time_base_new(
-                    &mut time_base,
-                    crate::prelude::Box::leak(crate::prelude::Box::new(
-                        crate::time_base::zext_time_base_storage_t::new()
-                    )),
-                    &calls
-                ),
+                zext_time_base_new(&mut time_base, base_storage, &calls),
                 Z_OK
             );
             let mut judge = protection();

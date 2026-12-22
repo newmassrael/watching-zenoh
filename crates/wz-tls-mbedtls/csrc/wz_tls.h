@@ -54,8 +54,15 @@ struct wz_tls_io {
 	int (*recv)(void *ctx, unsigned char *buf, size_t len);
 };
 
-/** Serve every Mbed TLS allocation from `arena`, then start PSA Crypto. Once per program. */
+/**
+ * Serve every Mbed TLS allocation from `arena`, then start PSA Crypto. Once per program. In the
+ * crate's own configuration (`WZ_TLS_ARENA`) `arena` is the head the crate's Rust side laid at the
+ * arena's start (`src/arena.rs`) and `len` is not read; NULL: the platform serves the allocations.
+ */
 int wz_tls_start(unsigned char *arena, size_t len);
+
+/** Whether `wz_tls_start` has started the library (`WZ_TLS_ARENA` only). */
+int wz_tls_started(void);
 
 /** The arena's peak use since the last reset, in bytes and blocks; -1 when not measured. */
 int wz_tls_arena_peak(size_t *bytes, size_t *blocks);

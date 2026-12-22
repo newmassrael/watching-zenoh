@@ -431,6 +431,17 @@ fn check_pixit(suite: &Suite, out: &mut Vec<String>) {
                 }
             }
         }
+        match (item.answer, item.max_bytes) {
+            (PixitKind::Text, None | Some(0)) => {
+                out.push(format!(
+                    "{at}: a text item states its max_bytes, above zero"
+                ));
+            }
+            (PixitKind::Integer | PixitKind::Choice, Some(_)) => {
+                out.push(format!("{at}: only a text item states max_bytes"));
+            }
+            _ => {}
+        }
         if let Some(other) = &item.distinct_from {
             if *other == item.id {
                 out.push(format!("{at}: distinct_from names the item itself"));
@@ -712,11 +723,13 @@ format_version = 1
 id = "X-A"
 question = "Which interface?"
 answer = "text"
+max_bytes = 16
 
 [[item]]
 id = "X-B"
 question = "Which other interface?"
 answer = "text"
+max_bytes = 16
 distinct_from = "X-A"
 "#;
 
@@ -1066,6 +1079,22 @@ distinct_from = "X-A"
         refused(
             &violations(&[REQUIREMENTS], PICS_FIXTURE, &pixit),
             "a choice item states its values",
+        );
+        refused(
+            &violations(&[REQUIREMENTS], PICS_FIXTURE, &pixit),
+            "only a text item states max_bytes",
+        );
+
+        let pixit = edit(PIXIT_FIXTURE, "max_bytes = 16\n", "");
+        refused(
+            &violations(&[REQUIREMENTS], PICS_FIXTURE, &pixit),
+            "X-A: a text item states its max_bytes, above zero",
+        );
+
+        let pixit = edit(PIXIT_FIXTURE, "max_bytes = 16", "max_bytes = 0");
+        refused(
+            &violations(&[REQUIREMENTS], PICS_FIXTURE, &pixit),
+            "X-A: a text item states its max_bytes, above zero",
         );
     }
 
