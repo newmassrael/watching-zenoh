@@ -46,7 +46,7 @@ share, outside the same-form comparison.
 
 | # | B | symbol | where | what it is | sized by | process-wide | TLS | owner |
 |---|--:|--------|-------|------------|----------|--------------|-----|-------|
-| S1 | 1,064 | `wz_capi_coop::engine::owners::PROCESS` | `crates/wz-capi-coop/src/engine/owners.rs:751`, the type at :703, its state at :509 and :521 | the pool of receive owners every session gives its faces to: per owner its set, liveness, share, turns, the session it turns, its blocked mark and its thread word; under one lock each owner's thread and the register of runs | `MOST_OWNERS` = `MOST_RECEIVE_OWNERS` (:75), Kconfig `CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16 (`deploy/wz-config.toml:6531`) | shared by every session by design (one receive pool, as upstream's receive runtime) | no | RL (section 5.1) |
+| S1 | 1,064 | `wz_capi_coop::engine::owners::PROCESS` | `crates/wz-capi-coop/src/engine/owners.rs:751`, the type at :703, its state at :509 and :521 | the pool of receive owners every session gives its faces to: per owner its set, liveness, share, turns, the session it turns, its blocked mark and its thread word; under one lock each owner's thread and the register of runs | `MOST_OWNERS` = `MOST_RECEIVE_OWNERS` (:75), Kconfig `CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16 (`deploy/wz-config.toml:6531`) | shared by every session by design (one receive pool, as upstream's receive runtime) | no | RL-6 (section 5.1) |
 | S2 | 368 | `global_data` (C) | `vendor/tf-psa-crypto/core/psa_crypto_slot_management.c:191`, the type just above it (:189) | PSA Crypto's dynamic key store: a pointer to each of 23 slices and the first free index of 22 | `KEY_SLOT_VOLATILE_SLICE_COUNT` 22 (:93), a constant of the library's source, not of its configuration; `MBEDTLS_PSA_KEY_STORE_DYNAMIC` (`crates/wz-tls-mbedtls/config/wz_tls_crypto_config.h:62`) | yes: PSA Crypto is initialised once per process (`psa_crypto_init`, `crates/wz-tls-mbedtls/csrc/wz_tls.c:136`) and keeps its state in its own statics | outside | kept |
 | S3 | 200 | `wz_node_time::instruments::PROCESS` | `crates/wz-node-time/src/instruments.rs:430`, the type at :192 | the process's instruments: the state word and the count of doors in (8 B), the event log's head (`event-ring`) and the clock registry's head (`clock-source`); their slots lie already in the context's tail (`Tail`, `process_pool.rs:1994`) | the two heads' types | the word and the count, yes: a reader counts itself in before it reaches the block, so they outlive it; the heads, no | no | RL-6 (section 5.2) |
 | S4 | 88 | `heap` (C) | `vendor/tf-psa-crypto/platform/memory_buffer_alloc.c:68` | Mbed TLS's own allocator over the channel's arena: its buffer, length, first and first free block, its check flag (40 B), and with `MBEDTLS_MEMORY_DEBUG` six counters (48 B) | `MBEDTLS_MEMORY_BUFFER_ALLOC_C` and `MBEDTLS_MEMORY_DEBUG` (`wz_tls_crypto_config.h:120`, :121) | no: it describes the arena | outside | BSS-3, on the coordinator's word (section 5.3) |
@@ -140,14 +140,13 @@ The four images and the release DLL of the verdict (`pico-ship-dll`, no `tls-mbe
 
 ## 5. What each fact becomes, and the bodies deleted
 
-### 5.1 The owner pool (S1): RL's
+### 5.1 The owner pool (S1): RL-6's
 
-PROCESS owners -1,036 E: (a), RL's, ruling 2026-12-22. The receive width is 2 by default; the
-capacity (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16) is apart from the width, and a
-width past the capacity is refused at the open. The package's release profile states a capacity of
-2: that line is the package repository's, and the measurement session writes it once RL's
-one-owner step has landed. The pool stays a static; laying it in the library's context is not
-done. This replacement touches none of its body. Section 4 gives this note's reading of the bytes
+PROCESS owners -1,036 E: (a), RL-6's (step 1 on main), by the ruling of 2026-12-22. The receive
+width is 2 by default; the capacity (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16) is
+apart from the width, and a width past the capacity is refused at the open. The package's release
+profile states a capacity of 2: that line is the package repository's, and RL-6 step 1, which it
+rests on, is on main. The pool stays a static; laying it in the library's context is not done. This replacement touches none of its body. Section 4 gives this note's reading of the bytes
 beside RL-6's.
 
 ### 5.2 The instruments' heads (S3): RL-6's
@@ -271,8 +270,8 @@ S4 if BSS-3 is taken) left beside what replaced it, and no resident page added.
 
 ## 7. Overlaps, debts and questions
 
-- **RL, RL-6, RL-8** (`docs/size/steps/reloc-free.md`): S1 is RL's (section 5.1), S3 RL-6's, S14 and
-  S16 RL-8's. This replacement edits none of their bodies.
+- **RL, RL-6, RL-8** (`docs/size/steps/reloc-free.md`): S1 and S3 are RL-6's (sections 5.1,
+  5.2), S14 and S16 RL-8's. This replacement edits none of their bodies.
 - **PS-1** (`docs/size/steps/host-data.md` section 6, unassigned): the `.data` of
   `process_limits` and of the TLS port.
 - **AO** (`docs/size/steps/listener-face-at-open.md`): AO accounts the pages of the session's block
