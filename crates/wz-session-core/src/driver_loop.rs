@@ -3343,11 +3343,12 @@ impl<'a> LentWalk<'a> {
             #[cfg(feature = "alloc")]
             has_ext: self.has_ext,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            counted: self.counted.as_mut().map(
-                |counted| -> &mut dyn FnMut(&crate::network_message::RecordClass<'_>) {
-                    &mut **counted
-                },
-            ),
+            // Each arm shortens the counter's lifetime to the borrow's, which no map of the
+            // `Option` can.
+            counted: match &mut self.counted {
+                Some(counted) => Some(&mut **counted),
+                None => None,
+            },
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             admit: self
                 .admit
