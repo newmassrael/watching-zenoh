@@ -8,6 +8,7 @@
 # nothing of any implementation: the implementation under test is reached only over the link.
 #
 # A host crate with `std`: a lower tester runs on the test system, never beside the implementation.
+# It depends on nothing of wz, so a test system outside wz links it.
 
 [package]
 name = "wz-conformance-lt"
@@ -28,6 +29,9 @@ path = "src/lib.rs"
 # The test profile's runtime: the system adapter's interface, what crosses it and the logical
 # clock's instants. Its `test` module needs only `std`.
 sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", default-features = false, features = ["std"] }
+# A dial from a chosen source address, which `std` cannot bind before it connects; only the calls
+# every host's sockets have.
+socket2 = "0.6"
 
 [dev-dependencies]
 # A peer that ends its connection with a reset, which `std` cannot ask for (SO_LINGER of zero).

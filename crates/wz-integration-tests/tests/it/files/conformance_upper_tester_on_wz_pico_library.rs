@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use sce_forge_runtime::codec::SceCursor;
 use sce_rust_runtime::test::{Crossing, SystemAdapter};
 use wz_conformance_lt::adapter::LiveAdapter;
-use wz_conformance_lt::clock::WallClock;
+use wz_conformance_lt::clock::{Clock, WallClock};
 use wz_conformance_ut::executor::{text, TMP_VERSION};
 use wz_conformance_ut::tmp::tmp_lower::TmpLower;
 use wz_conformance_ut::tmp::tmp_lower_message::TmpLowerMessage;
