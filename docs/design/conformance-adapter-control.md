@@ -1,0 +1,159 @@
+# The lower tester's adapter control port
+
+Status: accepted by the coordinator on 2026-12-22, with the conditions in the section on decisions.
+
+## What is asked
+
+Three test purposes need the lower tester (LT) to act on its link, or to observe it, in a way
+that no message on the link says:
+
+- TP-BATCH-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-BATCH-1"`): the LT writes
+  one batch as two writes, split inside the second Push.
+- TP-LEASE-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-LEASE-1"`): the
+  implementation closes the link once the lease has run out, so the LT must see the link close.
+- TP-KA-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-KA-1"`) needs the same
+  observation as a failure branch: a close while KeepAlives are expected fails the purpose.
+
+## Why this is not TMP
+
+TMP is the LT talking to the upper tester (UT), and its channel is never the test link
+(`conformance/suite/tmp.toml` @ `which is never the test link's interface`;
+`conformance/suite/pixit.toml` @ `distinct_from = "X-TEST-LINK-INTERFACE"`). The UT sits above the
+implementation's API and never sees the wire. It cannot split a write it does not make, and it
+cannot see a close on a socket it does not own. The LT makes the writes and holds the socket, so
+TMP v2 does not change. The directive goes from the LT's test component to the LT's own system
+adapter.
+
+The test profile already has the door. A system port of a configuration crosses the SCE runtime's
+system adapter, which takes an event schema's message as its value beside a codec's message as
+its octets:
+
+- `vendor/sce/docs/SCE_TEST_PROFILE.md` @ `| The SUT's side of a mapped port |`
+- `vendor/sce/backends/rust/runtime/src/test/run.rs` @ `pub trait SystemAdapter: Send {`
+- `vendor/sce/backends/rust/runtime/src/test/crossing.rs` @ `pub enum Crossing {`
+
+TTCN-3 suites call such a port the adapter control port. What crosses it is recorded and replayed
+like any other crossing (`vendor/sce/backends/rust/runtime/src/test/recorder.rs` @
+`pub struct RecordingAdapter {`), so a split or a close is part of the trace, and a replay
+reproduces the verdict.
+
+## The port and its messages
+
+Each LT component has a third port, `ac`, beside `ut` (TMP) and `link` (wire). Its configuration
+maps it to a system port `ac`. CF-ROUTER-TWO has two LT components and so two `ac` ports, named
+the way their `link` ports are.
+
+The messages are event schemas, shaped like the TMP documents: one union per direction, one
+record per message, and names in lower-case words joined by hyphens. They are declared in
+`conformance/suite/ac.toml` in `tmp.toml`'s format. `crates/wz-conformance-suite` generates
+`conformance/suite/ac/*.scxml` from that file and holds the documents to it, as it does for `tmp/`.
+They need no codec, because they never leave the LT's process.
+
+Out, from the LT to the adapter:
+
+- `split-next-write { at: uint16, gap-us: uint32 }`: the adapter writes the next message the
+  component sends on `link` as two writes. The first is the first `at` octets, counted from the
+  first octet of the length prefix. The second is the rest, `gap-us` microseconds later. Nagle's
+  algorithm is off, so the two writes leave as two segments. An `at` of 0, or one not less than
+  the message's octet count, sends nothing and is a dynamic error. A split still held when the
+  link closes is dropped.
+
+In, from the adapter to the LT:
+
+- `link-closed { how: enum { eof, reset } }`: the implementation closed the link.
+  - `eof` means a read found the end of the stream, inside a message or between two.
+  - `reset` means the stack ended the connection abnormally: ECONNRESET, or any other error a
+    read gives.
+
+  The message is delivered at the instant the adapter saw the close, which the adapter announces
+  through `next_input`. After it, a send on `link` is a dynamic error.
+
+Nothing else is added until a purpose needs it. One later candidate is a `close-link` that the LT
+gives without a Close message.
+
+## The implementation side
+
+The implementation needs nothing new: no API, no UT request and no build switch. Both directives
+act on the LT's own socket.
+
+### A split write
+
+A stream receiver reads the length, then reads until it holds that many octets. Upstream zenoh
+does this in `io/zenoh-transport/src/unicast/link.rs` @
+`self.link.read_exact(&mut len, priority).await?;`. zenoh-pico does it in
+`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `to_read = _z_read_stream_size(&ztu->_common._zbuf);`,
+where it reads again while it holds less than `to_read`. So a batch that arrives in two segments
+is one batch on both, and TP-BATCH-1 observes its two samples.
+
+Upstream's tests do not split a batch on purpose. The nearest tool they have is a TCP relay that
+re-writes what it reads (`io/zenoh-transport/tests/unicast_unresponsive_peer.rs` @
+`async fn spawn_stallable_proxy(`). The adapter is that relay's write side, with the split point
+chosen.
+
+### A link close
+
+Upstream closes the link on lease expiry without a Close message:
+
+1. the RX task bails (`io/zenoh-transport/src/unicast/universal/link.rs` @
+   `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`);
+2. the transport drops the link (`io/zenoh-transport/src/unicast/universal/link.rs` @
+   `.del_link(Link::new_unicast(&rx.link, priorities, reliability))`);
+3. the link is closed with no reason (`io/zenoh-transport/src/unicast/universal/link.rs` @
+   `self.link.close(None).await`; `io/zenoh-transport/src/unicast/link.rs` @
+   `pub(crate) async fn close(&self, reason: Option<u8>) -> ZResult<()> {`).
+
+zenoh-pico sends Close with the reason EXPIRED first
+(`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+`_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`;
+`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+`return _z_unicast_send_close(ztu, reason, false);`).
+
+Upstream's own tests see the close through the manager's list of transports
+(`io/zenoh-transport/tests/unicast_openclose.rs` @
+`// Verify that the transport has been closed also on the router`). That list belongs to the API.
+A conformance LT has only the wire, so it sees the close as an end of stream or a reset on its
+socket, as the relay above does (`io/zenoh-transport/tests/unicast_unresponsive_peer.rs` @
+`Ok(0) | Err(_) => break,`).
+
+### TP-LEASE-1
+
+After the LT's OpenAck, the LT sends nothing. It starts two timers from module parameters: the
+lease less X-TIMER-TOLERANCE-MS, and the lease plus it. This needs the SCE start-timer expression.
+The branches are:
+
+- a Close with reason EXPIRED (5), or a KeepAlive, on `link`: keep waiting, because both
+  implementations conform;
+- `link-closed` on `ac` before the early timer: fail;
+- `link-closed` between the two timers: pass;
+- the late timer expiring: fail.
+
+## Where the code goes
+
+- `conformance/suite/ac.toml` and the generated `conformance/suite/ac/` documents. The generator
+  and its check go in `crates/wz-conformance-suite`, beside its `tmp` one.
+- The LT system adapter goes in `crates/wz-conformance-lt`, which is host only and has `std`. It
+  implements `SystemAdapter` for three system ports:
+  - `link`: TCP, dialling or accepting as `configurations.toml`'s `end` says;
+  - `ut`: the TMP channel, framed as `tmp_stream_frame`;
+  - `ac`: the state above.
+- No crate of wz held an LT system adapter before this one, so it is where every case's wire and
+  TMP are mapped, not only these two directives.
+- The UT crates, `wz-conformance-ut` and `wz-conformance-ut-c`, do not change.
+
+## Decisions and conditions
+
+- `gap-us` is a field of `split-next-write`. A case can still take its value from a module
+  parameter, so a PIXIT item can supply it on top of the field.
+- There is one `ac` port per LT component.
+- `wz-conformance-lt` adds no CI job and no leg. It is a workspace member, so the workspace test
+  layer that already runs every member's tests runs its tests too.
+- The adapter's own tests write a split over loopback TCP and assert, byte by byte, that nothing
+  past octet `at` reaches the peer before the gap has passed. Other tests cover a link closed by
+  `eof` and one closed by `reset`.
+
+## Steps
+
+1. `crates/wz-conformance-lt`: the stream link. It frames batches by the length prefix, makes the
+   split write and classifies the close, with tests for each. It links nothing of SCE yet.
+2. `ac.toml` and the generated `ac/` documents. Then the `SystemAdapter` over the stream link,
+   the TMP channel and `ac`, on a clock that maps the run's logical instants to the wall clock.
