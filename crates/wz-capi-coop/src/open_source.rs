@@ -13,9 +13,7 @@
 //! endpoint from once it is open.
 
 use wz_capi_port::group::GroupJoin;
-#[cfg(wz_on_use)]
-use wz_runtime_coop::faces::EndpointTextRefused;
-use wz_runtime_coop::faces::EndpointTexts;
+use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
 use wz_session_core::limit_binding::UnlentRows;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locator_directory::LocatorText;
@@ -283,12 +281,16 @@ fn write_text(
     role: EndpointRole,
     endpoint: &str,
 ) -> Result<(), Unwritten> {
-    let mut made = LocatorText::new();
-    let Some(kept) = row_text(endpoint, &mut made) else {
-        debug_assert!(false, "an admitted text has a row");
-        return Ok(());
-    };
-    match rows.write(role, kept) {
+    let written = rows.write_made(role, &mut |row| {
+        if row_text_into(endpoint, row) {
+            Ok(())
+        } else {
+            Err(EndpointTextRefused::TooLong {
+                len: endpoint.len(),
+            })
+        }
+    });
+    match written {
         Ok(_) => Ok(()),
         #[cfg(wz_on_use)]
         Err(EndpointTextRefused::NoMemory { bytes }) => {
@@ -301,6 +303,18 @@ fn write_text(
             Ok(())
         }
     }
+}
+
+/// [`row_text`] of `endpoint` written into `row`, handed empty: made there where the text is
+/// made, and its reading copied there otherwise; `false` for a text past a row's room. A text
+/// made is never empty, its scheme heading it, so an empty `row` after the reading is a text read
+/// and not made.
+fn row_text_into(endpoint: &str, row: &mut LocatorText) -> bool {
+    let read = wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint);
+    if row_text_of(endpoint, read, row).is_none() {
+        return false;
+    }
+    !row.is_empty() || wz_session_core::bounded::push_text(row, read).is_ok()
 }
 
 /// The text of `endpoint` its row holds, what its link is kept by and its material found by with
@@ -657,6 +671,28 @@ mod tests {
         let mut made = LocatorText::new();
         let bare = row_text("tls/10.0.0.1:7447", &mut made).expect("a text");
         assert_eq!(bare, "tls/10.0.0.1:7447", "CONTROL");
+    }
+
+    /// An endpoint's text is written into its row as `row_text` reads it: copied where the reading
+    /// makes no text, made there where it makes one; a text past a row's room is refused. Turned
+    /// red by a reading copied over a text made in the row, or a text left out of its row.
+    #[test]
+    fn a_row_s_text_is_written_in_the_row_as_it_is_read() {
+        use super::{row_text_into, LocatorText};
+        let mut row = LocatorText::new();
+        assert!(row_text_into("tcp/10.0.0.1:7447#iface=lo", &mut row));
+        assert_eq!(row.as_str(), "tcp/10.0.0.1:7447#iface=lo");
+        let long = format!("tcp/{}:7447", "h".repeat(MAX_LOCATOR_LEN));
+        assert!(!row_text_into(&long, &mut LocatorText::new()));
+        #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+        {
+            let mut row = LocatorText::new();
+            assert!(row_text_into(
+                "tls/10.0.0.1:7447#enable_mtls=1;garbage",
+                &mut row
+            ));
+            assert_eq!(row.as_str(), "tls/10.0.0.1:7447#garbage", "made in the row");
+        }
     }
 
     /// The texts to listen on are handed out as the open writes them into their rows: in their
