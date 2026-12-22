@@ -276,7 +276,8 @@ receiving thread's Ir a message is 147.4 -> 141.6 at 8 B and 205.9 -> 176.5 at 6
 receiver is ahead of its publisher: a receive takes one batch (2,036 B) and finds the socket empty
 after it, so `poll`/`recvfrom` stays 0.9 to 1.0 on both tips; that `poll` waits for the next
 batch and is no step of this note's. The read that finds nothing after a filled one (`EAGAIN`) is
-0.1 to 0.8 % of the receives, at most 4.6 cycles a message by an upper bound of its cost. Received
+0.1 to 0.8 % of the receives, at most 4.6 cycles a message by an upper bound of its cost read off
+native counts a hybrid CPU's scaling inflated, so a bound still. Received
 equals put on every run: throughput and the cycles a message are the publisher's to set
 (`tx-sys.md`).
 

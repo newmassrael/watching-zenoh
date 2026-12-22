@@ -110,3 +110,73 @@ that reading alone: none is named here.
 No step is chosen, so none is estimated per image; the row's estimate is the range of the steps
 of section 6. No step may add RAM: a send's wait lives on the sending thread's stack now, and a
 socket option adds none.
+
+## 8. The reading (d9, both publishers peers)
+
+With the receiver keeping up, both sending threads make one `sendto` a batch (wz 2,036 B, the
+reference 2,037 B), no short send, no `EAGAIN` and no `sendmsg`; kernel time a message is level and
+the difference is user space (8 B: 737 against 384 user cycles a message, read again without the
+two core types' scaling), which is `LC`'s (section 1).
+
+With the receiver slowed (its CPU shared with a busy loop at `nice 19`) the two part:
+
+- wz: after a short send the sending thread asks again (`EAGAIN`) and waits in `poll` for
+  `POLLOUT` a millisecond, which ends with nothing ready almost always (64 B: 9,760 of 9,931); it
+  then sends again. At the start of a run of short sends (1.4 % of them) its let go also wakes the
+  read task (`write` of the session's `eventfd`), which reads the wake, finds no input, sends the
+  same rest (`EAGAIN`) and waits on the socket for input or room (`poll` of two entries, 100 ms):
+  two threads own one rest.
+- the reference: no wait at all; `sendto` again on each `EAGAIN` (3,947 sends a thousand
+  messages at 8 B against wz's 13).
+
+Throughput there is the receiver's (wz: put equals received), so this case is read on what the
+sending threads do, not on rates.
+
+### 8.1 Why the millisecond's `poll` ends with nothing ready
+
+A stream socket is `POLLOUT` once the free part of its send buffer is at least half of what it
+queues (`include/net/sock.h`: `__sk_stream_is_writeable` is `sk_stream_wspace(sk) >=
+sk_stream_min_wspace(sk)`, the free space `sk_sndbuf - sk_wmem_queued` against
+`sk_wmem_queued >> 1`), that is once it queues at most two thirds of the buffer. A send takes
+bytes whenever anything is free (`__sk_stream_memory_free`: `sk_wmem_queued < sk_sndbuf`), so the
+send that came up short left the buffer full, and `POLLOUT` waits until the peer has acknowledged
+a third of it. The slowed receiver drains about 3.4 KB a millisecond at 8 B (0.24 M messages a
+second, 145 to a batch of 2,036 B), while a third of the buffer is 5.4 KB at its first size
+(`tcp_wmem`'s 16 KiB on the measuring host) and grows with it (to 4 MiB there):
+the millisecond ends first, and the send after it takes what the acknowledgements freed meanwhile,
+`EAGAIN` while they freed none. `tcp_notsent_lowat` is unset there (`4294967295`), so the
+not-sent bound of `tcp_stream_memory_free` plays no part.
+
+## 9. Step 1: the rest has one owner
+
+The rest of a frame a short send left is written by the thread that left it while that thread
+waits for the link's room, and by the read task only once no such send waits:
+
+- a send that waits for its links' room with nothing held (`Session::passes_until_room`) keeps
+  the write of each face its passes find without room (`KeptWrites`, `SiteFacts::keep_write`)
+  and lets it go as a pass finds the face room or its wait ends, however it ends;
+- while a send keeps a link's write, a write left owed wakes no reader (`tell_parts`), and the
+  read's waits and steps read the link as owing nothing (`SiteFacts::owed_to_read`: `look_of`,
+  the seat's entries, the owners' sets, `step_owed`);
+- the last send to let go of it, with the link still owing, wakes the reader under a hold of the
+  place (`FaceSite::hand_over_write`), from which the read waits for the link's room as before.
+
+What stays: the first pass of a send that finds no room lets go before the send keeps, so a run
+of short sends that begins on a link owing nothing still wakes the read once; the read then finds
+the write kept and goes back to its wait for input. A step the read makes for input writes what
+the link owes as it did, under a try of the send half that a send holding it passes. The send's
+look stays a millisecond where other threads send (`ROOM_LOOK_MS`, for the droppable sends that
+would take the room), and section 8.1 is why it ends empty: that wait is the next step's.
+
+Built only where a send waits for room with nothing held beside a read task and a link may be
+left owing (`wz_keeps_writes`: `threads`, a link that keeps its rest, not the one-lock form);
+every other build counts no send and reads `owed_to_read` as `owes_write`. RAM: one byte a face
+in `SiteFacts`, wherever a link may keep its rest (`wz_link_owes`): in the room the struct's
+alignment leaves beside the listening facts (`dialled`, `joins`, `crossing`) in a build that
+listens, a word a face in one that keeps a rest and does not listen. Of the measured images the
+peers listen and the client keeps no rest, so none grows.
+
+Tests: `faces::tests::a_write_kept_by_a_waiting_send_goes_to_the_reader_as_the_last_lets_go`
+(`wz-runtime-coop`), `tests::congestion::stalled_link::
+a_blocking_publish_keeps_its_links_write_from_the_read_while_it_waits` (`wz-capi-coop`, a peer
+that reads nothing).
