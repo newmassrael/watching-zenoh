@@ -14,5 +14,5 @@ deletes = [
     "the reading of every text in the lend's admission under assemble_at",
     "OpenEndpoints::admit's judging closure (admit_text)",
 ]
-adds = ["OpenInput::judged", "OpenEndpoints::judge", "JudgedTexts", "JudgedInput", "text_refusal"]
+adds = ["OpenInput.judged", "OpenEndpoints::judge", "JudgedTexts", "text_refusal"]
 after = ["ST-7c"]
