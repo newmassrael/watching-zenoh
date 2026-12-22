@@ -1,14 +1,23 @@
-title = "the process pools with no page of their own at the open: their heads written in the session's block"
+title = "the process pools at one page at the open: the head, the arena's control and the configs together"
 design = "docs/size/steps/listener-face-at-open.md"
 section = "8.11"
-status = "not-started"
+status = "branch"
+branch = "ao-pools-1222"
+change = "Ifa1a03df2eef9773b31fc1fb1b234faf05303a6d"
 families = ["heap"]
 cases = ["*"]
 owner = "ao-1222"
-# AO's step 4 of 4 still to land, A9 of section 8.8. Release, pico form, after A6: the process
-# pools write 6 pages at the open (0, 88, 92, 93, 914, 915: each pool's head beside its slots).
-# Neither reference has such a region. The heads laid together and written in the pages the
-# session's block already writes: 6 pages to 0 of their own.
+# AO's step 4 of 4, built first. Release, pico form, the twelve limits of section 8.5.1: the
+# process pools wrote 6 pages at the open (0, the context; 88, 92, 93, a config's fields across its
+# 16,792 B slot; 914, the marks of every pool after the slots; 915, the arena's control and the
+# head of the one free block laid over its whole area). Now 1 page (page 0, 588 B) at the open, at
+# the second session's and with ten faces up, listener and dialler alike: the arena's control
+# lies right past the context, the configs' pool is laid first with its marks before its slots,
+# a config's counts, rows and text lie at its front (repr(C)), and the arena writes none of its
+# blocks until one is taken (the untouched tail of the TLSF, dlmalloc's top chunk).
+# The tokens' pool reserves 3.2 MB of the region's 9,859,072 B of addresses (4 sessions x 10,008
+# tokens x 80 B) and writes none of it: the reference product reserves no region ahead, so wz's
+# reservation of addresses is the larger, its resident cost 0 pages.
 estimate = [-128, 128]
-deletes = ["process region pool heads beside their slots (A9, rss C3)"]
+deletes = ["Tlsf::new over one span", "the free block Tlsf::new laid over the whole area", "the one marks array after every pool's slots and Pools::marks", "ChunkTable::give_place's out callback", "the classes laid in the order of their numbers alone", "the config's field order the compiler chose"]
 after = ["AO"]

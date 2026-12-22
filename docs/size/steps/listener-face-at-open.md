@@ -523,12 +523,21 @@ origin/main `76754640715` and at branch `ao-a8h-1222` (A6, A7, A8), each one run
 | process pools at the open | 7 | 7 | 6 | 6 |
 | receive thread's stack, open / faces up | 3 / 15 | 2 / 3 | 3 / 15 | 2 / 3 |
 
+`AO-pools` (branch `ao-pools-1222`, over `ao-row-1222`) reads the process pools at 1 page in the
+release build, page 0 with 588 B written, at the open, at a second session's and with ten faces
+up, for the listener and the dialler alike: the arena's control lies right past the context, the
+configs' pool is laid first with its marks before its slots, a config's counts, rows and text lie
+at its front, and the arena writes none of its blocks until one is taken (the untouched tail).
+
 - The receive thread's 15 pages of section 8.10 are the debug build's moves of values by copy
   (the measurement session read `SessionInitParams`, 1,072 B, moved 22 times); the release build
   writes 3, against the reference product's 2 dialling and 3 listening and zenoh-pico's 2 (its
-  deepest write 7,944 B). The depth with faces up is the wait's walk over the faces
-  (`face_entries`, `row_wait`, `placed_wait` and their callers); the handshake's branch is the
-  stack lane's (`ST-7`).
+  deepest write 7,944 B, its own frames 1,600 B). d9's release chain puts the third page at a link's
+  placing, not at the wait: `begin_handshake` 768 > `place_link_session` 1,824 > `place_actions`
+  1,216 > `init_core` 48 > its copy of `SessionInitParams` (1,072 B) to the heap, 9,448 B deep,
+  wz's own frames 4,920 B; the wait's walk taking a KeepAlive is 7,392 B, 2 pages. Two pages need
+  1,256 B off the placing: the stack lane's `ST-8d` (the parameters built once at the open) takes
+  1,072 and `AO-rx-stack` the other 184 or more, the stage and the built wire handed back by value.
 - The release build writes the image head's pages 0, 2, 3 and 4 where the debug build writes 0, 3
   and 4: its written spans run 0 to 83 and 12,208 to 19,032 B, so the state region's fields lie in
   another order (the session keys' 12,064 B ahead of the places). A8's page (6) is off in both.
@@ -541,15 +550,18 @@ twin's figures of section 8.6):
 | wz's process now | 276 | 296 | 296 | 316 |
 | the reference product's process | 148 | 168 | 148 | 168 |
 | AO's cells now: the receive thread's stack, the block, the pools | 136 | 156 | 148 | 176 |
+| the same with `AO-pools` (pools 6 pages to 1) | 116 | 136 | 128 | 156 |
 | the reference's same cells, the most they hold with its total | 36 | 52 | 32 | 52 |
-| AO's target: stack + block with the pools | 28 (8 + 20) | 36 (12 + 24) | 32 (8 + 24) | 40 (12 + 28) |
-| under the reference's cells by | 8 | 16 | 0 | 12 |
+| AO's target: stack + block + pools | 32 (8 + 20 + 4) | 40 (12 + 24 + 4) | 36 (8 + 24 + 4) | 44 (12 + 28 + 4) |
+| under the reference's cells by | 4 | 12 | -4 | 8 |
+| with ping's two tables on one page (`AO-block-rows`) | | | 32, 0 | |
 
-The block's target is the cells of section 8.9 with the pools written in its pages: the state 2
-pages, the link's buffers 2 at the open and 1 a face more, a page of each table used (pub 1, sub 1,
-ping 2, pong 2). zenoh-pico's heap and executor stack of a TCP round trip are 28 + 8 = 36 KiB
-(`docs/design/rss-parity.md` section 1): AO's cells are under it for pub and ping, equal for sub,
-4 over for pong. The rest of the process's gap is the stack lane's (`ST-*`) and the reloc-free
+The block's target is the cells of section 8.9: the state 2 pages, the link's buffers 2 at the open
+and 1 a face more, a page of each table used (pub 1, sub 1, ping 2, pong 2); the pools keep their
+one page, the context's, since the region is mapped apart from the block. Ping is over its cell by
+4 until `AO-block-rows` lays its two tables on one page, and then equal to it, not under. zenoh-pico's
+heap and executor stack of a TCP round trip are 28 + 8 = 36 KiB (`docs/design/rss-parity.md`
+section 1): AO's cells are under it for pub, equal for sub. The rest of the process's gap is the stack lane's (`ST-*`) and the reloc-free
 lane's (`RL-*`): RELRO 12, `.bss` 4, a 4 KiB mapping, the main thread's stack.
 
 What is not passed, and why: the receive thread's stack matches both references and goes no lower
@@ -563,7 +575,7 @@ session reads zenoh-pico listening.
 
 | row | cell | release pages now | after |
 |-----|------|------------------:|------:|
-| `AO-rx-stack` | the receive thread's stack with faces up | 3 | 2 dialling, 3 listening |
+| `AO-rx-stack` | the receive thread's stack at a link's placing | 3 | 2 |
 | `AO-head` | the image head: the state region in a stated order, the keys' blocks past it | 4 | 2 |
 | `AO-block-rows` | the rows the open writes beside the state (pages 537, 545, 546, 560) | 4 | 2, 1 a face more |
-| `AO-pools` | the process pools' heads, written in the block's pages | 6 | 0 of their own |
+| `AO-pools` | the process pools: the context, the arena's control and the configs together | 6 | 1 (measured) |
