@@ -295,7 +295,8 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-5 | a dial hands the program its endpoint's own text, as zenoh-pico's open takes its locator's | the address written again under the dial (`begin_at`'s text for a dial, with the host library's `inet_ntop` under it) | about -2,328 |
 
 Each step lands as it is ready and is read by the measuring session at its tip; its deltas go in
-the row.
+the row. Order: S2Q-5, then S2Q-1b and S2Q-1c, then S2Q-4 once the ST lane's steps that write the
+same files have landed, then S2Q-2 and S2Q-3.
 
 ### 5.4 ST-8i withdrawn
 
@@ -323,9 +324,11 @@ keeps the unit at it.
 
 ## 7. Completion
 
-Judged at S2Q-5: session 2 at most 8,900 B in every phase of the scene, under zenoh-pico's 8,960 B and the
-compared library's 9,776 B; no Request handed under a walk in any build; no old body beside its
-replacement; the four images not grown over the replacement; RAM not grown; every step's tests
+Judged at the last step: session 2 at most 8,900 B in every phase of the scene, under zenoh-pico's
+8,960 B and the compared library's 9,776 B; one reader of a Request, the lend's, with no
+`lend_kept_request` and no Request arm in the walk of any build (the three readers S2Q-1 leaves
+are a state between its steps, which S2Q-1b and S2Q-1c end next, after S2Q-5 and before S2Q-4);
+no old body beside its replacement; the four images not grown over the replacement; RAM not grown; every step's tests
 green.
 
 ### 7.1 Tests
