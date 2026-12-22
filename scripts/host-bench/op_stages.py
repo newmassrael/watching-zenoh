@@ -984,6 +984,11 @@ def cmd_selftest() -> int:
     expect("the committed rules: a reply's parts handed to the link are the peer's send",
            on_peer.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>::dispatch_reply_parts"),
            "send")
+    expect("the committed rules: a queryable's key judged against the query's is the peer's trigger",
+           on_peer.stage("<wz_keyexpr_match::KeyFacts>::of"), "trigger")
+    expect("the committed rules: the query's Final the link is handed is the peer's reply-encode",
+           on_peer.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>::send_response_final"),
+           "reply-encode")
     on_pico_peer = Classifier(committed, "get-peer", "P")
     expect("the committed rules: zenoh-pico's counts are handed to their callers on the peer",
            on_pico_peer.stage("_z_rc_decrease_weak"), CALLER)

@@ -452,6 +452,8 @@ get	W	@caller	<wz_own::count::DynCount>::retain
 get	W	@caller	<wz_capi_port::WireKey as core::ops::drop::Drop>::drop
 get	W	@caller	*faces::FaceSite<*>::taken_called
 get	W	final	*EngineHold<*>::into_let_go::give_back
+get	W	@caller	<wz_own::owed::Owed<*> as core::clone::Clone>::clone
+get	W	@caller	*faces::FaceSite<*>::let_go_called
 # The peer of a get, the queryable it asks (op_stages.py read --role peer): its window per query answered,
 # read, decoded, handed to the queryable (trigger), its reply laid out (reply-encode) and sent. The send
 # rules come ahead of the read rules, as the op's request rules do, so a link's write is not read as its read.
@@ -532,6 +534,13 @@ get-peer	P	trigger	_z_value_move
 get-peer	P	trigger	_z_session_weak_upgrade_if_open
 get-peer	P	trigger	_z_session_is_closed
 get-peer	P	reply-encode	_z_session_send_reply_final*
+get-peer	P	trigger	_z_encoding_move
+get-peer	P	trigger	_z_parameters_has_anyke
+get-peer	P	trigger	z_slice_*
+get-peer	P	reply-encode	_z_declared_keyexpr_alias_to_wire
+get-peer	P	reply-encode	_z_zint_len
+get-peer	P	reply-encode	_z_id_len
+get-peer	P	@caller	_z_bytes_len
 get-peer	P	@caller	_z_rc_*
 get-peer	W	send	*SessionLinkActions*>::dispatch_network_message_in*
 get-peer	W	send	*SessionLinkActions*>::write_n_msg
@@ -673,4 +682,14 @@ get-peer	W	trigger	wz_session_core::query::admit_reply
 get-peer	W	trigger	wz_capi_coop::engine::direct::keep_final*
 get-peer	W	trigger	<wz_capi_pico::bytes::*
 get-peer	W	trigger	wz_capi_pico::process_pool::*
+get-peer	W	send	<wz_capi_coop::engine::replay::Answer<*>::send_to
+get-peer	W	send	wz_capi_coop::engine::group_at::*
+get-peer	W	trigger	<wz_keyexpr_match::*
+get-peer	W	trigger	<wz_capi_coop::engine::reach::ReachEngine<*>::reach
+get-peer	W	reply-encode	*engine::Session<*>::end_answer*
+get-peer	W	reply-encode	*SessionLinkActions*>::send_response_final
+get-peer	W	reply-encode	<wz_session_core::lent_control::*
+get-peer	W	@caller	wz_session_core::bounded::remove_row_at
+get-peer	W	@caller	<wz_session_core::byte_cells::CountedByteCells<*>::claim
+get-peer	W	@caller	* as wz_runtime_coop::pump_rows::RowStore>::row
 get-peer	W	@caller	<wz_heap::*
