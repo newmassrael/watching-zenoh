@@ -224,6 +224,9 @@ const MEMBERS: usize = LinkMember::ALL.len();
 /// ([`LinkSettings::with_endpoint_config`]).
 const ENDPOINT_WORDS: usize = LinkSettings::ENDPOINT_KEYS.count();
 
+/// Those keys as the bits of their set, the form the words' type keeps it in.
+const ENDPOINT_BITS: u64 = LinkSettings::ENDPOINT_KEYS.bits();
+
 impl LinkMember {
     /// Every member, in the order of the table.
     const ALL: &'static [Self] = &[
@@ -604,7 +607,7 @@ impl LinkSettings {
     #[cfg(feature = "link-times")]
     fn with_endpoint_times(
         mut self,
-        words: &crate::locator_grammar::PickedWords<'_, ENDPOINT_WORDS>,
+        words: &crate::locator_grammar::PickedWords<'_, ENDPOINT_BITS, ENDPOINT_WORDS>,
     ) -> Self {
         use crate::locator_grammar::LinkKey;
         let number = |key| words.get(key).and_then(|word| word.parse::<u64>().ok());
@@ -740,9 +743,8 @@ impl LinkSettings {
         use crate::locator_grammar::{endpoint_config, read_link_words, PairRule};
         // The words of the keys read alone: the frame of a link's open holds no room for the
         // reading of every key of the build.
-        let words = read_link_words::<ENDPOINT_WORDS>(
+        let words = read_link_words::<ENDPOINT_BITS, ENDPOINT_WORDS>(
             endpoint_config(endpoint),
-            Self::ENDPOINT_KEYS,
             PairRule::OF_THE_BUILD,
         );
         let (written, _) = words.rows();
