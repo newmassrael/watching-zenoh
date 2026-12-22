@@ -14664,7 +14664,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds { lookup, ..holds };
         #[cfg(feature = "runtime-plan")]
-        let plan = laid_out.write(OpenPlan::blank());
+        let plan = OpenPlan::blank_in(laid_out);
         #[cfg(not(feature = "runtime-plan"))]
         let plan = laid_out.write(ArenaPlan::vacant());
         lay_out_open(plan, &holds, shape, limits)?;

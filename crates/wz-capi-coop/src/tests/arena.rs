@@ -4774,6 +4774,24 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums() {
     assert_eq!(taken, open);
 }
 
+/// An open's blank plan made in the place the open keeps it is the blank plan, and the plan handed
+/// back is the one in that place, so the open lays its rows out there. Turned red by a
+/// `blank_in` that writes another plan, or hands back a plan other than the one it wrote.
+#[cfg(feature = "runtime-plan")]
+#[test]
+fn an_open_s_blank_plan_made_in_place_is_the_blank_plan() {
+    let mut place = core::mem::MaybeUninit::uninit();
+    let made: *const crate::arena::OpenPlan = crate::arena::OpenPlan::blank_in(&mut place);
+    assert_eq!(
+        made,
+        place.as_ptr(),
+        "the plan handed back is the one in the place"
+    );
+    // SAFETY: `blank_in` wrote the whole plan into `place`.
+    let made = unsafe { place.assume_init() };
+    assert_eq!(made, crate::arena::OpenPlan::blank());
+}
+
 /// Where sessions report their memory, an open's plan keeps every row it lays out, and the rows it
 /// keeps are the bytes it reserves by: what the report reads adds up to what the open took. Turned
 /// red by an open's plan that keeps no row or fewer than it laid out (`OpenPlan` of fewer than

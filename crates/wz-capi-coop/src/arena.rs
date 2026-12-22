@@ -2360,9 +2360,8 @@ pub(crate) type OpenPlan = ArenaPlan<
 
 impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// A plan of no rows, the place an open lays its plan out in ([`Self::count`]), listing the
-    /// first `ROWS` rows it lays out: out of line, so the plan is made where its caller keeps it.
+    /// first `ROWS` rows it lays out. An open makes it where it keeps it ([`Self::blank_in`]).
     #[cfg(feature = "runtime-plan")]
-    #[inline(never)]
     pub(crate) const fn blank() -> Self {
         Self {
             rows: ListedRows::UNLAID,
@@ -2373,6 +2372,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             session: SessionRows::NONE,
             places: PlaceRows::NONE,
         }
+    }
+
+    /// [`Self::blank`] made in `place`, where an open keeps its plan: written there by this frame,
+    /// which ends before the plan is laid out, so no frame the laying out runs under holds a plan
+    /// of its own to move into `place`.
+    #[cfg(feature = "runtime-plan")]
+    #[inline(never)]
+    pub(crate) fn blank_in(place: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        place.write(Self::blank())
     }
 
     /// Lay out on this plan, [`ArenaPlan::vacant`] or an open's blank plan as made, the rows of a
