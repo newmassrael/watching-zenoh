@@ -1371,26 +1371,27 @@ pub struct LinkConfigRead<'a> {
 /// pair walked once by `rule`, the value it takes of each key of `keys` kept as written and then
 /// read into the key's member, so a value `rule` does not take is not judged. A pair of a key
 /// outside `keys` is told as left, and a value a key's row refuses as bad, so a caller reads the
-/// whole span by one walk whatever it asks of it. The reading is made where the caller keeps it
-/// ([`read_link_config_in`]).
-#[inline]
+/// whole span by one walk whatever it asks of it. Out of line, as the reading it hands back is
+/// made in [`read_link_config_in`]: inlined, each caller would hold the place and its copy, and
+/// the reading's start, in its own frame and its own code. A caller that keeps the reading where
+/// it reads it calls [`read_link_config_in`] itself.
+#[inline(never)]
 pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkConfigRead<'_> {
-    let mut read = LinkConfigRead::default();
-    read_link_config_in(config, keys, rule, &mut read);
-    read
+    let mut place = core::mem::MaybeUninit::uninit();
+    *read_link_config_in(config, keys, rule, &mut place)
 }
 
-/// [`read_link_config`] of `config` written into `read`, whatever it held: every field of it
-/// the reading's. Out of line, one body for every caller, and writing where the caller keeps the
-/// reading, so no frame of the reading holds one of its own to hand back.
+/// [`read_link_config`] of `config` written into `place`, where its caller keeps it: every field
+/// of it the reading's. Out of line, one body for every caller, so no frame of the reading holds
+/// one of its own to hand back.
 #[inline(never)]
-pub fn read_link_config_in<'a>(
+pub fn read_link_config_in<'a, 'p>(
     config: &'a str,
     keys: LinkKeys,
     rule: PairRule,
-    read: &mut LinkConfigRead<'a>,
-) {
-    *read = LinkConfigRead::default();
+    place: &'p mut core::mem::MaybeUninit<LinkConfigRead<'a>>,
+) -> &'p mut LinkConfigRead<'a> {
+    let read = place.write(LinkConfigRead::default());
     let extent = walk_pairs(config, keys, rule, Some(&mut read.words));
     read.left = extent.left;
     read.malformed = extent.malformed;
@@ -1400,6 +1401,7 @@ pub fn read_link_config_in<'a>(
             read.bad.get_or_insert(bad);
         }
     }
+    read
 }
 
 /// What a walk of a span read of it apart from the values it took: how far a reader of the same
@@ -1801,22 +1803,22 @@ mod tests {
     #[test]
     #[cfg(feature = "link-settings")]
     fn a_reading_written_in_place_is_the_span_s_alone() {
-        use super::{read_link_config_in, LinkConfigRead, LinkKey, PairRule, BATCH_KEYS};
-        let mut read = LinkConfigRead::default();
-        read_link_config_in(
-            "batch_size=x;batching=off",
-            BATCH_KEYS,
-            PairRule::ZENOH,
-            &mut read,
-        );
-        assert!(read.bad.is_some());
-        assert!(read.row.unbatched);
-        read_link_config_in("batch_size=512", BATCH_KEYS, PairRule::ZENOH, &mut read);
+        use super::{read_link_config, read_link_config_in, LinkKey, PairRule, BATCH_KEYS};
+        use core::mem::MaybeUninit;
+        let earlier = read_link_config("batch_size=x;batching=off", BATCH_KEYS, PairRule::ZENOH);
+        assert!(earlier.bad.is_some());
+        assert!(earlier.row.unbatched);
+        let mut place = MaybeUninit::new(earlier);
+        let read = *read_link_config_in("batch_size=512", BATCH_KEYS, PairRule::ZENOH, &mut place);
         assert_eq!((read.row.batch, read.row.unbatched), (Some(512), false));
         assert_eq!(read.bad, None);
         assert_eq!(read.words.get(LinkKey::Batching), None);
         assert_eq!(read.words.get(LinkKey::BatchSize), Some("512"));
         assert_eq!((read.left, read.malformed, read.taken), (false, false, 14));
+        assert_eq!(
+            read,
+            read_link_config("batch_size=512", BATCH_KEYS, PairRule::ZENOH)
+        );
     }
 
     /// A link's span is read in one walk by upstream's rule: the first value of each key of the set
