@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -420,6 +421,107 @@ pub fn check_ats(structure: &Structure, ats: &AtsFile) -> Vec<String> {
     out
 }
 
+/// The namespace of SCE's extension elements and attributes.
+const SCE_NAMESPACE: &str = "http://sce.dev/ext";
+
+/// What [`check_imports`] found: how many imports it read, and every one that does not hold.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ImportCheck {
+    pub imports: usize,
+    pub violations: Vec<String>,
+}
+
+/// Every `<sce:import>` of the SCE documents under `dir`, at any depth, held to what it names: its
+/// `src`, read from the importing document's directory, is a document whose root states the
+/// `sce:kind` the import gives. A violation is named by the importing document's path below
+/// `dir`. SCE refuses the same imports when it reads the suite; this finds them where no SCE build
+/// reads the documents.
+pub fn check_imports(dir: &Path) -> ImportCheck {
+    let mut check = ImportCheck::default();
+    let mut documents = Vec::new();
+    scxml_files(dir, &mut documents, &mut check.violations);
+    documents.sort();
+    for path in &documents {
+        let at = path.strip_prefix(dir).unwrap_or(path).display().to_string();
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                check.violations.push(format!("{at}: cannot be read: {e}"));
+                continue;
+            }
+        };
+        let document = match roxmltree::Document::parse(&text) {
+            Ok(document) => document,
+            Err(e) => {
+                check.violations.push(format!("{at}: is not XML: {e}"));
+                continue;
+            }
+        };
+        let imports = document
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name((SCE_NAMESPACE, "import")));
+        for import in imports {
+            check.imports += 1;
+            let (Some(kind), Some(src)) = (import.attribute("kind"), import.attribute("src"))
+            else {
+                check
+                    .violations
+                    .push(format!("{at}: an import that states no kind or no src"));
+                continue;
+            };
+            let target = path.parent().unwrap_or(dir).join(src);
+            match root_kind(&target) {
+                Err(why) => check
+                    .violations
+                    .push(format!("{at}: imports {src}, which {why}")),
+                Ok(found) if found != kind => check.violations.push(format!(
+                    "{at}: imports {src} as kind {kind}, and its kind is {found}"
+                )),
+                Ok(_) => {}
+            }
+        }
+    }
+    check
+}
+
+/// The `sce:kind` the root of the document at `path` states, or why there is none.
+fn root_kind(path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot be read: {e}"))?;
+    let document = roxmltree::Document::parse(&text).map_err(|e| format!("is not XML: {e}"))?;
+    document
+        .root_element()
+        .attribute((SCE_NAMESPACE, "kind"))
+        .map(str::to_owned)
+        .ok_or_else(|| "states no sce:kind".to_owned())
+}
+
+/// Every `.scxml` file under `dir`, at any depth, into `found`; a directory that cannot be read
+/// into `violations`.
+fn scxml_files(dir: &Path, found: &mut Vec<PathBuf>, violations: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            violations.push(format!("{}: cannot be read: {e}", dir.display()));
+            return;
+        }
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                violations.push(format!("{}: cannot be read: {e}", dir.display()));
+                continue;
+            }
+        };
+        if path.is_dir() {
+            scxml_files(&path, found, violations);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("scxml") {
+            found.push(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,6 +548,45 @@ guard = "60s"
 
     fn committed() -> (Suite, Structure) {
         (Suite::committed().unwrap(), Structure::committed().unwrap())
+    }
+
+    #[test]
+    fn the_committed_documents_import_what_is_there() {
+        let check = check_imports(&wz_codegen_build::data_dir("conformance/suite/ats"));
+        assert!(check.violations.is_empty(), "{:#?}", check.violations);
+        assert!(check.imports >= 3, "{check:?}");
+    }
+
+    #[test]
+    fn an_import_of_no_document_or_of_another_kind_is_refused() {
+        let dir = wz_codegen_build::ScratchDir::new("ats-imports");
+        let document = |name: &str, kind: &str, imports: &str| {
+            let text = format!(
+                "<scxml xmlns=\"http://www.w3.org/2005/07/scxml\" \
+                 xmlns:sce=\"http://sce.dev/ext\" version=\"1.0\" \
+                 sce:kind=\"{kind}\" name=\"{name}\">{imports}</scxml>"
+            );
+            std::fs::write(dir.path().join(format!("{name}.scxml")), text).unwrap();
+        };
+        document("schema", "event-schema", "");
+        document(
+            "port",
+            "test-port-type",
+            "<sce:import kind=\"codec\" src=\"schema.scxml\" as=\"S\"/>\
+             <sce:import kind=\"codec\" src=\"absent.scxml\" as=\"A\"/>\
+             <sce:import kind=\"event-schema\" src=\"schema.scxml\" as=\"E\"/>",
+        );
+        let check = check_imports(dir.path());
+        assert_eq!(check.imports, 3);
+        assert_eq!(check.violations.len(), 2, "{:#?}", check.violations);
+        refused(
+            &check.violations,
+            "port.scxml: imports schema.scxml as kind codec, and its kind is event-schema",
+        );
+        refused(
+            &check.violations,
+            "port.scxml: imports absent.scxml, which cannot be read",
+        );
     }
 
     #[test]

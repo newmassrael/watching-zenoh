@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn every_generated_unit_is_a_module() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/wz-conformance-ut");
+        let dir = wz_codegen_build::data_dir("out/wz-conformance-ut");
         let mut written: Vec<String> = std::fs::read_dir(dir)
             .expect("read the generated units")
             .map(|entry| {

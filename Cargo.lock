@@ -4934,6 +4934,7 @@ dependencies = [
 name = "wz-conformance-suite"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
  "serde",
  "sha2",
  "toml 0.9.12+spec-1.1.0",
@@ -4945,6 +4946,7 @@ name = "wz-conformance-ut"
 version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
+ "wz-codegen-build",
 ]
 
 [[package]]

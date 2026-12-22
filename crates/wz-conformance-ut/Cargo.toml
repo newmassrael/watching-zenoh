@@ -30,5 +30,9 @@ path = "src/lib.rs"
 # `alloc` for their `encode_to_vec`, as this crate has an allocator.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = ["alloc"] }
 
+[dev-dependencies]
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
+
 [lints]
 workspace = true
