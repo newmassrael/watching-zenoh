@@ -24,7 +24,6 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::DoorPut;
 use super::{app_links, client_config, config_zid, AppLinks};
 use crate::{CoopConfig, EngineHold, Session};
 
@@ -508,6 +507,7 @@ mod puts_beside_a_group {
 
     use super::*;
     use crate::tests::group_stack::{member_config, GROUP};
+    use crate::tests::DoorPut;
 
     const KEY: &str = "demo/app/beside";
 

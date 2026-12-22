@@ -31,6 +31,7 @@ use wz_session_core::WhatAmI;
 use super::get::remote_get;
 use super::listen::host;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+#[cfg(feature = "push")]
 use super::DoorPut;
 use super::{client_config, config_zid, shared_dictionary_policy, CatchAll, Command, ROUTER_ZID};
 use crate::EngineHold;

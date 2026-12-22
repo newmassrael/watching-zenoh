@@ -39,13 +39,16 @@ use wz_session_core::WhatAmI;
 use super::get::remote_get;
 use super::get::{ask, Leg};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
-#[cfg(any(
-    wz_send_lock,
-    all(
-        debug_assertions,
-        not(feature = "host-sys"),
-        wz_face_places,
-        feature = "shared-key-ids"
+#[cfg(all(
+    feature = "push",
+    any(
+        all(feature = "std", wz_send_lock),
+        all(
+            debug_assertions,
+            not(feature = "host-sys"),
+            wz_face_places,
+            feature = "shared-key-ids"
+        )
     )
 ))]
 use super::DoorPut;

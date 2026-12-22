@@ -13,7 +13,6 @@ use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
-use super::DoorPut;
 use super::{open, until, CatchAll, Router};
 
 /// A subscriber whose callback does nothing.
@@ -1061,6 +1060,7 @@ mod prepared {
     use wz_session_core::WhatAmI;
 
     use super::super::plain_put::{prepared, way_with};
+    use super::super::DoorPut;
     use super::super::{
         client_config, config_zid, open, open_with, until, way_on_host, CatchAll, Engine, Router,
     };
