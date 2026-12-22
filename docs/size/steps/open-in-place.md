@@ -315,6 +315,17 @@ ST-8d1 alone takes about 500 off this branch, to about 6,330, under the assemble
 s1 is then that branch's, 6,504, under the compared library's 6,624. ST-8d and ST-8e take the
 branch to about 4,000 **E**.
 
+Measured at ST-8d1 (2a69f6a1a65) **M**: `with_endpoint_config` 608 to 400 and the reading's rows
+out of line (`rows_of` 264 under it), s1 6,712: the branch is 6,712, still the peak, as the
+records' 1,672 stay in `place_link_session`. Its code and what pays it back:
+
+| code (MT .text) | B | paid back by | the body deleted |
+|---|---:|---|---|
+| `rows_of` over every key of the table, against `read_link_config_in`'s loop | +914, -516 | ST-8d1 (after the measure) | the loop over keys with no row: `rows_of` reads the four that have one |
+| `with_endpoint_config`'s walk in place of the reading's call | +412 | ST-8e1, ST-8d | the records' three moves of 1,672 B and the parameters' copy in the same frame |
+| `read_open` +180, `walk_pairs` +139, the readers of a text +245 | +564 | ST-8e1, ST-8d | as above |
+
+
 The input read twice deletes the input and `Stated` from `place_session` (to about 820) but
 measures in a read's frame above the assembly that holds them again with the measure's own values
 (`Measured` 336): 820 + 450 + about 1,900 + 632 = 3,802 B with the walk under the measure, 3,170 B

@@ -1412,8 +1412,17 @@ impl<'a, const KEYS: u64, const N: usize> PickedWords<'a, KEYS, N> {
     }
 }
 
+/// The keys that have a row (`LinkKey::read_into`), in the table's order ([`LinkKey::DECLARED`]),
+/// which is the order the first refusal among them is told in.
+const ROW_KEYS: [LinkKey; 4] = [
+    LinkKey::SoSndbuf,
+    LinkKey::SoRcvbuf,
+    LinkKey::BatchSize,
+    LinkKey::Batching,
+];
+
 /// [`PickedWords::rows`] of the words `words` of the keys `keys`, each at its row among them:
-/// one body for every set kept.
+/// one body for every set kept, which reads the keys that have a row alone.
 #[inline(never)]
 fn rows_of<'a>(
     keys: LinkKeys,
@@ -1421,7 +1430,7 @@ fn rows_of<'a>(
 ) -> (LinkConfigRow, Option<BadStreamBuffer<'a>>) {
     let mut row = LinkConfigRow::default();
     let mut bad = None;
-    for key in LinkKey::TABLE {
+    for key in ROW_KEYS {
         let word = if keys.has(key) {
             words.get(keys.rank(key)).copied().flatten()
         } else {

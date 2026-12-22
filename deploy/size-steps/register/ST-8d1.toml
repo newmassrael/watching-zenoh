@@ -13,6 +13,16 @@ owner = "stack-paths-1221"
 # (LinkConfigRead, 496 of its 608) to read the 8 keys of a link's statement; it now keeps those
 # 8 words alone (PickedWords, 136) and calls the walk itself. About -500 on that branch, to about
 # 6,330, under the assemble branch's 6,504: s1 then 6,504 (-320).
+# Measured at 2a69f6a1a65 against ST-8b4 (1bbfefd1f8f, whose set was a field of the words,
+# gave s1 6,728, .text +2,720 and place_session +192; the set made a constant of the type took
+# both back): with_endpoint_config 608 to 400, read_link_config_in 160 to 128, walk_pairs 160
+# to 176, rows_of 288 new, place_session 3,584 unchanged; s1 6,824 to 6,712 (-112), s2 11,720
+# unchanged, the peak still the link branch (place_link_session 3,792 > with_endpoint_config
+# 400 > rows_of 264). MT .text +1,376 by symbol: rows_of +914 against read_link_config_in -516
+# (the rows' loop moved out, over every key of the table), with_endpoint_config +412 (the walk
+# called in place of the reading), read_open +180, walk_pairs +139, tls source +98, eight
+# readers of a text +147. Paid back by rows_of read over the four keys that have a row
+# (ST-8d1, after this measure) and by the moves ST-8e1 deletes; judged at the replacement's end.
 estimate = [-500, -320]
 deletes = [
     "with_endpoint_config's place of a reading of every key (LinkConfigRead) and its call of read_link_config_in",
