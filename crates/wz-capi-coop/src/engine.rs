@@ -3555,6 +3555,10 @@ pub(crate) struct Takes {
     /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     #[cfg(any(feature = "push", all(feature = "listen", wz_face_places)))]
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
+    /// The walks of a set of faces a pass of a publish's legs made (`Session::walk_face_legs`): none
+    /// where the set names one face, whose leg is sent with no walk (`Session::leg_at_place`).
+    #[cfg(wz_face_writes)]
+    pub(crate) face_walks: core::sync::atomic::AtomicUsize,
     /// The reads of what a link kept of a send's chain before a pass sent to it again
     /// (`Session::kept_before`).
     #[cfg(all(

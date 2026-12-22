@@ -2340,7 +2340,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The legs of a prepared put (`Self::put_prepared`) where each face's leg is sent apart: each
     /// face of `reached` with its own send place held, dropped once its wait is spent as the
-    /// take's put is (`Self::put_on_faces`), by the take's own passes (`Self::legs_unheld`).
+    /// take's put is (`Self::put_on_faces`), by the take's own passes (`Self::legs_unheld`). A
+    /// put whose take reached one face is sent that face's leg with no set walked
+    /// (`Self::leg_unheld_at`).
     #[cfg(wz_face_places)]
     #[inline(always)]
     pub(in crate::engine) fn send_prepared(
@@ -2350,7 +2352,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
     ) -> Result<usize, FanoutError> {
         let wait = SendWait::of(droppable);
-        wait.answer(self.legs_unheld(Leg::Kept(leg), reached, &wait))
+        // A put judged on all of its faces together judges them before any is sent
+        // (`Self::held_past_first`), one face or more.
+        #[cfg(wz_drops_whole)]
+        let lead = reached
+            .only()
+            .filter(|_| !(droppable && self.drops_whole()));
+        #[cfg(not(wz_drops_whole))]
+        let lead = reached.only();
+        let sent = match lead {
+            Some(at) => self.leg_unheld_at(Leg::Kept(leg), reached, at, &wait),
+            None => self.legs_unheld(Leg::Kept(leg), reached, &wait),
+        };
+        wait.answer(sent)
     }
 
     /// `put`'s legs sent as its plan prepared them (`HeldPuts::read`) where every face shares
@@ -3181,10 +3195,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return first;
         }
+        self.legs_until_room(legs, first, no_room)
+    }
+
+    /// [`Self::legs_unheld`] of a put whose take reached the one face at place `at`
+    /// ([`DroppedOn::only`]), not judged whole: its first pass is that face's leg, sent as a pass
+    /// sends each (`Self::leg_at_place`) with no set walked, and a face with no room for it is
+    /// waited for as every pass's is (`Self::legs_until_room`).
+    #[cfg(wz_face_places)]
+    #[inline(always)]
+    fn leg_unheld_at(
+        &self,
+        leg: Leg<'_, '_>,
+        reached: &DroppedOn,
+        at: usize,
+        wait: &SendWait,
+    ) -> Result<usize, FanoutError> {
+        let legs = UnheldLegs {
+            leg,
+            reached,
+            wait,
+            sender: self.chain_sender(),
+            droppable: wait.droppable(),
+        };
+        let mut no_room = DroppedOn::none(reached.as_of());
+        let first = self.leg_at_place(legs.droppable, reached, at, &mut |tx| {
+            self.leg_on_link(legs, FaceSend::Probe, None, tx, &mut no_room)
+        });
+        if no_room.is_empty() {
+            return first;
+        }
+        self.legs_until_room(legs, first, no_room)
+    }
+
+    /// The passes of a put's legs after its first (`Self::legs_unheld`), which came to `first`
+    /// and found no room on the faces `no_room` names: each a pass of the one body
+    /// (`Self::unheld_pass`) over the faces the wait offers the leg again to.
+    // Out of line: the wait of a put whose faces had room at once is never made.
+    #[cfg(wz_face_places)]
+    #[inline(never)]
+    fn legs_until_room(
+        &self,
+        legs: UnheldLegs<'_, '_>,
+        first: Result<usize, FanoutError>,
+        no_room: DroppedOn,
+    ) -> Result<usize, FanoutError> {
         let mut kept = first;
         self.until_room(
-            reached.as_of(),
-            wait,
+            legs.reached.as_of(),
+            legs.wait,
             (first, no_room),
             crate::engine::room_wait::EachPass::new(&mut |spent, again, no_room| {
                 kept = self.unheld_pass(legs, kept, spent, again, false, no_room);
@@ -3195,6 +3254,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(FanoutError::NoRoom)
             },
         )
+    }
+
+    /// The leg of `legs` on the link of the face whose place a pass holds (`tx`), sent as `how`
+    /// says after the passes `again` names (`Self::unheld_pass`): passed over, the face put in
+    /// `no_room`, where a wait for room stands ahead of it there, and put there too where its link
+    /// had no room for it; what the link made of it told to the put's wait. What the leg's send
+    /// failed with, else `Ok(0)`.
+    #[cfg(wz_face_places)]
+    #[inline(always)]
+    fn leg_on_link(
+        &self,
+        legs: UnheldLegs<'_, '_>,
+        how: FaceSend,
+        again: Option<&Again>,
+        tx: LinkTxOf<'_, C, L>,
+        no_room: &mut DroppedOn,
+    ) -> Result<usize, FanoutError> {
+        let (leg, wait, sender) = (legs.leg, legs.wait, legs.sender);
+        let Some(alone) = tx.alone_wire() else {
+            #[cfg(wz_write_reports)]
+            if let Some(leg) = leg.taken() {
+                leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::TookNothing, &Ok(0));
+            }
+            return Ok(0);
+        };
+        let at = tx.leg_place().unwrap_or(0);
+        if self.passes_over_owing(
+            at,
+            again,
+            || tx.owes_first(),
+            || alone.actions.keeps_chain_for(sender),
+        ) {
+            no_room.insert(at);
+            return Ok(0);
+        }
+        let kept = self.kept_before(again, || alone.actions.kept_chain_sent(sender));
+        let mut sent = Ok(0);
+        let fate = self.send_alone(leg, alone, how, sender, &mut sent);
+        #[cfg(wz_write_reports)]
+        if let Some(leg) = leg.taken() {
+            leg.settle_on(at, fate, &sent, &alone.actions);
+        }
+        wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
+        if fate == LegFate::NoRoom {
+            no_room.insert(at);
+        }
+        sent
     }
 
     /// A pass of [`Self::legs_unheld`] over the faces `legs` reached, those of `again` after the
@@ -3215,43 +3321,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         whole: bool,
         no_room: &mut DroppedOn,
     ) -> Result<usize, FanoutError> {
-        let (leg, wait, sender) = (legs.leg, legs.wait, legs.sender);
         let how = if spent {
             FaceSend::Spent
         } else {
             FaceSend::Probe
         };
-        let mut on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-            let Some(alone) = tx.alone_wire() else {
-                #[cfg(wz_write_reports)]
-                if let Some(leg) = leg.taken() {
-                    leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::TookNothing, &Ok(0));
-                }
-                return Ok(0);
-            };
-            let at = tx.leg_place().unwrap_or(0);
-            if self.passes_over_owing(
-                at,
-                again,
-                || tx.owes_first(),
-                || alone.actions.keeps_chain_for(sender),
-            ) {
-                no_room.insert(at);
-                return Ok(0);
-            }
-            let kept = self.kept_before(again, || alone.actions.kept_chain_sent(sender));
-            let mut sent = Ok(0);
-            let fate = self.send_alone(leg, alone, how, sender, &mut sent);
-            #[cfg(wz_write_reports)]
-            if let Some(leg) = leg.taken() {
-                leg.settle_on(at, fate, &sent, &alone.actions);
-            }
-            wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
-            if fate == LegFate::NoRoom {
-                no_room.insert(at);
-            }
-            sent
-        };
+        let mut on = |tx: LinkTxOf<'_, C, L>| self.leg_on_link(legs, how, again, tx, no_room);
         // A droppable put's first pass is dropped where another holder has a face's place
         // or a wait stands ahead of it there, as its queue profile drops it
         // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
