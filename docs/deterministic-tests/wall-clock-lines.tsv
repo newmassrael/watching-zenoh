@@ -25,7 +25,7 @@ crates/wz-capi-c/src/sync.rs::tests	3
 crates/wz-capi-coop/src/engine.rs::clock_moves_tests	2
 crates/wz-capi-coop/src/engine.rs::session_monitor_tests	4
 crates/wz-capi-coop/src/engine/deliveries.rs::tests	3
-crates/wz-capi-coop/src/engine/owners.rs::tests	12
+crates/wz-capi-coop/src/engine/owners.rs::tests	10
 crates/wz-capi-coop/src/engine/plan.rs::tests	3
 crates/wz-capi-coop/src/engine/push/published.rs::tests	5
 crates/wz-capi-coop/src/engine/push/rows_moved.rs::host_tests	1

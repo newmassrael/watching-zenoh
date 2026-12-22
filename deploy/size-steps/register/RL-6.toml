@@ -2,7 +2,7 @@ title = "the owner pool's places as many as the build states, and who owns a fac
 design = "docs/size/steps/reloc-free.md"
 section = "3.8"
 status = "branch"
-branch = "rl6b-1221"
+branch = "rl6d-1222"
 change = "I2fc1315eda5973c47ca50a53fed86c81619ea753"
 families = ["open-close"]
 cases = []
@@ -37,6 +37,11 @@ owner = "one-owner"
 # before its owner let go of it (a close waits for the row back, as a stop does), and the
 # Windows OwnerSet's let_go from another thread; where either fails, the row keeps a 16 B entry
 # in a room of the session's arena (F x 16 against -296 a session) and this row says why.
+# Step 4 (rl6d-1222): the owners made by a read's start alone, none at a give, an owe or a
+# blocked turn, ended by the last close; the linger and the stack's set for an owner made after
+# the start (PooledSession::ready_set) deleted. Images: wz_owners is off in all four. RAM: a bool
+# in each session's seat and a usize in the pool's state, 8 B at most each; the width's threads
+# stand from the first start to the last close, where they ended a second after their last face.
 estimate = [384, 1420]
 deletes = [
     "Face",
