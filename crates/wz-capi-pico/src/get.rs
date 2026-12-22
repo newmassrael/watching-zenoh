@@ -1264,7 +1264,8 @@ const COMPOSED: QueryParts<'static> = QueryParts {
 /// the pending query is dropped and its dropper is the one call
 /// (`vendor/zenoh-pico/src/session/query.c` @ `_Z_INFO("Dropping query because of timeout");`), so
 /// the C callback sees no error.
-#[inline(always)]
+// Out of line: the doors of each kind of get share this one body, as the one door did.
+#[inline(never)]
 fn write_query<'a>(query: &mut QueryAsk<'a>, parameters: &'a [u8]) {
     let parts = &mut query.parts;
     parts.parameters = parameters;
@@ -1350,7 +1351,8 @@ impl Moved {
     ///
     /// # Safety
     /// Each pointer of `at` is null or a moved value of its kind this crate produced.
-    #[inline(always)]
+    // Out of line: the doors of each kind of get share this one body, as the one door did.
+    #[inline(never)]
     unsafe fn take(at: MovedAt) -> Self {
         // SAFETY: the caller's.
         unsafe {
@@ -1371,7 +1373,8 @@ impl Moved {
     ///
     /// # Safety
     /// As [`adopted`].
-    #[inline(always)]
+    // Out of line: the doors of each kind of get share this one body, as the one door did.
+    #[inline(never)]
     unsafe fn adopt(
         &self,
         callback: *mut z_moved_closure_reply_t,
@@ -1386,7 +1389,8 @@ impl Moved {
 
     /// Lend `query` the value under its encoding, or under `fallback` where the get moved none in
     /// (a querier's), the source info and the attachment, where they lie ([`lend_value`]).
-    #[inline(always)]
+    // Out of line: the doors of each kind of get share this one body, as the one door did.
+    #[inline(never)]
     fn lend<'a>(&'a self, query: &mut QueryAsk<'a>, fallback: Option<EncodingRef<'a>>) {
         lend_value(
             query,
@@ -1536,7 +1540,8 @@ impl OnSession {
 /// (`crate::callbacks::PicoReply::told`), the door telling nothing of it after. The engine drops
 /// the callback once the get is over, within the call for one that reached nobody or was refused:
 /// nothing of the get is read after.
-#[inline(always)]
+// Out of line: the doors of each kind of get share this one body, as the one door did.
+#[inline(never)]
 fn issue(
     engine: &EngineHold,
     order: &wz_capi_port::GetOrder<'_>,
