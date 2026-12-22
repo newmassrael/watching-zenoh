@@ -351,3 +351,48 @@ Steps, each its own landing, each measured on the four images and on Ir:
 Together -680 to -1,227 against +1,568: short by 340 at the best. What is left is `KeptLeg::send_as`
 (+451), the body the kept put is: its share is read once LC-6a returns the head from the take, when the
 kept leg's arguments are the head and the payload alone.
+
+### 12.1 The finished structure: one put, one body, to its frame
+
+Measured by d9 (callgrind, the sending thread, from the put's door to the `sendto` it ends in;
+perf stat raw counts, the sending thread's user instructions a message):
+
+| | wz Ir a put | reference Ir a put | wz user instr | reference user instr | IPC wz / reference |
+|---|---:|---:|---:|---:|---:|
+| 8 B | 1,997 | 1,323 | 2,099 | 1,337 | 2.90 / 3.35 |
+| 64 B | 2,018 | 1,477 | 2,128 | 1,496 | 2.73 / 2.85 |
+
+70% (8 B) to 87% (64 B) of the user cycles a message costs over the reference is instructions, so
+the target is the count: **at most 1,323 Ir a put at 8 B and 1,477 at 64 B**, -674 and -541 from
+here. The kernel's share is the same on both sides.
+
+The reference spends it in one static send path (`transport_tx_static_until_accepted`, 418 self),
+its frame append (202), the put's row (124) and three lock calls (160). wz spends it in layers,
+each with its own prologue, spills and moved arguments:
+
+| layer (self Ir, 8 B) | what it is | folded by |
+|---|---|---|
+| `write_family` 181, `publish_stated` 75, `publish_filtered` 13, `z_publisher_put` 25 | the capi-pico door, its options and statements read for a bare put that has none | LC-6f |
+| `put_on_links` 148 (with `put_on_faces` inlined in the DLL) | the doors' one body, the take and the faces reached | LC-6b |
+| `legs_unheld` 89, its closures 58 and 86, `walk_lent_legs` 194 | the walk of the faces' legs, each under its face's send place | LC-6c |
+| `send_as` 84, `put_by` 144, `dispatch_network_message_in` 212 | a leg's send: the Push's form, the gate, the message made and dispatched | LC-6d |
+| `CoopRuntime::write` 88, `TxRoute::push` (LC-5a), `push_within` 92 | the conduit's take and the place's write | LC-6e |
+
+The finished structure: a bare put of a publisher whose plan stands is one static body from the
+door to the place's write: the filter's word, the session's take, the one face the plan reached
+(a loop only where the build has more than one), the head the plan kept, and the frame appended
+under the conduit's lock. Every layer above is either that body or a cold path beside it (a put
+with options, more faces than one, a face with no room, a link that rewrites its keys).
+
+| step | deletes | Ir a put (8 B), estimated | measured |
+|---|---|---:|---:|
+| LC-6a | `kept_head_on`, its closure, `SessionLinkActions::kept_head` | 0 (once a way) | pending |
+| LC-6b | `put_on_faces` as a body of its own (its frame where it is out of line, the `PutOn` and `reached` passed across) | -5 to -20 | |
+| LC-6c | `walk_lent_legs`, `legs_unheld`'s two closures: the one face of a plan is sent its leg in the take's body | -150 to -250 | |
+| LC-6d | `dispatch_network_message_in` and `put_by` on a kept put's path: the kept head and the payload go to the conduit's take with no `OutboundMessage` made | -150 to -250 | |
+| LC-6e | `CoopRuntime::write` as a layer: the place's append in the take's body | -40 to -80 | |
+| LC-6f | `publish_stated`, `publish_filtered` on a bare put: the door reads its publisher's way and calls the one body | -100 to -180 | |
+
+Together -445 to -780 against -674 (8 B) and -541 (64 B): the low end does not reach the
+reference, so each step is measured (Ir a put, both sizes, and the four images) before the next
+is cut, and the estimate of the steps after it is restated from what it measured.

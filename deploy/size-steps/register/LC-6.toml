@@ -11,6 +11,9 @@ owner = "link-pick-1221"
 # base (-100 to -177); with LC-5a (-100 to -250) -680 to -1,227 against +1,568.
 # The +454 of capi-pico's SendParts is LC's own: e6a85c0310c, a step of LC-4 that is not on
 # main, so 6c repays this replacement's bytes and no other lane's.
+# Ir a put (note 12.1): target <= 1,323 at 8 B and <= 1,477 at 64 B, from 1,997 and 2,018.
+# Steps b to f fold the put's layers into one body; each step's measured Ir a put is written here.
+# 6a: Ir pending (d9).
 estimate = [680, 1227]
 deletes = ["Session::kept_head_on and its closure's SendTo::send_to", "SessionLinkActions::kept_head", "put_on_faces as a frame of its own", "SendParts::stated_levels and SendParts::release as bodies of their own"]
 after = ["LC-4"]
