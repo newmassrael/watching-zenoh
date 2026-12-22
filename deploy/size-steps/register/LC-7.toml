@@ -50,9 +50,14 @@ owner = "link-pick-1221"
 #   finish asks it at or under the one-face branch's.
 # 7c (design, section 12.6): one send place type, the link and the group told apart at the
 #   socket's write alone; steps 7c-1 (the leg's send in the pass) to 7c-5 (the link's layers).
-#   Complete also when 8 B puts go at least as fast as the compared stack's (main 0.725, d9):
-#   where the send saturates, a put at most 1,159 Ir at 8 B (0.725 * 1,599.3) less 0.275 Ir for
-#   each Ir-time of the kernel's write a message, and at most 1,532 at 64 B.
+#   Complete also when 8 B puts go at least as fast as the compared stack's: the sending thread
+#   sets the batch's period (d9, main), so a message's cycles at most 306 (I_send / IPC), its
+#   stores at most 193 and its locked read-modify-writes at most 6 (now 573, 361 and 11).
+# 7c-1 (ea02a53eb4a, 27a95715da7, 647f4516a8e): Leg::send_to inlined; the pass's leg a type
+#   (PassLeg, FaceLeg::send inlined) where it was a closure left out of line (124 Ir, 160 B);
+#   UnheldLegs lent, one copy; a set's walk takes its first word at its start. Tests
+#   set_places_walk (three); face form `plain_put:: put set_places_walk` 122 passed, group form
+#   149 and one timing failure that passed alone; clippy default and face form rc 0. Ir: pending.
 #   The send layers d9 read by line (get-lines3, Ir an op, compared stack in wz words): the put
 #   line's send 118 (wz dispatch_network_message_in 150 + push_within 115), append 65 (wz
 #   LinksLent 73 + TxRegion::lend 30 + tx_slot_send 120), encode+socket 53 (wz the write_face

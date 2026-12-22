@@ -810,13 +810,39 @@ written in the register row as each lands. 7c-1 is apart from the rest and walks
 
 **Completion.** 7c is complete when a put's send is one body over one place type as above, every
 body named deleted is gone, RAM does not grow, and a stream of 8 B puts goes at least as fast as the
-compared stack's. d9 measured main at `fc4d44604c0` (pc6, seven randomized blocks; LC-7a and 7b not
-in it) at 0.725 of the compared stack at 8 B, 0.944 at 64 B and 1.050 at 1 KiB. Where the sending
-thread is what saturates, a message's time is its Ir at the thread's rate plus the kernel's share of
-the batch's write (`s`, in Ir of the same time), and the target asks
-`I_new <= 0.725 * I_main - 0.275 * s`. With `I_main` the put's 1,599.3 Ir at 8 B (`f4deaa53ae1`,
-whose put path main carries), a put must cost at most 1,159 Ir at 8 B where the kernel's share is
-nothing, and 0.275 Ir less for each Ir of it; at 64 B, at most 1,532 (`0.944 * 1,623.4`). LC-7b
-stands at 1,479.1 and 1,503.4: 320 over at 8 B, under at 64 B. LC-7's target of 880 meets the 8 B
-bound for a kernel share up to 1,016 Ir a message. Which side saturates (the send, the receive or
-the batch) is d9's to tell; where it is not the send, the 8 B cell is judged by the side that is.
+compared stack's. d9 split main's 8 B (`fc4d44604c0`, the publishing thread, pc6): the batch (145
+messages a write) and the waits are the same on both sides, and the receive is cheaper on wz, so the
+sending thread's cycles a message set the batch's period. A message costs 573 cycles against 306:
+1,637 instructions at an IPC of 2.89 against 1,318 at 4.22. Of the 267 cycles more, 192 are cycles
+the dispatch stalled on a full store queue (0.3 on the other side): wz issues 361 stores a message
+against 193, about 290 of them to the stack (arguments and answers passed as structures on the stack,
+registers saved by large frames), and 10.8 locked read-modify-writes against 6. Cache misses and
+mispredicted branches are not the cause (0.7 and 0.14 a message). The 8 B cell is therefore the
+send's, and its condition is cycles, not instructions: `I_send / IPC <= 306`. At today's IPC a
+message may cost at most 884 instructions; at the compared stack's, 1,291. Matching the instructions
+alone leaves 1.45 of the cycles (d9). The replacement answers both terms, each with a count d9 reads
+at every step beside the Ir:
+
+1. Stores a message at or under the compared stack's (193). Paid by the steps that build no passing
+   structure and use each value where it lies: the push's arguments to `push_within` (built on the
+   stack by `TxRoute::push`, 7c-4), the `PushWire` that `KeptLeg::send_as` builds for
+   `put_written` (7c-4, with the push one layer), the `Self { .. }` that `put_written` builds
+   (transport_tx.rs, 7c-4), and the copy of `UnheldLegs` the first pass made for the wait (7c-1c).
+2. Locked read-modify-writes a message at or under 6. Each of wz's eleven, why a put takes it, and
+   the step that deletes it where it can go, against zenoh-pico's put (its session's count taken and
+   given back, `vendor/zenoh-pico/src/api/api.c` @ `_z_session_weak_upgrade_if_open(&pub->_zn)`,
+   and its transmit mutex taken and let go,
+   `vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc,`):
+
+| # | where | what it holds for the put | the compared stack | step |
+|---|---|---|---|---|
+| 1, 2 | `DynCount::retain_live`, `DynCount::release` (wz-own count.rs) | the engine held for the put's length (`EngineHold::hold_at`, engine/hold.rs), so a close on another thread cannot free it under the put | pico's session count, the same two | kept |
+| 3, 4 | `FaceSite::hold_send`, `SiteSend::drop` (wz-runtime-coop faces.rs, `RawLock`) | the face's send place: the one transmit lock of the face | pico's transmit mutex, the same two | kept |
+| 5, 6 | `TxRoute::push` (the conduit's take), `RawLock::unlock` | the conduit's lock, taken under the face's place | none | 7c-4: where every taker of the conduit holds the face's place, the conduit takes no lock of its own; the takers that hold no place (the engine turn's flush, the keep-alive) are read first |
+| 7, 8 | `RawLock::lock`, `RawLock::unlock` | a third lock of the path: its caller to be named by d9 (call edge of the out-of-line `RawLock::lock`) | none | named once the caller is known |
+| 9 | `TxHalf::try_hold` (stream_link.rs, `fetch_or`) | the link's send half, held to write the record the push filled | none (pico's write is under its transmit mutex) | 7c-5: the half's hold folded into the place's, one hold a send |
+| 10 | `StreamFlow::owes_held` (`xchg`) | what the ring owes its stream, read and cleared at the hand-over | none | 7c-5, with 9 |
+| 11 | `Session::chain_sender` (`lock xadd`, room_wait.rs) | a name for the put's sender, minted for every put so a chain its link cut is gone on with by the same sender | none | a name minted when a chain is cut, not for every put: an 8 B put cuts none |
+
+The IPC each step wins is measured with its Ir: d9 reads stores, locked operations and cycles a
+message on the publishing thread beside callgrind's Ir.
