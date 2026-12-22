@@ -6037,9 +6037,10 @@ mod tests {
         /// clock that stands: a test whose links owe at their close drains them through
         /// [`Self::end_faces_draining`].
         fn end_faces(&mut self, _: &mut ()) {
+            let mut sleep = |_: u64| {};
             let drain = CloseDrain {
                 waits: &crate::session_drive::NoWaits,
-                sleep_us: SleepUs::new(&mut |_| {}),
+                sleep_us: SleepUs::new(&mut sleep),
             };
             self.end(drain);
         }
@@ -11469,9 +11470,10 @@ mod tests {
         );
         assert_eq!(input, LinkInput::DialMade);
         assert_eq!(gone.get(), 1, "held until the end");
+        let mut sleep = |_: u64| {};
         let drain = CloseDrain {
             waits: &crate::session_drive::NoWaits,
-            sleep_us: SleepUs::new(&mut |_| {}),
+            sleep_us: SleepUs::new(&mut sleep),
         };
         faces.links.tell_end(&mut faces.table, drain);
         assert_eq!(gone.get(), 2, "let go of at the end");
