@@ -2585,8 +2585,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.records.owed_answer.stops() {
             return false;
         }
+        // Nor is a Request there asked whether the read stops for room: a link whose read stops
+        // takes no next unit (`Session::reads_stop_for_room`).
         #[cfg(wz_owes_answers)]
-        if self.owes_unkept() {
+        if self.owes_unkept() || self.stops_for_room() {
             return false;
         }
         !self.engine.closed.load(Ordering::Acquire)
