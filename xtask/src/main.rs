@@ -275,7 +275,7 @@ const CODEC_GATES: &[(&str, &str)] = &[
 /// removed. The documents are written by `wz-conformance-suite` (`tmp_codec`) from the
 /// protocol's definition, and its tests hold the committed ones to it.
 fn regen_conformance(root: &Path) {
-    let codegen = wz_codegen_build::Codegen::from_manifest(&root.join("crates/wz-conformance-ut"));
+    let codegen = wz_codegen_build::Codegen::at_sce_workspace(&root.join("vendor/sce"));
     let sources = repo_relative(root, &root.join(TMP_CODEC_DOCUMENTS));
     let mut stems: Vec<String> = std::fs::read_dir(root.join(TMP_CODEC_DOCUMENTS))
         .unwrap_or_else(|e| panic!("read {TMP_CODEC_DOCUMENTS}: {e}"))

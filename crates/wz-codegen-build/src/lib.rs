@@ -612,15 +612,27 @@ pub struct Codegen {
 
 impl Codegen {
     /// Locate the vendored `sce-codegen` from a crate's manifest dir
-    /// (`<manifest>/../../vendor/sce`), panicking with the `build-sce.sh`
-    /// directive if absent. Emits the binary's `rerun-if-changed` so a
-    /// vendor/sce pin bump + rebuild re-triggers codegen even when the crate
-    /// sources are unchanged.
+    /// (`<manifest>/../../vendor/sce`), as [`Self::at_sce_workspace`] does from the
+    /// workspace. The manifest dir must exist for the path to resolve.
     pub fn from_manifest(manifest_dir: &Path) -> Self {
-        let sce_workspace = manifest_dir
-            .join("../../vendor/sce")
-            .canonicalize()
-            .expect("canonicalize vendor/sce");
+        Self::at_sce_workspace(&manifest_dir.join("../../vendor/sce"))
+    }
+
+    /// Locate the `sce-codegen` of the SCE workspace `sce_workspace`, panicking with
+    /// the `build-sce.sh` directive if it is not built. Emits the binary's
+    /// `rerun-if-changed` so a vendor/sce pin bump + rebuild re-triggers codegen even
+    /// when the crate sources are unchanged.
+    ///
+    /// A caller that generates for a crate it does not read names the workspace itself:
+    /// a tree that holds only what the generation reads (the landing's derivation of
+    /// `out/**`) has no directory of that crate to resolve a path through.
+    pub fn at_sce_workspace(sce_workspace: &Path) -> Self {
+        let sce_workspace = sce_workspace.canonicalize().unwrap_or_else(|e| {
+            panic!(
+                "the SCE workspace {} cannot be resolved: {e}",
+                sce_workspace.display()
+            )
+        });
 
         let codegen = SceCodegen::locate(&sce_workspace);
         println!("cargo:rerun-if-changed={}", codegen.binary().display());
@@ -894,7 +906,7 @@ fn write(path: &Path, contents: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_stripped, read, type_arg_flags};
+    use super::{copy_stripped, read, type_arg_flags, Codegen};
 
     #[test]
     fn each_type_argument_binds_as_one_flag_in_the_order_given() {
@@ -907,6 +919,24 @@ mod tests {
     #[test]
     fn no_type_argument_adds_no_flag() {
         assert!(type_arg_flags(&[]).is_empty());
+    }
+
+    /// A tree with the SCE workspace and no crate directory: the workspace resolves,
+    /// and the locate goes on to the binary, which this tree has not built.
+    #[test]
+    #[should_panic(expected = "sce-codegen binary not found at")]
+    fn a_workspace_named_directly_resolves_with_no_crate_directory() {
+        let root = tempfile::tempdir().expect("root");
+        let sce = root.path().join("vendor/sce");
+        std::fs::create_dir_all(&sce).expect("create vendor/sce");
+        let _ = Codegen::at_sce_workspace(&sce);
+    }
+
+    #[test]
+    #[should_panic(expected = "the SCE workspace")]
+    fn a_workspace_that_does_not_exist_is_refused_by_its_path() {
+        let root = tempfile::tempdir().expect("root");
+        let _ = Codegen::at_sce_workspace(&root.path().join("vendor/sce"));
     }
 
     #[test]
