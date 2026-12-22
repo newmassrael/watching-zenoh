@@ -73,6 +73,59 @@ Between the stages, values are built and moved:
 | `WireMaking`, `WireBuilt`, `PlacedWire` | 1,176, 1,872, a few words | `place_link_session`, `build_wire` | `place_wire` | the row (`RowRecords::Link`), the face's words |
 | `FaceRecords` | 1,672 in three slots | `wire_parts` | `WireBuilt` | the row |
 
+### 1.1 The two frames at 401462115c3, value by value
+
+s1 at 401462115c3 is `place_session` 3,936 (painted; its static frame is 4,064: 4,008 B of locals
+and 56 B of saved registers and return address) + `assemble_unpublished` 2,448 (2,392 + 56) + the
+plan's walk under it, 632 (d9: `from_config` 280, `entity_rows` 144, `lay_out_judged` 160, `put_table`
+and `put` 64 each; the deepest point 6,944, the peak at `put` 72 deeper). The walk's bodies are
+small; the two frames above it are the cell. Read from the measured run's library by its debug
+information (every variable's frame slot, `DW_OP_fbreg`, inlined scopes included) **M**. Slots
+of values whose lives do not meet are shared, so a band lists what lies there in turn; the bytes
+no variable names are temporaries (moves, spills), "unnamed" below.
+
+`assemble_unpublished`, 2,392 B of locals:
+
+| band | B | what lies there | deleted by | left **E** |
+|---|---:|---|---|---:|
+| 0-128 | 128 | pointers and spills of the lend (the claim, the arena's base, places), 52 unnamed | ST-8f, the stage's words | 96 |
+| 128-240 | 112 | the dial's lease (`dial_life`, `LinkTimes` and its pair, 112), the kept queues (`KeptQueues` 56), the waits (`JoinedWaits` 72), the stages' `Result`s | ST-8d (`dial_life` made once), ST-8c | 32 |
+| 240-480 | 240 | `PathTasks` 80, the lend's pointers, 84 unnamed | ST-8c | 64 |
+| 480-720 | 240 | `OpenPlaces` 128 (and the `Result`s of 88 to 128 before it), 112 unnamed | ST-8c | 0 |
+| 720-1184 | 464 | `LinksShape` 16, `JoinedWaits` 72, `LinkStatements` 72, the wake 32, 244 unnamed | ST-8a2 (the shape), ST-8b (the statements), ST-8c | 64 |
+| 1184-1472 | 288 | `WaitRows` 16, `OpenEndpoints` 48, `Ports` 40, `TransportTables` 120 (or `LinkRecords` 56 and `LentBuffers` 48), the zid twice 32, `EndpointTexts` 32 | ST-8b (the endpoints, the zid), ST-8c | 0 |
+| 1472-1600 | 128 | unnamed | ST-8c | 0 |
+| 1600-1816 | 216 | `GroupRows` 16, `LinkRegistry` 64, `ListenRows` 16, `JudgedTexts` 16, the ports 40, `LentQueues` 48, 16 unnamed | ST-8c | 0 |
+| 1816-2264 | 448 | the plan (`laid_out`, `OpenPlan`) | ST-8a2 | 0 |
+| 2264-2392 | 128 | `PicoPlaces` 64, `PlanShape` 64 | ST-8c, ST-8a2 | 0 |
+| saved | 56 | registers and return address | | 56 |
+| sum | 2,448 | named 1,756, unnamed 636 | | 312 |
+
+`place_session`, 4,008 B of locals:
+
+| band | B | what lies there | deleted by | left **E** |
+|---|---:|---|---|---:|
+| 0-416 | 416 | spills and pointers of the reading, 226 unnamed | ST-8f | 200 |
+| 416-576 | 160 | the policy 76, `reconnect` 32, the groups' `Vec` 24 | ST-8b | 0 |
+| 576-992 | 416 | the connect list's iterator 152, two `Vec`s 88, 168 unnamed | ST-8b (the config read where it lies) | 100 |
+| 992-1808 | 816 | the open's input (`OpenInput` 816), before it the reading's: the scouting locator's `Result` 448, an endpoint's TLS 184, the dials 136 | ST-8b | 184 |
+| 1808-2032 | 224 | `OpenConfig` 64, a `Result` 88, the keyed `Option` 64, 72 unnamed | ST-8b | 64 |
+| 2032-2296 | 264 | the links' parts (`MaybeUninit` 264), before them the endpoints' iterator 80 and an endpoint's TLS 184 | ST-8c (the parts written at their place) | 0 |
+| 2296-2704 | 408 | the drive thread 32, `OpenEndpoints` 48, the listen text 16, 312 unnamed | ST-8b, ST-8f | 32 |
+| 2704-3040 | 336 | the dial views (`BoundedVec` 136), `LinkStatements` 72, the locator 16, 112 unnamed | ST-8b | 0 |
+| 3040-3376 | 336 | the policy again 76, `OpenKeyIds` 32, `OpenStorage` 32, a `Result` 32, 164 unnamed | ST-8b, ST-8f | 32 |
+| 3376-4008 | 632 | the reading's statements (`Stated`, copied at entry and held to the end) | ST-8b | 0 |
+| saved | 56 | registers and return address | | 56 |
+| sum | 4,064 | named 2,926, unnamed 1,082 | | 668 |
+
+The open's chain after ST-8f, summed: `place_session` about 670 + the stage that lends a part
+(its one layer, at most 230, and its tables, in place of `assemble_unpublished`'s 2,448) about
+400 + the walk under it, 632 today (the walk's bodies kept) = about 1,700 **E**, under the target
+of 2,400 and under zenoh-pico's 4,456. Then s1 is the larger of the open's chain, a link's session
+(ST-8d and ST-8e, about 6,600 to 2,600) and the read paths (section 8 for session 2, and session
+1's own); its target, at most 4,400, holds where those reach theirs. The link chain's frames are
+asked of the measuring session in the same form as these.
+
 ## 2. The structure
 
 One rule, the one pico's open follows: **the place is taken before its value is made, and the
@@ -254,7 +307,7 @@ The structure, two moves:
 |---|---|---|---|
 | ST-8g | the pin's room a chunk, the walk fenced at its first pin; the query's key read where the record holds it | `PinnedRoom`'s bound by the kinds of rows; the key's room in `DirectSink::request` | `request` 1,520 to at most 584 |
 | ST-8h | each kind's call by its own body | the kinds' arms inlined in `call_pinned`; the query's marshal in `run_peer_queryable`'s frame | `call_pinned` 592 and `run_peer_queryable` 704 each to at most 216 |
-| ST-8i | the reply written into the face's open batch under the callback, handed to the link after the receive returns | the link's write under the callback; what `reply_query` and `send_reply` stage beside the batch | s2 by the reply's link chain, about -1,500 |
+| ST-8i | the reply sent by LC-7's `send_on_place` with its flush at the face's turn: written into the face's open batch under the callback, handed to the link after the receive returns (the batch filled under the callback handed over there by the same body) | the link's write under the callback; what `reply_query` and `send_reply` stage beside the batch | s2 by the reply's link chain, about -1,500 |
 
 Target: s2 at most 6,800 B **E**, under the compared library's 9,776 B; with the receive lane's
 `lend_view` at zenoh-pico's decode (408), about 5,900 B **E**. Each step's frames are read by d9
