@@ -920,6 +920,7 @@ impl LinkWords for u32 {
 /// A word a class, at the class's place ([`FrameClass::index`]): its budget in bits 0-15 and in bits 16-23 the count of
 /// the high bits the ring leaves clear. The form of a 64-bit ring, whose mask leaves no room for
 /// the budgets, and of any ring where the target has no 64-bit atomics.
+#[cfg(wz_data_send)]
 macro_rules! cleared_bits_link_words {
     ($sn:ty) => {
         impl LinkWords for $sn {
