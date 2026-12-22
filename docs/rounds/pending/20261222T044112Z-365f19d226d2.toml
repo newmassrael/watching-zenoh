@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+RX step 2, the receive replacement's next step: a posted read that filled its room holds its input until one stands, so a receiver that lags no longer polls; the receive thread spends 5.8 fewer instructions per 8 B message and 29.4 fewer per 64 B (measured), and the Windows posted reads keep their tests.
+'''
+changes = '''
+- wz-runtime-coop stream_link: a posted read that filled its room, or a pooled link whose buffer was read full or spent to its end behind a filled read, holds input until one stands; a receive leaves what the front it read last says.
+- wz-runtime-posix windows: posted reads complete into the link's buffer and keep the face ready while bytes are left.
+'''
+verification = '''
+- Windows (pc3-win): wz-runtime-coop stream_link 5/5, wz-runtime-posix windows posted 6/6 and owner-ports 2/2, wz-capi-coop direct_receive_host 1 and listen_host 32: all pass.
+- Linux: runtime-coop named tests ran=3 and ran=5 (posted-reads) pass; clippy -D warnings rc 0 in both forms.
+- wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 2 compile.
+- size-verdict (a structural step):
+  nostd flash base 180487 head 180535 delta +48 (text +48 rodata +0 data.rel.ro +0 data +0)
+  pdef flash base 360615 head 360727 delta +112 (text +112 rodata +0 data.rel.ro +0 data +0)
+  api flash base 437408 head 437536 delta +128 (text +128 rodata +0 data.rel.ro +0 data +0)
+  ship flash base 538518 head 538878 delta +360 (text +384 rodata -24 data.rel.ro +0 data +0)
+'''
+carry = '''
+- RX step 3 is held; TX-sys step 1 was withdrawn (no measured gain), its notes land after this.
+'''
