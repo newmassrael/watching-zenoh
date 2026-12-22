@@ -123,7 +123,6 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The clock the runtime runs over.
     pub(in crate::engine) clock: &'a C,
     /// The handles the session's links may hold at once, which the stack's waits keep for.
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(in crate::engine) handles: usize,
 }
 
@@ -166,9 +165,8 @@ pub(in crate::engine) struct Lent<
     /// allocated.
     #[cfg(feature = "connectivity")]
     pub(in crate::engine) watchers: Placed<FacePlane<Abi>>,
-    /// The session's waits, taken once for its life once its links were lent their wake in the
-    /// image ([`session_waits`]).
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    /// The session's waits, taken once for its life of the links made at their place, once they
+    /// were lent their wake ([`session_waits`]).
     pub(in crate::engine) waits: L::Waits,
 }
 
@@ -194,7 +192,6 @@ pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
 /// What the stack's waits keep for each of the `handles` the session's links may hold at once is
 /// kept now: a link placed, accepted or dialled after the open takes nothing of the heap for its
 /// wait.
-#[cfg(all(feature = "app-transport", not(wz_on_use)))]
 #[inline(always)]
 pub(in crate::engine) fn session_waits<L: CoopLinks>(
     links: &L,
@@ -325,6 +322,11 @@ pub(in crate::engine) unsafe fn let_go_state<
         if whole {
             drop_part(addr_of_mut!((*core).engine));
         } else {
+            // The links the lend made at their place first, as the engine's drop lets them go
+            // before the parts beside them.
+            drop_part(LinkSupervisor::links_at(addr_of_mut!(
+                (*core).engine.transport.links
+            )));
             drop_part(addr_of_mut!((*core).engine.face_chains));
             drop_part(addr_of_mut!((*core).engine.transport.endpoints));
             #[cfg(feature = "lookup-walk")]
@@ -369,6 +371,71 @@ pub(in crate::engine) unsafe fn let_go_state<
         #[cfg(not(wz_on_use))]
         drop_part(addr_of_mut!((*core).holds.arena));
     }
+}
+
+/// The links an open made at their place in the engine's transport ([`LinksAt`]), where the
+/// session's tables are the arena's: let go of where they lie if the lend is refused after it made
+/// them, as nothing else holds them until the engine is written whole, and handed to the engine
+/// once nothing refuses ([`Self::held`]).
+#[cfg(not(wz_on_use))]
+pub(in crate::engine) struct LinksMade<L> {
+    at: NonNull<L>,
+}
+
+#[cfg(not(wz_on_use))]
+impl<L> LinksMade<L> {
+    /// Make the links of `links` at `at`, over `clock`.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of `L`, reached by nothing else until the links are
+    /// handed on ([`Self::held`]), and outlives this value.
+    #[inline(always)]
+    pub(in crate::engine) unsafe fn make<C>(
+        links: impl LinksAt<L, C>,
+        clock: &C,
+        at: *mut L,
+    ) -> Self {
+        // SAFETY: the caller's: the place is valid, and so not null.
+        let at = unsafe { NonNull::new_unchecked(at) };
+        // SAFETY: the caller's; a `MaybeUninit` is laid out as the value it holds.
+        links.make_at(clock, unsafe { &mut *at.as_ptr().cast() });
+        Self { at }
+    }
+
+    /// The links, written whole at their place by `LinksAt::make_at`'s contract.
+    #[inline(always)]
+    pub(in crate::engine) fn links(&mut self) -> &mut L {
+        // SAFETY: written whole by `make`, and reached through this value alone.
+        unsafe { self.at.as_mut() }
+    }
+
+    /// The links handed to the engine, which holds them from here: nothing of the lend lets them go.
+    #[inline(always)]
+    pub(in crate::engine) fn held(self) {
+        core::mem::forget(self);
+    }
+}
+
+#[cfg(not(wz_on_use))]
+impl<L> Drop for LinksMade<L> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // SAFETY: the links are whole at their place, and dropped by nothing else.
+        unsafe { let_go_links(self.at.as_ptr()) }
+    }
+}
+
+/// Let go of the links a refused lend made at `at`: the one body each refusal after the links
+/// were made reaches, cold and apart from the open's.
+///
+/// # Safety
+/// `at` holds whole links, dropped by nothing else, and read by nothing after.
+#[cfg(not(wz_on_use))]
+#[cold]
+#[inline(never)]
+unsafe fn let_go_links<L>(at: *mut L) {
+    // SAFETY: the caller's.
+    unsafe { drop_part(at) }
 }
 
 /// Drop the part of the engine's place at `part`, whatever form the build gave it. The parts' types

@@ -185,7 +185,7 @@ mod window {
             Ok(self)
         }
 
-        fn links(window: Self, clock: &Clock) {
+        fn links(window: Self, clock: &Clock, _place: &mut core::mem::MaybeUninit<()>) {
             host_window(clock, window.ask, window.leaving, window.table);
         }
     }
