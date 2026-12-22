@@ -2853,6 +2853,22 @@ impl PushParts<'_> {
     pub fn takes_head(&self, key: crate::named_key::NamedKey<'_>) -> bool {
         matches!(self.form(key), Some(PushForm::Head(_)))
     }
+
+    /// The head the Push is written from on `key`, kept for every plain Put of its publisher
+    /// there ([`SessionLinkActions::send_kept`]): what the one judgement of its form
+    /// ([`Self::form`]) answers, the same over every link. `None` for a Push not written from its
+    /// head. A session that rewrites the keys it originates
+    /// ([`SessionLinkActions::rewrites_originated_keys`]) writes none from it, which its caller
+    /// asks of the session.
+    pub fn kept_head(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+    ) -> Option<crate::lent_push::KeptHead> {
+        match self.form(key)? {
+            PushForm::Head(head) => Some(crate::lent_push::KeptHead(*head)),
+            _ => None,
+        }
+    }
 }
 
 /// The QoS byte a Push is sent with: the one its sender gave, and the default one where it gave
@@ -14771,26 +14787,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The head `parts` write their Put on `key` from over this link, kept for every plain Put of
-    /// their publisher there ([`Self::send_kept`]): what the one judgement of a Push's form
-    /// (`PushParts::form`) answers, where this link writes a Push from borrowed parts at all,
-    /// which a link that rewrites the keys it originates does not
-    /// ([`Self::rewrites_originated_keys`]). `None` for a Push not written from its head.
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub fn kept_head(
-        &self,
-        key: crate::named_key::NamedKey<'_>,
-        parts: &PushParts<'_>,
-    ) -> Option<crate::lent_push::KeptHead> {
-        match parts.form(key)? {
-            PushForm::Head(head) if !self.rewrites_originated_keys() => {
-                Some(crate::lent_push::KeptHead(*head))
-            }
-            _ => None,
-        }
-    }
-
-    /// A Put of `value` on `key` from the head [`Self::kept_head`] kept, sent as `send` says and
+    /// A Put of `value` on `key` from the head [`PushParts::kept_head`] kept, sent as `send` says and
     /// asked as `how` says, as [`Self::send_put`] sends one: the head written as it was judged,
     /// its form not asked again. Where the link's egress gate may refuse the Put or give it
     /// another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.

@@ -478,8 +478,15 @@ impl PlannedOpen {
             #[cfg(not(feature = "liveliness-get"))]
             interest_timeout: None,
             namespace,
+            // The open waits for the nodes its gossip names within the window the plan read off
+            // `scouting/delay`, and for none where the document's open does not wait.
             #[cfg(feature = "gossip")]
-            gossip: plan.gossip,
+            gossip: plan.gossip.map(|policy| crate::GossipAsk {
+                policy,
+                start_window_ms: plan.dial.start_window.map_or(0, |window| {
+                    u32::try_from(window.as_millis()).unwrap_or(u32::MAX)
+                }),
+            }),
             // A plan read for a build without gossip holds none.
             #[cfg(not(feature = "gossip"))]
             gossip: None,
@@ -2502,6 +2509,47 @@ mod tests {
         );
         assert!(told.config.gossip.is_some());
         assert_eq!(told.config.max_faces, admitted.saturating_sub(1));
+    }
+
+    /// A peer's open waits for the nodes its gossip names for the document's `scouting/delay`,
+    /// upstream's 500 ms where it states none, and for none where its
+    /// `open/return_conditions/connect_scouted` is off. Turned red by a gossip ask that does not
+    /// take the plan's start window.
+    #[cfg(feature = "gossip")]
+    #[test]
+    fn a_peers_open_waits_for_the_nodes_its_gossip_names_for_its_scouting_delay() {
+        let window = |extra: &str| {
+            opened(
+                &format!(
+                    r#"{{ mode: "peer", listen: {{ endpoints: [] }}, scouting: {{ multicast: {{ enabled: false }}{extra} }} }}"#
+                ),
+                Some("peer"),
+                ROUTER,
+            )
+            .config
+            .gossip
+            .map(|ask| ask.start_window_ms)
+        };
+        assert_eq!(
+            window(""),
+            Some(500),
+            "a document that states no delay waits upstream's"
+        );
+        assert_eq!(
+            window(", delay: 1500"),
+            Some(1500),
+            "a stated delay is the window"
+        );
+        let unwaited = opened(
+            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { enabled: false } }, open: { return_conditions: { connect_scouted: false } } }"#,
+            Some("peer"),
+            ROUTER,
+        );
+        assert_eq!(
+            unwaited.config.gossip.map(|ask| ask.start_window_ms),
+            Some(0),
+            "an open that does not wait for what it connects behind it waits for no told node"
+        );
     }
 
     /// A peer's document has its session answer Scouts on its scouting group, as upstream's node

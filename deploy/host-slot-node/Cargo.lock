@@ -1197,6 +1197,7 @@ dependencies = [
  "dunce",
  "wz-cdylib-build",
  "wz-command-seal",
+ "wz-heap",
  "wz-runtime-coop",
  "wz-session-core",
 ]

@@ -32,8 +32,8 @@
 //! block's word when the block before it is given back, while the block's holder may be reading
 //! it. The head's first word and everything after the head are the holder's. A free
 //! block holds the two links of its list after its head and its size again in its last word, the
-//! tag the block after it reads to join it, so a held block carries nothing past its head and no
-//! two free blocks ever touch.
+//! tag the block after it reads to join it (the block that ends the area, which none follows, has
+//! no tag), so a held block carries nothing past its head and no two free blocks ever touch.
 //!
 //! # Control
 //!
@@ -500,6 +500,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     }
 
     /// Write a free block's head and tag, and tell the block after it; the block before it is held.
+    /// A block that ends the area has no block after it to read its tag, so it is written none.
     ///
     /// # Safety
     /// `granules` granules at `block` lie in the area and are no other block's.
@@ -509,11 +510,13 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         unsafe {
             self.size_word(block)
                 .store(room_of(granules) | FREE, Ordering::Relaxed);
-            self.area_at(block + granules)
-                .sub(WORD)
-                .cast::<usize>()
-                .write(bytes);
-            self.set_prev_free(block + granules, true);
+            if block + granules < self.granules {
+                self.area_at(block + granules)
+                    .sub(WORD)
+                    .cast::<usize>()
+                    .write(bytes);
+                self.set_prev_free(block + granules, true);
+            }
         }
     }
 

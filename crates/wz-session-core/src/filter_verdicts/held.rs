@@ -103,15 +103,17 @@ impl<const WORDS: usize> Kept<WORDS> {
 /// is of a put sent as one taken before the hold was.
 ///
 /// A slot is written the first time a put is kept in it, not with the puts: a session's open makes
-/// the marks alone.
+/// the marks alone. Laid out as declared (`repr(C)`), what the open writes first and the slots
+/// last, so the pages of the slots are not touched until a put is kept.
+#[repr(C)]
 pub struct HeldPuts<const WORDS: usize> {
     /// The places whose slot keeps a put.
     kept: Places,
-    slots: [UnsafeCell<MaybeUninit<Kept<WORDS>>>; FILTER_ROWS],
     /// Set while a thread is at a slot, so that a run of the model checker in which two are there
     /// at once, one of them without the puts' lock, fails ([`Self::at_slots`]).
     #[cfg(feature = "model")]
     reached_now: crate::atomic::AtomicBool,
+    slots: [UnsafeCell<MaybeUninit<Kept<WORDS>>>; FILTER_ROWS],
 }
 
 /// A thread at the puts' slots in a run of the model checker ([`HeldPuts::at_slots`]).
@@ -456,5 +458,18 @@ mod tests {
         // SAFETY: as above.
         unsafe { HeldPuts::init_at(at) };
         assert!(!read(), "the same handle, of puts made again");
+    }
+
+    /// The marks, which a session's open writes, lie before the slots, which it does not, and the
+    /// slots end the puts. Turned red by the compiler's order of the fields, which laid the marks
+    /// after the slots.
+    #[test]
+    fn the_marks_lie_before_the_slots() {
+        type Puts = HeldPuts<WORDS>;
+        let slots = core::mem::offset_of!(Puts, slots);
+        assert!(core::mem::offset_of!(Puts, kept) < slots);
+        let end =
+            slots + core::mem::size_of::<[UnsafeCell<MaybeUninit<Kept<WORDS>>>; FILTER_ROWS]>();
+        assert!(core::mem::size_of::<Puts>() - end < core::mem::align_of::<Puts>());
     }
 }

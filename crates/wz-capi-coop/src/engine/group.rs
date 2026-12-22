@@ -6627,7 +6627,7 @@ mod place_tests {
                 .expect("CONTROL: the chain table's span ends on a span's alignment");
             // SAFETY: the rows lie past the chain table, the one span lent of the arena, and
             // inside it, as `bytes` counts them.
-            let laid = unsafe { Laid::over(&arena) };
+            let laid = unsafe { Laid::over(&arena, arena.bytes()) };
             let rows = Table::laid_rows(&laid, at, 2);
             Table::over(rows, to_read(&joins), &chains, member_keys())
         };

@@ -3401,7 +3401,7 @@ mod egress_gate {
                 meta: &none,
                 head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
             };
-            let kept = actions.kept_head(key, &parts).expect("the key's own head");
+            let kept = parts.kept_head(key).expect("the key's own head");
             let before = written(&link);
             assert_eq!(
                 actions.send_kept(
@@ -4974,11 +4974,6 @@ mod lent_frame_refusal {
     fn a_head_is_kept_only_where_the_push_is_written_from_it() {
         use crate::lent_push::PutHead;
         use crate::sample::{QosLevel, SampleKind};
-        let link = DryLink::of_width(512, true);
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link;
-        let actions =
-            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
-                .expect("the heap has room");
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
         let key = crate::named_key::NamedKey::under(
             "home/head",
@@ -4998,9 +4993,7 @@ mod lent_frame_refusal {
             head,
         };
         assert!(
-            actions
-                .kept_head(key, &parts(SampleKind::Put, &plain, own))
-                .is_some(),
+            parts(SampleKind::Put, &plain, own).kept_head(key).is_some(),
             "CONTROL: a plain Put of its own head"
         );
         for (name, kind, meta, head) in [
@@ -5014,54 +5007,20 @@ mod lent_frame_refusal {
             ),
             ("no head", SampleKind::Put, &plain, None),
         ] {
-            assert_eq!(
-                actions.kept_head(key, &parts(kind, meta, head)),
-                None,
-                "{name}"
-            );
+            assert_eq!(parts(kind, meta, head).kept_head(key), None, "{name}");
         }
         // A build that carries no QoS writes every head at the default one.
         #[cfg(feature = "pubsub-qos")]
         assert_eq!(
-            actions.kept_head(
-                key,
-                &parts(
-                    SampleKind::Put,
-                    &plain,
-                    PutHead::new(7, QosLevel::from_raw(0x1a))
-                )
-            ),
+            parts(
+                SampleKind::Put,
+                &plain,
+                PutHead::new(7, QosLevel::from_raw(0x1a))
+            )
+            .kept_head(key),
             None,
             "another QoS"
         );
-    }
-
-    /// A session that rewrites the keys it originates keeps no head: its Push is the owned
-    /// message's. Turned red by a kept head that leaves the rewrite out.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "routing-namespace",
-        feature = "codec-frame",
-        feature = "codec-declare"
-    ))]
-    #[test]
-    fn a_session_that_rewrites_its_keys_keeps_no_head() {
-        let (actions, _link) = super::bundle_in_namespace();
-        let id = crate::wire_key::MappedId::new(7).expect("not zero");
-        let key = crate::named_key::NamedKey::under(
-            "home/head",
-            crate::named_key::Prefix::of(id, "home/head"),
-        )
-        .expect("a key under its declaration");
-        let plain = crate::metadata::PushMetadata::default();
-        let parts = super::super::PushParts {
-            kind: crate::sample::SampleKind::Put,
-            value: crate::byte_run::RunRef::of(b"v"),
-            meta: &plain,
-            head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
-        };
-        assert!(actions.rewrites_originated_keys(), "CONTROL: it rewrites");
-        assert_eq!(actions.kept_head(key, &parts), None);
     }
 
     /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
@@ -5103,7 +5062,7 @@ mod lent_frame_refusal {
             let before = runs();
             assert_eq!(
                 one_frame(&|actions| {
-                    let kept = actions.kept_head(key, &parts).expect("the key's own head");
+                    let kept = parts.kept_head(key).expect("the key's own head");
                     actions
                         .send_kept(
                             key,
