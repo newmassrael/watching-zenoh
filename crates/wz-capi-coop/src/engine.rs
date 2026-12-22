@@ -7689,10 +7689,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.back_owned(rows);
     }
 
-    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
-        wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
-    }
-
     #[cfg(test)]
     fn wait_ended(&self) {
         self.takes.owner_waits_ended.fetch_add(1, Ordering::Release);
@@ -7704,9 +7700,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`); `None` leaves it to
 /// the variable's count and else to two, whatever the host's CPUs. The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
-/// session's; owners made already past a narrower count are given no face more. A count past the
-/// owners the build holds (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`) is refused and the count named
-/// before is kept. A build whose read has no owners names nothing and refuses nothing.
+/// session's; owners made already past a narrower count are given no face more, and a wider count
+/// makes its owners at the next start of a session's read. A count past the owners the build
+/// holds (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`) is refused and the count named before is kept.
+/// A build whose read has no owners names nothing and refuses nothing.
 #[cfg(feature = "read-team")]
 pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) -> Result<(), ReadTeamRefused> {
     #[cfg(wz_owners)]
@@ -22038,6 +22035,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(engine) = self.hold() else {
             return Ok(());
         };
+        // The pool's owners are made here, the width's and no more, before anything of the run:
+        // none is made past the start, and a host that gives no thread refuses it, as zenoh-pico's
+        // start of its read task is refused.
+        #[cfg(wz_owners)]
+        if !self.open_owners() {
+            return Err(ReadTaskStartRefused::NoThread);
+        }
         // Read under the reader's lock, which every stop moves the run under too. Begun before a
         // thread is made, so a callback it runs at once finds the task running.
         let run = self.begin_run();
@@ -24342,6 +24346,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.reclaim_owned(None);
         #[cfg(all(wz_owners, feature = "task-deadlines"))]
         let _ = self.reclaim_owned(None, None);
+        // The owners stand while a session that started its read in the pool is open: the last
+        // close ends them.
+        #[cfg(wz_owners)]
+        self.pool().close_owners(&self.owners);
         // Each group's session leaves from its row before the groups' faces go with the links,
         // its row's send place held before the session's lock, as every send on the row takes
         // them.

@@ -9777,8 +9777,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         given
     }
 
+    /// Make the pool's owners for a start of the session's read that gives its faces to them
+    /// (`OwnerPool::open_owners`): `false` where the host gave no thread or the stack no set.
+    /// Nothing is made, and `true` answered, where the faces go to no owner: a stack that makes
+    /// no set, or a session of one reader.
+    #[cfg(wz_owners)]
+    pub(super) fn open_owners(&self) -> bool {
+        !self.makes_owner_sets()
+            || self.sole_reader
+            || self.reached(|of| self.pool().open_owners(of))
+    }
+
     /// `with` this session as the pool reaches it: held by a hold of the engine, and an owner made
-    /// for it given a set of the session's stack.
+    /// at its start given a set of the session's stack.
     #[cfg(wz_owners)]
     fn reached<R>(&self, with: impl FnOnce(super::owners::SessionReach<'_>) -> R) -> R {
         let reach = || self.hold().map(super::hold::EngineHold::into_reach);
@@ -9970,13 +9981,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Mark the calling thread blocked where it is an owner in a turn of this session, for as
-    /// long as the mark is held (`OwnerPool::block_here`): an owner the pool makes for the
-    /// marked one waits on a set of this session's stack.
+    /// long as the mark is held (`OwnerPool::block_here`): its other faces go to an owner not in
+    /// a turn.
     #[cfg(wz_owners)]
     pub(super) fn block_owner_here(&self) -> Option<super::owners::Blocked> {
-        self.pool().block_here(self.pooled_at(), &|| {
-            wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
-        })
+        self.pool().block_here(self.pooled_at())
     }
 
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
