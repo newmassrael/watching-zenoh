@@ -87,7 +87,11 @@ copy, so it goes in the same commit. The method entries are walked by `MethodEnt
 body that does not decode still refuses the stage. The test that held the copy's length
 (`the_chain_read_in_place_answers_the_readers_as_the_held_chain_does`) loses that line, and
 `the_negotiated_extensions_read_in_place_answer_as_the_held_chain_does` (`inbound.rs`) holds
-every reader of the table to the same answer over both forms of one Init's chain.
+every reader of the table to the same answer over both forms of one Init's chain. A5 is the
+commit after: `AuthSubExt<B = Vec<u8>>` keeps the owned bytes a method sends, and a receive
+stage is handed `AuthSubExt<&[u8]>`, the bytes where they lie in the peer's message.
+`AuthSubExt::as_received` is the one way from what a method sent to what it is handed, for the
+tests that drive a method outside a handshake.
 
 - **A1**: readers 1 to 8 and 10 take the entries a chain yields. `drive.rs` hands them
   `chain.entries()`. The owned chain is still made for 9, 11 and 12.
@@ -121,8 +125,11 @@ every reader of the table to the same answer over both forms of one Init's chain
 - Red before A4, green after, unchanged:
   `tests::listener_heap::a_face_accepted_after_the_open_takes_nothing_of_the_heap` and
   `tests::listener_heap::a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap` of
-  `wz-capi-coop`, under `c-library-form` with `transport-qos` (and with `--all-features`
-  where the on-use axis does not add its own count).
+  `wz-capi-coop`, under `c-library-form` with `transport-qos` and `udp-listen`: measured
+  red at the note's base (`[1, 1]` and `1`) and green after A4. Under `--all-features` they
+  stay red after A4 (`[76, 73]` and `15`, one block fewer per face than the base): every block
+  left is the link's and the face's (the receive and send regions, the face's row), none of a
+  chain's, which is no part of this replacement.
 - The readers' own tests in `wz-session-core` (`extqos_offer`, `extqos`, `extshm`,
   `extauth`, `extmultilink`, `auth_dispatch`, `unit_ext`) keep their slice inputs. Each step
   adds, beside each reader it changes, a test that reads a chain walked where it lies

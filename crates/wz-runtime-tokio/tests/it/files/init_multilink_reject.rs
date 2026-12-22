@@ -101,8 +101,8 @@ fn an_initiator_key_body() -> Vec<u8> {
         .open_init_syn()
         .expect("the open-side dispatch produces its InitSyn offer")
         .expect("an open-side dispatch always offers its key");
-    match decode_multilink_ext([ext], MULTILINK_EXT_EID) {
-        Some(AuthSubExt::Zbuf(body)) => body,
+    match decode_multilink_ext([&ext], MULTILINK_EXT_EID) {
+        Some(AuthSubExt::Zbuf(body)) => body.to_vec(),
         other => panic!("the InitSyn offer is a ZBuf; got {other:?}"),
     }
 }

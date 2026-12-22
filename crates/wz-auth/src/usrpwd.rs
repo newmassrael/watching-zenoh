@@ -265,7 +265,7 @@ impl AuthMethod for UsrPwdMethod {
         Ok(self.credentials.as_ref().map(|_| AuthSubExt::Unit))
     }
 
-    fn open_recv_init_ack(&mut self, sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn open_recv_init_ack(&mut self, sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         if self.credentials.is_none() {
             return Ok(());
         }
@@ -289,13 +289,13 @@ impl AuthMethod for UsrPwdMethod {
         Ok(Some(AuthSubExt::Zbuf(encode_open_syn(user, &hmac))))
     }
 
-    fn open_recv_open_ack(&mut self, _sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn open_recv_open_ack(&mut self, _sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         // Receiving the OpenAck means the responder accepted; a denial arrives
         // as a transport Close, not an OpenAck, so there is nothing to check.
         Ok(())
     }
 
-    fn accept_recv_init_syn(&mut self, sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn accept_recv_init_syn(&mut self, sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         // A configured usrpwd RESPONDER (a non-empty lookup) REQUIRES the
         // initiator to OFFER usrpwd on InitSyn (the Unit marker) — zenoh
         // usrpwd.rs:372 bails "Expected extension" when configured and the offer
@@ -322,7 +322,7 @@ impl AuthMethod for UsrPwdMethod {
 
     fn accept_recv_open_syn(
         &mut self,
-        sub: Option<AuthSubExt>,
+        sub: Option<AuthSubExt<&[u8]>>,
     ) -> Result<Option<AuthIdentity>, AuthError> {
         if self.source.is_none() {
             // An initiator-role method authenticates nobody on this side.
@@ -337,7 +337,7 @@ impl AuthMethod for UsrPwdMethod {
         let Some(AuthSubExt::Zbuf(body)) = sub else {
             return Err(AuthError::Rejected("usrpwd: missing OpenSyn"));
         };
-        let (user, hmac) = decode_open_syn(&body)?;
+        let (user, hmac) = decode_open_syn(body)?;
         let key = nonce.to_le_bytes();
         // R3b timing-oracle close (the hardening the R311wy security contract
         // deferred to this live atom): on an UNKNOWN user, run a dummy HMAC
@@ -657,13 +657,20 @@ mod tests {
             "an initiator-only method issues no challenge to carry"
         );
         accept
-            .accept_recv_init_syn(open.open_init_syn().unwrap())
+            .accept_recv_init_syn(
+                open.open_init_syn()
+                    .unwrap()
+                    .as_ref()
+                    .map(AuthSubExt::as_received),
+            )
             .unwrap();
         let init_ack = accept.accept_init_ack().unwrap();
         let issued = accept.accept_challenge();
         assert_eq!(issued, Some(0x5151_5151));
-        open.open_recv_init_ack(init_ack).unwrap();
+        open.open_recv_init_ack(init_ack.as_ref().map(AuthSubExt::as_received))
+            .unwrap();
         let open_syn = open.open_open_syn().unwrap();
+        let open_syn = open_syn.as_ref().map(AuthSubExt::as_received);
 
         accept.restore_accept_challenge(None);
         assert_eq!(accept.accept_challenge(), None, "released");

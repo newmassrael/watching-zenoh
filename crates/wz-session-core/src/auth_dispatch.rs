@@ -46,7 +46,7 @@ use wz_codecs::ext_zint::ExtZint;
 use crate::codec_owned::owned_bytes;
 use crate::ext_chain::encode_ext_chain;
 use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_UNIT, EXT_ENC_Z64, EXT_ENC_ZBUF};
-use crate::ext_view::{ExtEntryBytes, ExtEntryView};
+use crate::ext_view::ExtEntryBytes;
 use crate::extauth::{decode_auth_ext, encode_auth_ext};
 
 /// The Z_EXT_AUTH method-id namespace (the wz mirror of zenoh `auth::id`). Each
@@ -69,14 +69,18 @@ pub mod id {
 /// marker (e.g. usrpwd InitSyn "I offer usrpwd" / OpenAck "OK"), `Z64` a small
 /// integer (usrpwd InitAck nonce), `Zbuf` an opaque byte blob (usrpwd OpenSyn
 /// {user, hmac}).
+///
+/// `B` is how a `Zbuf` holds its bytes. A method builds what it sends (`Vec<u8>`, the
+/// default), and is handed what it receives as the bytes where they lie in the peer's message
+/// (`&[u8]`), so that reading a handshake copies none of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthSubExt {
+pub enum AuthSubExt<B = Vec<u8>> {
     /// A present, empty marker (`ZExtUnit`).
     Unit,
     /// A small unsigned integer (`ZExtZ64`).
     Z64(u64),
     /// An opaque byte payload (`ZExtZBuf`).
-    Zbuf(Vec<u8>),
+    Zbuf(B),
 }
 
 impl AuthSubExt {
@@ -108,21 +112,34 @@ impl AuthSubExt {
             },
         })
     }
+}
 
+impl<B: AsRef<[u8]>> AuthSubExt<B> {
+    /// This sub-extension as a method that receives it is handed it, its `Zbuf` bytes
+    /// borrowed from it: what a method's receive stage is driven with outside a handshake.
+    pub fn as_received(&self) -> AuthSubExt<&[u8]> {
+        match self {
+            AuthSubExt::Unit => AuthSubExt::Unit,
+            AuthSubExt::Z64(value) => AuthSubExt::Z64(*value),
+            AuthSubExt::Zbuf(bytes) => AuthSubExt::Zbuf(bytes.as_ref()),
+        }
+    }
+}
+
+impl<'c> AuthSubExt<&'c [u8]> {
     /// Project an entry, as a reader of a chain sees it, into an `AuthSubExt` (the
-    /// kernel's demux step) by the encoding its header names. `None` for an encoding
-    /// this kernel does not carry, and for a body that is not of its header's encoding.
+    /// kernel's demux step) by the encoding its header names, a `Zbuf` the bytes where
+    /// they lie. `None` for an encoding this kernel does not carry, and for a body that
+    /// is not of its header's encoding.
     ///
     /// `pub(crate)` so the UN-wrapped [`extmultilink`](crate::extmultilink)
     /// 0x4 dispatch reuses the SAME entry -> sub-ext projection when demuxing the
     /// peer's 0x4 ext (parallel to this kernel's `find_method_sub_ext`).
-    pub(crate) fn of_entry<E: ExtEntryView>(entry: &E) -> Option<AuthSubExt> {
+    pub(crate) fn of_entry<E: ExtEntryBytes<'c>>(entry: &E) -> Option<Self> {
         match entry.header() & EXT_ENC_MASK {
             EXT_ENC_UNIT => Some(AuthSubExt::Unit),
             EXT_ENC_Z64 => entry.zint().map(AuthSubExt::Z64),
-            EXT_ENC_ZBUF => entry
-                .plain_zbuf()
-                .map(|bytes| AuthSubExt::Zbuf(bytes.to_vec())),
+            EXT_ENC_ZBUF => entry.plain_zbuf_in().map(AuthSubExt::Zbuf),
             _ => None,
         }
     }
@@ -202,7 +219,7 @@ pub trait AuthMethod: Send {
         Ok(None)
     }
     /// Consume the peer's InitAck sub-ext for this method (`None` if absent).
-    fn open_recv_init_ack(&mut self, _sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn open_recv_init_ack(&mut self, _sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         Ok(())
     }
     /// Produce this method's OpenSyn sub-ext (or `None`).
@@ -210,13 +227,13 @@ pub trait AuthMethod: Send {
         Ok(None)
     }
     /// Consume the peer's OpenAck sub-ext for this method (`None` if absent).
-    fn open_recv_open_ack(&mut self, _sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn open_recv_open_ack(&mut self, _sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         Ok(())
     }
 
     // ── Accept (responder) side ──────────────────────────────────────────
     /// Consume the peer's InitSyn sub-ext for this method (`None` if absent).
-    fn accept_recv_init_syn(&mut self, _sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn accept_recv_init_syn(&mut self, _sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         Ok(())
     }
     /// Produce this method's InitAck sub-ext (or `None`).
@@ -243,7 +260,7 @@ pub trait AuthMethod: Send {
     /// stays the default so a future method opts in rather than out.
     fn accept_recv_open_syn(
         &mut self,
-        _sub: Option<AuthSubExt>,
+        _sub: Option<AuthSubExt<&[u8]>>,
     ) -> Result<Option<AuthIdentity>, AuthError> {
         Ok(None)
     }
@@ -474,7 +491,7 @@ impl AuthDispatch {
     fn recv_stage<'c, E: ExtEntryBytes<'c>>(
         &mut self,
         peer_exts: impl IntoIterator<Item = E>,
-        f: impl Fn(&mut dyn AuthMethod, Option<AuthSubExt>) -> Result<(), AuthError>,
+        f: impl Fn(&mut dyn AuthMethod, Option<AuthSubExt<&'c [u8]>>) -> Result<(), AuthError>,
     ) -> Result<(), AuthError> {
         let inner = Self::demux(peer_exts)?;
         for m in self.methods.iter_mut() {
@@ -608,7 +625,7 @@ impl<'c> MethodEntries<'c> {
 /// list upstream takes from by id, the first match
 /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/mod.rs` @
 /// `.position(|x| x.id & iext::ID_MASK == $id)`).
-fn find_method_sub_ext(entries: MethodEntries<'_>, id: u8) -> Option<AuthSubExt> {
+fn find_method_sub_ext(entries: MethodEntries<'_>, id: u8) -> Option<AuthSubExt<&[u8]>> {
     entries
         .walk()
         .map_while(Result::ok)
@@ -692,7 +709,7 @@ mod tests {
         fn open_init_syn(&mut self) -> Result<Option<AuthSubExt>, AuthError> {
             Ok(Some(AuthSubExt::Unit))
         }
-        fn open_recv_init_ack(&mut self, sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+        fn open_recv_init_ack(&mut self, sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
             match sub {
                 Some(AuthSubExt::Z64(n)) => {
                     self.open_recv_nonce = Some(n);
@@ -706,14 +723,17 @@ mod tests {
                 .open_recv_nonce
                 .map(|n| AuthSubExt::Zbuf(n.to_le_bytes().to_vec())))
         }
-        fn open_recv_open_ack(&mut self, sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+        fn open_recv_open_ack(&mut self, sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
             self.open_confirmed
                 .store(sub == Some(AuthSubExt::Unit), Ordering::SeqCst);
             Ok(())
         }
         // Accept side: note the Unit offer, issue the Z64 nonce, verify the Zbuf
         // echo, confirm with Unit.
-        fn accept_recv_init_syn(&mut self, sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+        fn accept_recv_init_syn(
+            &mut self,
+            sub: Option<AuthSubExt<&[u8]>>,
+        ) -> Result<(), AuthError> {
             self.accept_offered
                 .store(sub == Some(AuthSubExt::Unit), Ordering::SeqCst);
             Ok(())
@@ -723,9 +743,9 @@ mod tests {
         }
         fn accept_recv_open_syn(
             &mut self,
-            sub: Option<AuthSubExt>,
+            sub: Option<AuthSubExt<&[u8]>>,
         ) -> Result<Option<AuthIdentity>, AuthError> {
-            let ok = sub == Some(AuthSubExt::Zbuf(self.nonce.to_le_bytes().to_vec()));
+            let ok = sub == Some(AuthSubExt::Zbuf(&self.nonce.to_le_bytes()[..]));
             self.accept_verified.store(ok, Ordering::SeqCst);
             if !ok {
                 return Err(AuthError::Rejected("nonce mismatch"));
