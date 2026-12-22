@@ -309,7 +309,43 @@ word); 2414-2415 the free block's last word (`write_free`, `tlsf.rs:506`).
 Q1 to Q3 go to d9: the pico probe in the twin's build tree (Q1), and a write watch on the pages
 633 to 649, 790 and 868 to 974 at the open and at the first put (Q2, Q3).
 
+### 8.5.1 The pico form, which the targets are read in
+
+The twin d9 measured carries 99 features (`twin.json` of its run), among them the extensions the
+reference product's pico form has not (the e2e protection, the transfer endpoint, the session
+groups, TLS): its block is 697,696 B (dial) and 735,744 B (listen) larger than the pico form's,
+under the same twelve `WZ_LIMIT_*` lines. The targets are read in the pico form alone (the
+coordinator, 2026-12-22): `wz-capi-pico` with the features of `configs/profiles/host-peer-admin.conf`
+and those twelve lines, by `tests/region_pages.rs` (`a_listening_sessions_resident_pages_measured`
+with `object-pool,session-memory`, its rows as the library reports them). A listener, open, no
+face; the bytes written on each page are read by the same test on the branch `rss-c1-1221`
+(`docs/design/rss-parity.md` section 10.2 there):
+
+| page | rows | bytes written | written |
+|------|------|------:|---------|
+| 0, 3, 4, 6 | the image head: the count, the session state (15,584 B), the session keys (11,984 B) | 2,166 | at the open |
+| 6 to 537 | the application rows: keys 332 x 48, entities 232 x 192, write filters 132 x 144, pending queries 10,008 x 208, held replies 8 x 1,432, watchers 8 x 48 | 0 | as a declaration or a get takes a row |
+| 537 | link rooms, runtime state, the ABI's place records | 137 | at the open |
+| 543 | the advanced caches' place record | 3 | at the open |
+| 546, 547 | endpoint texts; the links' receive heads and transmit record | 162 | at the open |
+| 553 | the reassembly record | 4 | at the open |
+| 773 | the peers' alias pool | 405 | at the open |
+| 781, 782 | read waits, port rows, the first face row (11 x 5,520) | 1,514 | at the open |
+| 783 to 795 | the other face rows | | one page and a half a face |
+
+The block holds 12 pages at the open for 4,391 B; a dialler 13. The process's pools hold 7 pages
+for 571 B before A6, 6 after it (`pools resident=28672` to `24576`): page 2406 held 3 bytes, the
+tag of the payload arena's one free block, which ends the area. So in the pico form the open writes
+no application row, and the pages d9 read at 633 to 643 of the twin are the arena's first rows
+(537 to 547 here, the same spacing 96 pages on), not the pending queries.
+
 ### 8.6 The target, by role
+
+The table below is d9's R4 of the twin. Its block and pools are larger than the pico form's
+(section 8.5.1: the pico listener holds 48 KiB of its block and 24 KiB of its pools at the open, the
+twin's 84 and 36 at the same moment); the coordinator asked d9 for R4 of the pico form, and the
+targets are restated from it when it comes. Until then the row of each role gives the reference's
+KiB beside wz's as they were measured.
 
 d9's figures of R4 (each the median of 3, KiB): the process's anonymous `Rss` (`RssAnon`), wz and
 the reference product on the same line, and wz's parts. The second thread's mapping is its stack
@@ -327,34 +363,28 @@ own `.data` and `.bss`, -28 to -40 in wz's favour, differ by their sources and s
 
 The block and the pools alone cannot close the gap: at zero they leave pub at +4 and ping at +16
 with the other shares in place. So the target is the last column, reached together with `ST`'s
-thread stack and the other shares. What must stay written is the head's written pages (2 after
-A6), the pools' context and one free block (2), each table's first row (3 to 4 after A7) and a
-face's row (1 to 2): 32 to 40 KiB. That meets sub and pong, and leaves pub and ping 4 to 16 KiB
-over: those pages are the next step's, read from d9's measure after A7.
+thread stack and the other shares.
 
 ### 8.7 The steps, and the bodies each deletes
 
-Each step lands as it is ready, is measured by d9's split of R4 again, and records its deltas in
-`deploy/size-steps/register/AO.toml`.
+Each step lands as it is ready, is measured by `region_pages` in the pico form and by d9's R4,
+and records its deltas in `deploy/size-steps/register/AO.toml`. The order is the pages each frees.
 
-- **A5** (this one): the four probes of section 8.5 and this section. Deletes nothing.
-- **A6, rows empty at zero are not written** (fresh pages read zero):
-  - the payload allocator's control: `NONE` encoded so that an empty second-level word is zero,
-    and the free block that ends at the area's end with no last word; deletes the open's loop over
-    the control words (`tlsf.rs:151`-:160) and the last word of that block (`write_free`'s
-    `.write(bytes)`, `tlsf.rs:515`, for it). Pools 36 to about 24.
-  - the engine: a field whose value at the open is all zero bytes is not written over the zeroed
-    image; deletes those writes of the open (`engine/open/region.rs`, the engine's fields) and
-    leaves `prepared` and the verdicts unwritten until used. Head 4-5 pages to 2-3.
-  - the listener's face places read at the open (Q3): a read of a zero page costs no `Rss`, so
-    this is not counted in the targets; if Q3 finds writes, they go here.
-- **A7, the rows written first lie together**: the application rows' columns laid out with every
-  index column first and together after the head, the rows' columns after them and the pending
-  gets' last; a table's slots taken from its first row, so the rows a session uses first lie on
-  each column's first page. Deletes the present order of the columns (`CoopTables::places`,
-  `app_lines` in `engine/registry/placed.rs`) and, if Q2 shows the pending gets' rows taken
-  from the far end, that order of their free slots. Application rows 9-14 pages to 3-4.
+- **A5**: the probes of section 8.5 and this section. Deletes nothing.
+- **A6**: the tag of a free block that ends the payload arena's area is not written: no block
+  follows it to read it. Deletes that write (`Tlsf::write_free`). Pools 7 to 6 pages, measured. Not
+  done, as it freed no page here: the control's bitmaps left unwritten over fresh pages (they share
+  their page with the heads and the first block's head, which the open writes).
+- **A7**: the arena's rows the open writes together at its front, the bodies after them, the face
+  rows first: the step `C1` of `docs/design/rss-parity.md` (branch `rss-c1-1221`, its completion
+  proof in section 10.5 there, measured 12 to 8 pages of the listener's block). Deletes the
+  record-then-entries span of each table as the open lays it and the plan's one cursor.
+- **A8**: the image head's written fields together (`C2` there): 4 pages to 1 or 2. Deletes the
+  field order that scatters them, read first by `-Zprint-type-sizes` of the pico form.
+- **A9**: the process region's heads together (`C3` there): the context, the slots' marks, the
+  payload allocator's control and first block at its front; pools 6 pages to 2. Deletes the layout
+  of each pool's head beside its slots.
 - **A2 to A4**: as section 5; A2 starts once `NH-ext-chain` has landed.
 
-A6 goes first: it touches no layout. A7 changes the
-layout of the application rows, so it follows A6's measure.
+The application rows' column order (section 8.5's first reading) is no step: in the pico form the
+open writes none of them, and a role's first declarations write one page of each table they use.
