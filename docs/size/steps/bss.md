@@ -114,7 +114,7 @@ elsewhere. What each part moves, on the twin, `.bss` and `.data` together:
 
 | part | owner | moves | state |
 |------|-------|------:|-------|
-| the owner pool's places at the profile's count of 2 (section 5.1) | RL, ruling 2026-12-22 | -1,036 E (RL-6's figure); -812 E by this note's reading of the types | the profile line once RL's one-owner step has landed |
+| the owner pool's places at the profile's count of 2 (section 5.1) | RL-6 (step 1 on main) | -1,036 E (RL-6's figure); -812 E by this note's reading of the types | the package profile's line (capacity 2); RL-6 step 1 is on main |
 | BSS-1 | this replacement | -8 | ready |
 | BSS-2 | this replacement | -8 | ready |
 | the instruments' heads (section 5.2) | RL-6 | about -184 E | RL-6's step |
@@ -283,7 +283,7 @@ S4 if BSS-3 is taken) left beside what replaced it, and no resident page added.
   with the owner): no symbol of section 2 is compiled or sized by it; the twin is `AT_OPEN`. The
   answer moves allocations after the open (AO's C5 to C7), not the static segment.
 - **Allocations past the ruling of 2026-12-19 found in these bodies** (read off the code):
-  - The owner pool, handed to RL's lane:
+  - The owner pool, RL-6 step 3 (docs/size/steps/reloc-free.md 3.8.3, after RL-3):
     - the register of runs grows (`seat`, `owners.rs:1927`, from `give_held`, :1214, :1239)
       at a give of a session's run: after the open for every face accepted or redialed after it;
       whether a face dialed in the open is given before the open returns is not read here;
@@ -292,7 +292,9 @@ S4 if BSS-3 is taken) left beside what replaced it, and no resident page added.
     - an owner's set is made and boxed (`made()` and `Box::new`, :1303-:1306, in `spawn`,
       :1286) at the owner's first thread, from a give (:1272), an owe (:1104), a blocked owner
       (:1060) or a stuck owner's take (:1613): after the open whenever the owner is first made for
-      a face or a call that came after it; kept for the process.
+      a face or a call that came after it; kept for the process;
+    - an owner's thread start is boxed at its spawn (:801, :831) and its entries grow at a
+      take-in (:1506, :1520): the same step's.
   - The TLS library's arena, no owner: `vec![0u8; HOST_ARENA].leak()`
     (`crates/wz-capi-coop/src/tls/mbedtls.rs:237`, 4 MiB, :52) in `Arena::started` (:209),
     reached from `ensure_started` (`crates/wz-capi-coop/src/tls.rs:332`) in
