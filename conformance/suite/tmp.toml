@@ -48,7 +48,13 @@
 #     included;
 #   * an `indication` carries the instant the upper tester observed it, by its own monotonic clock
 #     in nanoseconds; the upper tester counts nothing, the executor does;
-#   * `reset` returns every session and every entity of the implementation and leaves it idle.
+#   * `reset` returns every session and every entity of the implementation and leaves it idle;
+#   * a frame that is not one message of the protocol changes nothing: when its sequence number
+#     can be read the upper tester answers that number with the result `malformed`, and
+#     otherwise it closes the TMP connection;
+#   * the upper tester's callbacks only put what they observe in a queue of a fixed size; what
+#     the queue could not hold is counted and sent in an `observations-lost`, and the executor
+#     reads every purpose that observes in the span it covers as inconclusive.
 
 format = "wz-conformance-tmp"
 format_version = 2
@@ -129,6 +135,17 @@ fields = [
     { name = "compound", type = "procedure" },
 ]
 
+# The observations the upper tester's bounded queue could not hold since the last such message,
+# sent at the instant `at-ns` (the clock of `indication`).
+[[message]]
+name = "observations-lost"
+kind = 8
+from = "upper"
+fields = [
+    { name = "at-ns", type = "uint" },
+    { name = "count", type = "uint" },
+]
+
 # The results a confirm carries, and the refusals of a hello-reply: one list for every
 # implementation, so one cause has one number whichever API family the adapter maps to.
 [[result]]
@@ -179,6 +196,11 @@ summary = "A hello-reply: the build the upper tester runs on is not the one its 
 code = 9
 name = "sequence"
 summary = "A sequence number that is not one more than the last, nor one already answered."
+
+[[result]]
+code = 10
+name = "malformed"
+summary = "A frame that is not one message of the protocol, whose sequence number could be read."
 
 # The compound stimuli the upper tester runs locally, because their timing is finer than the
 # protocol's round trip; each is the same in every upper tester and depends on no implementation.

@@ -19,6 +19,7 @@
       <sce:variant name="hello_reply" value="2"/>
       <sce:variant name="confirm" value="4"/>
       <sce:variant name="indication" value="5"/>
+      <sce:variant name="observations_lost" value="8"/>
     </data>
   </datamodel>
 </scxml>

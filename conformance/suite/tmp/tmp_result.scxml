@@ -26,6 +26,7 @@
       <sce:variant name="tmp_version" value="7"/>
       <sce:variant name="statement_mismatch" value="8"/>
       <sce:variant name="sequence" value="9"/>
+      <sce:variant name="malformed" value="10"/>
     </data>
   </datamodel>
 </scxml>
