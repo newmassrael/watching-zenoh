@@ -13628,6 +13628,79 @@ mod offered_push {
 /// How a session's sends of the caller's own ask for room, as its owner names it
 /// (`SessionLinkActions::set_room_ask`): waiting, trying once with no wait, or as a send whose wait
 /// was spent with nothing of the session held.
+/// The mark a sender leaves on its conduit (`SenderInside`) on a session's own route, which a
+/// droppable sender whose try of the conduit failed reads to tell a sender from the writer's flush.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "alloc",
+    not(feature = "tx-lend-only")
+))]
+mod conduit_sender_mark {
+    use super::*;
+    use crate::qos::Priority;
+    use crate::transport_tx::{ConduitTake, FrameClass, FrameEmit, PushOn, Pushed};
+    use crate::tx_deadline::PushDeadline;
+
+    /// A push of one message on the session's default conduit: whether the conduit read as held
+    /// by a sender while the message was written, whether it still reads so once the push
+    /// returned, and whether the push wrote.
+    fn marked_around_a_push(
+        actions: &SessionLinkActions<PlainRuntime, StillClock>,
+    ) -> (Option<bool>, bool, bool) {
+        let route = actions.route();
+        let marked = || {
+            crate::runtime_cell::FlagCell::load(
+                route.tx.conduits.sender_flag(Priority::DEFAULT),
+                Ordering::Relaxed,
+            )
+        };
+        let inside = core::cell::Cell::new(None);
+        let probe = |out: &mut crate::tx_buf::Layout<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+            inside.set(Some(marked()));
+            out.bytes(&[0xAA, 0xBB]);
+            Ok(())
+        };
+        let pushed = route.push(
+            ConduitTake::Wait,
+            PushOn {
+                priority: Priority::DEFAULT,
+                held: false,
+                reserved: false,
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
+                #[cfg(feature = "transport-lowlatency")]
+                lean: false,
+            },
+            FrameEmit {
+                class: FrameClass::Reliable,
+                deadline: PushDeadline::new(false, &params().tx_queue),
+                worst_case_payload: 2,
+            },
+            &probe,
+        );
+        (
+            inside.get(),
+            marked(),
+            matches!(pushed, Pushed::Written(Ok(_))),
+        )
+    }
+
+    /// Where a try of the conduit can fail, a sender marks the conduit for as long as it writes
+    /// and lets the mark go as it returns. Turned red by a write that marks nothing on a session's
+    /// own route, or a mark left behind.
+    #[test]
+    fn a_sender_marks_its_conduit_while_it_writes_where_a_try_of_it_can_fail() {
+        let (actions, _link) = bundle();
+        actions.enter_established();
+        let (inside, after, written) = marked_around_a_push(&actions);
+        assert!(written, "CONTROL: the push wrote");
+        assert_eq!(inside, Some(true), "marked while it wrote");
+        assert!(!after, "and unmarked once it returned");
+    }
+}
+
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod room_ask {
     use alloc::sync::Arc;
