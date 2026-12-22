@@ -155,6 +155,28 @@ mod row_site;
 #[cfg(all(wz_face_places, feature = "push", wz_promises))]
 type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
 
+/// What a walk of a publish's faces sends each face it reaches, under the hold of the face's place
+/// (`Session::face_leg`): a put's pass sends its own leg (`PassLeg`), sent in the pass's frame, and
+/// a leg lent under the faces' promises or a test's closure is sent as any `FnMut` is.
+#[cfg(wz_face_writes)]
+pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink> {
+    /// Send the leg on the face whose place `tx` holds: what its send failed with, else `Ok(0)`.
+    fn send(&mut self, tx: FaceTx<'_, C, D>) -> Result<usize, FanoutError>;
+}
+
+#[cfg(wz_face_writes)]
+impl<C, D, F> FaceLeg<C, D> for F
+where
+    C: ClockSource + 'static,
+    D: ?Sized + DynSink,
+    F: FnMut(FaceTx<'_, C, D>) -> Result<usize, FanoutError> + ?Sized,
+{
+    #[inline(always)]
+    fn send(&mut self, tx: FaceTx<'_, C, D>) -> Result<usize, FanoutError> {
+        self(tx)
+    }
+}
+
 /// What a walk of a publish's faces' legs keeps from one face to the next
 /// (`Session::walk_face_legs`): whether the publish may be dropped and is judged on all of its
 /// faces together (`whole`), whether the next face's place is tried rather than waited for, and the
@@ -16234,7 +16256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>> + ?Sized),
     ) -> Result<usize, FanoutError> {
         self.walk_face_legs(droppable, false, reached, again, leg)
     }
@@ -16251,7 +16273,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         whole: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>> + ?Sized),
     ) -> Result<usize, FanoutError> {
         let mut walk = self.place_walk(droppable, whole);
         // The faces are walked by the bits of the set the pass is for, those a pass after the first
@@ -16325,7 +16347,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>> + ?Sized),
     ) -> Option<Result<usize, FanoutError>> {
         // Read in the walk, not through the store's one out-of-line read of a row: the walk reads
         // one row a face it sends to.
@@ -16533,7 +16555,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>> + ?Sized),
     ) -> Result<Option<Result<usize, FanoutError>>, bool> {
         let Some(mut send) = self.leg_place_of(face, at, droppable)? else {
             return Ok(None);
@@ -16545,7 +16567,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Let go of before the send, so the mark is cleared under the hold.
         #[cfg(wz_put_marks)]
         let _put = PutOnRow::enter(&face.words.put_holds);
-        Ok(Some(leg(FaceTx {
+        Ok(Some(leg.send(FaceTx {
             held: Held::Alone {
                 #[cfg(feature = "push")]
                 at,

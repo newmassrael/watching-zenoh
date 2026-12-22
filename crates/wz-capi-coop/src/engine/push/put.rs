@@ -479,6 +479,36 @@ struct UnheldLegs<'l, 'a> {
     droppable: bool,
 }
 
+/// The leg a pass of a put sends each face it walks (`Session::unheld_pass`): the put's legs, how
+/// they are sent, the passes before it and the faces found with no room. Sent in the pass's own
+/// frame (`Session::leg_on_link`), where a closure's call would be left out of line.
+#[cfg(wz_face_places)]
+struct PassLeg<
+    'p,
+    'l,
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    session: &'p Session<L, C, Abi>,
+    legs: UnheldLegs<'l, 'a>,
+    how: FaceSend,
+    again: Option<&'p Again>,
+    no_room: &'p mut DroppedOn,
+}
+
+#[cfg(wz_face_places)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    direct::FaceLeg<C, SinkOf<L>> for PassLeg<'_, '_, '_, L, C, Abi>
+{
+    #[inline(always)]
+    fn send(&mut self, tx: LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> {
+        self.session
+            .leg_on_link(self.legs, self.how, self.again, tx, self.no_room)
+    }
+}
+
 /// One put as each of the session's links is sent it ([`Session::send_on_links`]): the key as
 /// the session's tables name it, and how it rides.
 pub(in crate::engine) struct LinkLeg<'a> {
@@ -3309,7 +3339,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             FaceSend::Probe
         };
-        let mut on = |tx: LinkTxOf<'_, C, L>| self.leg_on_link(legs, how, again, tx, no_room);
+        let mut on = PassLeg {
+            session: self,
+            legs,
+            how,
+            again,
+            no_room,
+        };
         // A droppable put's first pass is dropped where another holder has a face's place
         // or a wait stands ahead of it there, as its queue profile drops it
         // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
