@@ -4973,7 +4973,7 @@ mod node_autoconnect {
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(id),
-                gossip: Some(gossip),
+                gossip: Some(crate::GossipAsk::of(gossip)),
                 node: node.then(node_ask),
                 ..config
             })

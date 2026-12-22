@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The open waits for gossip-dialled faces only up to the scouting delay, as upstream's orchestrator does, so a gossip dial that does not come up no longer holds the open to the connect timeout.
+'''
+changes = '''
+- wz-router-core gossip: SCOUTING_DELAY_MS 500, the default upstream's configuration gives scouting.delay.
+- wz-capi-coop: an open's wait for the faces its gossip dialled ends at the scouting delay; faces that come up later join as attached faces.
+'''
+verification = '''
+- size-verdict against the merge base: nostd, pdef, api, ship +0 flash, RAM +0.
+- wz-capi-coop --all-features --lib: no failure outside the known heap list; forms: 18 compile.
+'''
+carry = '''
+- None.
+'''
