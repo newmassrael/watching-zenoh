@@ -294,12 +294,12 @@ placed from the block's start, the arena from its end, and the application rows 
 | 7-11 | application rows: the watchers' columns, the keys' index (332 x 8) and rows (332 x 40) | 16,192 | as a key is declared |
 | 11-13, 15-19; same | the entities' index (232 x 8) and rows (232 x 192) | 46,400 | as an entity is declared |
 | 25 (rtt, listen) | the write filters' index (132 x 8) and rows (132 x 160) | 22,176 | as a publisher is declared |
-| 36-37 (rtt) | the pending gets' index (10,008 x 8) | 80,064 | as a get waits |
-| 633, 639, 642-643; 649 | the pending gets' rows (10,008 x 208, `MAX_PENDING_QUERIES` 10,000) and the held replies (8 x 1,432): 2,093,120 B in coop's layout, more in the twin's (Q1); which of their rows these pages hold is Q2 | 2,093,120 | at run time |
+| 36-37 (pub, ping, pong; not sub) | the pending gets' index (10,008 x 8) | 80,064 | as a get waits, or what the twin's larger rows put here (Q1) |
+| 633, 639, 642-643 (644 at rtt-1024); 649 | the pending gets' rows (10,008 x 208, `MAX_PENDING_QUERIES` 10,000) and the held replies (8 x 1,432): 2,093,120 B in coop's layout, more in the twin's (Q1); which of their rows these pages hold is Q2 | 2,093,120 | at run time |
 | arena's first 11; 12 | the faces' rooms, the runtime's span, the ABI's places (the twin's 44,256 / 99,616 B less those), the endpoint texts, the receive and transmit rows | - | rooms and runtime at the open; the link rows not (the twin reads and sends through the pools) |
 | 790; 868-869, 871-872 | the reassembly chains (2 or 3 x 300,000, `PICO_FRAG_MAX_BYTES`) | 600,000; 900,000 | at run time, which chain's which bytes is Q2 |
 | 865-867; 954-959 | the peers' alias and declaration pools, the row directory, the read waits, the port's row, and the dial role's face row (6,528) | 10,0xx; 33,1xx | at the open and the first peer |
-| -; 961, 963-964, 966, 968, 970, 972, 974 | the listener's 11 face places, 6,528 B each, one page of each written | 71,808 | at the open, though one face is taken: the places are said zero until a face takes one (`engine/open/region.rs:388`), so what writes each is Q3 |
+| -; 961, 963-964, 966, 968, 970, 972, 974 | the listener's 11 face places, 6,528 B each, one page of each present | 71,808 | read, not written, as d9 reads it: the listen form's present pages exceed its `Rss` by 9, a page read and never written being the kernel's zero page, and these alternating pages are the candidates. The places are zero until a face takes one (`engine/open/region.rs:388`); what reads each is Q3 |
 
 The process pools' region: page 0 the context's head (`process_pool.rs:1674`); 3, 94-95 and 99 the
 marks and slots of the kinds the session took; 922-923 the payload allocator's control words and
@@ -344,8 +344,8 @@ Each step lands as it is ready, is measured by d9's split of R4 again, and recor
   - the engine: a field whose value at the open is all zero bytes is not written over the zeroed
     image; deletes those writes of the open (`engine/open/region.rs`, the engine's fields) and
     leaves `prepared` and the verdicts unwritten until used. Head 4-5 pages to 2-3.
-  - what writes the listener's face places at the open (Q3), deleted so that a place is written by
-    the face that takes it: listen -40 KiB.
+  - the listener's face places read at the open (Q3): a read of a zero page costs no `Rss`, so
+    this is not counted in the targets; if Q3 finds writes, they go here.
 - **A7, the rows written first lie together**: the application rows' columns laid out with every
   index column first and together after the head, the rows' columns after them and the pending
   gets' last; a table's slots taken from its first row, so the rows a session uses first lie on
@@ -354,5 +354,5 @@ Each step lands as it is ready, is measured by d9's split of R4 again, and recor
   from the far end, that order of their free slots. Application rows 9-14 pages to 3-4.
 - **A2 to A4**: as section 5; A2 starts once `NH-ext-chain` has landed.
 
-A6 goes first: it is the largest share for the listen roles and touches no layout. A7 changes the
+A6 goes first: it touches no layout. A7 changes the
 layout of the application rows, so it follows A6's measure.
