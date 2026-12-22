@@ -240,13 +240,26 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 - **S2Q-4: the look holds its loop.** Each effect of the engine's I/O is carried by a body of its
   own, so the dial's chain holds the carry loop and the dial's own frame, not every effect's
   values at once. `SessionState::look` from 3,056 to about 600 with the dial's frame **E**
-  (-1,800 to -2,600): the recovery about 7,700 and the open's dial about 7,900 **E**. It shortens
+  (-1,800 to -2,600): the recovery about 7,700 and the open's dial about 7,900 **E**, the address's text still in them. It shortens
   the open's chain of a link's session as well, by the same frame.
-- **S2Q-5, only where S2Q-4 reads short: the dialled address handed as its endpoint's text.** A
-  dial of an endpoint that names a literal address hands the program the endpoint's own text, not
-  the address parsed and written again by the host library at the bottom of the chain (2,328 B
-  with the three frames above it). Written only if the reading of S2Q-4 leaves either chain over
-  8,900 B.
+- **S2Q-5: a dial hands the program its endpoint's own text.** Why the dial writes an address,
+  read by line: the program's transport opens a link it is handed by its locator's text
+  (`AppTransport::begin_open`, `app_transport.rs`, the port's `open` call); `AppLinks::begin`
+  reads the address of the endpoint (`kind_at`) and `begin_at` writes it back as text
+  (`Locator::text`, `EndpointText::write`, `address_text`, `write_ip`, the host library's
+  `inet_ntop` and its `sprintf`) to hand it. No log and no diagnosis reads that text. The program's
+  links resolve no name (`SessionLinks::RESOLVES` is false, so the dial's plan reads the endpoint
+  by `read_dial_address`), so the address written is always the one the endpoint's own text names:
+  the write turns the text into an address and back. zenoh-pico writes no address at a dial: its open
+  takes the locator's text (`vendor/zenoh-pico/src/link/link.c` @
+  `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`)
+  and reads the address out of it; it writes one only for a peer's address it was handed by its
+  socket (`vendor/zenoh-pico/src/link/transport/common/address.c` @
+  `z_result_t _z_ip_port_to_endpoint(`) and for a debug line of a listen. S2Q-4 leaves these
+  2,328 B in the chain, at its bottom under every dial. So S2Q-5 is a condition of the completion,
+  not an option: the program is handed the endpoint's scheme and address as written, the address
+  still read for the link's ends; a listen and a group's join keep `begin_at`. About -2,328 on
+  both chains.
 
 ## 5. The steps
 
@@ -259,7 +272,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
 | S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry | recovery and open about -2,300 |
-| S2Q-5 | only where S2Q-4 reads short: a literal endpoint's dial hands the program the endpoint's own text | the address parsed and written again under the dial (`begin_at`'s text) | about -2,300 |
+| S2Q-5 | a dial hands the program its endpoint's own text, as zenoh-pico's open takes its locator's | the address written again under the dial (`begin_at`'s text for a dial, with the host library's `inet_ntop` under it) | about -2,328 |
 
 Each step lands as it is ready and is read by the measuring session at its tip; its deltas go in
 the row.
@@ -281,7 +294,8 @@ leaves as it is made, as zenoh-pico's does. The send's layers are LC-7's; S2 wri
 - `PinnedRoom`'s bound read off the kinds of rows, and the key's `KeyexprBuf` room in
   `DirectSink::request` (S2Q-2);
 - the kinds' arms inlined in `call_pinned`, and `run_peer_queryable`'s `QueryRef` copy (S2Q-3);
-- the effects of the engine's I/O inlined in `SessionState::look`'s carry (S2Q-4).
+- the effects of the engine's I/O inlined in `SessionState::look`'s carry (S2Q-4);
+- the address written as text under a dial (S2Q-5).
 
 The store (`parked`) and `leaves_request` stay: the store for a stream that owes answers (section
 3), `leaves_request` as what decides whether a link that keeps its unit lends the Request now or
@@ -289,7 +303,7 @@ keeps the unit at it.
 
 ## 7. Completion
 
-Judged at S2Q-4 (S2Q-5 where it is written): session 2 at most 8,900 B in every phase of the scene, under zenoh-pico's 8,960 B and the
+Judged at S2Q-5: session 2 at most 8,900 B in every phase of the scene, under zenoh-pico's 8,960 B and the
 compared library's 9,776 B; no Request handed under a walk in any build; no old body beside its
 replacement; the four images not grown over the replacement; RAM not grown; every step's tests
 green.
