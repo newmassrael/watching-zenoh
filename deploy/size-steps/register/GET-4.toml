@@ -1,10 +1,14 @@
 title = "a get's door judges only what zenoh-pico's door judges"
 design = "docs/size/steps/get.md"
 section = "6.1"
-status = "not-started"
+status = "branch"
+branch = "get4-1222"
+change = "If2ddb9693892968ff7e04551d374ecd17bbea498"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
-# Judged on the entry (opcount, host-peer-admin, tcp, 8 B): 537 against zenoh-pico's 258. Waits on
-# the per-line count of order_get, which names what each deletion below is worth.
-deletes = ["session::open_session_handle's closed read", "the key's second NULL read in wire_key_of", "write_defaults' two library calls for a struct of a few words"]
+# Judged on the entry (opcount, host-peer-admin, tcp, 8 B): 537 against zenoh-pico's 258. The
+# per-line count at eb32b96fd58 gives what each deletion is worth: open_session_handle 17 and its
+# call 3, the second match of where the get is asked from 9 (lines 1549 and 1553), the key's second
+# NULL read inside wire_key_on. write_defaults' library calls wait on the coordinator's ruling.
+deletes = ["session::open_session_handle", "order_get's second match of GetFrom and its tokens read", "declared_of's NULL read in wire_key_on, the loan the door read handed by reference"]

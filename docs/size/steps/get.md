@@ -354,7 +354,7 @@ What the replacement deletes, by step (bodies named as `file` @ the item):
 | step | deletes |
 |---|---|
 | GET-1 | withdrawn by its measurement (section 6.1); `state_defaults` stays |
-| GET-4 | `session::open_session_handle`'s closed read (the engine's `issue_order` answers it); the key's second NULL read (`keyexpr_str` and `wire_key_of` read once); `write_defaults`' two library calls for a struct of a few words; all three after the per-line count |
+| GET-4 | `session::open_session_handle` (the engine's `issue_order` answers a closed session); `order_get`'s second match of `GetFrom` and its `tokens` read (one match reads where the get is asked from with its options); `declared_of`'s NULL read inside `wire_key_on`, which takes the loan the door read by reference (`declared_in`). `write_defaults`' two library calls wait on the per-line count's ruling |
 | GET-2 | `reply::decode_responder_ext_body` (`reply.rs` line 509) and its call from `reply/in_place.rs`, once the slot keeps the responder's body (SCE R3); `ChainAdmission::show` on the lent reads, once the document states the target's range (SR16 of `codec-parity.md`) |
 | GET-3 | the out-of-line call of `encode_zint_out` from `Layout::vle` for a value under 128 (a one-byte VLE written in place); judged on the put as well |
 
