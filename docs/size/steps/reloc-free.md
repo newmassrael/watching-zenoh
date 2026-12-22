@@ -224,8 +224,10 @@ Taken, each trait deleted with its places:
 - `QueryFace`: the walk takes the read's one records type (`direct::ReadRecords`), whose methods
   are the trait's; `keep_query_keys` was `note_requests` again and goes.
 - `GroupPush`: every send to a group takes `GroupTx`, its one implementor, by its own methods.
-- `MemberReplies`, `FaceRows`: one method each, so a thin callback of 3.2 (`thin_fn!`); the tests
-  hand theirs as the product does, so no second implementor stays.
+- `MemberReplies`: one method, so a thin callback of 3.2 (`thin_fn!`); the tests hand theirs as
+  the product does, so no second implementor stays.
+- `FaceRows`: named by a type parameter of the admin space's walk; its tests' rows are a slice, as
+  no engine of theirs holds faces. As a thin callback it split the walk in two and grew the DLL.
 
 Not taken, by the rule of 3.6 (a step whose text grows past the table it removes is not taken),
 or because the table is the structure:

@@ -18,6 +18,6 @@ deletes = [
     "trait QueryFace and its dyn places",
     "trait GroupPush and its dyn places",
     "trait MemberReplies and its dyn places",
-    "trait FaceRows and its dyn places",
+    "the dyn FaceRows places",
 ]
 after = ["RL-1"]
