@@ -94,12 +94,21 @@ pub(crate) unsafe fn write_row_owner(
 /// # Safety
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
 pub(crate) unsafe fn declared_of<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'a DeclaredKeyexpr> {
-    if ke.is_null() || (*ke)._state.is_null() {
+    // SAFETY: the caller's: null or live.
+    unsafe { ke.as_ref() }.and_then(|ke| unsafe { declared_in(ke) })
+}
+
+/// [`declared_of`] of a loan that is there, which a door that has read the key's text holds.
+///
+/// # Safety
+/// `ke` is a loan a door of this crate made.
+unsafe fn declared_in(ke: &z_loaned_keyexpr_t) -> Option<&DeclaredKeyexpr> {
+    if ke._state.is_null() {
         return None;
     }
     // SAFETY: a loan whose slot 3 names an engine is the first four words of a key's five, live
     // while the loan is (the caller's).
-    Some(unsafe { &*ke.cast::<DeclaredKeyexpr>() })
+    Some(unsafe { &*core::ptr::from_ref(ke).cast::<DeclaredKeyexpr>() })
 }
 
 /// How `ke` goes on `shared`'s wire: its own declaration's id and the rest of
@@ -108,8 +117,8 @@ pub(crate) unsafe fn declared_of<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
 /// pico `_z_declared_keyexpr_alias_to_wire`
 /// (`vendor/zenoh-pico/src/session/keyexpr.c`), which every message that names
 /// a caller's key goes through. Every caller has read the key's text first
-/// ([`keyexpr_str`]), which refuses a null or non-UTF-8 key, so the text is not
-/// read again here: only the declaration is.
+/// ([`keyexpr_str`]), which refuses a null or non-UTF-8 key, so neither the text nor the
+/// pointer is read again here: only the declaration is.
 ///
 /// The wire key holds nothing: a message sent once records nothing, and an entity the session
 /// records holds the declaration in the session's own count from its record on. The rest of the
@@ -117,9 +126,9 @@ pub(crate) unsafe fn declared_of<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
 /// ([`WireKey::names_in`]).
 ///
 /// # Safety
-/// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
+/// `ke` is a loan a door of this crate made.
 #[inline]
-pub(crate) unsafe fn wire_key_of(ke: *const z_loaned_keyexpr_t, shared: &Engine) -> WireKey {
+pub(crate) unsafe fn wire_key_of(ke: &z_loaned_keyexpr_t, shared: &Engine) -> WireKey {
     // SAFETY: the caller's.
     unsafe { wire_key_on(ke, shared, RowLinks::ANY) }
 }
@@ -132,14 +141,15 @@ pub(crate) unsafe fn wire_key_of(ke: *const z_loaned_keyexpr_t, shared: &Engine)
 /// here, and each copy inlined carried the read of every kind of loan.
 ///
 /// # Safety
-/// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
+/// `ke` is a loan a door of this crate made.
 #[inline(never)]
 pub(crate) unsafe fn wire_key_on(
-    ke: *const z_loaned_keyexpr_t,
+    ke: &z_loaned_keyexpr_t,
     shared: &Engine,
     links: RowLinks,
 ) -> WireKey {
-    match declared_of(ke) {
+    // SAFETY: the caller's.
+    match unsafe { declared_in(ke) } {
         Some(key) => key.wire_on(key.literal().len(), shared, links),
         None => WireKey::literal(),
     }
@@ -3494,7 +3504,7 @@ mod arena_key_tests {
         // SAFETY: `copy` is a live owned key, loaned for the call on the session it names.
         let named = unsafe {
             wire_key_of(
-                z_keyexpr_loan(&copy),
+                &*z_keyexpr_loan(&copy),
                 crate::session::EngineHold::as_ref(&engine),
             )
         }
@@ -3633,7 +3643,7 @@ mod arena_key_tests {
                 "slot 2 names the declaration's row"
             );
             assert_eq!(
-                wire_key_of(lent, shared).mapping_id,
+                wire_key_of(&*lent, shared).mapping_id,
                 id,
                 "named on the wire by the declaration"
             );
@@ -3663,7 +3673,7 @@ mod arena_key_tests {
         unsafe {
             assert!(declared_of(lent).is_some(), "a key's form, not a view");
             assert_eq!((*lent)._handle, None, "no declaration named");
-            assert_eq!(wire_key_of(lent, shared).mapping_id, 0, "named whole");
+            assert_eq!(wire_key_of(&*lent, shared).mapping_id, 0, "named whole");
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
             assert_eq!(owned_key(&copy).row_address(), None, "the copy holds none");

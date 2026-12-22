@@ -117,7 +117,7 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
                     &wz_capi_port::GetOrder::plain(
                         "demo/ts/a",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Query(&opts.ask()),
+                        wz_capi_port::GetOf::Query(opts.ask()),
                     ),
                     None,
                     callback,

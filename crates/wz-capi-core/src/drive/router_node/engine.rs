@@ -788,7 +788,7 @@ impl wz_capi_port::SessionApi for RouterState {
         // which is all the node keeps of a get.
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
-        match order.of {
+        match &order.of {
             wz_capi_port::GetOf::Query(query) => {
                 // An owner's get is given a fan of its own, which its owner's undeclaration
                 // cancels.

@@ -4660,9 +4660,6 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     told: crate::reply_sink::DeadlineTold,
     #[cfg(feature = "liveliness-get")]
     interest: crate::wire_id::InterestId,
-    #[cfg(feature = "pubsub-ts-stack")]
-    arrival: Option<crate::reply_sink::ReplyArrival>,
-    owner: Option<GetsOwner>,
 }
 
 impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
@@ -4671,22 +4668,19 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
         self.begun
     }
 
-    /// The get to be filled, its replies' stacks completed by `arrival` as each is admitted.
-    #[cfg(feature = "pubsub-ts-stack")]
-    pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
-        Self { arrival, ..self }
-    }
-
-    /// The get to be filled, asked for `owner`, which an end of that owner's gets picks it by
-    /// ([`GetsPicked::Owner`]).
-    pub fn asked_for(self, owner: Option<GetsOwner>) -> Self {
-        Self { owner, ..self }
-    }
-
     /// The get begun, `callback` written into its row where the row stays, its replies handed with
-    /// their timestamps when `expose`, and the gets' due time lowered to its deadline: what was
-    /// begun, and the row as it lies.
-    pub fn fill(self, callback: F::Reply, expose: bool) -> (GetBegun, &'a PendingGet<F, P>) {
+    /// their timestamps when `expose`, asked for `owner`, which an end of that owner's gets picks
+    /// it by ([`GetsPicked::Owner`]), its replies' stacks completed by `arrival` as each is
+    /// admitted, and the gets' due time lowered to its deadline: what was begun, and the row as it
+    /// lies. Every column the reservation did not judge is written here, once, so the slot is never
+    /// moved to be told one.
+    pub fn fill(
+        self,
+        callback: F::Reply,
+        expose: bool,
+        owner: Option<GetsOwner>,
+        #[cfg(feature = "pubsub-ts-stack")] arrival: Option<crate::reply_sink::ReplyArrival>,
+    ) -> (GetBegun, &'a PendingGet<F, P>) {
         let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
             mode: self.mode,
@@ -4702,8 +4696,8 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             #[cfg(feature = "addressed-gets")]
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
-            arrival: self.arrival,
-            owner: self.owner,
+            arrival,
+            owner,
             callback: Latched::new(callback),
         });
         lower_due(self.get_due, self.until);
@@ -7734,7 +7728,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<GetBegun, Refused<F::Reply>> {
         match self.reserve_get(ask) {
             // The tables' own get hands nothing itself, so no timestamp is shown to it.
-            Ok(slot) => Ok(slot.fill(callback, false).0),
+            Ok(slot) => Ok(slot
+                .fill(
+                    callback,
+                    false,
+                    None,
+                    #[cfg(feature = "pubsub-ts-stack")]
+                    None,
+                )
+                .0),
             Err(why) => Err(Refused::new(why, callback)),
         }
     }
@@ -7794,9 +7796,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
             #[cfg(feature = "liveliness-get")]
             interest,
-            #[cfg(feature = "pubsub-ts-stack")]
-            arrival: None,
-            owner: None,
         })
     }
 

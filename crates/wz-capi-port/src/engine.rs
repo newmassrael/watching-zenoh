@@ -165,8 +165,9 @@ pub trait Tickers: Send + Sync {
 #[derive(Clone, Copy)]
 pub enum GetOf<'a> {
     /// A query, by what it asks: the selector's parameters, the target, the consolidation, the
-    /// destination and the timeout, written once by the door and read where they lie.
-    Query(&'a QueryAsk<'a>),
+    /// destination and the timeout, held in the order itself, so the door that writes it writes
+    /// each slot once, where the engine reads it, and keeps no record of the query beside it.
+    Query(QueryAsk<'a>),
     /// The liveliness tokens alive on the key, each reply a token's declaration under the token's
     /// key.
     Tokens {
@@ -911,8 +912,11 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         token: Option<TokenRef>,
         callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
-        let query = query.with_payload(value.bytes());
-        let order = GetOrder::plain(keyexpr, wire, GetOf::Query(&query));
+        let order = GetOrder::plain(
+            keyexpr,
+            wire,
+            GetOf::Query(query.with_payload(value.bytes())),
+        );
         self.issue_get(&order, token, callback)
     }
 

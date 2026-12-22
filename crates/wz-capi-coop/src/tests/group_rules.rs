@@ -655,7 +655,7 @@ mod asked {
             &wz_capi_port::GetOrder::plain(
                 keyexpr,
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&opts.ask()),
+                wz_capi_port::GetOf::Query(opts.ask()),
             ),
             None,
             callback,

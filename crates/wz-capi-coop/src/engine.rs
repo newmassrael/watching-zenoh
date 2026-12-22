@@ -20269,7 +20269,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .then(|| row.plane());
             Some((filtered, row.links()))
         });
-        let asked_for = match order.of {
+        let asked_for = match &order.of {
             wz_capi_port::GetOf::Query(query) => GetAsked {
                 filtered: kept.and_then(|(filtered, _)| filtered),
                 #[cfg(feature = "transport-shm")]
@@ -20285,7 +20285,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
-                GetAsked::snapshot(timeout_ms, told, link_sets::of_set(order.links))
+                GetAsked::snapshot(*timeout_ms, *told, link_sets::of_set(order.links))
             }
             // A build with no liveliness get asks none, and lets the callback go.
             #[cfg(not(feature = "liveliness-get"))]
@@ -20610,13 +20610,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(feature = "advanced")]
                     hold,
                 );
-                #[cfg(feature = "pubsub-ts-stack")]
-                let slot = slot.arriving(by.arrival);
-                // Whom a query was asked for is its row's, which an end of that owner's gets picks
-                // it by; a snapshot is asked for no owner.
-                let slot = slot.asked_for(asked_for.query.and_then(|query| query.owner));
-                // The callback written once, into the row where it stays.
-                let (_, kept) = slot.fill(sink, expose);
+                // The callback written once, into the row where it stays, with whom a query was
+                // asked for, which an end of that owner's gets picks it by (a snapshot is asked
+                // for no owner).
+                let (_, kept) = slot.fill(
+                    sink,
+                    expose,
+                    asked_for.query.and_then(|query| query.owner),
+                    #[cfg(feature = "pubsub-ts-stack")]
+                    by.arrival,
+                );
                 core.engine.ledger.owe_leg_due(due);
                 // The engine took the get: its callback, let go of with no end noted from here, is
                 // told closed.
@@ -24912,9 +24915,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        let query = query.with_payload(value.bytes());
-        let order =
-            wz_capi_port::GetOrder::plain(keyexpr, wire, wz_capi_port::GetOf::Query(&query));
+        let order = wz_capi_port::GetOrder::plain(
+            keyexpr,
+            wire,
+            wz_capi_port::GetOf::Query(query.with_payload(value.bytes())),
+        );
         self.issue_order(&order, Some(&value), token, callback)
     }
 
