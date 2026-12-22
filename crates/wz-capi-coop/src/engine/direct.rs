@@ -155,6 +155,31 @@ mod row_site;
 #[cfg(all(wz_face_places, feature = "push", wz_promises))]
 type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
 
+/// What a walk of a publish's faces sends each face it reaches, under the hold of the face's place
+/// (`Session::face_leg`): a put's pass sends its own leg (`PassLeg`), sent in the pass's frame, and
+/// a leg lent under the faces' promises or a test's closure is sent as any `FnMut` is. What the
+/// pass gathers over its faces (`P`, a put's the faces it found no room on) is its caller's, lent
+/// to each face's send, so no leg keeps it.
+#[cfg(wz_face_writes)]
+pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Sized> {
+    /// Send the leg on the face whose place `tx` holds, what the pass gathers in `pass`: what its
+    /// send failed with, else `Ok(0)`.
+    fn send(&mut self, tx: FaceTx<'_, C, D>, pass: &mut P) -> Result<usize, FanoutError>;
+}
+
+#[cfg(wz_face_writes)]
+impl<C, D, F> FaceLeg<C, D, ()> for F
+where
+    C: ClockSource + 'static,
+    D: ?Sized + DynSink,
+    F: FnMut(FaceTx<'_, C, D>) -> Result<usize, FanoutError> + ?Sized,
+{
+    #[inline(always)]
+    fn send(&mut self, tx: FaceTx<'_, C, D>, _: &mut ()) -> Result<usize, FanoutError> {
+        self(tx)
+    }
+}
+
 /// What a walk of a publish's faces' legs keeps from one face to the next
 /// (`Session::walk_face_legs`): whether the publish may be dropped and is judged on all of its
 /// faces together (`whole`), whether the next face's place is tried rather than waited for, and the
@@ -168,6 +193,75 @@ struct PlaceWalk {
     failed: Option<FanoutError>,
     #[cfg(wz_behind_waiters)]
     behind: BehindWaiters,
+}
+
+/// The places a set of faces names, lowest first (`Session::set_places`): the word being taken
+/// and the place its lowest bit stands for, the words left, and where a set of every face ends.
+#[cfg(wz_face_writes)]
+struct SetPlaces<'s> {
+    words: core::slice::Iter<'s, u64>,
+    word: u64,
+    base: usize,
+    next: usize,
+    every_to: usize,
+}
+
+#[cfg(wz_face_writes)]
+impl<'s> SetPlaces<'s> {
+    /// The places of `words`, the set's bits, and past them every place below `every_to`, the
+    /// end of a set of every face (none of a set named by its bits). The first word is taken here,
+    /// so a set of one word is walked by its bits alone and ends at the first look past them.
+    #[inline(always)]
+    fn over(words: &'s [u64], every_to: usize) -> Self {
+        let (word, rest) = match words.split_first() {
+            Some((first, rest)) => (*first, rest),
+            None => (places_below(every_to), &[][..]),
+        };
+        Self {
+            words: rest.iter(),
+            word,
+            base: 0,
+            next: u64::BITS as usize,
+            every_to,
+        }
+    }
+}
+
+#[cfg(wz_face_writes)]
+impl Iterator for SetPlaces<'_> {
+    type Item = usize;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<usize> {
+        loop {
+            if self.word != 0 {
+                let at = self.base.wrapping_add(self.word.trailing_zeros() as usize);
+                self.word &= self.word.wrapping_sub(1);
+                return Some(at);
+            }
+            self.word = match self.words.next() {
+                Some(word) => *word,
+                None => match self.every_to.saturating_sub(self.next) {
+                    0 => return None,
+                    left => places_below(left),
+                },
+            };
+            self.base = self.next;
+            self.next = self.next.wrapping_add(64);
+        }
+    }
+}
+
+/// The word of a set of every face whose first `left` places are rows of the walk, past the words
+/// of the set: every bit where `left` is a word's width or more.
+#[cfg(wz_face_writes)]
+#[inline(always)]
+fn places_below(left: usize) -> u64 {
+    if left >= u64::BITS as usize {
+        u64::MAX
+    } else {
+        !u64::MAX.wrapping_shl(left as u32)
+    }
 }
 
 pub(super) use row_site::PlaceKey;
@@ -16222,14 +16316,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// to, else `Ok(0)`. What a test counts the legs of a publish by.
     #[cfg(all(wz_face_places, test, feature = "std"))]
     #[inline(always)]
-    pub(super) fn on_face_legs(
+    pub(super) fn on_face_legs<P: ?Sized>(
         &self,
         droppable: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
+        pass: &mut P,
     ) -> Result<usize, FanoutError> {
-        self.walk_face_legs(droppable, false, reached, again, leg)
+        self.walk_face_legs(droppable, false, reached, again, leg, pass)
     }
 
     /// [`Self::on_face_legs`], a droppable publish judged on all of its faces together where
@@ -16238,75 +16333,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// after it is waited for, as it was judged before (`Self::held_past_first`).
     #[cfg(wz_face_writes)]
     #[inline(always)]
-    pub(super) fn walk_face_legs(
+    pub(super) fn walk_face_legs<P: ?Sized>(
         &self,
         droppable: bool,
         whole: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
+        pass: &mut P,
     ) -> Result<usize, FanoutError> {
-        #[cfg(test)]
-        self.takes.face_walks.fetch_add(1, Ordering::Relaxed);
         let mut walk = self.place_walk(droppable, whole);
         // The faces are walked by the bits of the set the pass is for, those a pass after the first
-        // offers the leg again to or else those the take found up, a word copied once and its bits
-        // taken lowest first, and no other row is read, as zenoh-pico's put reads its one
-        // transport and walks no table. A set that stands for every face names no place by its
-        // bits: it has no words to walk, and its places are the masks past them, every row the
-        // walk reaches up to the last made; a set of words reads no mask, and its end ends the walk.
-        let walked = again.unwrap_or(reached);
-        let (words, every_to): (&[u64], usize) = if walked.is_every() {
-            let to = self
-                .direct
-                .walked_at()
-                .last()
-                .map_or(0, |(at, _)| at.wrapping_add(1));
-            (&[], to)
-        } else {
-            (walked.held(), 0)
-        };
-        let mut words = words.iter();
-        let mut next = 0usize;
-        loop {
-            let mut word = match words.next() {
-                Some(word) => *word,
-                None => match every_to.saturating_sub(next) {
-                    0 => break,
-                    left if left < 64 => !u64::MAX.wrapping_shl(left as u32),
-                    _ => u64::MAX,
-                },
-            };
-            let base = next;
-            next = next.wrapping_add(64);
-            while word != 0 {
-                let at = base.wrapping_add(word.trailing_zeros() as usize);
-                word &= word.wrapping_sub(1);
-                if let Some(ended) = self.send_on_place(&mut walk, at, reached, again, leg) {
-                    return ended;
-                }
+        // offers the leg again to or else those the take found up (`Self::set_places`), and no
+        // other row is read, as zenoh-pico's put reads its one transport and walks no table: a set
+        // of one face is one turn of the walk.
+        for at in self.set_places(again.unwrap_or(reached)) {
+            if let Some(ended) = self.send_on_place(&mut walk, at, reached, again, leg, pass) {
+                return ended;
             }
         }
         self.walk_ends(&walk)
     }
 
-    /// [`Self::walk_face_legs`] of a first pass whose set names the one place `at`
-    /// ([`DroppedOn::only`]): the face's leg sent as the walk sends each, with no set read.
-    #[cfg(all(wz_face_places, feature = "push"))]
+    /// The places `walked` names, lowest first: a word of its bits copied once and its bits taken
+    /// lowest first, its end the end of the walk. A set that stands for every face names no place
+    /// by its bits: it has no words to walk, and its places are the masks past them, every row the
+    /// walk reaches up to the last made. The one walk of a set of faces, a pass's
+    /// (`Self::walk_face_legs`) and its judgement's on every face (`Self::held_past_first`).
+    #[cfg(wz_face_writes)]
     #[inline(always)]
-    pub(super) fn leg_at_place(
-        &self,
-        droppable: bool,
-        whole: bool,
-        reached: &DroppedOn,
-        at: usize,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
-    ) -> Result<usize, FanoutError> {
-        let mut walk = self.place_walk(droppable, whole);
-        if let Some(ended) = self.send_on_place(&mut walk, at, reached, None, leg) {
-            return ended;
+    fn set_places<'s>(&self, walked: &'s DroppedOn) -> SetPlaces<'s> {
+        if walked.is_every() {
+            let to = self
+                .direct
+                .walked_at()
+                .last()
+                .map_or(0, |(at, _)| at.wrapping_add(1));
+            SetPlaces::over(&[], to)
+        } else {
+            SetPlaces::over(walked.held(), 0)
         }
-        self.walk_ends(&walk)
     }
 
     /// What a walk of a publish's faces' legs keeps from one face to the next
@@ -16335,16 +16401,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// walk answers where the leg's drop ends it, a publish judged whole dropped on this face.
     #[cfg(wz_face_writes)]
     #[inline(always)]
-    fn send_on_place(
+    fn send_on_place<P: ?Sized>(
         &self,
         walk: &mut PlaceWalk,
         at: usize,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
+        pass: &mut P,
     ) -> Option<Result<usize, FanoutError>> {
         // Read in the walk, not through the store's one out-of-line read of a row: the walk reads
         // one row a face it sends to.
+        #[cfg(test)]
+        self.takes.rows_walked.fetch_add(1, Ordering::Relaxed);
         let face = self.direct.store().get(at)?;
         // The place is one of the set walked, so the take's set names it unless a pass before
         // chose it: what is left to ask of the face is when it took its link.
@@ -16357,7 +16426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-        let sent = match self.face_leg(walk.tries, face, at, reached, leg) {
+        let sent = match self.face_leg(walk.tries, face, at, reached, leg, pass) {
             Ok(None) => return None,
             Ok(Some(sent)) => {
                 walk.tries = walk.droppable && !walk.whole;
@@ -16406,7 +16475,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&DroppedOn>,
         leg: &mut LentLeg<'_, C, L>,
     ) -> Result<usize, FanoutError> {
-        self.walk_face_legs(droppable, whole, reached, again, leg)
+        self.walk_face_legs(droppable, whole, reached, again, leg, &mut ())
     }
 
     /// The first pass of a droppable publish under `held-publish-drop = every-face`
@@ -16415,23 +16484,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// found up, past the first, judged by a try of its send place, as a droppable leg's first pass
     /// tries it (`Self::on_face_legs`), and nothing sent on any. The first is judged last, by the
     /// try its own leg is sent under (`Self::walk_face_legs`), so a publish to one face takes that
-    /// face's place once, and a set of one face ([`DroppedOn::only`]) has none past it to read.
-    /// `Some` of whether the caller is told where it is dropped, on every face, counted once;
-    /// `None` where every face past the first takes it.
+    /// face's place once. The faces are those the set's bits name (`Self::set_places`), so a set
+    /// of one face is judged by none past it. `Some` of whether the caller is told where it is
+    /// dropped, on every face, counted once; `None` where every face past the first takes it.
     #[cfg(all(wz_face_places, wz_drops_whole))]
     pub(super) fn held_past_first(&self, reached: &DroppedOn) -> Option<bool> {
         let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
         let mut told = None;
-        let walked = if behind.judges_whole(&self.rooms) || reached.only().is_some() {
-            None
-        } else {
-            Some(self.direct.walked_at())
-        };
+        let walked = (!behind.judges_whole(&self.rooms)).then(|| self.set_places(reached));
         let mut first = true;
-        for (at, face) in walked.into_iter().flatten() {
+        for at in walked.into_iter().flatten() {
+            let Some(face) = self.direct.store().get(at) else {
+                continue;
+            };
             if !face.reached_by(reached, at) || core::mem::take(&mut first) {
                 continue;
             }
+            #[cfg(test)]
+            self.takes.rows_walked.fetch_add(1, Ordering::Relaxed);
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             while let Lend::Held = face.site.try_lend(|_| ()) {
@@ -16516,7 +16586,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sent
             };
             let sent = self
-                .face_leg(droppable, face, at, reached, &mut leg)
+                .face_leg(droppable, face, at, reached, &mut leg, &mut ())
                 .unwrap_or_else(|told| Some(self.dropped_on_face(told)));
             if let Some(made) = offered {
                 passes.note(made);
@@ -16540,13 +16610,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// did not find up; `Err` as `Self::leg_place_of` answers it.
     #[cfg(wz_face_writes)]
     #[inline(always)]
-    fn face_leg(
+    fn face_leg<P: ?Sized>(
         &self,
         droppable: bool,
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
+        pass: &mut P,
     ) -> Result<Option<Result<usize, FanoutError>>, bool> {
         let Some(mut send) = self.leg_place_of(face, at, droppable)? else {
             return Ok(None);
@@ -16558,16 +16629,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Let go of before the send, so the mark is cleared under the hold.
         #[cfg(wz_put_marks)]
         let _put = PutOnRow::enter(&face.words.put_holds);
-        Ok(Some(leg(FaceTx {
-            held: Held::Alone {
-                #[cfg(feature = "push")]
-                at,
-                face: &face.words.end,
-                #[cfg(all(wz_behind_waiters, feature = "queryable"))]
-                owes: &face.words.owes,
-                wire: send.tx().and_then(|tx| tx.wire()),
+        Ok(Some(leg.send(
+            FaceTx {
+                held: Held::Alone {
+                    #[cfg(feature = "push")]
+                    at,
+                    face: &face.words.end,
+                    #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+                    owes: &face.words.owes,
+                    wire: send.tx().and_then(|tx| tx.wire()),
+                },
             },
-        })))
+            pass,
+        )))
     }
 
     /// The send place of `row`, a face's or a group's, at place `at`, held for one leg of a
@@ -18055,7 +18129,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let faces =
                 self.faces_reached_on(wz_session_core::link_restriction::LinkRestriction::Any);
-            let _ = self.on_face_legs(false, &faces, None, &mut { leg });
+            let _ = self.on_face_legs(false, &faces, None, &mut { leg }, &mut ());
         }
         #[cfg(all(not(wz_face_places), not(wz_send_lock), not(wz_dial_alone)))]
         let _ = self.on_faces(false, leg, |_| Ok(0));
@@ -18096,10 +18170,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
     pub(crate) fn legs_of_pass(&self, reached: &DroppedOn, again: Option<&DroppedOn>) -> usize {
         let legs = core::cell::Cell::new(0);
-        let _ = self.on_face_legs(false, reached, again, &mut |_: LinkTxOf<'_, C, L>| {
-            legs.set(legs.get() + 1);
-            Ok(0)
-        });
+        let _ = self.on_face_legs(
+            false,
+            reached,
+            again,
+            &mut |_: LinkTxOf<'_, C, L>| {
+                legs.set(legs.get() + 1);
+                Ok(0)
+            },
+            &mut (),
+        );
         legs.get()
     }
 
@@ -19242,5 +19322,72 @@ mod took_tests {
         assert_eq!(Took::of_step(0, || true).read(), ReadTook::NoDatagram);
         assert_eq!(Took::of_step(0, || false).read(), ReadTook::Nothing);
         assert_eq!(Took::NONE.read(), ReadTook::Nothing, "a read of no step");
+    }
+}
+
+#[cfg(all(test, wz_face_writes))]
+mod set_places_walk {
+    use super::SetPlaces;
+
+    /// The places a walk of `words` and of every place below `every_to` names, in order, and
+    /// how many: at most eight are kept.
+    fn walked(words: &[u64], every_to: usize) -> ([usize; 8], usize) {
+        let mut at = [usize::MAX; 8];
+        let mut n = 0;
+        for place in SetPlaces::over(words, every_to) {
+            if let Some(slot) = at.get_mut(n) {
+                *slot = place;
+            }
+            n += 1;
+        }
+        (at, n)
+    }
+
+    /// A set of one word names its places by its bits and nothing past them. Turned red by a
+    /// walk that drops the first word's bits, that takes a word past the set, or that reads a
+    /// place of a set of every face into a set named by its bits.
+    #[test]
+    fn a_set_of_one_word_walks_its_bits_alone() {
+        assert_eq!(
+            walked(&[0b100], 0),
+            (
+                [
+                    2,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX
+                ],
+                1
+            )
+        );
+        let (at, n) = walked(&[(1 << 0) | (1 << 63)], 0);
+        assert_eq!((n, at[0], at[1]), (2, 0, 63));
+        assert_eq!(walked(&[0], 0).1, 0, "an empty word names no place");
+        assert_eq!(walked(&[], 0).1, 0, "a set of no word names no place");
+    }
+
+    /// The places of a word past the first stand past its width. Turned red by a base that does
+    /// not step a word's width from one word to the next.
+    #[test]
+    fn a_set_of_two_words_walks_the_second_past_the_first() {
+        let (at, n) = walked(&[1 << 5, 1 << 1], 0);
+        assert_eq!((n, at[0], at[1]), (2, 5, 65));
+        let (at, n) = walked(&[0, 1], 0);
+        assert_eq!((n, at[0]), (1, 64));
+    }
+
+    /// A set of every face names every place below its end, past a word's width too. Turned red
+    /// by a mask that names a place at or past the end, or one that stops at the first word.
+    #[test]
+    fn a_set_of_every_face_walks_every_place_below_its_end() {
+        let (at, n) = walked(&[], 3);
+        assert_eq!((n, at[0], at[1], at[2]), (3, 0, 1, 2));
+        assert_eq!(walked(&[], 70).1, 70);
+        assert_eq!(walked(&[], 64).1, 64);
+        assert_eq!(walked(&[], 0).1, 0, "a table with no row made names none");
     }
 }
