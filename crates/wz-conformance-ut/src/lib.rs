@@ -12,6 +12,7 @@
 //! - [`sequence`]: every command is carried out at most once, and one sent again is answered with
 //!   the confirm it had.
 //! - [`handle`]: the upper tester names the entities a command makes, and never names two alike.
+//! - [`tmp`]: the protocol's messages, read and written by the codecs SCE generates.
 
 #![no_std]
 
@@ -19,3 +20,4 @@ extern crate alloc;
 
 pub mod handle;
 pub mod sequence;
+pub mod tmp;

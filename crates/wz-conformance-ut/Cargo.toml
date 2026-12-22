@@ -7,7 +7,8 @@
 # any implementation, wz's included: an upper tester for a wz build, for upstream zenoh or for
 # another implementation is this crate and one adapter, so no library under test depends on it.
 #
-# It is `no_std` with `alloc`, so the same rules run beside an implementation on a board.
+# It is `no_std` with `alloc`, so the same rules run beside an implementation on a board. The
+# protocol's codecs are SCE's, generated into `out/wz-conformance-ut/` and included by `src/tmp.rs`.
 
 [package]
 name = "wz-conformance-ut"
@@ -23,6 +24,11 @@ description = "The common part of the conformance suite's upper tester: the test
 [lib]
 name = "wz_conformance_ut"
 path = "src/lib.rs"
+
+[dependencies]
+# The runtime the generated codecs of the protocol (`out/wz-conformance-ut/`) are written against;
+# `alloc` for their `encode_to_vec`, as this crate has an allocator.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true
