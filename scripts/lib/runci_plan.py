@@ -430,6 +430,9 @@ JOB_ARMED_COMMANDS: dict[str, list[str]] = {"C1cc": ["valgrind"], "C1p32": ["cc"
 #         cross compiler is Arm's build of the release SCE pins, `[tools.arm-gnu-toolchain]` in
 #         bx.toml, which a program name on PATH cannot tell from a distribution's build
 #   C1st: `facility_trace.py` refuses a machine without strace or bwrap (`missing_tools`)
+#   C1st, C1sp: "no valgrind on PATH: a GNU/Linux C library is laid out by the plan of its own
+#         trace" (`wz_package.py`, the plan its callgrind trace makes, `run_text.TEXT_TRACE_TOOL`;
+#         docs/design/rss-parity.md section 7.6), asked before the package build refuses
 #   E:    its tokio sweep runs `pico_header_arm_layout`, which compiles an empty program against
 #         each arm's pico headers with clang: "spawn \"clang\" (set WZ_CLANG to a clang)"
 #   C1ob: "bwrap is not on PATH; the offline build is measured in a bwrap sandbox", and
@@ -461,7 +464,8 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "Qza": ["qemu-system-arm"],
     "Qzp": ["qemu-system-arm"],
     "Bc": ["cc", "python3"],
-    "C1st": ["bwrap", "strace"],
+    "C1st": ["bwrap", "strace", "valgrind"],
+    "C1sp": ["valgrind"],
     "E": ["clang"],
     "C1ob": ["ar", "as", "bwrap", "c++", "cc", "ld"],
     "Vcov": ["rustup"],

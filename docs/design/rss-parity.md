@@ -343,6 +343,86 @@ before any design:
   multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on
   either.
 
+### 7.6 L4-2's release half (C4-2): the Linux release laid out by its own plan
+
+Design, 2026-12-22. Nothing of it is built yet. The coordinator decided three things:
+
+- D1. wz's Linux release links its library by a plan of its own build: the first link, a trace of
+  it, the plan, the second link (`wz_package.py --run-text`). A committed list goes stale with
+  every change of code without saying so, so the release neither ships its first link unordered nor
+  leaves the order to its consumer. The trace runs the cells `perf_matrix.py lay-out-external`
+  runs, by the one body that runs them, never a copy. Where the trace cannot run, the package build
+  is refused; it does not fall back to a link without a plan.
+- D2. The Windows DLL keeps the committed list until C4-5, as 7.5 says: this step cuts the Linux
+  readers alone, and `crates/wz-capi-pico/link/run-text.ld` stays for one reader,
+  `pico_windows_package.RUN_TEXT_LIST`, until C4-5 deletes it.
+- D3. `scripts/pico-compare.sh` and `scripts/host-bench/perf_matrix.py` are the performance
+  matrix's tools, and their half of this step is the matrix lane's.
+
+**The tracer on the machines that build packages.** `bx-provision <host>` without `--apply`,
+2026-12-22, of pc2, pc3, pc4, pc5, pc6, hkl001, hkl002 and this workstation: no declaration names
+valgrind (no `[platform.linux.tools.valgrind]` in `bx.toml`; `pico-opcount`'s `needs` names it for
+that command alone), so no host's report says whether it has it, and nothing provisions it. pc3
+answered nothing (draining in the fleet) and pc2 had not answered when this was written. Of the
+tools the reference and the probe build with, hkl001, hkl002, pc4 and this workstation report
+`cmake`; hkl001, pc6 and this workstation report `cc`, pc4 lacks it, and pc5 lacks `python3`.
+So the step declares the tracer as a tool of the lanes that package (`needed_by` the package lanes,
+after the fleet's tools are prepared), and the hosted job that packages nightly installs it.
+
+**The package's plan.** `pico-compare.sh`'s `perf_package_arm` holds the chain today: the headers of
+the profile's build (`perf_matrix.py package-include`), the first link (`wz_package.py --first-link`),
+arm X's probe built against it (`perf_external_arm`), the trace and the plan
+(`perf_matrix.py lay-out-external`), then the package linked by it. Its first half, up to the plan,
+becomes one command of the matrix's tool, which `perf_package_arm` calls in place of its own lines,
+and `wz_package.py` calls for a C library of a GNU/Linux platform whose `--run-text` names no list:
+`pico-compare.sh package-plan --platform ID (--profile ID | --profile-file PATH) --first-link LIB
+--out LIST`, the plan of the first link `LIB` written to `LIST`, exit 0, or 2 and why. It does not
+build the first link: `wz_package.py` has built it, and `perf_package_arm` builds it with
+`wz_package.py --first-link` as today. The plan is kept by its key (`run_text.plan_key` of
+the first link's bytes and the trace's words) in a store under the build's target directory, so
+the second build of a reproducibility pair links by the plan the first made, and is byte for byte
+the same. A refused trace, a plan that `run_text.check` does not hold, or a missing tool fails the
+package build with what was refused.
+
+**The size gate keeps the first link** (7.2): its release cases leave `capi-run-text` out, and a
+case laid out by a plan takes it by `case_build`'s `run_text_list` alone. The layout moves where
+functions lie and not what they are, so the images move by alignment alone, once, at that step.
+
+| reader of the committed list | after this step | step |
+|---|---|---|
+| `crates/.cargo/capi-run-text.toml` (its fixed `-T` path) | deleted; the form's `capi-run-text` is the build's plan, rendered into its target directory (`laid_out_args`) | c |
+| `capi_library_build.RELEASE_FORM`, `release_command` | `--release-form` lays out by `--run-text LIST`, refused without one unless `--without capi-run-text` names its absence | c |
+| `capability_cost_gate` release cases | the cases leave the form's layout out (link A) | a |
+| `capability_cost_gate.first_link`, `RUN_TEXT_CONFIG` | deleted once the matrix's tool no longer calls them | c |
+| `capability_cost_gate.RUN_TEXT_SCRIPT`, `link_findings`'s committed default | deleted; the finding reads the plan a build was given | c |
+| `wz_package.Layout` default | the build's own plan (`package-plan`, then the link by it) | c |
+| `wz_cdylib_build::PICO_LINK_SCRIPTS` entry for the list | deleted: both links now name a plan by its content, so a new plan relinks without it | c |
+| `run_text.RUN_TEXT_SCRIPT` | kept as the Windows build's list, under that name | C4-5 |
+| `pico_windows_package.RUN_TEXT_LIST` | kept (D2) | C4-5 |
+| `pico-compare.sh` `PICO_CMP_RUN_TEXT=committed`, `run-text`, `PICO_CMP_FAULT_ADD`; `perf_matrix.py` `run-text-check`'s default script, `pair_layout`'s committed fallback | the matrix lane's (D3) | b |
+| `lanes.toml` C0hb's declaration of the list (the matrix's selftest reads it) | the matrix lane's, with its selftest | b |
+
+When a, b and c are in, no Linux build reads the committed list, and one Windows build does.
+
+| image | a | b | c | RAM |
+|---|---|---|---|---|
+| nostd, pdef, api | the layout's alignment alone, read by the size verdict | 0 (no image is built by the matrix's tools) | 0 (the size gate's cases are a's) | 0 |
+| ship (Windows) | 0 | 0 | 0 | 0 |
+
+The steps land in the order b, the tracer's declaration, a, c: the matrix's tool builds its arms
+as the size gate builds their cases and its selftest holds a release case to the committed
+configuration, so a waits for b, and c deletes what b stops calling. c is the step that refuses a
+package build without the tracer, so the lanes that build a Linux package ask for it before c:
+C1st and C1sp name `valgrind` among the programs they need (`runci_plan.py` `LANE_COMMANDS`), so
+bx places them only on a machine that answers it, and the census names the hosted job that
+installs it for them (`capi-c-arms`, which installs it for C1cc already). It is a program a lane
+needs and not a tool of bx's store, as valgrind is for C1cc and `pico-opcount`: no plan reads its
+version (`plan_key` keys the library's bytes and the trace's words), since callgrind counts the
+guest's own instructions, and a pinned build would hold every tracer of the matrix to it as well. Step a is the one that can move an image, by the padding between `.text.run` and `.text`; its
+verdict is read before c starts, and a growth is paid in a, not carried. The packages of the Linux
+lanes cost a trace each (a short run of three transports under callgrind) and the build of the
+zenoh-pico reference the probe needs, once for each first link, which the store keeps.
+
 ## 8. A table's rows a page at a time
 
 An on-use session took each slot map's whole count of rows at its first insert: the entity table

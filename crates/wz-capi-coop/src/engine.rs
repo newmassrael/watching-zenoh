@@ -3454,6 +3454,36 @@ pub(crate) mod seams {
 #[cfg(all(test, feature = "std"))]
 pub(crate) type CloseWindow = Box<dyn FnOnce(&dyn core::any::Any) + Send>;
 
+#[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
+std::thread_local! {
+    /// What the next pass's walk on this thread runs after its turn of a quiet face
+    /// ([`hold_walk_with`]).
+    static WALK_HOLD: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// Have the next pass's walk on this thread run `hold` after its turn of a quiet face, once
+/// (`direct::Session::hold_walk`): what a test sends from `hold` lies on the socket before the
+/// walk turns the rows after that face. The hold runs on the thread that reads, so a read of a
+/// simulated world, whose one thread is the test's, is held with no second thread to let it go.
+// Its tests read the seat's walk, which no read makes where the team's threads own the faces.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "threads",
+    feature = "udp-listen",
+    not(wz_owners)
+))]
+pub(crate) fn hold_walk_with(hold: impl FnOnce() + 'static) {
+    WALK_HOLD.with(|held| *held.borrow_mut() = Some(Box::new(hold)));
+}
+
+/// The hold a test set for the next pass's walk on this thread ([`hold_walk_with`]), taken.
+#[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
+fn walk_hold() -> Option<Box<dyn FnOnce()>> {
+    WALK_HOLD.with(|held| held.borrow_mut().take())
+}
+
 /// How often the session's lock ([`Session::live`], and a droppable publish's try of it) and its
 /// queue of handed legs were taken: what a test of the cost of one message counts.
 #[cfg(test)]
@@ -3725,6 +3755,11 @@ pub(crate) struct Takes {
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
     /// (`direct`): a stream that never lets the read wait, made without a peer that sends one.
     pub(crate) input_held: core::sync::atomic::AtomicBool,
+    /// Set by a test to how many reads from here on find their input held as under
+    /// [`Self::input_held`], counted down by each (`Self::finds_input_held`): a read on the one
+    /// thread of a simulated world, which never waits while its input is held, comes back to its
+    /// wait by itself after them.
+    pub(crate) input_held_for: core::sync::atomic::AtomicUsize,
     /// The peers' replies the read handed to the get each answers itself (`replies`).
     #[cfg(feature = "query")]
     pub(crate) pinned_replies: core::sync::atomic::AtomicUsize,
@@ -3817,11 +3852,7 @@ pub(crate) struct Takes {
     /// (`direct::Session::tell_sorted_behind`).
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
     pub(crate) sorts_behind_walk: core::sync::atomic::AtomicUsize,
-    /// Set by a test so that a pass's walk in the seat holds after its turn of a quiet face until
-    /// cleared (`direct`).
-    #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
-    pub(crate) walk_holds: core::sync::atomic::AtomicBool,
-    /// Whether a walk was held so (`Takes::walk_holds`).
+    /// Whether a pass's walk ran the hold a test set for it ([`hold_walk_with`]).
     #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
     pub(crate) walk_held: core::sync::atomic::AtomicBool,
     /// Set by a test so that what a wait finds of the ports is not marked, and no pass asks them
@@ -4190,6 +4221,20 @@ pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>
 
 #[cfg(test)]
 impl Takes {
+    /// Whether a read's wait finds its link's input held already, as a test set it: every wait
+    /// while [`Self::input_held`] is set, or one of the [`Self::input_held_for`] reads left, which
+    /// this counts down.
+    pub(crate) fn finds_input_held(&self) -> bool {
+        use core::sync::atomic::Ordering;
+        self.input_held.load(Ordering::Relaxed)
+            || self
+                .input_held_for
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+    }
+
     /// The lent Pushes handed with nothing of the session read: those a read team read over what
     /// it kept of the face, and those a link's read knew by their bytes. Built where a test of two
     /// links that churn, or of two links of one face, counts them.
