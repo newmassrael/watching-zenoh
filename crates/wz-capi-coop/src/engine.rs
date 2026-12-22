@@ -3001,11 +3001,6 @@ pub struct Session<
     readers_waiting: crate::atomic::AtomicUsize,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
-    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
-    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
-    /// the session held but the place it is sent under (`Session::put_prepared`).
-    #[cfg(wz_prepared_puts)]
-    prepared: PreparedPuts,
     /// The lock every keep and read of the prepared puts is made under where each face's send is
     /// apart: held for a copy of one slot and nothing more, under the session's lock by a take
     /// that keeps one, and alone by a put that reads one, as zenoh-pico's put reads its
@@ -3391,6 +3386,13 @@ pub struct Session<
     /// query is kept (`Self::close_held`).
     #[cfg(feature = "held-close")]
     close_until_ms: AtomicU64,
+    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
+    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
+    /// the session held but the place it is sent under (`Session::put_prepared`). Last: the open
+    /// writes none of it, so the pages it spans are first touched by a put kept, and every field
+    /// the open writes lies on the pages before it.
+    #[cfg(wz_prepared_puts)]
+    prepared: PreparedPuts,
 }
 
 /// What the session's one reader owns while it reads ([`seat::ReaderSeat`]): the buffer its waits
