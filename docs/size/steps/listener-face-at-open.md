@@ -323,7 +323,7 @@ own `.data` and `.bss`, -28 to -40 in wz's favour, differ by their sources and s
 | pub (dial) | 276 | 148 | +128 | 12 (8) | 124 (88 + 36) | +28 | 28 |
 | sub (listen) | 296 | 168 | +128 | 16 (12) | 140 (104 + 36) | +24 | 40 |
 | ping (dial) | 296 | 148 | +148 | 16 (8) | 132 (96 + 36) | +32 | 24 |
-| pong (listen) | 316 | 168 | +148 | 20 (12) | 156 (120 + 36) | +28 | 40 |
+| pong (listen) | 316 | 168 | +148 | 20 (12) | 156 (120 + 36) | +24 | 40 |
 
 The block and the pools alone cannot close the gap: at zero they leave pub at +4 and ping at +16
 with the other shares in place. So the target is the last column, reached together with `ST`'s
