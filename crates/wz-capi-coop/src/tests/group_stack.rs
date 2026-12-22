@@ -303,15 +303,16 @@ fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
 }
 
 // The world the turns step is read by the tests of a group's traffic policy (`interceptors`), of
-// two groups held beside one another (`multicast-beside-unicast`) and of a write filter's scope
-// over a group (`listen`); a build with none of them reads no part of it.
+// two groups held beside one another (`multicast-beside-unicast`), of a write filter's scope
+// over a group (`listen`) and of the group's own members (`tests::group`, `threads`); a build
+// with none of them reads no part of it.
 
 /// A member of the group on the simulated world's clock and entropy, stepped by [`Turns`].
 #[cfg(any(
     feature = "interceptors",
     feature = "multicast-beside-unicast",
     feature = "listen",
-    all(feature = "query", feature = "queryable", feature = "threads")
+    feature = "threads"
 ))]
 pub(super) type WorldMember = Session<AppLinks<super::sim::SeededEntropy>, super::sim::SetClock>;
 
@@ -339,7 +340,8 @@ pub(super) fn open_in_world(
 #[cfg(any(
     feature = "interceptors",
     feature = "multicast-beside-unicast",
-    feature = "listen"
+    feature = "listen",
+    feature = "threads"
 ))]
 const TURN_MS: u64 = 5;
 
@@ -348,7 +350,8 @@ const TURN_MS: u64 = 5;
 #[cfg(any(
     feature = "interceptors",
     feature = "multicast-beside-unicast",
-    feature = "listen"
+    feature = "listen",
+    feature = "threads"
 ))]
 const TURNS: usize = 8_192;
 
@@ -358,7 +361,8 @@ const TURNS: usize = 8_192;
 #[cfg(any(
     feature = "interceptors",
     feature = "multicast-beside-unicast",
-    feature = "listen"
+    feature = "listen",
+    feature = "threads"
 ))]
 pub(super) struct Turns {
     sim: super::sim::Sim,
@@ -368,7 +372,8 @@ pub(super) struct Turns {
 #[cfg(any(
     feature = "interceptors",
     feature = "multicast-beside-unicast",
-    feature = "listen"
+    feature = "listen",
+    feature = "threads"
 ))]
 impl Turns {
     /// A world of no member yet, of `seed`.
@@ -380,7 +385,11 @@ impl Turns {
     }
 
     /// Open a session of `config` over `links`, stepped by each turn from here.
-    #[cfg(any(feature = "interceptors", feature = "multicast-beside-unicast"))]
+    #[cfg(any(
+        feature = "interceptors",
+        feature = "multicast-beside-unicast",
+        feature = "threads"
+    ))]
     pub(super) fn open_links(
         &self,
         links: AppLinks<super::sim::SeededEntropy>,
@@ -442,8 +451,9 @@ impl Turns {
     }
 
     /// Open a session for `member` over a stack of `network`, stepped by each turn from here:
-    /// what the tests of a group's traffic policy open (`tests/group_rules.rs`).
-    #[cfg(feature = "interceptors")]
+    /// what the tests of a group's traffic policy (`tests/group_rules.rs`) and of its members
+    /// (`tests/group.rs`) open.
+    #[cfg(any(feature = "interceptors", feature = "threads"))]
     pub(super) fn open(
         &self,
         network: &Arc<Network>,
@@ -454,7 +464,11 @@ impl Turns {
     }
 
     /// [`Self::open`] under `policy`, the session's policies in place of the build's defaults.
-    #[cfg(any(feature = "access-acl-multicast", feature = "listen"))]
+    #[cfg(any(
+        feature = "access-acl-multicast",
+        feature = "listen",
+        all(feature = "threads", feature = "local-queryable", feature = "std")
+    ))]
     pub(super) fn open_under(
         &self,
         network: &Arc<Network>,
@@ -502,7 +516,8 @@ impl Turns {
     #[cfg(any(
         feature = "interceptors",
         feature = "multicast-beside-unicast",
-        all(feature = "push", feature = "listen")
+        all(feature = "push", feature = "listen"),
+        all(feature = "threads", feature = "local-queryable", feature = "std")
     ))]
     pub(super) fn for_ms(&self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {

@@ -8,8 +8,12 @@
 
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, Sim, SimEngine};
-use super::{config_zid, CatchAll, Command};
+#[cfg(not(feature = "grow-with-peers"))]
+use super::sim::each_seed;
+use super::sim::{Sim, SimEngine};
+#[cfg(not(feature = "grow-with-peers"))]
+use super::Command;
+use super::{config_zid, CatchAll};
 use crate::{CoopConfig, EngineHold};
 
 /// The simulation's seed: the session here draws nothing it reads, so any seed is the run.
@@ -248,15 +252,25 @@ fn each_faces_router_keys_its_chains_by_peer_where_a_face_may_be_a_groups() {
     );
 }
 
+// The tests below hold the faces' chains to a pool the session counts, of one buffer. Where
+// chains grow (`grow-with-peers`) no count of the session's bounds them
+// (`TransportRows::growing_chains`), so a pool of one is a form those builds do not have; theirs
+// is held by `face_rejoin::a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces`.
+
 /// The first stand-in's two messages and the second's: each longer than a stand-in's batch, so
 /// each crosses as a chain of fragments, within the session's bound on a rejoined message, and each
 /// told apart by its bytes.
+#[cfg(not(feature = "grow-with-peers"))]
 static FIRST_ONE: [u8; 2_500] = [0x11; 2_500];
+#[cfg(not(feature = "grow-with-peers"))]
 static FIRST_TWO: [u8; 2_500] = [0x12; 2_500];
+#[cfg(not(feature = "grow-with-peers"))]
 static SECOND_ONE: [u8; 2_500] = [0x21; 2_500];
+#[cfg(not(feature = "grow-with-peers"))]
 static SECOND_TWO: [u8; 2_500] = [0x22; 2_500];
 
 /// Where the second stand-in listens, which the session attaches a face to.
+#[cfg(not(feature = "grow-with-peers"))]
 const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
     std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 4)),
     7447,
@@ -264,6 +278,7 @@ const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
 
 /// What a subscriber of the two faces' messages was handed: the first byte of each sample whose
 /// payload is one message whole, in the order handed, and how many were handed torn.
+#[cfg(not(feature = "grow-with-peers"))]
 #[derive(Default)]
 struct Rejoined {
     whole: Vec<u8>,
@@ -273,6 +288,7 @@ struct Rejoined {
 /// A session of `sim` under `limits` with two faces, the dial role's to the first stand-in and
 /// one attached to the second, and a subscriber on `demo/in` both stand-ins have seen declared:
 /// the stand-ins, the session and what the subscriber was handed.
+#[cfg(not(feature = "grow-with-peers"))]
 fn two_faces(
     sim: &Sim,
     limits: wz_session_core::limits::SessionLimits,
@@ -335,6 +351,7 @@ fn two_faces(
 }
 
 /// The chains each face's Router refused a buffer to, the dial role's and the attached face's.
+#[cfg(not(feature = "grow-with-peers"))]
 fn refused(engine: &SimEngine) -> (Option<u64>, Option<u64>) {
     let of = |row| engine.with_face_chain_router(row, |router, _| router.staging().refused());
     (of(0), of(1))
@@ -351,6 +368,7 @@ fn refused(engine: &SimEngine) -> (Option<u64>, Option<u64>) {
 /// reader's seat, by a wait that names no entry of a face waiting for the pool's buffer
 /// (`row_wait` passing over a link that `waits_for_buffer`), which never finds the rest of its
 /// message.
+#[cfg(not(feature = "grow-with-peers"))]
 #[test]
 fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
     each_seed(|seed| {
@@ -405,6 +423,7 @@ fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
 /// handed torn, so no reliable message is lost while its link goes on. Turned red by a reliable
 /// start on such a link that is ingested and refused (`drive::fragment_in_place` without its
 /// close), which counts a refusal and keeps both faces up.
+#[cfg(not(feature = "grow-with-peers"))]
 #[test]
 fn a_reliable_start_on_a_link_that_keeps_nothing_closes_its_session_rather_than_lose_it() {
     each_seed(|seed| {
@@ -461,6 +480,7 @@ fn a_reliable_start_on_a_link_that_keeps_nothing_closes_its_session_rather_than_
 /// the face that dropped it is gone. Turned red by a best-effort start held as a reliable one is,
 /// a refusal its staging does not count, or a drop counted by the face alone
 /// (`DirectSink::hand`).
+#[cfg(not(feature = "grow-with-peers"))]
 #[test]
 fn a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted() {
     each_seed(|seed| {
