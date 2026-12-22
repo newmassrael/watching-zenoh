@@ -251,12 +251,17 @@ one the link had (`StreamFlow::input_held`'s part behind a filled read), kept wh
 keeps what its last read said. The comparison `held == len` goes; no field and no state is added.
 With step 1, the walk's run takes the next frames of such a link at once, up to `RUN_UNITS`.
 
-On the completion port (the `ship` image) the rule is the same and needs no code of its own. A
-posted receive that completed filling its room raises `more`; the run's next receive posts the
-next one (`posted::read`), which completes in the call where the stack holds input
-(`Posting::InPlace`) and is taken with no dequeue of the port, and stands (`Posting::Pending`)
-where it does not, which lowers `more` and leaves the wait to the port's dequeue, the `poll` of
-that host.
+On the completion port (the `ship` image) the rule is the same and needs no code of its own,
+in either of its two reads (`StreamFlow::read_room`). A link over a pooled buffer (the listener's
+links) reads in the call (`try_read`): a read that filled the buffer raises `more` and the run's
+next receive reads again with no dequeue of the port; one that finds nothing lowers it, and the
+wait is the port's. A link over a buffer of its own posts its read (`posted::read`): a read that
+completes in the call filling its room (`Posting::InPlace`) raises `more`, and the run's next
+receive posts the next one at once, taken in the same walk where it completes in the call; one
+that stands (`Posting::Pending`) lowers `more`, and the port's dequeue, that host's `poll`,
+waits for its completion. Both are pinned on any host by the test stream that completes posted
+reads (`stream_link::tests::a_posted_read_that_filled_its_room_holds_input_until_one_stands`,
+`a_pooled_posted_link_that_read_its_buffer_full_holds_input`).
 
 Target: `poll` a message at 64 B from 0.0176 toward one in many receives (the reference: one in
 64 at its 2 KiB reads); each wait `poll` saved is a pass and a kernel entry. Risk: a stack that
