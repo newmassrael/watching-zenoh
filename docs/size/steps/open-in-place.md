@@ -462,13 +462,31 @@ image was kept of a step alone, so a row is given to its step by its functions' 
 | ST-8b2, ST-8b4: `read_open` out of line, less what left `place_session` | +643 | +367 | +408 | +415 |
 | ST-8d1: `read_link_config`, `read_link_config_in`, `walk_pairs`, `rows_of` | +220 | +220 | +220 | +197 (`rows_of` not read) |
 | an endpoint's text written in its row (`EndpointTexts::write`, `write_made`, `write_text`) | -27 | +181 | +79 | +85 |
-| `endpoint::checked`, its callers and its body as they were | +124 | not listed | not listed | not listed |
+| `endpoint::checked`, its callers and its body as they were | +124 | +10 | +10 | +10 |
 
 ST-8d adds `place_group_link` +311 (pdef), +330 (api), +348 (ship) and `init_core` +45 to +80.
 ST-8d2 takes nostd's text to 0 and leaves `.rodata` +144, by the machine code of 82ac9e00375 (the
 code of 299f3947c2c) `KIND_PLACES`, nine `Option<usize>` of 16 B: `place_session` knew the kind of
 its session as constants and folded the look-up, and reads the kind off the input now. pdef's
-`.rodata` +80 is not that table, as it lays out no region, and has no name yet.
+`.rodata` +80 is `OpenBeside::NONE`, a template of 80 B `place_session` copies in five loads; api
++80 and ship +72 are read as the same, their code not looked at.
+
+A stage out of line buys stack with a call, and the image pays wherever the stack was not won. The
+frames of `place_session` and `assemble_unpublished` together, read off the code of ST-8d2's pair:
+
+| image | before | after | stack | flash of ST-8d2 |
+|---|---:|---:|---:|---:|
+| nostd | 1,376 | 1,392 | +16 | +144 |
+| pdef | 2,080 | 1,920 | -160 | -96 |
+| api | 2,032 | 1,984 | -48 | -16 |
+
+So ST-8d2 bought nostd no stack on this chain. What `read_open` out of line (ST-8b2) bought nostd
+is not known: no code of nostd before it was kept.
+
+The hand-over itself is small. In nostd `read_open` writes its answer where `place_session` keeps
+it, 196 B of code, and only the dials are written twice, a call of 20 B; judging the answer is 51 B,
+calling the input's stage 82 B, its reads of the reading 65 B, the two stages' prologues 64 B. A
+stage that writes in place and returns success alone takes back the 20 B and part of the 51 B.
 
 The steps left, in order. None of the four images has `runtime-plan` (`cargo tree` of each form),
 so no byte of ST-8a1 and ST-8a2 is in them: those delete an old body and take 504 B off the
@@ -476,8 +494,8 @@ stack of a build that lays its plan out at the open.
 
 | step | deletes | pays |
 |---|---|---|
-| ST-8d3 | the run-time bit count of a kept set | about 150 to 250 B of each image **E** |
-| ST-8e2 | `KIND_PLACES`' rows of 16 B; the reading handed back by value and read again | `.rodata` 144 (nostd), the hand-over counted before it is built |
+| ST-8d3 | the run-time bit count of a kept set | 78 B of nostd, pdef and api, 76 of ship **M** |
+| ST-8e2 | `KIND_PLACES`' look-up where nothing listens, its rows of 16 B elsewhere; `OpenBeside::NONE`'s template | `.rodata` 144 (nostd), 80 (pdef) and the code that read them **E** |
 | ST-8c | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables`, `EngineParts`, `LinkParts` | counted before it is built |
 | ST-8e, the rest | `WireMaking`, `WireBuilt`, `PlacedWire` | counted before it is built |
 | ST-8b3 | the readings inlined in the other ABIs' opens | none of the four |

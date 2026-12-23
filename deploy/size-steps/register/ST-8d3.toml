@@ -13,7 +13,10 @@ owner = "stack-paths-1221"
 # images hold it (read_link_config, read_link_config_in, walk_pairs and rows_of: +220 in nostd,
 # pdef and api) though none reads a key by a set. The walk passes the table's keys in the order
 # the rows count, so it counts them as it goes; and a build whose links read no key that has a
-# row holds no reading of rows. The estimate is of each image and is not a measure.
+# row holds no reading of rows. Measured by its one function that moved (walk_pairs), at a84bdff0e88
+# against 82ac9e00375: the pair holds RL-10 too, so the sections are not this step's alone. The
+# estimate was too high: the four images held one count in walk_pairs and no loop of read_span.
+measured = ["nostd=-78", "pdef=-78", "api=-78", "ship=-76"]
 estimate = [-250, -150]
 deletes = [
     "walk_pairs' run-time LinkKeys::rank of the key it found",
