@@ -16,8 +16,9 @@
  * same. Requires: any of those capabilities, without which the library has
  * none of these functions; zext_interface_session_facts also what reads it,
  * the query plane or a transfer endpoint's binding to a session,
- * zext_interface_declare_history_queryable and
- * zext_interface_after_answer the replay cache, and the
+ * zext_interface_declare_history_queryable,
+ * zext_interface_after_answer and
+ * zext_interface_tell_subscriber_first the replay cache, and the
  * zext_interface_time_base_* functions the time base.
  *
  * Each struct is sized (zext.h, SIZED STRUCTS): the caller sets struct_size
@@ -69,7 +70,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 10
+#define ZEXT_INTERFACE_MINOR 11
 
 /* ================================================ types */
 
@@ -252,6 +253,23 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_after_answer(
     void *context);
 #endif
 
+/* Tells every link of the subscriber's session that is up, and that the
+ * subscriber's links admit, the subscriber's declaration ahead of whatever
+ * else the link is owed, where it is not told it yet: a session that paces
+ * the declarations it tells a new link would tell it in its turn, after a
+ * query the same link is sent. What the session sends a link with no room
+ * for the declaration waits behind it, a query among them. Added in minor
+ * version 11.
+ *
+ * Z_OK, where every link knows it already or none is up too; ZEXT_ERR_NULL
+ * for a NULL subscriber or the gravestone; ZEXT_ERR_ENTITY_UNKNOWN for one
+ * whose declaration no longer stands; ZEXT_ERR_SESSION_CLOSED;
+ * ZEXT_ERR_UNSUPPORTED for a session that tells nothing ahead. */
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
+ZEXT_API z_result_t ZEXT_CALL zext_interface_tell_subscriber_first(
+    const z_loaned_subscriber_t *subscriber);
+#endif
+
 /* The time base the program lent a function, as the functions of the
  * additional features keep it. zext_interface_time_base_hold writes out
  * another hold of time_base, which the caller ends with zext_time_base_drop,
@@ -309,6 +327,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
     const z_queryable_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_tell_subscriber_first_t)(
+    const z_loaned_subscriber_t *subscriber);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_after_answer_t)(
     const z_loaned_query_t *query, void (ZEXT_CALL *run)(void *context),
     void *context);

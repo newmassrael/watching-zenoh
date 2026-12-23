@@ -195,7 +195,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 10;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 11;
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -311,6 +311,10 @@ pub mod ext_interface {
                 run: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
                 context: *mut core::ffi::c_void,
             ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_tell_subscriber_first(
+                subscriber: *const super::pubsub::z_loaned_subscriber_t,
+            ) -> crate::result::ZResult;
         }
     }
 }
@@ -417,6 +421,13 @@ pub mod pubsub {
         _opaque: [*mut core::ffi::c_void; 4],
     }
 
+    /// A loaned subscriber (pico `z_loaned_subscriber_t`), four words of the core's: the replay
+    /// subscriber keeps a copy of its subscriber's loan.
+    #[repr(C)]
+    pub struct z_loaned_subscriber_t {
+        _opaque: [*mut core::ffi::c_void; 4],
+    }
+
     /// A moved subscriber (pico `z_moved_subscriber_t`), only pointed at.
     #[repr(C)]
     pub struct z_moved_subscriber_t {
@@ -454,6 +465,10 @@ pub mod pubsub {
             pub fn z_sample_payload(
                 sample: *const z_loaned_sample_t,
             ) -> *const super::abi::z_loaned_bytes_t;
+            #[cfg(feature = "replay-cache")]
+            pub fn z_subscriber_loan(
+                subscriber: *const z_owned_subscriber_t,
+            ) -> *const z_loaned_subscriber_t;
             pub fn z_subscriber_move(
                 subscriber: *mut z_owned_subscriber_t,
             ) -> *mut z_moved_subscriber_t;
