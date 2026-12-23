@@ -1,7 +1,8 @@
 # RX: the wait of a received message's read, against the reference's and zenoh-pico's
 
-Status: step 0, design, 2026-12-22. Kind: structural replacement `RX`, step 0 of 3 (this note; no
-code). Lane: `rx-1222`. Register row: `deploy/size-steps/register/RX.toml`.
+Status: 2026-12-23, step 1 on main (4.1), step 2 built (4.2) and read (4.2a), step 3 a design held
+on that reading (4.3). Kind: structural replacement `RX`, of 3 steps. Lane: `rx-1222`. Register
+rows: `deploy/size-steps/register/RX.toml`, `RX-2.toml`, `RX-3.toml`.
 
 The receive cell of the multi-threaded pico C library was read on the measuring lane's reading of
 2026-12-22: callgrind of the receiving thread with every inline chain resolved, the machine's own
