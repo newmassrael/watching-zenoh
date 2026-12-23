@@ -5067,7 +5067,7 @@ mod negotiated_mtu_tests {
 /// R311ke — unicast RX SN gate: handshake seeding + the reassembly
 /// chain-clear a channel-gate rejection triggers. The half-window admit
 /// logic itself is unit-tested in `wz_session_core::sn` (RxSn) and the
-/// dispatcher wiring in `tests/session_fsm_driver_loop.rs`; these pin
+/// dispatcher wiring in the core's `session_fsm_driver_loop.rs` tests; these pin
 /// the two stateful seams — OpenAck `initial_sn` seeds the gate through
 /// the production `handle_inbound` path (peer.c:212-214 parity), and a
 /// `RxSnRejected` outcome clears the channel's in-progress chain through

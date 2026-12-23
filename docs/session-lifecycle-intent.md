@@ -489,7 +489,7 @@ Each step lands with its own done-when; sizes are not estimated here.
      (the wire's trimmed bytes and the sixteen-byte form) are the same zid
      (`credential_identity::zid_from_wire`). A dial that names no node is
      unchanged. The slot grew by 24 B (36,776 B on `thumbv7m-none-eabi`).
-     Witness: `crates/wz-runtime-tokio/tests/session_fsm_driver_loop.rs`, one
+     Witness: `crates/wz-session-core/tests/it/files/handshake/session_fsm_driver_loop.rs`, one
      InitAck refused for a dial made for another node and admitted for a dial
      made for it.
    - **2b, the AP opener (Round 3539).** `LinkstateOpener` sends

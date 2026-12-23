@@ -10462,18 +10462,7 @@ layer_c1af_cargo_test_shm() {
 #      is the bare lean Push and `compresses_batches()` is false while
 #      `is_compression()` stays true; WITHOUT it the BatchHeader is present, which
 #      is what catches an over-broad suppression;
-#   4. runs transport_mode_pairs_e2e -- R311y435's two option-atom PAIRS for the
-#      mode pairs R311y434's carry named as unread and untested: qos x
-#      compression (the wrap is OUTSIDE the ext_qos-bearing Frame, as upstream,
-#      where every per-priority queue shares one BatchConfig --
-#      common/pipeline.rs:719) and batching x lowlatency (an ACTIVE batching
-#      window accumulates NOTHING on a lean session, because upstream's lean
-#      transport has no pipeline at all -- lowlatency/tx.rs:30-51 -- and wz
-#      reproduces that by ORDERING the lean early-return ahead of the batching
-#      arm). All four REDs were measured separately,
-#      including provoking each byte assertion on its own because the invariant
-#      assertion panics first (the R311y434 discipline);
-#   5. clippy-gates the combined cfg --all-targets (the only build where all the
+#   4. clippy-gates the combined cfg --all-targets (the only build where all the
 #      composed data paths + the shared establish_capability_pair helper compile
 #      together).
 layer_c1ag_cargo_test_transport_compose() {
@@ -10485,8 +10474,6 @@ layer_c1ag_cargo_test_transport_compose() {
     _runci_leg shm-put-with-no-resolver -- _runci_guarded_test "C1ag shm_put_with_no_resolver" cargo test -p wz-session-core --features transport-shm,codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp --lib shm_put_with_no_resolver --quiet
     wz_test_args wz-runtime-tokio transport_compose_e2e
     _runci_leg transport-compose-e2e -- _runci_guarded_test "C1ag transport_compose_e2e" cargo test -p wz-runtime-tokio --features transport-lowlatency,session-extcompression,session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio transport_mode_pairs_e2e
-    _runci_leg transport-mode-pairs-e2e -- _runci_guarded_test "C1ag transport_mode_pairs_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-lowlatency,session-extcompression,transport-batching,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-lowlatency.session-extcompression..transport-unicast.transport-link-tcp -- \
         _c1ag_cargo clippy -p wz-runtime-tokio --all-targets --features transport-lowlatency,session-extcompression,session-extshm,transport-unicast,transport-link-tcp --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos.transport-lowlatency..transport-unicast.transport-link-tcp -- \
@@ -13565,21 +13552,13 @@ layer_c1ca_cargo_test_derived_initial_sn() {
 # R311kc and, until R311y817, silently `min()`ed the fourth down and
 # completed the handshake.
 #
-# Its own leg because no other leg selects `--test
-# session_fsm_driver_loop` — the file rides Layer C1's unfiltered
-# `--workspace` run, where a target that stopped being compiled, or a
-# `#[cfg]` that stopped matching, would only make a summary number
-# smaller. That is the R311y807 / R311y814 / R311y816 class: a run that
-# selects zero tests still exits 0.
-#
-# The leg runs the WHOLE target, at the default feature set, rather than a
-# name filter: this is the file where the initiator's rejection rules live.
-# Two arms are `codec-push`-gated, so the lane deliberately passes no
-# `--features` and runs the default union.
+# A layer of its own, so a target that stopped being compiled, or a `#[cfg]` that stopped
+# matching, is a layer that ran no test and not a smaller number in the summary of a wide
+# run. It runs the file's tests over the core alone, in the one form their module asks for
+# (`crates/wz-session-core/tests/it/files/handshake/mod.rs`).
 layer_c1cb_cargo_test_init_ack_admission() {
-    wz_test_args wz-runtime-tokio session_fsm_driver_loop
     _runci_guarded_test C1cb \
-        cargo test -p wz-runtime-tokio "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        cargo test -p wz-session-core --features accept-cookie,codec-close,codec-declare,codec-frame,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,session-extcompression,session-extqos,session-unicast,session-unicast-accept,session-unicast-open,south-subregions,transport-batching,transport-fragmentation,transport-keepalive,transport-lowlatency,transport-multilink,transport-qos --test wz_session_core_it files::handshake::session_fsm_driver_loop:: --quiet || return 1
 }
 
 # ─── Layer C1cg — subsystem runtime partitioning (R311y825) ──

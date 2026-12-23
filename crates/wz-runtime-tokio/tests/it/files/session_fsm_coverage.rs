@@ -81,7 +81,7 @@ fn r61_listener_path_inbound_to_established() {
     // engine-free `OpenSynReceived` transition is unconditional and this
     // raw-event-injection FSM-shape test no longer seeds the cookie slots.
     // The dynamic cookie HMAC verification is exercised end-to-end (real
-    // wire bytes through the dispatcher) in `session_fsm_accepting_path`.
+    // wire bytes through the dispatcher) in the core's `session_fsm_accepting_path`.
     engine.process_event(E::InitSynReceived);
     assert_eq!(engine.get_current_state(), S::SentInitAck);
     let t = actions.trace_snapshot();

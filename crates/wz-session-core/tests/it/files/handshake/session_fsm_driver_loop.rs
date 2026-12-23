@@ -14,28 +14,25 @@
 //! production-unreachable helpers.
 //!
 //! R80 — each LinkEvent → outcome mapping is now an independent
-//! `#[tokio::test]` fn (was bundled into a single mega-test before
+//! `#[test]` fn (was bundled into a single mega-test before
 //! R79 closed the cross-test race carry by retiring the process-global
 //! `INSTALLED` OnceLock + Lua singleton). Each test owns its own
 //! `LuaEngine` via `install_session_actions_for_test`.
 
 use std::sync::Arc;
 
-use wz_runtime_tokio::policy::EstablishmentFailure;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
-};
-use wz_runtime_tokio::session_glue::{
-    drive_session_until_terminal, new_session_actions, new_session_engine, poll_and_dispatch_one,
-    BoxedLinkDriver, DriverLoopOutcome, SessionActionsBinding, SessionInitParams,
-    SessionLinkActions, WiderInitAckBatch,
-};
-use wz_runtime_tokio::{LinkEvent, LostCause, RxFrame};
-use wz_runtime_tokio_test_support::{
+use super::world::{
     close_the_peer_reads, drive_to_established, fixture_params_of_each_establishment_failure,
-    fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
+    fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
+    read_one_unit, LifecycleRecordingDriver, QueueDriver, SessionLinkActions, SetClock, TestEngine,
 };
+use wz_session_core::driver_loop::DriverLoopOutcome;
+use wz_session_core::link::{BoxedLinkDriver, LinkEvent, LostCause, RxFrame};
+use wz_session_core::policy::EstablishmentFailure;
+use wz_session_core::session_fsm_unicast::{
+    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+};
+use wz_session_core::session_init_params::{SessionInitParams, WiderInitAckBatch};
 // R311it — craft_initack_wire + the transport constants come from the
 // shared no_std SSOT (was copy-pasted across the session_fsm_* test files).
 // T_MID_INIT / FLAG_T_INIT_S / FLAG_T_INIT_A / T_MID_KEEP_ALIVE stay imported
@@ -47,27 +44,25 @@ use wz_session_wire_fixtures::{
 // actually put on the wire rather than only the FSM action that chose it.
 use wz_codecs::wire_const::T_MID_CLOSE;
 
-fn fresh_setup() -> (
-    Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
-) {
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
+fn fresh_setup() -> (Arc<SessionLinkActions>, TestEngine) {
+    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
+    let actions = new_session_actions(outbound, fixture_session_init_params(), SetClock::new())
         .expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (actions, engine)
 }
 
-fn drive_to_sent_init_syn(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
+fn drive_to_sent_init_syn(engine: &mut TestEngine) {
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     assert_eq!(engine.get_current_state(), S::SentInitSyn);
 }
 
 // ── Scenario 1: Rx(InitAck) → AdvancedFsm + state=GotInitAck ─
-#[tokio::test]
-async fn r76_rx_init_ack_advances_to_got_init_ack() {
+#[test]
+fn r76_rx_init_ack_advances_to_got_init_ack() {
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
 
@@ -75,7 +70,7 @@ async fn r76_rx_init_ack_advances_to_got_init_ack() {
     let wire = craft_initack_wire(&cookie);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::AdvancedFsm),
         "InitAck Rx must AdvanceFsm; got {outcome:?}"
@@ -92,8 +87,8 @@ async fn r76_rx_init_ack_advances_to_got_init_ack() {
 }
 
 // ── Scenario 2: Rx(KeepAlive) → SideEffectOnly, state unchanged
-#[tokio::test]
-async fn r76_rx_keepalive_side_effect_only_populates_lease_slot() {
+#[test]
+fn r76_rx_keepalive_side_effect_only_populates_lease_slot() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     let pre_state = engine.get_current_state();
@@ -104,7 +99,7 @@ async fn r76_rx_keepalive_side_effect_only_populates_lease_slot() {
 
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![T_MID_KEEP_ALIVE]))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::SideEffectOnly),
         "KeepAlive Rx must SideEffectOnly; got {outcome:?}"
@@ -122,8 +117,8 @@ async fn r76_rx_keepalive_side_effect_only_populates_lease_slot() {
 
 // ── Scenario 3: Rx(malformed) → ParseError + FSM moves via
 //                framing.error to Closing
-#[tokio::test]
-async fn r76_rx_malformed_surfaces_parse_error_and_framing_close() {
+#[test]
+fn r76_rx_malformed_surfaces_parse_error_and_framing_close() {
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
 
@@ -134,7 +129,7 @@ async fn r76_rx_malformed_surfaces_parse_error_and_framing_close() {
         FLAG_T_INIT_S | FLAG_T_INIT_A | T_MID_INIT,
     ]))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::ParseError(_)),
         "truncated wire must surface ParseError; got {outcome:?}"
@@ -148,8 +143,8 @@ async fn r76_rx_malformed_surfaces_parse_error_and_framing_close() {
 
 // ── Scenario 4: Lost{PeerClosed} → LinkLost outcome + FSM
 //                advances via link.lost transition
-#[tokio::test]
-async fn r76_link_lost_peer_closed_drives_toward_terminal() {
+#[test]
+fn r76_link_lost_peer_closed_drives_toward_terminal() {
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
 
@@ -157,7 +152,7 @@ async fn r76_link_lost_peer_closed_drives_toward_terminal() {
         cause: LostCause::PeerClosed,
     }]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     match outcome {
         DriverLoopOutcome::LinkLost(LostCause::PeerClosed) => (),
         other => panic!("Lost must surface LinkLost(PeerClosed); got {other:?}"),
@@ -176,8 +171,8 @@ async fn r76_link_lost_peer_closed_drives_toward_terminal() {
 //          no QoS is LINK-FATAL, as upstream's is (its rx task bails and the
 //          transport deletes the link with no Close). The link goes the
 //          `link.lost` way: Closed, the link released, no Close frame sent.
-#[tokio::test]
-async fn r2927_a_prioritized_frame_on_a_non_qos_session_tears_the_link_down_silently() {
+#[test]
+fn r2927_a_prioritized_frame_on_a_non_qos_session_tears_the_link_down_silently() {
     use wz_session_wire_fixtures::craft_frame_wire_with_priority;
 
     let (actions, mut engine) = fresh_setup();
@@ -186,7 +181,7 @@ async fn r2927_a_prioritized_frame_on_a_non_qos_session_tears_the_link_down_sile
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(
         craft_frame_wire_with_priority(3, true, 1),
     ))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(
             outcome,
@@ -205,8 +200,8 @@ async fn r2927_a_prioritized_frame_on_a_non_qos_session_tears_the_link_down_sile
 
 // R2927 — the FRAGMENT arm refuses the same way: upstream's fragment handler
 // bails on an unknown priority exactly as its frame handler does.
-#[tokio::test]
-async fn r2927_a_prioritized_fragment_on_a_non_qos_session_tears_the_link_down_silently() {
+#[test]
+fn r2927_a_prioritized_fragment_on_a_non_qos_session_tears_the_link_down_silently() {
     use wz_session_wire_fixtures::craft_fragment_wire_with_priority;
 
     let (actions, mut engine) = fresh_setup();
@@ -214,7 +209,7 @@ async fn r2927_a_prioritized_fragment_on_a_non_qos_session_tears_the_link_down_s
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(
         craft_fragment_wire_with_priority(true, true, 3, 1, b"chunk"),
     ))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(
             outcome,
@@ -229,8 +224,8 @@ async fn r2927_a_prioritized_fragment_on_a_non_qos_session_tears_the_link_down_s
 // CONTROL for the witness above: the same frame at the DEFAULT priority, on the
 // same kind of session, is delivered — the refusal is the priority's, not the
 // extension's.
-#[tokio::test]
-async fn r2927_a_default_priority_frame_on_a_non_qos_session_is_delivered() {
+#[test]
+fn r2927_a_default_priority_frame_on_a_non_qos_session_is_delivered() {
     use wz_session_wire_fixtures::craft_frame_wire_with_priority;
 
     let (actions, mut engine) = fresh_setup();
@@ -239,7 +234,7 @@ async fn r2927_a_default_priority_frame_on_a_non_qos_session_is_delivered() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(
         craft_frame_wire_with_priority(3, true, 5),
     ))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::FramePayload { sn: 3, .. }),
         "a DEFAULT-priority frame is admitted; got {outcome:?}"
@@ -252,15 +247,14 @@ async fn r2927_a_default_priority_frame_on_a_non_qos_session_is_delivered() {
 // `if session {`); one at
 // link scope removes only the link it arrived on. Either way that link ends by
 // the Close and is not owed the deletion again.
-#[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
-#[tokio::test]
-async fn only_a_session_scope_close_deletes_the_transport() {
+#[test]
+fn only_a_session_scope_close_deletes_the_transport() {
     for session in [false, true] {
         let (actions, mut engine) = fresh_setup();
         drive_to_established(&mut engine);
         let close = wz_session_core::handshake_encode::encode_close(0, session);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(close))]);
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::AdvancedFsm),
             "a peer Close advances the link's FSM; got {outcome:?}"
@@ -277,21 +271,20 @@ async fn only_a_session_scope_close_deletes_the_transport() {
 
 // Before `Established` there is no transport to delete: a Close at session scope
 // during the handshake ends the link and nothing else.
-#[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
-#[tokio::test]
-async fn a_session_scope_close_during_the_handshake_deletes_nothing() {
+#[test]
+fn a_session_scope_close_during_the_handshake_deletes_nothing() {
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
     let close = wz_session_core::handshake_encode::encode_close(0, true);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(close))]);
-    poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(!actions.transport_deleted());
 }
 
 /// Feed `frames` to the driver loop one at a time and return what each became.
-async fn deliver_frames(
+fn deliver_frames(
     actions: &Arc<SessionLinkActions>,
-    engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
+    engine: &mut TestEngine,
     frames: Vec<Vec<u8>>,
 ) -> Vec<DriverLoopOutcome> {
     let count = frames.len();
@@ -303,39 +296,19 @@ async fn deliver_frames(
     );
     let mut outcomes = Vec::with_capacity(count);
     for _ in 0..count {
-        outcomes.push(poll_and_dispatch_one(&mut driver, actions, engine).await);
+        outcomes.push(poll_and_dispatch_one(&mut driver, actions, engine));
     }
     outcomes
 }
 
-/// One unit of `driver` read as the session's drive loop reads its link, one turn of the loop
-/// (`max_iters` 1), each event of the unit handed to `on_event`: the read of every tokio link.
-async fn read_one_unit(
-    driver: &mut QueueDriver,
-    actions: &Arc<SessionLinkActions>,
-    engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
-    on_event: impl FnMut(wz_runtime_tokio::session_glue::IterationEvent<'_, '_>),
-) {
-    drive_session_until_terminal(
-        driver,
-        actions,
-        engine,
-        Some(1),
-        &TokioTime::new(),
-        &wz_session_core::session_timeouts::SessionTimeouts::spec_defaults(),
-        on_event,
-    )
-    .await;
-}
-
 /// One turn of the receive over `driver` ([`read_one_unit`]): the outcome of each transport
 /// message of the unit, in its order. A record a `Frame` lends is no outcome and is not here.
-async fn poll_outcomes(
+fn poll_outcomes(
     driver: &mut QueueDriver,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
+    engine: &mut TestEngine,
 ) -> Vec<DriverLoopOutcome> {
-    use wz_runtime_tokio::session_glue::IterationEvent;
+    use wz_session_core::driver_loop::IterationEvent;
     let mut outcomes = Vec::new();
     read_one_unit(driver, actions, engine, &mut |event: IterationEvent<
         '_,
@@ -344,8 +317,7 @@ async fn poll_outcomes(
         if let IterationEvent::Poll(outcome) = event {
             outcomes.push(outcome.clone());
         }
-    })
-    .await;
+    });
     outcomes
 }
 
@@ -353,9 +325,10 @@ async fn poll_outcomes(
 // accepted silently in upstream's mode (`off`) and ends the link as lost in the
 // reacting ones, while a consecutive frame passes in every mode. The value is
 // the build's, so this holds in each build of the policy.
-#[tokio::test]
-async fn a_forward_gap_on_the_reliable_channel_ends_the_link_only_when_the_policy_says_so() {
-    use wz_runtime_tokio::policy::{ReliableGapReconnect as Mode, SessionPolicy};
+#[test]
+fn a_forward_gap_on_the_reliable_channel_ends_the_link_only_when_the_policy_says_so() {
+    use wz_session_core::policy::ReliableGapReconnect as Mode;
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::qos::Priority;
     use wz_session_wire_fixtures::craft_frame_wire;
 
@@ -367,8 +340,7 @@ async fn a_forward_gap_on_the_reliable_channel_ends_the_link_only_when_the_polic
         &actions,
         &mut engine,
         vec![craft_frame_wire(101, true), craft_frame_wire(105, true)],
-    )
-    .await;
+    );
     assert!(
         matches!(outcomes[0], DriverLoopOutcome::FramePayload { sn: 101, .. }),
         "the next frame is no gap in any mode; got {:?}",
@@ -404,11 +376,11 @@ async fn a_forward_gap_on_the_reliable_channel_ends_the_link_only_when_the_polic
 // events (the engine that notes the peer's final), and the peer's final ends
 // it. `off` keeps none, as upstream keeps none. A window is named here because
 // the build's own is 0, which keeps none either.
-#[tokio::test]
-async fn the_declaration_watch_runs_from_the_establishment_until_the_peers_final() {
-    use wz_runtime_tokio::policy::ReliableGapReconnect as Mode;
-    use wz_runtime_tokio::session_glue::IterationEvent;
+#[test]
+fn the_declaration_watch_runs_from_the_establishment_until_the_peers_final() {
+    use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::lease::LeaseCheckOutcome;
+    use wz_session_core::policy::ReliableGapReconnect as Mode;
 
     const WINDOW: u64 = 250;
     for mode in [
@@ -422,9 +394,9 @@ async fn the_declaration_watch_runs_from_the_establishment_until_the_peers_final
             continue;
         }
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
-            Arc::new(NoopOutboundDriver::default());
+            Arc::new(LifecycleRecordingDriver::default());
         let actions =
-            new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+            new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
         let mut engine = new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         drive_to_established(&mut engine);
@@ -470,14 +442,10 @@ async fn the_declaration_watch_runs_from_the_establishment_until_the_peers_final
 /// policy leaves that mode out.
 fn watched_session(
     limits: wz_session_core::limits::SessionLimits,
-) -> Option<(
-    Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
-    u64,
-)> {
-    use wz_runtime_tokio::policy::ReliableGapReconnect as Mode;
-    use wz_runtime_tokio::session_glue::IterationEvent;
+) -> Option<(Arc<SessionLinkActions>, TestEngine, u64)> {
+    use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::lease::LeaseCheckOutcome;
+    use wz_session_core::policy::ReliableGapReconnect as Mode;
 
     let mut params = fixture_session_init_params();
     params
@@ -485,9 +453,10 @@ fn watched_session(
         .select_reliable_gap_reconnect(Mode::UntilDeclarationsSynced)
         .ok()?;
     params.limits = limits;
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     drive_to_established(&mut engine);
@@ -501,8 +470,8 @@ fn watched_session(
 
 // `DECLARATION_SYNC_RX_NO_PROGRESS_MS` with nothing stated: the watch runs for the build's window
 // after the establishment, and keeps none where the build's window is 0.
-#[tokio::test]
-async fn declaration_sync_rx_no_progress_ms_with_nothing_stated_is_the_builds_window() {
+#[test]
+fn declaration_sync_rx_no_progress_ms_with_nothing_stated_is_the_builds_window() {
     let Some((actions, _engine, established)) =
         watched_session(wz_session_core::limits::SessionLimits::defaults())
     else {
@@ -519,8 +488,8 @@ async fn declaration_sync_rx_no_progress_ms_with_nothing_stated_is_the_builds_wi
 
 // `DECLARATION_SYNC_RX_NO_PROGRESS_MS` stated in the session's snapshot: the watch runs for the
 // stated window after the establishment, whatever the build's window is.
-#[tokio::test]
-async fn declaration_sync_rx_no_progress_ms_stated_is_the_window_the_watch_runs_for() {
+#[test]
+fn declaration_sync_rx_no_progress_ms_stated_is_the_window_the_watch_runs_for() {
     const WINDOW: usize = 250;
     let mut limits = wz_session_core::limits::SessionLimits::defaults();
     if limits
@@ -543,13 +512,12 @@ async fn declaration_sync_rx_no_progress_ms_stated_is_the_window_the_watch_runs_
 // establishment ran (the InitSyn sent, or the InitAck), and a window that runs
 // out settles an ACCEPTED link whose peer began nothing, where a dialled link
 // loses its link as under `until-declarations-synced`.
-#[cfg(feature = "session-unicast-accept")]
-#[tokio::test]
-async fn a_quiet_window_settles_only_an_accepted_links_sync_under_when_begun() {
-    use wz_runtime_tokio::policy::ReliableGapReconnect as Mode;
-    use wz_runtime_tokio::session_glue::IterationEvent;
+#[test]
+fn a_quiet_window_settles_only_an_accepted_links_sync_under_when_begun() {
     use wz_session_core::declaration_sync::WatchExpiry;
+    use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::lease::LeaseCheckOutcome;
+    use wz_session_core::policy::ReliableGapReconnect as Mode;
     use wz_session_wire_fixtures::craft_initsyn_wire;
 
     for accepted in [false, true] {
@@ -562,16 +530,16 @@ async fn a_quiet_window_settles_only_an_accepted_links_sync_under_when_begun() {
             return;
         }
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
-            Arc::new(NoopOutboundDriver::default());
+            Arc::new(LifecycleRecordingDriver::default());
         let actions =
-            new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+            new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
         let mut engine = new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         if accepted {
             engine.process_event(E::InboundStart);
             let mut driver =
                 QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initsyn_wire()))]);
-            let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+            let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
             assert_eq!(engine.get_current_state(), S::SentInitAck);
             engine.process_event(E::OpenSynReceived);
         } else {
@@ -615,15 +583,15 @@ async fn a_quiet_window_settles_only_an_accepted_links_sync_under_when_begun() {
 
 // CONTROL for the witness above: the same jump on the best-effort channel is
 // accepted in every mode, since only the reliable channel promises delivery.
-#[tokio::test]
-async fn a_forward_gap_on_the_best_effort_channel_never_ends_the_link() {
+#[test]
+fn a_forward_gap_on_the_best_effort_channel_never_ends_the_link() {
     use wz_session_core::qos::Priority;
     use wz_session_wire_fixtures::craft_frame_wire;
 
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     assert!(actions.admit_rx_frame_sn(actions.kernel_peer(), Priority::DEFAULT, false, 100));
-    let outcomes = deliver_frames(&actions, &mut engine, vec![craft_frame_wire(105, false)]).await;
+    let outcomes = deliver_frames(&actions, &mut engine, vec![craft_frame_wire(105, false)]);
     assert!(
         matches!(outcomes[0], DriverLoopOutcome::FramePayload { sn: 105, .. }),
         "a best-effort jump is accepted; got {:?}",
@@ -635,9 +603,10 @@ async fn a_forward_gap_on_the_best_effort_channel_never_ends_the_link() {
 // reliable-gap-reconnect: once the peer's initial declarations have all
 // arrived, `until-declarations-synced` accepts a jump and `always` still ends
 // the link on it.
-#[tokio::test]
-async fn a_forward_gap_after_the_peers_declarations_are_final_follows_the_mode() {
-    use wz_runtime_tokio::policy::{ReliableGapReconnect as Mode, SessionPolicy};
+#[test]
+fn a_forward_gap_after_the_peers_declarations_are_final_follows_the_mode() {
+    use wz_session_core::policy::ReliableGapReconnect as Mode;
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::qos::Priority;
     use wz_session_wire_fixtures::craft_frame_wire;
 
@@ -645,7 +614,7 @@ async fn a_forward_gap_after_the_peers_declarations_are_final_follows_the_mode()
     drive_to_established(&mut engine);
     assert!(actions.admit_rx_frame_sn(actions.kernel_peer(), Priority::DEFAULT, true, 100));
     actions.note_peer_declarations_final();
-    let outcomes = deliver_frames(&actions, &mut engine, vec![craft_frame_wire(105, true)]).await;
+    let outcomes = deliver_frames(&actions, &mut engine, vec![craft_frame_wire(105, true)]);
     match SessionPolicy::from_build().reliable_gap_reconnect() {
         Mode::Off | Mode::UntilDeclarationsSynced | Mode::UntilDeclarationsSyncedWhenBegun => {
             assert!(
@@ -671,9 +640,8 @@ async fn a_forward_gap_after_the_peers_declarations_are_final_follows_the_mode()
 
 // R2927 — and a session that negotiated QoS admits the prioritized frame on
 // its own conduit.
-#[cfg(feature = "transport-qos")]
-#[tokio::test]
-async fn r2927_a_qos_session_admits_the_prioritized_frame() {
+#[test]
+fn r2927_a_qos_session_admits_the_prioritized_frame() {
     use wz_session_wire_fixtures::craft_frame_wire_with_priority;
 
     let (actions, mut engine) = fresh_setup();
@@ -683,7 +651,7 @@ async fn r2927_a_qos_session_admits_the_prioritized_frame() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(
         craft_frame_wire_with_priority(3, true, 1),
     ))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::FramePayload { sn: 3, .. }),
         "a QoS session admits every priority; got {outcome:?}"
@@ -693,8 +661,8 @@ async fn r2927_a_qos_session_admits_the_prioritized_frame() {
 
 // ── R74 Scenario A: Rx(Frame) with empty payload → FramePayload
 //                    with messages=[]; FSM unchanged
-#[tokio::test]
-async fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
+#[test]
+fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     let pre_state = engine.get_current_state();
@@ -704,7 +672,7 @@ async fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
     // (not SideEffectOnly) so the application layer sees the Frame.
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![0x05, 0x00]))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     match outcome {
         DriverLoopOutcome::FramePayload {
             reliable,
@@ -729,15 +697,8 @@ async fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
 
 // ── R74 Scenario B: Rx(Frame) with payload carrying a single
 //                    Unknown MID → FramePayload with Unknown record
-#[cfg(all(
-    feature = "codec-request",
-    feature = "codec-push",
-    feature = "codec-response-final",
-    feature = "codec-response",
-    feature = "codec-declare"
-))]
-#[tokio::test]
-async fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
+#[test]
+fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
 
@@ -757,7 +718,7 @@ async fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
         0x25, 0x01, 0x18, 0xAA, 0xBB,
     ]))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     // The receive reads the MID as a kind it has no decoder for: the walk of the frame ends
     // there, and nothing is handed to any reader.
     assert!(
@@ -768,11 +729,10 @@ async fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
 
 // ── R90 Scenario: Rx(Frame) with PUSH payload → FramePayload
 //                  containing Push variant decoded via wz_codecs::push
-#[cfg(feature = "codec-push")]
-#[tokio::test]
-async fn r90_rx_frame_push_payload_decodes_via_push_codec() {
+#[test]
+fn r90_rx_frame_push_payload_decodes_via_push_codec() {
     use wz_codecs::lent::Push;
-    use wz_runtime_tokio::session_glue::IterationEvent;
+    use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
@@ -807,8 +767,7 @@ async fn r90_rx_frame_push_payload_decodes_via_push_codec() {
             IterationEvent::Poll(outcome) => outcomes.push(outcome.clone()),
             _ => {}
         },
-    )
-    .await;
+    );
     assert!(
         outcomes.is_empty(),
         "the frame's record is lent, not reported as an outcome; got {outcomes:?}"
@@ -825,9 +784,8 @@ async fn r90_rx_frame_push_payload_decodes_via_push_codec() {
 // R311fr — surfaces a ParseError only when the Request codec rejects the
 // truncated body; with codec-request off the MID decodes as Unknown and
 // no ParseError is raised. Gate on codec-request.
-#[cfg(feature = "codec-request")]
-#[tokio::test]
-async fn r74_rx_frame_malformed_request_payload_surfaces_parse_error() {
+#[test]
+fn r74_rx_frame_malformed_request_payload_surfaces_parse_error() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
 
@@ -838,7 +796,7 @@ async fn r74_rx_frame_malformed_request_payload_surfaces_parse_error() {
     // FramingError into the FSM (Established -> Closing edge).
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![0x05, 0x00, 0x1C]))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::ParseError(_)),
         "malformed application-layer payload must surface ParseError; \
@@ -855,14 +813,14 @@ async fn r74_rx_frame_malformed_request_payload_surfaces_parse_error() {
 
 // ── Scenario 5: Ready → LinkOpened mapping; engine advances
 //                LinkOpening -> SentInitSyn via the helper
-#[tokio::test]
-async fn r76_ready_maps_to_link_opened_event() {
+#[test]
+fn r76_ready_maps_to_link_opened_event() {
     let (actions, mut engine) = fresh_setup();
     engine.process_event(E::OutboundStart);
     assert_eq!(engine.get_current_state(), S::LinkOpening);
 
     let mut driver = QueueDriver::with(vec![LinkEvent::Ready]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::AdvancedFsm),
         "Ready must AdvanceFsm; got {outcome:?}"
@@ -884,9 +842,9 @@ async fn r76_ready_maps_to_link_opened_event() {
 // session — Closing with CloseReason::Invalid, not a silent min()
 // adoption (the F-b carry this closes). The conforming-caps positive
 // arm is Scenario 1 above (all-zero InitAck caps == the advertisement).
-#[tokio::test]
-async fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
+    use wz_session_core::close_reason::CloseReason;
     use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
     let (actions, mut engine) = fresh_setup();
@@ -897,7 +855,7 @@ async fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
     let wire = craft_initack_wire_with_caps(&cookie, 0x01, 0);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
         "enlarged InitAck caps must surface InitAckCapsRejected; got {outcome:?}"
@@ -926,16 +884,17 @@ async fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
 //               65535 ceiling on the wire since R311kj, so an unset own
 //               side can no longer be "enlarged" by any u16 peer value).
 //               The refusal is zenoh-pico's rule, which its ABI states.
-#[tokio::test]
-async fn r311kc_rx_init_ack_enlarged_batch_size_rejects_session() {
+#[test]
+fn r311kc_rx_init_ack_enlarged_batch_size_rejects_session() {
     use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
     let mut params = fixture_session_init_params();
     params.batch_size = 512;
     params.link_rx.wider_init_ack_batch = WiderInitAckBatch::Refuse;
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     drive_to_sent_init_syn(&mut engine);
@@ -944,7 +903,7 @@ async fn r311kc_rx_init_ack_enlarged_batch_size_rejects_session() {
     let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x00, 1024);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
         "enlarged batch_size must reject independently; got {outcome:?}"
@@ -955,11 +914,12 @@ async fn r311kc_rx_init_ack_enlarged_batch_size_rejects_session() {
 // The same InitAck under zenoh's rule, the default: the session keeps it and
 // uses the smaller batch (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 // `state.transport.batch_size = state.transport.batch_size.min(init_ack.batch_size);`).
-#[tokio::test]
-async fn an_init_ack_naming_a_larger_batch_is_adopted_under_zenohs_rule() {
+#[test]
+fn an_init_ack_naming_a_larger_batch_is_adopted_under_zenohs_rule() {
     use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(LifecycleRecordingDriver::default());
     let mut params = fixture_session_init_params();
     params.batch_size = 512;
     assert_eq!(
@@ -968,7 +928,7 @@ async fn an_init_ack_naming_a_larger_batch_is_adopted_under_zenohs_rule() {
         "zenoh's rule is the default"
     );
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     drive_to_sent_init_syn(&mut engine);
@@ -977,7 +937,7 @@ async fn an_init_ack_naming_a_larger_batch_is_adopted_under_zenohs_rule() {
     let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x00, 1024);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         !matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
         "a larger batch is adopted under zenoh's rule; got {outcome:?}"
@@ -993,8 +953,8 @@ async fn an_init_ack_naming_a_larger_batch_is_adopted_under_zenohs_rule() {
 // ── R311ke Scenario: per-channel RX SN gate — a duplicate/stale Frame
 //                    SN drops typed (pico `_z_sn_precedes`, rx.c:108-131)
 //                    while the other channel gates independently.
-#[tokio::test]
-async fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
+#[test]
+fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
     use wz_session_wire_fixtures::craft_frame_wire;
 
     let (actions, mut engine) = fresh_setup();
@@ -1007,14 +967,14 @@ async fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
         LinkEvent::Rx(RxFrame::new(craft_frame_wire(2, false))), // other channel
     ]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::FramePayload { sn: 2, .. }),
         "first frame at sn=2 admits (unseeded channel tracks from it); got {outcome:?}"
     );
     let pre_state = engine.get_current_state();
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(
             outcome,
@@ -1026,7 +986,7 @@ async fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
         ),
         "duplicate sn=2 must drop typed; got {outcome:?}"
     );
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(
             outcome,
@@ -1044,7 +1004,7 @@ async fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
         "SN-gate drops must not advance the FSM (pico silent drop)"
     );
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(
             outcome,
@@ -1067,9 +1027,10 @@ async fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
 //    pico's listen both refuse any first message but an InitSyn), and
 //    `ignore` leaves the acceptor waiting. The build's value is the one
 //    this session runs under, so the test holds in each build.
-#[tokio::test]
-async fn r311kj_acceptor_ignores_enlarging_init_ack() {
-    use wz_runtime_tokio::policy::{HandshakeStrayMessage, SessionPolicy};
+#[test]
+fn r311kj_acceptor_ignores_enlarging_init_ack() {
+    use wz_session_core::policy::HandshakeStrayMessage;
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
     let (actions, mut engine) = fresh_setup();
@@ -1082,7 +1043,7 @@ async fn r311kj_acceptor_ignores_enlarging_init_ack() {
     let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         !matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
         "acceptor-side InitAck must not trigger the params gate; got {outcome:?}"
@@ -1124,9 +1085,9 @@ async fn r311kj_acceptor_ignores_enlarging_init_ack() {
 // DISCRIMINATING against the R311kc gate: the fixture's caps are the
 // all-zero conforming advertisement, so nothing the size rule looks at has
 // moved and the rejection can only be the patch's.
-#[tokio::test]
-async fn r311y817_rx_init_ack_future_patch_rejects_session() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn r311y817_rx_init_ack_future_patch_rejects_session() {
+    use wz_session_core::close_reason::CloseReason;
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
 
     let (actions, mut engine) = fresh_setup();
@@ -1136,7 +1097,7 @@ async fn r311y817_rx_init_ack_future_patch_rejects_session() {
     let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::InitAckPatchRejected),
         "an InitAck patch above our InitSyn's must surface \
@@ -1172,8 +1133,8 @@ async fn r311y817_rx_init_ack_future_patch_rejects_session() {
 // ── R311y817 POSITIVE: an InitAck at OUR OWN level is admitted, and the
 //    level it announced is what the session negotiates. Without this arm
 //    the rejection above is satisfied by a gate that refuses everything.
-#[tokio::test]
-async fn r311y817_rx_init_ack_at_our_own_patch_level_is_admitted() {
+#[test]
+fn r311y817_rx_init_ack_at_our_own_patch_level_is_admitted() {
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
 
     let (actions, mut engine) = fresh_setup();
@@ -1182,7 +1143,7 @@ async fn r311y817_rx_init_ack_at_our_own_patch_level_is_admitted() {
     let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 1);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::AdvancedFsm),
         "an InitAck at our own patch level must advance; got {outcome:?}"
@@ -1204,8 +1165,8 @@ async fn r311y817_rx_init_ack_at_our_own_patch_level_is_admitted() {
 //    both references, so absence is a peer to negotiate DOWN to level 0,
 //    never one to refuse. This is the arm that breaks if the comparison is
 //    written as an equality or inverted.
-#[tokio::test]
-async fn r311y817_rx_init_ack_without_a_patch_ext_is_admitted() {
+#[test]
+fn r311y817_rx_init_ack_without_a_patch_ext_is_admitted() {
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
 
@@ -1213,7 +1174,7 @@ async fn r311y817_rx_init_ack_without_a_patch_ext_is_admitted() {
     let wire = craft_initack_wire(&[0xC0, 0x01]);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         !matches!(outcome, DriverLoopOutcome::InitAckPatchRejected),
         "a pre-patch acceptor must not be refused; got {outcome:?}"
@@ -1230,8 +1191,8 @@ async fn r311y817_rx_init_ack_without_a_patch_ext_is_admitted() {
 //    reference refuses it — zenoh's `AcceptFsm::recv_init_syn` stores it
 //    unexamined (`ext/patch.rs:168-175`) and answers `min(CURRENT, peer)`;
 //    pico caps with the same `min` (`unicast/transport.c:237-241`).
-#[tokio::test]
-async fn r311y817_acceptor_does_not_refuse_an_init_syn_announcing_a_future_patch() {
+#[test]
+fn r311y817_acceptor_does_not_refuse_an_init_syn_announcing_a_future_patch() {
     use wz_session_core::accept_cookie::decode_accept_cookie;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
     use wz_session_wire_fixtures::craft_initsyn_wire_with_patch;
@@ -1243,7 +1204,7 @@ async fn r311y817_acceptor_does_not_refuse_an_init_syn_announcing_a_future_patch
     let wire = craft_initsyn_wire_with_patch(9);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         !matches!(outcome, DriverLoopOutcome::InitAckPatchRejected),
         "an acceptor must never apply the InitAck patch rule; got {outcome:?}"
@@ -1289,9 +1250,9 @@ async fn r311y817_acceptor_does_not_refuse_an_init_syn_announcing_a_future_patch
 //    An InitAck at level 1 is conforming against the default chain (the
 //    positive arm above proves it) and REFUSED against an empty one; only
 //    a ceiling read back from the slot can tell those two apart.
-#[tokio::test]
-async fn r311y817_the_patch_ceiling_is_the_staged_init_syn_chain() {
-    use wz_runtime_tokio::session_glue::ExtChainRole;
+#[test]
+fn r311y817_the_patch_ceiling_is_the_staged_init_syn_chain() {
+    use wz_session_core::ext_chain_role::ExtChainRole;
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
 
     let (actions, mut engine) = fresh_setup();
@@ -1313,7 +1274,7 @@ async fn r311y817_the_patch_ceiling_is_the_staged_init_syn_chain() {
     let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 1);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::InitAckPatchRejected),
         "level 1 exceeds an advertisement of none and must be refused; \
@@ -1341,8 +1302,8 @@ async fn r311y817_the_patch_ceiling_is_the_staged_init_syn_chain() {
 /// so the Frame cannot come from a second read of the link: it is in the
 /// outcomes of the one unit read, or it was lost — which is exactly the claim.
 /// The next read then reaches the link, which answers `LinkLost`.
-#[tokio::test]
-async fn a_batched_unit_delivers_every_message_it_carried() {
+#[test]
+fn a_batched_unit_delivers_every_message_it_carried() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
 
@@ -1352,9 +1313,7 @@ async fn a_batched_unit_delivers_every_message_it_carried() {
     let unit = vec![0x04, 0x05, 0x00];
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(unit))]);
 
-    let mut outcomes = poll_outcomes(&mut driver, &actions, &mut engine)
-        .await
-        .into_iter();
+    let mut outcomes = poll_outcomes(&mut driver, &actions, &mut engine).into_iter();
     let first = outcomes.next();
     assert!(
         matches!(first, Some(DriverLoopOutcome::SideEffectOnly)),
@@ -1384,7 +1343,7 @@ async fn a_batched_unit_delivers_every_message_it_carried() {
 
     // And the unit is then EXHAUSTED rather than replayed: the next turn
     // reaches the link, which has nothing left.
-    let third = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let third = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(third, DriverLoopOutcome::LinkLost(LostCause::PeerClosed)),
         "a drained unit must not keep answering; got {third:?}"
@@ -1405,11 +1364,10 @@ async fn a_batched_unit_delivers_every_message_it_carried() {
 ///
 /// The discriminator is the empty queue, as in `a_batched_unit_delivers_every_message_it_carried`:
 /// the second and third frames can come only from the one unit read.
-#[cfg(feature = "codec-push")]
-#[tokio::test]
-async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
+#[test]
+fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
     use wz_codecs::lent::Push;
-    use wz_runtime_tokio::session_glue::IterationEvent;
+    use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
@@ -1444,8 +1402,7 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
             IterationEvent::Poll(outcome) => outcomes.push(outcome.clone()),
             _ => {}
         },
-    )
-    .await;
+    );
     assert!(
         outcomes.is_empty(),
         "every frame's one record is lent and nothing else is reported; got {outcomes:?}"
@@ -1456,7 +1413,7 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
         "the one Push of each frame, in order, and nothing of the next"
     );
 
-    let drained = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let drained = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(drained, DriverLoopOutcome::LinkLost(LostCause::PeerClosed)),
         "a drained unit must not keep answering; got {drained:?}"
@@ -1468,9 +1425,8 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
 /// rest of the datagram is the next unit, read on from there where it lies, in the same call:
 /// the records of the second and third frames are delivered after the first's, in order, and
 /// nothing is parked as a copy for the driver.
-#[cfg(feature = "codec-push")]
-#[tokio::test]
-async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit() {
+#[test]
+fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::DatagramReader;
     use wz_session_core::drive::{dispatch_datagram, DatagramPath};
@@ -1524,9 +1480,8 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
 /// room for no more: a Frame of three Pushes and a Frame behind it are handed over four lends of
 /// the same bytes, in order and each once. The Frame read part-way is not admitted again (its SN
 /// is not refused as a duplicate), and nothing is parked as a copy to wait.
-#[cfg(feature = "codec-push")]
-#[tokio::test]
-async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
+#[test]
+fn a_kept_datagram_is_read_on_from_where_it_stopped() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::{dispatch_datagram_in, DatagramReader, LentDatagram};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -1617,11 +1572,10 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
 /// reliability behind it in the same batch is still delivered: upstream drains a refused frame's
 /// reader and reads the batch on. The discriminator is the empty queue again: the best-effort
 /// frame can come only from the unit that held the refused one.
-#[cfg(feature = "codec-push")]
-#[tokio::test]
-async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
+#[test]
+fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
     use wz_codecs::lent::Push;
-    use wz_runtime_tokio::session_glue::IterationEvent;
+    use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
@@ -1658,8 +1612,7 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
             IterationEvent::Poll(outcome) => outcomes.push(outcome.clone()),
             _ => {}
         },
-    )
-    .await;
+    );
     assert_eq!(
         delivered,
         [(true, 1, true)],
@@ -1677,8 +1630,7 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
             IterationEvent::Poll(outcome) => refused.push(outcome.clone()),
             _ => {}
         },
-    )
-    .await;
+    );
     assert!(
         matches!(
             refused.as_slice(),
@@ -1695,7 +1647,7 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
         [(false, 0, true)],
         "the best-effort frame behind the refused one is delivered, its one Push"
     );
-    let drained = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let drained = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(drained, DriverLoopOutcome::LinkLost(LostCause::PeerClosed)),
         "a drained unit must not keep answering; got {drained:?}"
@@ -1704,9 +1656,8 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
 
 /// The same batch read where it lies (`dispatch_datagram`): the refused frame's records are
 /// walked to find where they end, and the best-effort frame behind them is the next unit.
-#[cfg(feature = "codec-push")]
-#[tokio::test]
-async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
+#[test]
+fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::dispatch_datagram;
     use wz_session_core::drive::DatagramReader;
@@ -1767,9 +1718,8 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
 /// lies (`dispatch_datagram`): the KeepAlive is decoded and judged where the datagram lies, the
 /// Frame behind it is read in place in the same call, and nothing of the datagram is parked as a
 /// copy for the driver.
-#[cfg(feature = "codec-push")]
-#[tokio::test]
-async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_read_on() {
+#[test]
+fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_read_on() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::DatagramReader;
     use wz_session_core::drive::{dispatch_datagram, DatagramPath};
@@ -1819,8 +1769,8 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
 /// An empty datagram holds no message, so whether its link lends it or keeps it nothing is
 /// dispatched or reported, the session is left as it was and no step is noted to go on from.
 /// Turned red by a walk that reads a first message whatever the datagram holds.
-#[tokio::test]
-async fn an_empty_datagram_is_passed_over_lent_or_kept() {
+#[test]
+fn an_empty_datagram_is_passed_over_lent_or_kept() {
     use wz_session_core::drive::{
         dispatch_datagram, dispatch_datagram_in, DatagramPath, DatagramReader, LentDatagram,
     };
@@ -1891,8 +1841,8 @@ async fn an_empty_datagram_is_passed_over_lent_or_kept() {
 /// further than its head: one whose head does not decode is a parse error, and one whose own
 /// extension chain holds an extension the Frame does not define, with the M bit set, is refused
 /// with nothing to report; either is a framing error, which takes the session to Closing.
-#[tokio::test]
-async fn a_frame_the_in_place_reader_refuses_is_a_framing_error_read_no_further_than_its_head() {
+#[test]
+fn a_frame_the_in_place_reader_refuses_is_a_framing_error_read_no_further_than_its_head() {
     use wz_session_core::drive::DatagramReader;
     use wz_session_core::drive::{dispatch_datagram, DatagramPath, Refused};
     use wz_session_core::driver_loop::IterationEvent;
@@ -1932,17 +1882,15 @@ async fn a_frame_the_in_place_reader_refuses_is_a_framing_error_read_no_further_
 
 /// A transport message behind the last record of a Frame is the next unit of the batch as well,
 /// where a frame used to take it for a record it could not read.
-#[tokio::test]
-async fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
+#[test]
+fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
 
     // [Frame(reliable, sn 1), no record][KeepAlive]
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![0x25, 0x01, 0x04]))]);
 
-    let mut unit = poll_outcomes(&mut driver, &actions, &mut engine)
-        .await
-        .into_iter();
+    let mut unit = poll_outcomes(&mut driver, &actions, &mut engine).into_iter();
     match unit.next() {
         Some(DriverLoopOutcome::FramePayload {
             reliable,
@@ -1996,7 +1944,7 @@ async fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
 fn fresh_recording_setup() -> (
     Arc<LifecycleRecordingDriver>,
     Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
+    TestEngine,
 ) {
     recording_setup_of(fixture_session_init_params())
 }
@@ -2007,12 +1955,12 @@ fn recording_setup_of(
 ) -> (
     Arc<LifecycleRecordingDriver>,
     Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
+    TestEngine,
 ) {
     let recorder = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = recorder.clone();
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (recorder, actions, engine)
@@ -2024,7 +1972,7 @@ fn recording_setup_of(
 /// which of the two it expects.
 fn close_reason_byte(recorder: &LifecycleRecordingDriver) -> Option<u8> {
     let snap = recorder.snapshot();
-    let closes: Vec<&(Vec<u8>, wz_runtime_tokio::Reliability)> = snap
+    let closes: Vec<&(Vec<u8>, wz_session_core::reliability::Reliability)> = snap
         .sends
         .iter()
         .filter(|(bytes, _)| bytes.first().map(|h| h & 0x1f) == Some(T_MID_CLOSE))
@@ -2042,12 +1990,12 @@ fn close_reason_byte(recorder: &LifecycleRecordingDriver) -> Option<u8> {
 /// What a session of `params`, established, puts on the wire once it reads its peer's Close: the
 /// reason byte of the Close it answers with, `None` for none. Its end is the peer's Close
 /// whatever it answers.
-async fn answer_to_a_peers_close(params: SessionInitParams) -> Option<u8> {
+fn answer_to_a_peers_close(params: SessionInitParams) -> Option<u8> {
     use wz_session_core::link::{LinkCause, LinkCauseKind};
     let (recorder, actions, mut engine) = recording_setup_of(params);
     drive_to_established(&mut engine);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![T_MID_CLOSE, 0x00]))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(
         actions.end_cause(),
         LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
@@ -2062,9 +2010,9 @@ async fn answer_to_a_peers_close(params: SessionInitParams) -> Option<u8> {
 /// session, and a client's under `never`, write nothing, as zenoh's. Turned red by a peer's Close
 /// left out of the ends `loss-close` answers (`drive::decide_admitted`), or answered whatever
 /// the mode or the policy.
-#[tokio::test]
-async fn a_clients_session_answers_its_peers_close_where_its_policy_owes_one() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn a_clients_session_answers_its_peers_close_where_its_policy_owes_one() {
+    use wz_session_core::close_reason::CloseReason;
     use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
     use wz_session_core::policy::LossClose;
     let mut client = SessionInitParams {
@@ -2081,12 +2029,12 @@ async fn a_clients_session_answers_its_peers_close_where_its_policy_owes_one() {
     );
     let owed = LEASE_EXPIRY_CLOSES.then_some(CloseReason::Expired as u8);
     assert_eq!(
-        answer_to_a_peers_close(client.clone()).await,
+        answer_to_a_peers_close(client.clone()),
         owed,
         "a client's session"
     );
     assert_eq!(
-        answer_to_a_peers_close(fixture_session_init_params()).await,
+        answer_to_a_peers_close(fixture_session_init_params()),
         None,
         "a peer's session writes nothing"
     );
@@ -2096,7 +2044,7 @@ async fn a_clients_session_answers_its_peers_close_where_its_policy_owes_one() {
         .select_loss_close(LossClose::Never)
         .expect("a test build's domain holds never");
     assert_eq!(
-        answer_to_a_peers_close(never).await,
+        answer_to_a_peers_close(never),
         None,
         "a client's under never writes nothing"
     );
@@ -2104,9 +2052,9 @@ async fn a_clients_session_answers_its_peers_close_where_its_policy_owes_one() {
 
 // ── R311y823 A: an InitAck announcing a PATCH level above ours closes
 //                GENERIC, because the patch rides the EXTENSION chain.
-#[tokio::test]
-async fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
+    use wz_session_core::close_reason::CloseReason;
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
 
     for (failure, params) in fixture_params_of_each_establishment_failure() {
@@ -2117,7 +2065,7 @@ async fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
         let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::InitAckPatchRejected),
             "an InitAck patch above our InitSyn's must surface \
@@ -2142,9 +2090,9 @@ async fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
 // ── R311y823 B (the NEGATIVE half of the pair): an InitAck enlarging a BODY
 //               size parameter still closes INVALID. Same state, same
 //               teardown arm, same wire assertion -- only the family differs.
-#[tokio::test]
-async fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
+    use wz_session_core::close_reason::CloseReason;
     use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
     for (failure, params) in fixture_params_of_each_establishment_failure() {
@@ -2155,7 +2103,7 @@ async fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
         let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
             "enlarged InitAck caps must surface InitAckCapsRejected; got {outcome:?}"
@@ -2179,9 +2127,9 @@ async fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
 
 // ── R311y823 C: a PAYLOAD framing error is not an establishment reject and
 //               must keep INVALID.
-#[tokio::test]
-async fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
+    use wz_session_core::close_reason::CloseReason;
 
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (recorder, actions, mut engine) = recording_setup_of(params);
@@ -2191,7 +2139,7 @@ async fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
         let wire = vec![T_MID_INIT | FLAG_T_INIT_A | FLAG_T_INIT_S, 0x00];
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::ParseError(_)),
             "a truncated frame is a parse error; got {outcome:?}"
@@ -2264,7 +2212,7 @@ async fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
 /// reads them would assert the fix against itself.
 fn sole_close_scope(recorder: &LifecycleRecordingDriver) -> bool {
     let snap = recorder.snapshot();
-    let closes: Vec<&(Vec<u8>, wz_runtime_tokio::Reliability)> = snap
+    let closes: Vec<&(Vec<u8>, wz_session_core::reliability::Reliability)> = snap
         .sends
         .iter()
         .filter(|(bytes, _)| bytes.first().map(|h| h & 0x1f) == Some(T_MID_CLOSE))
@@ -2279,8 +2227,8 @@ fn sole_close_scope(recorder: &LifecycleRecordingDriver) -> bool {
 }
 
 // ── R2389 D: an EXTENSION reject during establishment is a LINK close.
-#[tokio::test]
-async fn r2389_init_ack_patch_reject_closes_link_scoped_on_the_wire() {
+#[test]
+fn r2389_init_ack_patch_reject_closes_link_scoped_on_the_wire() {
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
 
     let (recorder, actions, mut engine) = fresh_recording_setup();
@@ -2294,7 +2242,7 @@ async fn r2389_init_ack_patch_reject_closes_link_scoped_on_the_wire() {
     let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::InitAckPatchRejected),
         "an InitAck patch above our InitSyn's must surface \
@@ -2312,8 +2260,8 @@ async fn r2389_init_ack_patch_reject_closes_link_scoped_on_the_wire() {
 
 // ── R2389 E: a BODY reject during establishment is a LINK close too.
 //               Different reason family from D, SAME scope.
-#[tokio::test]
-async fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
+#[test]
+fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
     use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
     let (recorder, actions, mut engine) = fresh_recording_setup();
@@ -2322,7 +2270,7 @@ async fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
     let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
         "enlarged InitAck caps must surface InitAckCapsRejected; got {outcome:?}"
@@ -2339,8 +2287,8 @@ async fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
 // ── R2389 F (the CONTROL): once a session really exists, the single-link
 //               close keeps the SESSION scope R311y839 deliberately left in
 //               place. Without this the fix would read as "always clear".
-#[tokio::test]
-async fn r2389_an_established_session_closes_in_the_scope_its_build_states() {
+#[test]
+fn r2389_an_established_session_closes_in_the_scope_its_build_states() {
     use wz_session_core::close_reason::CLOSES_NAME_THE_LINK;
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (recorder, actions, mut engine) = recording_setup_of(params);
@@ -2377,9 +2325,8 @@ async fn r2389_an_established_session_closes_in_the_scope_its_build_states() {
 ///
 /// The replay announces a different `initial_sn`, so "the baseline did not
 /// move" is a claim about the replay and not about two equal seeds.
-#[cfg(all(feature = "session-unicast-open", feature = "codec-open-body"))]
-#[tokio::test]
-async fn a_replayed_open_ack_after_established_is_not_admitted() {
+#[test]
+fn a_replayed_open_ack_after_established_is_not_admitted() {
     use wz_session_wire_fixtures::{craft_frame_wire, craft_openack_wire};
 
     let (actions, mut engine) = fresh_setup();
@@ -2387,21 +2334,21 @@ async fn a_replayed_open_ack_after_established_is_not_admitted() {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_initack_wire(
         &[0x11; 8],
     )))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(
         engine.get_current_state(),
         S::GotInitAck,
         "the OpenSyn is out, so an OpenAck is awaited"
     );
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_openack_wire(0)))]);
-    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert_eq!(engine.get_current_state(), S::Established);
 
     for sn in [0u64, 1] {
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_frame_wire(
             sn, true,
         )))]);
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::FramePayload { .. }),
             "frame {sn} is delivered; got {outcome:?}"
@@ -2410,7 +2357,7 @@ async fn a_replayed_open_ack_after_established_is_not_admitted() {
     let rx_before = actions.kernel_peer().gates().row();
 
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_openack_wire(1)))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::SideEffectOnly),
         "the replay is dropped at admission; got {outcome:?}"
@@ -2419,7 +2366,7 @@ async fn a_replayed_open_ack_after_established_is_not_admitted() {
 
     let mut driver =
         QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_frame_wire(1, true)))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::RxSnRejected { .. }),
         "the already-delivered frame 1 is a duplicate and stays one; got {outcome:?}"
@@ -2465,7 +2412,7 @@ impl wz_session_core::link_admission::LinkAdmission for RefusesAtTheZid {
 
 /// The outcome, the reason byte on the wire if a Close was sent and whether an OpenSyn went out,
 /// for a dial of `params` whose node's admission is `admission` and whose InitAck it refuses.
-async fn dial_refused_at_the_init_ack(
+fn dial_refused_at_the_init_ack(
     params: SessionInitParams,
     admission: RefusesAtTheZid,
 ) -> (DriverLoopOutcome, S, Option<u8>, bool) {
@@ -2474,7 +2421,7 @@ async fn dial_refused_at_the_init_ack(
     drive_to_sent_init_syn(&mut engine);
     let wire = craft_initack_wire(&[0xC0, 0x01]);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     (
         outcome,
         engine.get_current_state(),
@@ -2483,13 +2430,13 @@ async fn dial_refused_at_the_init_ack(
     )
 }
 
-#[tokio::test]
-async fn a_link_the_node_holds_the_peer_by_another_for_is_refused_max_links() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn a_link_the_node_holds_the_peer_by_another_for_is_refused_max_links() {
+    use wz_session_core::close_reason::CloseReason;
 
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (outcome, state, reason, opened) =
-            dial_refused_at_the_init_ack(params, RefusesAtTheZid { room: true }).await;
+            dial_refused_at_the_init_ack(params, RefusesAtTheZid { room: true });
         assert!(
             matches!(outcome, DriverLoopOutcome::LinkRefused),
             "a link refused for another link to the node is LinkRefused; got {outcome:?}"
@@ -2512,13 +2459,13 @@ async fn a_link_the_node_holds_the_peer_by_another_for_is_refused_max_links() {
 /// MAX_LINKS, which says the node holds it already, and the dialler takes its connect as held
 /// and dials again for ever, as a router whose link table was smaller than its
 /// `max_sessions` stalled every peer past the table (Layer E7s).
-#[tokio::test]
-async fn a_link_the_node_has_no_room_for_closes_invalid_before_the_open() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn a_link_the_node_has_no_room_for_closes_invalid_before_the_open() {
+    use wz_session_core::close_reason::CloseReason;
 
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (outcome, state, reason, opened) =
-            dial_refused_at_the_init_ack(params, RefusesAtTheZid { room: false }).await;
+            dial_refused_at_the_init_ack(params, RefusesAtTheZid { room: false });
         assert!(
             matches!(outcome, DriverLoopOutcome::LinkNoRoom),
             "a link the node has no room for is LinkNoRoom; got {outcome:?}"
@@ -2555,9 +2502,9 @@ fn sent_an_open(recorder: &LifecycleRecordingDriver) -> bool {
     })
 }
 
-#[tokio::test]
-async fn an_init_ack_from_another_node_than_the_dial_named_closes_invalid_before_the_open() {
-    use wz_runtime_tokio::session_glue::CloseReason;
+#[test]
+fn an_init_ack_from_another_node_than_the_dial_named_closes_invalid_before_the_open() {
+    use wz_session_core::close_reason::CloseReason;
 
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (recorder, actions, mut engine) = recording_setup_of(params);
@@ -2568,7 +2515,7 @@ async fn an_init_ack_from_another_node_than_the_dial_named_closes_invalid_before
 
         let wire = craft_initack_wire(&[0xC0, 0x01]);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
-        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
         assert!(
             matches!(outcome, DriverLoopOutcome::InitAckPeerMismatch),
             "an InitAck from another zid must surface InitAckPeerMismatch; got {outcome:?}"
@@ -2587,8 +2534,8 @@ async fn an_init_ack_from_another_node_than_the_dial_named_closes_invalid_before
     }
 }
 
-#[tokio::test]
-async fn an_init_ack_from_the_node_the_dial_named_is_admitted_whatever_its_spelling() {
+#[test]
+fn an_init_ack_from_the_node_the_dial_named_is_admitted_whatever_its_spelling() {
     use wz_session_wire_fixtures::FIXTURE_LISTENER_ZID;
 
     let (recorder, actions, mut engine) = fresh_recording_setup();
@@ -2601,7 +2548,7 @@ async fn an_init_ack_from_the_node_the_dial_named_is_admitted_whatever_its_spell
 
     let wire = craft_initack_wire(&[0xC0, 0x01]);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::AdvancedFsm),
         "the InitAck of the node the dial named is admitted; got {outcome:?}"

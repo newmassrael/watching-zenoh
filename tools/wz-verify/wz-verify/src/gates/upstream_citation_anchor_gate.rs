@@ -1807,7 +1807,7 @@ const RESIDUE_ROWS: [(&str, usize); 27] = [
     ("dispatcher", 44),
     ("establishment", 31),
     ("ext", 13),
-    ("lowlatency", 3),
+    ("lowlatency", 2),
     ("memory_backend", 11),
     ("protocol", 7),
     ("routing", 1),
@@ -1845,7 +1845,7 @@ impl Budgets {
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 432,
+            rootless_total: 431,
             pico_line: 274,
             pico_bare: 116,
             basename_line: 963,

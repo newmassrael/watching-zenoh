@@ -24,12 +24,13 @@ use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::{
     BoxedLinkDriver, CloseWait, HeapRefused, LinkEvent, LinkSendOutcome, LocalHeld, LostCause,
-    OwnLocked, SessionRuntime, ShareValues, WrapsActions,
+    OwnLocked, RxFrame, SessionRuntime, ShareValues, WrapsActions,
 };
 use wz_session_core::owned_row::OwnedRow;
 use wz_session_core::policy::{EstablishmentFailure, Original, SessionPolicy, SnResolution};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::row_link::RowHold;
+use wz_session_core::session_fsm_unicast::{SessionFsmUnicastEvent, SessionFsmUnicastState};
 use wz_session_core::session_init_params::{
     KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
@@ -200,7 +201,7 @@ impl WrapsActions for TestRuntime {
 
 /// An entropy whose bytes count on from its last draw, so a test reads the same nonces each run
 /// and no two of one session are alike.
-pub(super) struct Counting(u8);
+pub(super) struct Counting(pub(super) u8);
 
 impl EntropySource for Counting {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
@@ -220,6 +221,11 @@ impl SetClock {
     /// A clock that reads zero.
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    /// Every reading from here on is `ms`.
+    pub(super) fn set(&self, ms: u64) {
+        self.0.store(ms, Ordering::Relaxed);
     }
 }
 
@@ -326,22 +332,35 @@ pub(super) fn poll_and_dispatch_one(
     actions: &Arc<SessionLinkActions>,
     engine: &mut TestEngine,
 ) -> DriverLoopOutcome {
-    match link.next() {
+    let mut first = FirstOutcome(None);
+    read_one_unit(link, actions, engine, &mut first);
+    first.0.unwrap_or(DriverLoopOutcome::SideEffectOnly)
+}
+
+/// The next event of `link` read by the session's receive at the clock's time, each event of the
+/// unit handed to `sink`: the outcome of a link that opened or was lost is one such event.
+pub(super) fn read_one_unit(
+    link: &mut QueueDriver,
+    actions: &Arc<SessionLinkActions>,
+    engine: &mut TestEngine,
+    sink: &mut impl EventSink,
+) {
+    let outcome = match link.next() {
         LinkEvent::Rx(frame) => {
-            let mut first = FirstOutcome(None);
             drive::dispatch_datagram(
                 &frame.bytes,
                 ReadFor::new(actions, actions.kernel_peer()),
                 engine,
                 &mut DatagramReader::new(),
                 actions.clock.now_monotonic_ms(),
-                &mut first,
+                sink,
             );
-            first.0.unwrap_or(DriverLoopOutcome::SideEffectOnly)
+            return;
         }
         LinkEvent::Ready => drive::dispatch_link_ready(engine),
         LinkEvent::Lost { cause } => drive::dispatch_link_lost(engine, cause, &mut Unread),
-    }
+    };
+    sink.event(IterationEvent::Poll(&outcome));
 }
 
 /// A session of `params` over `driver`, its machine not started.
@@ -355,7 +374,90 @@ pub(super) fn new_session_actions(
 
 /// The machine of `actions`, its nonces drawn from [`Counting`].
 pub(super) fn new_session_engine(actions: &Arc<SessionLinkActions>) -> TestEngine {
-    drive::new_session_engine(actions, Counting(0))
+    new_session_engine_drawing(actions, Counting(0))
+}
+
+/// [`new_session_engine`] of an engine that draws from `entropy`: two handshakes of one test that
+/// must draw apart are each given a start of their own.
+pub(super) fn new_session_engine_drawing(
+    actions: &Arc<SessionLinkActions>,
+    entropy: Counting,
+) -> TestEngine {
+    drive::new_session_engine(actions, entropy)
+}
+
+/// Walk `engine`'s dialled session to its establishment with the machine's events alone, no
+/// message of the peer read.
+pub(super) fn drive_to_established(engine: &mut TestEngine) {
+    for event in [
+        SessionFsmUnicastEvent::OutboundStart,
+        SessionFsmUnicastEvent::LinkOpened,
+        SessionFsmUnicastEvent::InitAckReceived,
+        SessionFsmUnicastEvent::OpenAckReceived,
+    ] {
+        engine.process_event(event);
+    }
+    assert_eq!(
+        engine.get_current_state(),
+        SessionFsmUnicastState::Established
+    );
+}
+
+/// Two sessions established with each other, and the link that recorded what the one that
+/// dialled wrote.
+pub(super) struct EstablishedPair {
+    pub(super) init_actions: Arc<SessionLinkActions>,
+    pub(super) resp_actions: Arc<SessionLinkActions>,
+    pub(super) init_driver: Arc<LifecycleRecordingDriver>,
+}
+
+/// A session that dials and one that accepts, each offering what `apply_offer` stages on it, walked
+/// through the whole handshake by the frames each of them wrote.
+pub(super) fn establish_capability_pair(
+    apply_offer: impl Fn(&Arc<SessionLinkActions>),
+) -> EstablishedPair {
+    let session = |zid: u8, driver: &Arc<LifecycleRecordingDriver>| {
+        let mut params = fixture_session_init_params();
+        params.zid = [zid; 4].into();
+        let actions = new_session_actions(driver.clone(), params, SetClock::new())
+            .expect("the heap has room");
+        apply_offer(&actions);
+        let mut engine = new_session_engine_drawing(&actions, Counting(zid));
+        engine.initialize().unwrap_or_else(|never| match never {});
+        (actions, engine)
+    };
+    let hand = |from: &LifecycleRecordingDriver,
+                actions: &Arc<SessionLinkActions>,
+                engine: &mut TestEngine| {
+        let last = from.snapshot().sends.last().expect("a send").0.clone();
+        let mut link = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(last))]);
+        poll_and_dispatch_one(&mut link, actions, engine);
+    };
+
+    let init_driver = Arc::new(LifecycleRecordingDriver::default());
+    let resp_driver = Arc::new(LifecycleRecordingDriver::default());
+    let (init_actions, mut init_engine) = session(0x01, &init_driver);
+    let (resp_actions, mut resp_engine) = session(0x02, &resp_driver);
+
+    resp_engine.process_event(SessionFsmUnicastEvent::InboundStart);
+    init_engine.process_event(SessionFsmUnicastEvent::OutboundStart);
+    init_engine.process_event(SessionFsmUnicastEvent::LinkOpened);
+    hand(&init_driver, &resp_actions, &mut resp_engine);
+    hand(&resp_driver, &init_actions, &mut init_engine);
+    hand(&init_driver, &resp_actions, &mut resp_engine);
+    hand(&resp_driver, &init_actions, &mut init_engine);
+    for engine in [&init_engine, &resp_engine] {
+        assert_eq!(
+            engine.get_current_state(),
+            SessionFsmUnicastState::Established
+        );
+    }
+
+    EstablishedPair {
+        init_actions,
+        resp_actions,
+        init_driver,
+    }
 }
 
 /// The parameters every session here is made with where a test names no other: zenoh's own policy,
