@@ -355,10 +355,11 @@ pub(crate) trait RecordActions {
     #[cfg(any(feature = "queryable", feature = "interest-answer"))]
     fn sink(&self) -> Option<&Self::Sink>;
 
-    /// Whether the face's peer is a client, which a session that asks its faces tells only what
-    /// the FUTURE Interests it keeps ask for (`EngineHalf::asks_faces`), and so keeps them of.
+    /// Whether the face's peer is a client the session holds south of it, which a session that
+    /// asks its faces tells only what the FUTURE Interests it keeps ask for
+    /// (`EngineHalf::asks_faces`), and so keeps them of.
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
-    fn peer_is_client(&self) -> bool;
+    fn holds_client_south(&self) -> bool;
 
     /// Note on the face's session what `record`, a Declare of its peer's, says of the end of the
     /// peer's initial declarations (`SessionLinkActions::note_peer_final_in`), which the
@@ -412,8 +413,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
-    fn peer_is_client(&self) -> bool {
-        self.peer_whatami_wire() == Some(wz_session_core::WhatAmI::Client.to_wire())
+    fn holds_client_south(&self) -> bool {
+        LinkActions::holds_client_south(self)
     }
 
     #[inline(always)]
@@ -485,9 +486,9 @@ where
     }
 
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
-    fn peer_is_client(&self) -> bool {
+    fn holds_client_south(&self) -> bool {
         match self {
-            FaceSink::Link(link) => link.peer_is_client(),
+            FaceSink::Link(link) => link.holds_client_south(),
             FaceSink::Group(_) => false,
         }
     }
@@ -14677,7 +14678,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *owed = super::replay::OwedAnswers::default();
             return;
         };
-        let keeps = held.0.engine.asks_faces() && answer.peer_is_client();
+        let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
         if let Some(record) = read {
@@ -14713,7 +14714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &RecordsLent<'_, X, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) {
-        if held.0.engine.keeps_client_interests() && records.answer.peer_is_client() {
+        if held.0.engine.keeps_client_interests() && records.answer.holds_client_south() {
             held.0.hand().keep_client_interest(records.face, record);
         }
     }

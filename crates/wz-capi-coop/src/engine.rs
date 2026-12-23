@@ -8508,6 +8508,10 @@ struct UpFacts {
     peer: Option<SessionZid>,
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
+    /// Whether the link's peer is a client this session holds south of it
+    /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks.
+    #[cfg(feature = "interest-answer")]
+    client_south: bool,
     /// The region bound the link's peer announced on its Open, which places it for the gossip of
     /// the session (`gossip`) and in the region the admin space reports it in (`admin-space`).
     #[cfg(any(feature = "gossip", feature = "admin-space"))]
@@ -8651,6 +8655,8 @@ impl UpFacts {
         Self {
             peer: peer.zid,
             whatami: peer.whatami,
+            #[cfg(feature = "interest-answer")]
+            client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: peer.remote_bound,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
@@ -27296,6 +27302,8 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
+            #[cfg(feature = "interest-answer")]
+            client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: None,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
