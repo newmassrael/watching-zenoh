@@ -252,7 +252,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
                 let resolved = match resolve_wireexpr_viewed(
                     &decl.keyexpr.body,
                     peer_keyexpr_table,
-                    &mut composed,
+                    (&mut composed).into(),
                 ) {
                     Ok(Some(s)) => s,
                     Ok(None) => return,

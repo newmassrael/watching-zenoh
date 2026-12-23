@@ -1973,7 +1973,7 @@ fn lend_token<Abi: EngineCallbacks>(
             declare,
             pending,
             spaces,
-            &mut room.key,
+            (&mut room.key).into(),
             &mut oversize,
         );
         if let Some(interest_id) = claimed {
@@ -2766,7 +2766,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
                     &named.body,
                     spaces,
-                    &mut composed,
+                    (&mut composed).into(),
                 ) {
                     Ok(Some(key)) => Some(key),
                     Ok(None) | Err(_) => return,
@@ -2948,7 +2948,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
             &request.keyexpr.body,
             spaces,
-            room,
+            room.into(),
         )
         .ok()
         .flatten()
@@ -3219,7 +3219,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
                 &wire.body,
                 spaces,
-                &mut composed,
+                (&mut composed).into(),
             ) {
                 Ok(Some(key)) => asked.key = Some(key),
                 Ok(None) => return,

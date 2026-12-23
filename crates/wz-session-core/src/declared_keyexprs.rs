@@ -128,7 +128,7 @@ impl<P: Storage> OwnMappingSpace for DeclaredKeyexprs<P> {
     fn append_own_mapping(
         &self,
         id: ExprId,
-        out: &mut dyn KeyexprOut,
+        out: &mut KeyexprOut<'_>,
     ) -> Option<Result<(), CapacityFull<()>>> {
         self.literal(id).map(|literal| out.push_str(literal))
     }
@@ -416,11 +416,13 @@ mod tests {
         assert_eq!(table.record(3, "demo/x"), Ok(()));
         let mut out = KeyexprBuf::default();
         assert!(matches!(
-            table.append_own_mapping(3, &mut out),
+            table.append_own_mapping(3, &mut (&mut out).into()),
             Some(Ok(()))
         ));
         assert_eq!(&*out, "demo/x");
-        assert!(table.append_own_mapping(4, &mut out).is_none());
+        assert!(table
+            .append_own_mapping(4, &mut (&mut out).into())
+            .is_none());
     }
 
     /// A link that keeps its table records what it sends and forgets what it retracts; a link
@@ -439,7 +441,7 @@ mod tests {
         let mut out = KeyexprBuf::default();
         assert!(matches!(
             held.space()
-                .and_then(|space| space.append_own_mapping(5, &mut out)),
+                .and_then(|space| space.append_own_mapping(5, &mut (&mut out).into())),
             Some(Ok(()))
         ));
         held.sent_retraction(5);

@@ -3402,7 +3402,7 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
     fn append_own_mapping(
         &self,
         id: crate::wire_id::ExprId,
-        out: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+        out: &mut crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         self.with_facts(|facts| {
             let keys = &mut facts.own_keyexprs;
@@ -3417,7 +3417,7 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
     fn append_own_mapping(
         &self,
         _id: crate::wire_id::ExprId,
-        _out: &mut dyn crate::wireexpr_resolve::KeyexprOut,
+        _out: &mut crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         None
     }
@@ -16183,7 +16183,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let told = self.with_facts(|facts| {
                 let keys = &facts.own_keyexprs;
                 keys.told_space(mapping_id)?
-                    .append_own_mapping(mapping_id, &mut literal)
+                    .append_own_mapping(mapping_id, &mut (&mut literal).into())
             });
             match told {
                 Some(Ok(())) => crate::named_key::NamedKey::under(
@@ -16976,7 +16976,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if mapping_id == 0 {
             return Some(rest);
         }
-        let declared = self.append_own_mapping(mapping_id, &mut *whole);
+        let declared = self.append_own_mapping(mapping_id, &mut (&mut *whole).into());
         if !matches!(declared, Some(Ok(()))) || whole.push_str(rest).is_err() {
             return None;
         }

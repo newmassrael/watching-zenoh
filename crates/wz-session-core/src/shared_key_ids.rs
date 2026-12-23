@@ -2186,21 +2186,24 @@ mod resolve_tests {
         let mut out = KeyexprBuf::new();
         let alone = sender_mapped(41, None);
         assert_eq!(
-            resolve_wireexpr_into(&alone, spaces, &mut out),
+            resolve_wireexpr_into(&alone, spaces, (&mut out).into()),
             Ok(Some("lab/rig/alpha"))
         );
         let ours = receiver_mapped(40, Some("/gamma"));
         assert_eq!(
-            resolve_wireexpr_into(&ours, spaces, &mut out),
+            resolve_wireexpr_into(&ours, spaces, (&mut out).into()),
             Ok(Some("lab/rig/gamma"))
         );
         let theirs = sender_mapped(40, Some("/gamma"));
         assert_eq!(
-            resolve_wireexpr_into(&theirs, spaces, &mut out),
+            resolve_wireexpr_into(&theirs, spaces, (&mut out).into()),
             Ok(Some("lab/rig/gamma"))
         );
         let unknown = receiver_mapped(42, None);
-        assert_eq!(resolve_wireexpr_into(&unknown, spaces, &mut out), Ok(None));
+        assert_eq!(
+            resolve_wireexpr_into(&unknown, spaces, (&mut out).into()),
+            Ok(None)
+        );
     }
 
     #[test]

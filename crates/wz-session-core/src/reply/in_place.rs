@@ -374,19 +374,20 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
         composed,
         source_info,
     } = room;
-    let (keyexpr, held) = match resolve_wireexpr_viewed_held(&view.keyexpr.body, spaces, composed) {
-        Ok(Some(resolved)) => resolved,
-        // An error reply is not about a key: a node that expires a query it forwarded
-        // (upstream's routing does) sends its `Timeout` with no key expression at all, and
-        // the error is what the asker is waiting on. It is delivered with none, as the owned
-        // path delivers it.
-        Ok(None) if body.kind == crate::reply_sink::ReplyKind::Err => ("", None),
-        // An id the space does not hold: dropped, as the owned path drops
-        // it. A sliced Put never reaches here, so there are no shared-memory
-        // slices to settle.
-        Ok(None) => return Ok(None),
-        Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
-    };
+    let (keyexpr, held) =
+        match resolve_wireexpr_viewed_held(&view.keyexpr.body, spaces, composed.into()) {
+            Ok(Some(resolved)) => resolved,
+            // An error reply is not about a key: a node that expires a query it forwarded
+            // (upstream's routing does) sends its `Timeout` with no key expression at all, and
+            // the error is what the asker is waiting on. It is delivered with none, as the owned
+            // path delivers it.
+            Ok(None) if body.kind == crate::reply_sink::ReplyKind::Err => ("", None),
+            // An id the space does not hold: dropped, as the owned path drops
+            // it. A sliced Put never reaches here, so there are no shared-memory
+            // slices to settle.
+            Ok(None) => return Ok(None),
+            Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
+        };
     *source_info = body.source_info;
     let source_info: &'r Option<SourceInfo> = source_info;
     // A Response is read in place only off a link, so it was routed to this node; its bytes are

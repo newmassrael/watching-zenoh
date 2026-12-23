@@ -2364,7 +2364,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         match token.lent {
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token(interest_id) => {
-                let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&token.key);
+                let key = token.key.as_str();
                 self.engine.hand_token(held, face, interest_id, key);
                 true
             }

@@ -406,7 +406,7 @@ fn answer_view<PS: Storage, OS: Storage>(
         Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed(
             &w.body,
             peer_keyexpr_table,
-            &mut composed,
+            (&mut composed).into(),
         ) {
             Ok(Some(p)) => Some(p),
             // Unresolvable mapping id — drop silently.

@@ -1375,7 +1375,7 @@ fn absorb_declare_view_into(
                 &d.keyexpr.body,
                 MappingSpaces::peer_only(&aliases),
                 None::<&OwnSpace<'_, crate::bounded::Heap>>,
-                &mut composed,
+                (&mut composed).into(),
             ) {
                 Ok(Some(literal)) => alloc::string::String::from(literal),
                 Ok(None) | Err(_) => return,
@@ -1394,7 +1394,7 @@ fn absorb_declare_view_into(
                 match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &d.keyexpr.body,
                     MappingSpaces::peer_only(&aliases),
-                    &mut composed,
+                    (&mut composed).into(),
                 ) {
                     Ok(Some(literal)) => alloc::string::String::from(literal),
                     Ok(None) | Err(_) => return,
