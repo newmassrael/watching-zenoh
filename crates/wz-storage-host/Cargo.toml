@@ -73,6 +73,10 @@ storage-placement = ["plugins", "zenoh/storage-placement"]
 # no library a program links carries it.
 model = ["wz-host-sync/model"]
 
+# The basis of a feature no upstream has (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+model = "use: A program that hosts a storage searches every order its threads can run in and finds a wait that never ends or an update that is lost before it ships."
+
 [dependencies]
 # The session the storage is hosted on: wz's Rust API, the crate named `zenoh` in this workspace. The
 # host is handed a session and opens none, so it names no engine and no transport: the program that

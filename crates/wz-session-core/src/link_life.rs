@@ -492,6 +492,11 @@ pub enum OpenRetry {
     },
     /// Again without end.
     Endless,
+    /// Again without end, behind an open that waits for none of them, as zenoh connects a peer's
+    /// endpoints that may fail (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `self.spawn_peer_connector(endpoint.clone()).await`).
+    #[cfg(feature = "link-times")]
+    Behind,
 }
 
 /// How an open whose endpoints state how long it waits for its first link goes about it
@@ -510,7 +515,8 @@ impl OpenRetry {
     /// what each endpoint it dials states of its wait for one
     /// ([`LinkSettings::first_open_ms`]): the longest of them, an endpoint that states none
     /// waiting the session's. An open whose every endpoint states 0 waits for none, and dials on
-    /// without end behind it.
+    /// without end behind it, and so does one of [`Self::Behind`] none of whose endpoints states a
+    /// wait.
     ///
     /// [`LinkSettings::first_open_ms`]: crate::link_settings::LinkSettings::first_open_ms
     #[cfg(feature = "link-times")]
@@ -518,7 +524,7 @@ impl OpenRetry {
         let session_ms = self.ms();
         let (mut longest, mut waits) = (None, false);
         for wait_ms in stated {
-            waits |= wait_ms != Some(0);
+            waits |= wait_ms.map_or(self != Self::Behind, |ms| ms != 0);
             longest = longest.max(Some(wait_ms.unwrap_or(session_ms)));
         }
         match longest {
@@ -539,7 +545,7 @@ impl OpenRetry {
         match self {
             Self::Once => 0,
             Self::For { ms } => ms,
-            Self::Endless => u64::MAX,
+            Self::Endless | Self::Behind => u64::MAX,
         }
     }
 
@@ -559,6 +565,8 @@ impl OpenRetry {
             Self::Once => 0,
             Self::For { ms } => ms.saturating_mul(1000),
             Self::Endless => u64::MAX,
+            #[cfg(feature = "link-times")]
+            Self::Behind => u64::MAX,
         }
     }
 }
@@ -5172,8 +5180,10 @@ mod tests {
 
     /// An open waits for its first link as long as the longest its endpoints state, the session's
     /// own wait standing for an endpoint that states none, and for none where each states 0.
+    /// A session that dials behind its open waits for none unless an endpoint states a wait.
     /// Turned red by the shortest or the last wait taken, by an endpoint that states none left
-    /// out, or by a 0 beside another endpoint's wait read as no wait at all.
+    /// out, by a 0 beside another endpoint's wait read as no wait at all, or by
+    /// `OpenRetry::Behind` read as a session's own endless wait.
     #[cfg(feature = "link-times")]
     #[test]
     fn an_open_waits_the_longest_its_endpoints_state_and_for_none_where_all_state_zero() {
@@ -5197,6 +5207,13 @@ mod tests {
             (of(70), [Some(90), None], waits(of(90))),
             (
                 OpenRetry::Endless,
+                [None, Some(90)],
+                waits(OpenRetry::Endless),
+            ),
+            (OpenRetry::Behind, [None, None], behind),
+            (OpenRetry::Behind, [Some(0), None], behind),
+            (
+                OpenRetry::Behind,
                 [None, Some(90)],
                 waits(OpenRetry::Endless),
             ),
