@@ -19,7 +19,7 @@ use super::super::registry::{OnFace, PeerRoom};
 /// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
 /// past the row a face composes keys in, refused where it lay.
 pub(in crate::engine) fn in_place_fallbacks(
-    faces: &dyn FaceSets,
+    faces: &impl FaceSets,
 ) -> wz_session_core::pubsub::InPlaceFallbacks {
     let mut sum = wz_session_core::pubsub::InPlaceFallbacks::default();
     faces.each(OnFace::new(&mut |_, face| {

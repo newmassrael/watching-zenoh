@@ -10486,7 +10486,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub fn install_placed_link_admission(
         &self,
-        authority: crate::placed::PlacedRef<dyn crate::link_admission::LinkAdmission>,
+        authority: crate::link_admission::PlacedAdmission,
         dialled: bool,
         dial_role: bool,
     ) {

@@ -199,7 +199,7 @@ use wz_session_core::handed::HandedLimits;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
-use wz_session_core::link_admission::{LinkAdmission, LinkBookRows, LinkRegistry};
+use wz_session_core::link_admission::{LinkBookRows, LinkRegistry, PlacedAdmission};
 pub use wz_session_core::link_life::OpenRetry;
 pub use wz_session_core::link_life::PaceRule;
 pub use wz_session_core::link_life::Reconnect;
@@ -11024,14 +11024,6 @@ pub(crate) type AdmissionPolicy = wz_session_core::bounded::Lent;
 #[cfg(all(feature = "link-admission", wz_on_use))]
 pub(crate) type AdmissionPolicy = wz_session_core::bounded::Heap;
 
-/// The admission as its links' leases ask it.
-#[cfg(feature = "link-admission")]
-fn as_link_admission<C: ClockSource + 'static>(
-    admission: &Admission<C>,
-) -> &(dyn LinkAdmission + 'static) {
-    admission
-}
-
 /// What answers, as the session's `link-takeover` says, whether a link taken off a port takes the
 /// place of a link held to its node: the build's package under `package`, and nothing under
 /// `keep-held`. A test of this crate opens a session under a package of its own, which the build's
@@ -12779,7 +12771,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// listeners read it: each face's node read off what its link said of its peer as it came up,
     /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
     /// a build that sends no addressed write no face is any node's.
-    fn peers(&self) -> Peers<'_>;
+    fn peers(&self) -> Peers<'_, FaceTable<FaceRec<C, L, Abi>>>;
 
     /// Write each write filter's word where a put reads it with nothing taken (`published`,
     /// `FilterVerdicts::way`), and where a dropped put is handed on each one's plain way, when what
@@ -12911,7 +12903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         Dispatch::over(self)
     }
 
-    fn peers(&self) -> Peers<'_> {
+    fn peers(&self) -> Peers<'_, FaceTable<FaceRec<C, L, Abi>>> {
         // A write filter that asked for an aggregated answer counts the peers' declarations as the
         // session's policy says.
         let peers = Peers::of(self).aggregating(self.engine.policy.aggregate_filter_match());
@@ -12927,7 +12919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         }
         #[cfg(feature = "publish-target")]
         {
-            peers.naming(&self.faces)
+            peers.naming()
         }
         #[cfg(not(feature = "publish-target"))]
         {
@@ -15411,7 +15403,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // transport and its state before the owner, a field after theirs. Nothing changes the
         // admission through its owner.
         #[cfg(feature = "link-admission")]
-        let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
+        let link_admission = PlacedAdmission::of(unsafe { admission.share() });
         let LentBeside {
             #[cfg(feature = "group")]
             groups,
@@ -16607,7 +16599,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's say on a second link to a node, the one its links' handshakes ask, for a
     /// test that asks it as they do.
     #[cfg(all(test, feature = "std", feature = "link-admission"))]
-    pub(crate) fn link_admission(&self) -> PlacedRef<dyn LinkAdmission> {
+    pub(crate) fn link_admission(&self) -> PlacedAdmission {
         self.lock().0.engine.transport.admission
     }
 

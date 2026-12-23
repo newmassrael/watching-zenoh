@@ -26,6 +26,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::MulticastLoopback;
 #[cfg(feature = "scout-datagram")]
 use wz_session_core::scouting_host::hello_table::HelloTable;
+use wz_session_core::scouting_host::hello_table::Marks;
 #[cfg(feature = "scout-datagram")]
 use wz_session_core::scouting_host::window::IDLE_WAIT_MS;
 use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
@@ -326,7 +327,7 @@ impl Scouting {
     }
 
     /// Read what the sockets at `at` hold, each datagram into `bytes` past the Hellos `takes`
-    /// keeps there ([`HelloRecord::read_from`]) and each Hello the window takes into `takes`, and
+    /// keeps there (`HelloRecord::read_from`) and each Hello the window takes into `takes`, and
     /// the clock at `now_us`: whether the scout goes on. It ends when its budget has passed, its
     /// sockets are gone, or a window that ends at the first Hello took one.
     // Out of line: the lookup's walk and the scout's own loop each call it.
@@ -334,7 +335,7 @@ impl Scouting {
     pub(crate) fn step(
         &mut self,
         at: &PortPlace,
-        takes: &mut dyn HelloRecord,
+        takes: &mut Marks<'_>,
         bytes: &mut [u8],
         now_us: u64,
     ) -> bool {
@@ -344,7 +345,7 @@ impl Scouting {
             let room = bytes.get_mut(takes.read_from()..).unwrap_or_default();
             let mut taker = Taker {
                 window: &mut self.window,
-                takes: &mut *takes,
+                takes: takes.lend(),
                 read: false,
             };
             at.drain(room, &mut taker);
@@ -427,7 +428,7 @@ impl Scouting {
 /// the one body of [`Taker::take`] is what every drain calls.
 pub struct Taker<'a> {
     window: &'a mut ScoutWindow,
-    takes: &'a mut dyn HelloRecord,
+    takes: Marks<'a>,
     /// Whether a datagram was handed over.
     read: bool,
 }
@@ -441,8 +442,8 @@ impl Taker<'_> {
         // A datagram read after the window ended is no answer to it.
         if !self.window.resolved() {
             match datagram {
-                ReadDatagram::Whole(bytes) => self.window.datagram(&mut *self.takes, bytes),
-                ReadDatagram::Cut(head) => self.window.cut(&mut *self.takes, head),
+                ReadDatagram::Whole(bytes) => self.window.datagram(&mut self.takes, bytes),
+                ReadDatagram::Cut(head) => self.window.cut(&mut self.takes, head),
             }
         }
         false
@@ -486,8 +487,8 @@ fn run_on(
     else {
         return;
     };
-    let (takes, bytes) = table.reading();
-    while scouting.step(at, takes, bytes, clock.now_us()) {
+    let (mut takes, bytes) = table.reading();
+    while scouting.step(at, &mut takes, bytes, clock.now_us()) {
         at.wait(IDLE_WAIT_MS);
     }
 }

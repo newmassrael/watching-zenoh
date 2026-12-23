@@ -314,15 +314,91 @@ pub struct LinkLease {
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 enum Authority {
     Shared(alloc::sync::Arc<dyn LinkAdmission>),
-    Placed(crate::placed::PlacedRef<dyn LinkAdmission>),
+    Placed(PlacedAdmission),
+}
+
+/// What a [`LinkLease`] asks of its admission, each a method of [`LinkAdmission`].
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+enum LeaseAsk<'z> {
+    Open(bool),
+    OpenDialRole,
+    Reserve(u64, &'z [u8]),
+    #[cfg(feature = "transport-multilink")]
+    ReserveJoining(u64, &'z [u8]),
+    Confirm(u64),
+    Release(u64),
+    HasRow(u64),
+}
+
+/// `ask` put to `admission`: a token as it is, a verdict as 0 or 1, and 0 for a release.
+// Not written into its callers: the one body every lease of an admission asks through.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+#[inline(never)]
+fn answer_lease<A: LinkAdmission + ?Sized>(admission: &A, ask: LeaseAsk<'_>) -> u64 {
+    match ask {
+        LeaseAsk::Open(dialled) => admission.open(dialled),
+        LeaseAsk::OpenDialRole => admission.open_dial_role(),
+        LeaseAsk::Reserve(token, zid) => u64::from(admission.reserve(token, zid)),
+        #[cfg(feature = "transport-multilink")]
+        LeaseAsk::ReserveJoining(token, zid) => u64::from(admission.reserve_joining(token, zid)),
+        LeaseAsk::Confirm(token) => u64::from(admission.confirm(token)),
+        LeaseAsk::Release(token) => {
+            admission.release(token);
+            0
+        }
+        LeaseAsk::HasRow(token) => u64::from(admission.has_row(token)),
+    }
+}
+
+/// An admission its session owns, as the leases of the session's links ask it
+/// ([`LinkLease::placed`]): where it lies and the one function that asks it, so no table of its
+/// methods stands in the image's data.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+#[derive(Clone, Copy)]
+pub struct PlacedAdmission {
+    at: core::ptr::NonNull<()>,
+    ask: unsafe fn(core::ptr::NonNull<()>, LeaseAsk<'_>) -> u64,
+}
+
+// SAFETY: made of a handle of a `LinkAdmission` alone (`Self::of`), which is `Send` and `Sync`,
+// and reaches it by shared reference, as the handle does.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+unsafe impl Send for PlacedAdmission {}
+// SAFETY: as `Send`.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+unsafe impl Sync for PlacedAdmission {}
+
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+impl PlacedAdmission {
+    /// The admission `authority` is a handle of: its owner is dropped after every lease of it, as
+    /// the handle's maker answered for ([`crate::placed::Placed::share`]).
+    pub fn of<A: LinkAdmission + 'static>(authority: crate::placed::PlacedRef<A>) -> Self {
+        /// # Safety
+        /// `at` holds an `A` its owner keeps for the call.
+        unsafe fn ask<A: LinkAdmission>(at: core::ptr::NonNull<()>, ask: LeaseAsk<'_>) -> u64 {
+            // SAFETY: the caller's contract.
+            answer_lease(unsafe { at.cast::<A>().as_ref() }, ask)
+        }
+        Self {
+            at: core::ptr::NonNull::from(&*authority).cast(),
+            ask: ask::<A>,
+        }
+    }
+
+    /// Where the admission lies.
+    pub fn place(&self) -> *const u8 {
+        self.at.as_ptr().cast_const().cast()
+    }
 }
 
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 impl Authority {
-    fn admission(&self) -> &dyn LinkAdmission {
+    fn asked(&self, ask: LeaseAsk<'_>) -> u64 {
         match self {
-            Self::Shared(shared) => &**shared,
-            Self::Placed(placed) => &**placed,
+            Self::Shared(shared) => answer_lease(&**shared, ask),
+            // SAFETY: `at` and `ask` were made together of one handle (`PlacedAdmission::of`),
+            // whose owner outlives the lease.
+            Self::Placed(placed) => unsafe { (placed.ask)(placed.at, ask) },
         }
     }
 }
@@ -337,28 +413,24 @@ impl LinkLease {
     /// The lease of a link `dialled` (or not), opened with the admission `authority` is a handle
     /// of: its owner is dropped after the lease, as the handle's maker answered for
     /// ([`crate::placed::Placed::share`]), since the lease's drop asks it.
-    pub fn placed(authority: crate::placed::PlacedRef<dyn LinkAdmission>, dialled: bool) -> Self {
+    pub fn placed(authority: PlacedAdmission, dialled: bool) -> Self {
         Self::opened(Authority::Placed(authority), dialled)
     }
 
     /// [`Self::placed`], opened for the link the node's dial role dials where `dial_role`
     /// ([`LinkAdmission::open_dial_role`]), which this node dialled whatever `dialled` says.
-    pub fn placed_as(
-        authority: crate::placed::PlacedRef<dyn LinkAdmission>,
-        dialled: bool,
-        dial_role: bool,
-    ) -> Self {
+    pub fn placed_as(authority: PlacedAdmission, dialled: bool, dial_role: bool) -> Self {
         let authority = Authority::Placed(authority);
         let token = if dial_role {
-            authority.admission().open_dial_role()
+            authority.asked(LeaseAsk::OpenDialRole)
         } else {
-            authority.admission().open(dialled)
+            authority.asked(LeaseAsk::Open(dialled))
         };
         Self::with_token(authority, token)
     }
 
     fn opened(authority: Authority, dialled: bool) -> Self {
-        let token = authority.admission().open(dialled);
+        let token = authority.asked(LeaseAsk::Open(dialled));
         Self::with_token(authority, token)
     }
 
@@ -376,7 +448,7 @@ impl LinkLease {
     pub fn reserve(&mut self, remote_zid: Option<&crate::session_zid::SessionZid>) -> bool {
         self.node = remote_zid.copied();
         let bytes = remote_zid.map_or(&[][..], crate::session_zid::SessionZid::as_slice);
-        self.authority.admission().reserve(self.token, bytes)
+        self.authority.asked(LeaseAsk::Reserve(self.token, bytes)) != 0
     }
 
     /// [`Self::reserve`] for a link that ran the multilink extension with its remote
@@ -386,8 +458,8 @@ impl LinkLease {
         self.node = remote_zid.copied();
         let bytes = remote_zid.map_or(&[][..], crate::session_zid::SessionZid::as_slice);
         self.authority
-            .admission()
-            .reserve_joining(self.token, bytes)
+            .asked(LeaseAsk::ReserveJoining(self.token, bytes))
+            != 0
     }
 
     /// The node the authority was last asked about ([`Self::reserve`]), or `None` before it was
@@ -398,18 +470,18 @@ impl LinkLease {
 
     /// See [`LinkAdmission::confirm`].
     pub fn confirm(&self) -> bool {
-        self.authority.admission().confirm(self.token)
+        self.authority.asked(LeaseAsk::Confirm(self.token)) != 0
     }
 
     /// See [`LinkAdmission::has_row`].
     pub fn has_row(&self) -> bool {
-        self.authority.admission().has_row(self.token)
+        self.authority.asked(LeaseAsk::HasRow(self.token)) != 0
     }
 
     /// See [`LinkAdmission::release`]. Called by the node when the link's face leaves, and by the
     /// drop of the lease when the session goes.
     pub fn release(&self) {
-        self.authority.admission().release(self.token);
+        self.authority.asked(LeaseAsk::Release(self.token));
     }
 }
 
@@ -1806,7 +1878,7 @@ mod book_tests {
             opened: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
         };
-        let authority = crate::placed::PlacedRef::<dyn LinkAdmission>::of_static(&COUNTING);
+        let authority = PlacedAdmission::of(crate::placed::PlacedRef::of_static(&COUNTING));
         let mut lease = LinkLease::placed(authority, false);
         assert_eq!(COUNTING.opened.load(Ordering::Relaxed), 1, "opened once");
         assert!(lease.reserve(None));
@@ -1818,6 +1890,57 @@ mod book_tests {
             1,
             "the drop gave back the token the admission handed out"
         );
+    }
+
+    /// Each question a lease puts to an admission it borrows is answered by the method of its
+    /// name. Turned red by two questions answered by one method (`answer_lease`).
+    #[cfg(target_has_atomic = "ptr")]
+    #[test]
+    fn a_borrowed_admission_answers_each_question_by_its_own_method() {
+        struct Named;
+        impl LinkAdmission for Named {
+            fn open(&self, dialled: bool) -> u64 {
+                10 + u64::from(dialled)
+            }
+            fn open_dial_role(&self) -> u64 {
+                20
+            }
+            fn reserve(&self, token: u64, zid: &[u8]) -> bool {
+                token == 1 && zid == [7]
+            }
+            #[cfg(feature = "transport-multilink")]
+            fn reserve_joining(&self, token: u64, zid: &[u8]) -> bool {
+                token == 2 && zid == [8]
+            }
+            fn confirm(&self, token: u64) -> bool {
+                token == 3
+            }
+            fn release(&self, _token: u64) {}
+            fn has_row(&self, token: u64) -> bool {
+                token == 4
+            }
+        }
+        static NAMED: Named = Named;
+        let asked = Authority::Placed(PlacedAdmission::of(crate::placed::PlacedRef::of_static(
+            &NAMED,
+        )));
+        assert_eq!(asked.asked(LeaseAsk::Open(false)), 10);
+        assert_eq!(asked.asked(LeaseAsk::Open(true)), 11);
+        assert_eq!(asked.asked(LeaseAsk::OpenDialRole), 20);
+        for token in 1..=5 {
+            assert_eq!(
+                asked.asked(LeaseAsk::Reserve(token, &[7])),
+                u64::from(token == 1)
+            );
+            #[cfg(feature = "transport-multilink")]
+            assert_eq!(
+                asked.asked(LeaseAsk::ReserveJoining(token, &[8])),
+                u64::from(token == 2)
+            );
+            assert_eq!(asked.asked(LeaseAsk::Confirm(token)), u64::from(token == 3));
+            assert_eq!(asked.asked(LeaseAsk::HasRow(token)), u64::from(token == 4));
+            assert_eq!(asked.asked(LeaseAsk::Release(token)), 0);
+        }
     }
 
     /// A step of the two links' handshakes: link 0 is dialled by A and accepted by B, link 1 is

@@ -419,8 +419,8 @@ impl Lookup {
             return LookStep::Idle;
         };
         let mut table = state.record.table();
-        let (takes, bytes) = table.reading();
-        let goes_on = looking.step(at, takes, bytes, now_us);
+        let (mut takes, bytes) = table.reading();
+        let goes_on = looking.step(at, &mut takes, bytes, now_us);
         if state.record.hello().is_some() {
             return LookStep::Found;
         }

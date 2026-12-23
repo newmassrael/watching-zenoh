@@ -39,7 +39,7 @@
 //!
 //! A matching listener on a publisher matches while ANY face's peer holds a subscriber for it,
 //! so the verdicts that one face's dispatch reaches count the other faces' declarations beside
-//! its own (`OtherSets`, `slot_observer::OtherPeers`).
+//! its own (`Others`, `slot_observer::OtherPeers`).
 
 #[cfg(any(
     feature = "remote-declaration-watch",
@@ -188,7 +188,7 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 /// matching listeners, nor a move of what a plan stands on; its deadline owes the bookkeeping by
 /// time instead (`Ledger::owe_leg_due`).
 #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
-fn leg_place(faces: &dyn FaceSets, face: HeldFace) -> Option<usize> {
+fn leg_place(faces: &impl FaceSets, face: HeldFace) -> Option<usize> {
     faces.set(face).map(|_| face.at())
 }
 
@@ -392,7 +392,7 @@ impl Departed {
     /// `Dispatch::retract_owed` or `Departed::take_lost_token` has handed every one, its place
     /// kept for them if the face goes first.
     #[cfg(feature = "liveliness")]
-    pub(super) fn lose_tokens(&mut self, faces: &mut dyn FaceSets, id: FaceId) {
+    pub(super) fn lose_tokens(&mut self, faces: &mut impl FaceSets, id: FaceId) {
         self.retractions_changed();
         let held = faces.held(id);
         if let Some(face) = faces.set_mut(held) {
@@ -410,7 +410,7 @@ impl Departed {
     pub(super) fn take_lost_token(
         &mut self,
         matching: &MatchingRead,
-        faces: &mut dyn FaceSets,
+        faces: &mut impl FaceSets,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
     ) -> Option<u64> {
         self.retractions_changed();
@@ -1241,13 +1241,20 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         }
         // A build that adds no face holds none beside the dial role's, and its verdicts count none.
         #[cfg(any(feature = "listen", feature = "group"))]
-        let beside = BesideSets(beside);
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let beside = {
-            let _ = beside;
-            NoOtherSets
+        let beside = |mut holds: HoldsFace<'_>| {
+            beside
+                .clone()
+                .filter(|place| !place.told.departed())
+                .any(|place| holds.call(&place.row))
         };
-        with.call(&mut place.row, &beside);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let others = Others(OtherSets::new(&beside));
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let others = {
+            let _ = beside;
+            NoOtherPeers
+        };
+        with.call(&mut place.row, others);
         true
     }
 
@@ -1309,22 +1316,6 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     }
 }
 
-/// The places a face table holds beside a split one, as a dispatch's verdicts read their rows.
-#[cfg(any(feature = "listen", feature = "group"))]
-struct BesideSets<'a, Rec: PeerParts>(
-    wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
-);
-
-#[cfg(any(feature = "listen", feature = "group"))]
-impl<Rec: RowParts> OtherSets for BesideSets<'_, Rec> {
-    fn any(&self, holds: &mut dyn FnMut(&FaceRow) -> bool) -> bool {
-        self.0
-            .clone()
-            .filter(|place| !place.told.departed())
-            .any(|place| holds(&place.row))
-    }
-}
-
 #[cfg(any(
     wz_walks_face_sets,
     all(test, any(wz_face_spans, all(wz_on_use, feature = "std")))
@@ -1345,7 +1336,7 @@ wz_session_core::thin_fn_mut! {
     /// What [`FaceSets::split_with`] hands the set of one face, to write, and the sets beside it,
     /// to read: a thin callback, so a closure handed to it is one body in the image and not a
     /// second copy behind a vtable's `call_once`.
-    pub(super) struct SplitWith: FnMut(set: &mut FaceRow, others: &dyn OtherSets);
+    pub(super) struct SplitWith: FnMut(set: &mut FaceRow, others: OtherFaces<'_>);
 }
 
 /// The face table as a dispatch reaches it: each face's row at its place, found by the face's place
@@ -1396,28 +1387,24 @@ pub(super) trait FaceSets {
     fn each_retracting(&mut self, each: OnRetracting<'_>);
 }
 
-/// The sets of the faces held beside the one a call acts on, which the matching verdicts of that
-/// call count: the face table's rows but the caller's.
-pub(super) trait OtherSets {
-    /// Whether `holds` answers `true` of any of the sets.
-    // Counted only by a build that adds faces (`Others`): one of the dial role's face alone has
-    // no face beside the caller's, and its verdicts read none.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    fn any(&self, holds: &mut dyn FnMut(&FaceRow) -> bool) -> bool;
+#[cfg(any(feature = "listen", feature = "group"))]
+wz_session_core::thin_fn_mut! {
+    /// What a verdict asks of each face beside the one a call acts on.
+    pub(super) struct HoldsFace: FnMut(face: &FaceRow) -> bool;
 }
 
-/// The sets beside a call in a build that adds no face: the dial role's face is the only one the
-/// table holds, so there are none.
-#[cfg(not(any(feature = "listen", feature = "group")))]
-pub(super) struct NoOtherSets;
-
-#[cfg(not(any(feature = "listen", feature = "group")))]
-impl OtherSets for NoOtherSets {}
+#[cfg(any(feature = "listen", feature = "group"))]
+wz_session_core::thin_fn! {
+    /// The sets of the faces held beside the one a call acts on, which the matching verdicts of
+    /// that call count, the face table's rows but the caller's: whether `holds` answers `true`
+    /// of any of them.
+    pub(super) struct OtherSets: Fn(holds: HoldsFace<'_>) -> bool;
+}
 
 /// The faces other than the one a call acts on, as the session core's verdicts read them
 /// ([`OtherSets`]).
 #[cfg(any(feature = "listen", feature = "group"))]
-pub(super) struct Others<'a>(&'a dyn OtherSets);
+pub(super) struct Others<'a>(OtherSets<'a>);
 
 #[cfg(any(feature = "listen", feature = "group"))]
 impl OtherPeers for Others<'_> {
@@ -1425,16 +1412,18 @@ impl OtherPeers for Others<'_> {
         &self,
         criterion: &wz_session_core::declare::subscriber::PublisherCriterion,
     ) -> bool {
-        self.0
-            .any(&mut |face| face.peer.remote_subscribers().has_matching_for(criterion))
+        self.0.call(HoldsFace::new(&mut |face| {
+            face.peer.remote_subscribers().has_matching_for(criterion)
+        }))
     }
 
     // Without a querier or a queryable the faces hold no queryable a peer declared, and the
     // trait's own answer (none) is this engine's.
     #[cfg(any(feature = "query", feature = "queryable"))]
     fn answers(&self, criterion: &wz_session_core::declare::queryable::QuerierCriterion) -> bool {
-        self.0
-            .any(&mut |face| face.peer.remote_queryables().has_matching_for(criterion))
+        self.0.call(HoldsFace::new(&mut |face| {
+            face.peer.remote_queryables().has_matching_for(criterion)
+        }))
     }
 }
 
@@ -1446,20 +1435,6 @@ type OtherFaces<'a> = Others<'a>;
 /// beside the caller's, and its verdicts count none.
 #[cfg(not(any(feature = "listen", feature = "group")))]
 type OtherFaces<'a> = NoOtherPeers;
-
-/// The other faces `others` names, as the verdicts of this build count them.
-#[cfg(any(feature = "listen", feature = "group"))]
-#[inline(always)]
-fn others_of(others: &dyn OtherSets) -> OtherFaces<'_> {
-    Others(others)
-}
-
-/// See the form of a build that adds faces.
-#[cfg(not(any(feature = "listen", feature = "group")))]
-#[inline(always)]
-fn others_of(_others: &dyn OtherSets) -> OtherFaces<'_> {
-    NoOtherPeers
-}
 
 // What builds each face's set where its record lies, in each form of the session's tables.
 mod sets;
@@ -1671,7 +1646,7 @@ impl<'a, Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'a, Rec, Abi, 
 
     /// The parts of the state the control arms of a face's records read (`ControlParts`),
     /// borrowed for one call.
-    pub(super) fn control(&mut self) -> ControlParts<'_, Abi> {
+    pub(super) fn control(&mut self) -> ControlParts<'_, Abi, FaceTable<Rec>> {
         let SessionState {
             faces,
             app,
@@ -1704,8 +1679,8 @@ type DeclWatchesOf<Abi> =
 /// declaration watches, and what the lost links' tokens still owe. None of them names the engine's
 /// links, its clock or its half, so an arm written over them is one body for every engine that
 /// holds the state.
-pub(super) struct ControlParts<'a, Abi: EngineCallbacks> {
-    faces: &'a mut dyn FaceSets,
+pub(super) struct ControlParts<'a, Abi: EngineCallbacks, F> {
+    faces: &'a mut F,
     app: &'a mut App<Abi>,
     delivery: &'a mut DispatchDelivery<Abi>,
     matching: &'a MatchingRead,
@@ -1714,7 +1689,7 @@ pub(super) struct ControlParts<'a, Abi: EngineCallbacks> {
     departed: &'a mut Departed,
 }
 
-impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
+impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// Hand `with` the application's part, the delivery, the set of face `face` in the face table,
     /// what the observer's fan reads of the session's gets on that face (`FaceAsks`) and the sets
     /// of the faces beside it, looked up as `face_set` looks a set up: whether the face
@@ -1732,7 +1707,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             &mut DispatchDelivery<Abi>,
             &mut FaceRow,
             &mut FaceAsks,
-            &dyn OtherSets,
+            OtherFaces<'_>,
         ),
     ) -> bool {
         if written {
@@ -1815,7 +1790,6 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                     return;
                 }
             }
-            let others = others_of(others);
             moves = app.dispatch_declare_record(
                 delivery,
                 &mut set.peer,
@@ -1937,7 +1911,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     fn flush_declarations_on_link_loss(&mut self, id: FaceId) {
         let face = self.faces.held(id);
         self.with_face(face, true, |app, _, set, _, others| {
-            app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
+            app.flush_declarations_on_link_loss_among(&mut set.peer, &others);
             // The next link's drops are told from its first.
             set.dropped = Default::default();
         });
@@ -2030,14 +2004,14 @@ pub(super) trait FaceNodes {
 /// What a write filter's verdict and a matching listener's are read off: every face's peer's
 /// declarations, as the face table holds them, each search of them counted for the tests
 /// (`DispatchCounts::peer_looks`).
-pub(super) struct Peers<'a> {
+pub(super) struct Peers<'a, F> {
     /// The count of the faces' writes the verdicts read off them hold at.
     matching: &'a MatchingRead,
-    faces: &'a dyn FaceSets,
-    /// Which node each face's peer is, where the engine reads it ([`Self::naming`]); `None`
-    /// answers no face as any node's.
+    faces: &'a F,
+    /// Which node each face's peer is, where the engine reads it ([`FaceNodes::names`],
+    /// [`Self::naming`]); `None` answers no face as any node's.
     #[cfg(feature = "publish-target")]
-    nodes: Option<&'a dyn FaceNodes>,
+    names: Option<fn(&F, FaceId, &[u8]) -> bool>,
     /// What the router answered in the faces' stead, once it speaks for the session
     /// ([`Self::routed`]).
     #[cfg(feature = "router")]
@@ -2055,17 +2029,17 @@ pub(super) struct Peers<'a> {
     looks: &'a core::cell::Cell<usize>,
 }
 
-impl<'a> Peers<'a> {
+impl<'a, Rec: RowParts> Peers<'a, FaceTable<Rec>> {
     /// What the peers of the faces the session's state `state` holds declared, read at its count of
     /// the faces' writes.
-    pub(super) fn of<Rec: RowParts, Abi: EngineCallbacks, Eng, Held>(
+    pub(super) fn of<Abi: EngineCallbacks, Eng, Held>(
         state: &'a super::SessionState<Rec, Abi, Eng, Held>,
     ) -> Self {
         Self {
             matching: &state.matching,
             faces: &state.faces,
             #[cfg(feature = "publish-target")]
-            nodes: None,
+            names: None,
             #[cfg(feature = "router")]
             routed: None,
             #[cfg(feature = "key-matching-listener")]
@@ -2075,7 +2049,9 @@ impl<'a> Peers<'a> {
             looks: &state.delivery.counts.peer_looks,
         }
     }
+}
 
+impl<'a, F: FaceSets> Peers<'a, F> {
     /// These peers, a write filter that asked them for an aggregated answer counting their
     /// declarations as the session's `aggregate-filter-match` policy says: with `Equals`, of a
     /// peer that answers the session's Interests only one on the filter's own key, which is the key
@@ -2113,12 +2089,15 @@ impl<'a> Peers<'a> {
         }
     }
 
-    /// These peers, each face's node read off `nodes`, so a write filter addressed to one node
+    /// These peers, each face's node read off the faces' table, so a write filter addressed to one node
     /// counts that node's face alone.
     #[cfg(feature = "publish-target")]
-    pub(super) fn naming(self, nodes: &'a dyn FaceNodes) -> Self {
+    pub(super) fn naming(self) -> Self
+    where
+        F: FaceNodes,
+    {
         Self {
-            nodes: Some(nodes),
+            names: Some(F::names),
             ..self
         }
     }
@@ -2141,7 +2120,7 @@ impl<'a> Peers<'a> {
     }
 }
 
-impl PeerDeclarations for Peers<'_> {
+impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
     fn declares(&self, plane: Plane, key: &str) -> bool {
         self.declares_by(plane, key, KeyRule::Meets)
     }
@@ -2159,11 +2138,12 @@ impl PeerDeclarations for Peers<'_> {
             return false;
         }
         #[cfg(feature = "publish-target")]
-        if let Some(nodes) = self.nodes {
+        if let Some(names) = self.names {
             let mut declared = false;
             self.faces.each(OnFace::new(&mut |id, face| {
                 declared = declared
-                    || (nodes.names(id, node) && face_declares(face, plane, key, KeyRule::Meets));
+                    || (names(self.faces, id, node)
+                        && face_declares(face, plane, key, KeyRule::Meets));
             }));
             return declared;
         }
@@ -2349,7 +2329,7 @@ impl DispatchCounts {
 #[cfg(wz_face_set_lends)]
 fn face_set<'f>(
     #[cfg(all(test, feature = "std"))] counts: &mut DispatchCounts,
-    faces: &'f mut dyn FaceSets,
+    faces: &'f mut impl FaceSets,
     face: HeldFace,
 ) -> Option<&'f mut FaceRow> {
     #[cfg(all(test, feature = "std"))]
@@ -2410,7 +2390,7 @@ impl Departed {
 
 /// Whether the peer of face `face` has ended its initial declarations since its link came up.
 #[cfg(feature = "declarations-synced-event")]
-fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
+fn declarations_final(faces: &impl FaceSets, face: HeldFace) -> bool {
     faces
         .set(face)
         .is_some_and(|face| face.peer.remote_subscribers().initial_declarations_final())
@@ -3312,7 +3292,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
 #[cfg(feature = "liveliness")]
 pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
     app: &'a App<Abi>,
-    faces: &'a dyn FaceSets,
+    faces: &'a impl FaceSets,
     id: u64,
     cursor: HistoryCursor,
 ) -> Option<(HistoryCursor, u64, u64, &'a str)> {
@@ -3378,7 +3358,7 @@ pub(super) fn next_own_token<'a, Abi: EngineCallbacks>(
 #[cfg(feature = "liveliness-to-self")]
 pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
     app: &'a App<Abi>,
-    faces: &'a dyn FaceSets,
+    faces: &'a impl FaceSets,
     id: u64,
     cursor: HistoryCursor,
     with_own: bool,
@@ -3820,12 +3800,12 @@ pub(super) mod test_faces {
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
-    impl OtherSets for Beside<'_> {
-        fn any(&self, holds: &mut dyn FnMut(&FaceRow) -> bool) -> bool {
+    impl Beside<'_> {
+        fn any(&self, mut holds: HoldsFace<'_>) -> bool {
             self.ids.iter().zip(self.sets.iter()).any(|(ids, sets)| {
                 ids.iter().zip(sets.iter()).any(|(id, set)| {
                     // SAFETY: a held place holds a whole set.
-                    id.is_some() && holds(unsafe { set.assume_init_ref() })
+                    id.is_some() && holds.call(unsafe { set.assume_init_ref() })
                 })
             })
         }
@@ -3871,15 +3851,17 @@ pub(super) mod test_faces {
                     ids: [&self.ids[..face.at()], &self.ids[face.at() + 1..]],
                     sets: [&*before, &*after],
                 };
-                (set, beside)
+                (set, move |holds: HoldsFace<'_>| beside.any(holds))
             };
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let others = Others(OtherSets::new(&beside));
             #[cfg(not(any(feature = "listen", feature = "group")))]
-            let (set, beside) = match self.sets.get_mut(face.at()) {
-                Some(set) => (set, NoOtherSets),
+            let (set, others) = match self.sets.get_mut(face.at()) {
+                Some(set) => (set, NoOtherPeers),
                 None => return false,
             };
             // SAFETY: a held place holds a whole set.
-            with.call(unsafe { set.assume_init_mut() }, &beside);
+            with.call(unsafe { set.assume_init_mut() }, others);
             true
         }
 
@@ -4642,7 +4624,9 @@ mod tests {
             let mut hand = Dispatch::over(&mut held.state);
             hand.control().with_face(face, false, |_, _, _, _, others| {
                 let has = |key: &str| {
-                    others.any(&mut |set| set.peer.remote_subscribers().has_matching(key))
+                    others.0.call(HoldsFace::new(&mut |set| {
+                        set.peer.remote_subscribers().has_matching(key)
+                    }))
                 };
                 seen = Some([has("demo/dial"), has("demo/5"), has("demo/6")]);
             });
