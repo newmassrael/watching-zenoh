@@ -1,0 +1,31 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Twenty more groups of session tests of the zenoh-c library no longer read a host's port, sleep or clock to reach their verdict. Those with two sessions run in the simulated world, on one thread and on the world's own time. Each sends once when the world is at rest and counts what arrived exactly.
+
+What each counts, reckoned by hand. A subscriber asking every 50 ms asks 4 times in 200 ms. A matching listener is told once a change. An access rule that denies takes 5 puts to 0; a low-pass limit takes 3 to 0; a message of twice the batch, sent 2 times, goes to 0. A rule of 1 Hz lets 1 of 40 puts through, and 1 more after 2,000 ms. A put reaches its own session's subscriber once unless either end says remote, and a peer's once unless its destination is the session alone: 3 face counts by 4 destinations by 2 origins, 24 cases. A get over two faces asks a queryable once and is answered once. Three puts by the shared key form carry the key's text 0, 0 and 1 times, and by the literal form 1, 1 and 1. A put by a key joined to a declared one gives 1 sample of 9 bytes, and none on the shorter key.
+
+The offloaded subscriber's tests keep their second thread, which is what they are about, and wait for its own word instead of a clock.
+
+Where two tests held one fact, one is kept. No product code changes.
+'''
+changes = '''
+- wz-capi-c src/session/coop_engine/tests: new files matching, advanced, put_routing, interceptors, locality, put_options, get_refusals, get_shm_value, switch_doors, key_ids, connectivity and local_delivery; the tests of tests/it/files they replace are removed
+- the token holder tests join tokens.rs, and the joined key's put joins puts.rs
+- wz-capi-c src/timestamp.rs and the platform clock tests: each clock door is read between two reads of the same clock, with no sleep
+- wz-capi-c tests/it/files/subscriber_offload.rs: waits on a lock and a condition the callback signals
+- a_put_the_configs_access_control_denies is removed with its leg and weight: the interceptor tests hold the same fact on both paths
+- docs/deterministic-tests/system-layer.tsv: twenty pending rows of wz-capi-c leave, 56 to 36
+- docs/zenoh-logic-as-sce-kinds/files.md, nondefault_test_legs.toml and c1bnl_leg_weights.tsv: the new files, and the legs that chose a moved test by its old path
+'''
+verification = '''
+- on ade2c12ad83, which takes the second batch's tip 21a5992ef65 and main 399f0a003b8e in: the moved modules of wz-capi-c with the features of the whole-crate leg, 66 passed; the library tests check without a warning with the host and peer features alone; the static gates and the ported gates a lane may run, exit 0
+- on 6f5c268878d, before the last repair and the two merges: clippy of wz-capi-c with warnings denied and all targets, exit 0 by default and with the whole-crate leg's features; the key form's test in its leg's build, 9 passed; the shared-memory get in its leg's build, 1 passed; the switch doors in their leg's build, 9 passed; the offloaded subscriber, 8 passed
+- red by mutation, on commits thrown away since, made on 62fd1806638, the commit before main was taken in: 33 of this batch's tests. Not yet seen red: the joined key's put, which stayed green when the bytes past the declaration were cut, and is being looked into; the control of the local delivery; the subscriber declared after the puts; the interceptors' control with no policy; and the tests of the key form, the shared-memory get, the switch doors and the offloaded subscriber, not aimed at yet
+- the tip ea9fbb94b57 adds to ade2c12ad83 only the repair of the census count, 7f626fece69, with no file under crates changed; the gates were not run on it, and ran with exit 0 on b3d9ee1eb1f, which held the first form of that repair
+- the count of census jobs of Layer C1cn (53 in the file, 54 derived) is written again by the landing queue; this branch does not write it
+- not run on ade2c12ad83 or after: clippy, the forms of the key, shared-memory, switch-door and offload legs, the entity-holders verdict; not run at all: the whole suites, Layer C1bnl, sizes (only tests change)
+'''
+carry = '''
+- 36 pending rows of wz-capi-c, 14 of wz-capi-core and 4 of wz-capi-pico remain, 54 where 74 stood.
+- If an offloaded callback ever ran inside the put, two tests of subscriber_offload.rs would hang instead of failing. A repair is written and lands with the next batch.
+'''
