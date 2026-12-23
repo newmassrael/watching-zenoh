@@ -888,12 +888,21 @@ impl Runtime for PartitionedRuntime {
         f(&mut *guard)
     }
 
-    /// The non-waiting twin, with the same poison recovery.
-    fn try_with_mutex_mut<T, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    /// Waiting or not, with the same poison recovery.
+    fn take_mutex_mut<T, U>(
+        mutex: &Self::Mutex<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>
     where
         T: Send + 'static,
     {
-        let mut guard = match mutex.try_lock() {
+        let taken = if wait {
+            mutex.lock().map_err(std::sync::TryLockError::Poisoned)
+        } else {
+            mutex.try_lock()
+        };
+        let mut guard = match taken {
             Ok(g) => g,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return None,
