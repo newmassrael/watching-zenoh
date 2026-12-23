@@ -196,14 +196,9 @@ mod placed {
             0
         }
 
-        /// Hand `each` the parts of the block beside the state.
+        /// Hand `each` the parts of the block beside the state, in the order they lie in it: the
+        /// arena's, then the application's rows.
         fn parts<Abi: EngineCallbacks>(&self, each: &mut dyn FnMut(MemoryRow)) {
-            let built: &'static [MemoryRow] = const { &build_rows::<Abi>() };
-            for row in built {
-                if row.count != 0 && row.entry_bytes != 0 {
-                    each(*row);
-                }
-            }
             // A table's links lie in its body beside its cells, which its row counts alone.
             let mut links = 0usize;
             for row in self.rows.in_place(self.laid) {
@@ -214,6 +209,12 @@ mod placed {
             }
             if links != 0 {
                 each(row_of((c"table links", c""), links, 1));
+            }
+            let built: &'static [MemoryRow] = const { &build_rows::<Abi>() };
+            for row in built {
+                if row.count != 0 && row.entry_bytes != 0 {
+                    each(*row);
+                }
             }
         }
 

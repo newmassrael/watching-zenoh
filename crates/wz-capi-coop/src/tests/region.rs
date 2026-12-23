@@ -282,8 +282,8 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
 /// and what aligning the parts leaves; the links
 /// of the tables of cells are a row of their own. Turned red by a block reported at anything but its
 /// layout, by a table counted at another stride or another count than the open laid out, which
-/// moves the state's row by the difference, by a plan row the report leaves out, or by the tables'
-/// links counted in the state's row.
+/// moves the state's row by the difference, by a plan row the report leaves out, by the tables'
+/// links counted in the state's row, or by the application's rows reported ahead of the arena's.
 #[cfg(feature = "memory-rows")]
 #[test]
 fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
@@ -325,6 +325,11 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
     assert!(
         links >= wz_session_core::byte_cells::LentByteCells::links_bytes(transmit),
         "{links} bytes of links, the transmit slots' {transmit} among them"
+    );
+    let place = |part: &core::ffi::CStr| rows.iter().position(|row| row.part == part);
+    assert!(
+        place(c"session keys") < place(c"declared key expressions"),
+        "the application's rows are the block's last: {rows:?}"
     );
     let head = bytes_of(c"session state");
     // A part is aligned where it starts, and a table over several columns at each of them.
