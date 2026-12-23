@@ -61,8 +61,9 @@ const CLOSE_LINK_WITH_EXT: [u8; 6] = [0x83, 0x00, 0x49, 0x02, 0xDE, 0xAD];
 /// A KeepAlive with no chain.
 const KEEP_ALIVE: [u8; 1] = [0x04];
 
-/// A KeepAlive with one unit entry of id 0x5 and the mandatory bit set. The
-/// decode reads it; whether a participant admits it is judged one layer up.
+/// A KeepAlive with one unit entry of id 0x5 and the mandatory bit set, an
+/// identity its document does not know: a participant's read refuses it and an
+/// observer's reads it.
 const KEEP_ALIVE_WITH_MANDATORY: [u8; 2] = [0x84, 0x15];
 
 /// The headers of the entries a view's chain yields, in order: none when the
@@ -83,9 +84,12 @@ macro_rules! chain_headers {
 /// Decodes `frame` with `$decode`, asserts every byte was consumed, and
 /// returns the value.
 macro_rules! read_whole {
-    ($decode:expr, $frame:expr) => {{
+    ($decode:expr, $frame:expr) => {
+        read_whole!($decode, $frame, SceCursor::new)
+    };
+    ($decode:expr, $frame:expr, $cursor:expr) => {{
         let frame: &[u8] = $frame;
-        let mut cursor = SceCursor::new(frame);
+        let mut cursor = $cursor(frame);
         let value = $decode(&mut cursor).expect("the frame decodes");
         assert_eq!(cursor.remaining(), 0, "the frame was read whole");
         value
@@ -203,22 +207,42 @@ fn a_close_reads_its_scope_its_reason_and_an_undeclared_entry() {
     }
 }
 
+/// Turned red by a KeepAlive's document that states no admission, which reads the entry for a
+/// participant too, or by one that judges an observer's read.
 #[test]
-fn a_keep_alive_reads_an_empty_body_and_a_mandatory_entry() {
+fn a_keep_alive_with_an_unknown_mandatory_entry_is_read_by_an_observer_alone() {
     let bare = read_whole!(TransportKeepAliveView::decode, &KEEP_ALIVE);
     assert_eq!(bare.header, 0x04);
     assert!(bare.extensions.is_none());
     assert_eq!(bare.encode_to_vec(), KEEP_ALIVE);
 
-    let marked = read_whole!(TransportKeepAliveView::decode, &KEEP_ALIVE_WITH_MANDATORY);
+    let refused = Some(CodecError::ChainEntryRefused);
+    let wire = &KEEP_ALIVE_WITH_MANDATORY;
+    assert_eq!(
+        TransportKeepAliveView::decode(&mut SceCursor::new(wire)).err(),
+        refused
+    );
+    assert_eq!(
+        TransportKeepAliveOwned::<Node>::decode(&mut SceCursor::new(wire)).err(),
+        refused
+    );
+    assert_eq!(
+        TransportKeepAliveOwned::<Heap>::decode(&mut SceCursor::new(wire)).err(),
+        refused
+    );
+
+    fn observing(frame: &[u8]) -> SceCursor<'_> {
+        SceCursor::new(frame).observing()
+    }
+    let marked = read_whole!(TransportKeepAliveView::decode, wire, observing);
     assert_eq!(marked.header, 0x84);
     assert_eq!(chain_headers!(marked), [0x15u8]);
     assert_eq!(marked.encode_to_vec(), KEEP_ALIVE_WITH_MANDATORY);
 
     for frame in [&KEEP_ALIVE[..], &KEEP_ALIVE_WITH_MANDATORY[..]] {
-        let node = read_whole!(TransportKeepAliveOwned::<Node>::decode, frame);
+        let node = read_whole!(TransportKeepAliveOwned::<Node>::decode, frame, observing);
         assert_eq!(node.encode_to_vec(), frame);
-        let heap = read_whole!(TransportKeepAliveOwned::<Heap>::decode, frame);
+        let heap = read_whole!(TransportKeepAliveOwned::<Heap>::decode, frame, observing);
         assert_eq!(heap.encode_to_vec(), frame);
     }
 }
