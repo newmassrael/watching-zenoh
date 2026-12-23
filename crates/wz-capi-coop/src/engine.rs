@@ -4698,7 +4698,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         any(
             feature = "ticker",
-            all(feature = "push", feature = "threads", any(wz_held_waits, wz_in_place))
+            all(feature = "push", feature = "threads", wz_held_waits),
+            all(
+                feature = "push",
+                wz_send_lock,
+                wz_in_place,
+                any(feature = "queryable", all(feature = "listen", wz_told_at_once))
+            )
         )
     ))]
     pub(crate) fn lock_is_free(&self) -> bool {
@@ -17277,7 +17283,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::holding_the_send_lock`] whose `held` is handed whether a thread may be waiting
     /// for the hold (`MutexGuard::is_awaited`): what a test waits on to see another thread stand
     /// behind the lock, with no time read.
-    #[cfg(all(test, feature = "std", wz_send_lock, wz_in_place))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        wz_send_lock,
+        wz_in_place
+    ))]
     pub(crate) fn holding_the_send_lock_awaited<R>(
         &self,
         held: impl FnOnce(&dyn Fn() -> bool) -> R,
