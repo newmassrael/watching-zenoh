@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests a hosted night ran can be filed. No layer has ever had a record of its tests under deploy/test-sets: the harvest of a hosted run refused every dispatched run, since one may have checked out a candidate, and the lanes of nightly cadence, Layer Z among them, run in a dispatched night alone. The run's name says which commit its jobs checked out, so the harvest reads the run at that commit, and refuses a dispatched run whose name does not say it.
+'''
+changes = '''
+- scripts/lib/test_sets.py: judged_commit; HARVESTED_EVENTS holds workflow_dispatch; hosted_blocks and harvest read the run at the commit its jobs checked out
+'''
+verification = '''
+- test_sets.py --selftest 81 of 81 arms, rc 0; test_sets.py --check rc 0
+- the static gates soft_job_gate, reason_citation_gate, python_floor_lint, logic_census_coverage_gate, row_table and gate_provenance_lint, each rc 0
+- not run: --harvest against a hosted run; completeness; the gates ported to wz-verify
+'''
+carry = '''
+- no record is filed by this change: a harvest of a finished run of main writes the pending files, and nothing starts one by itself
+- Layer Z failed in each of the nine nights read between 2026-12-09 and 2026-12-22; the causes of the last one's nine red legs are repaired on main and no night has judged that yet
+'''
