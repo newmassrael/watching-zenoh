@@ -15,14 +15,25 @@ owner = "link-pick-1221"
 #   neither the batch, the wait nor the count of wakes differs: a put's 1,496 user instructions
 #   against 1,349 (28cedd45878, pc5) lose the rate. The processor a message adds both ends, and
 #   the receiver, cheaper here, wins it.
-# Goals in order; section 8's table keeps what each step leaves to them:
-#   1. The rate at 1.00 or more on pc5: 1,350 Ir a put, 146 off, with 7c-7, 7c-8 and a step on
-#      legs_unheld (20.6% of the put's cycles) that makes its one walk cheaper, not yet designed.
-#      Locked read-modify-writes at most 4.1 a message.
-#   2. pc5 won, 30 runs with the whole interval above 1.
-#   3. LC-7's 880 Ir a put, which wins without the runner's sleep too (1.31, estimated).
-#   4. pc6 (0.725) at 1 or more: a message's cycles at most 306, its stores at most 193.
-#   Work is judged by cycles, not by a count of locks: 7c-1 moved 69 cycles of store queue stalls a
-#   message onto other locked operations and its cycles fell 9.
+# Done when all three hold, counted on the sending thread, an 8 B put a message:
+#   1. pc5: at most 548 user cycles (now 706; 639 is break-even alone and a new run's middle moves
+#      by the cell's own spread), then 30 runs at 8 B and at 64 B, each whole interval above 1.
+#   2. Locked read-modify-writes at most 6 (now 9.03): 7c-6 takes 2, the conduit's lock and its
+#      release; 7c-8 takes 2, prepared_lock and its release; 7c-7 takes 1. About 4 left, estimated.
+#   3. Stores at most 193 (now about 319), counted after W and D; over it, what is left is counted
+#      by line and names the next step.
+#   Open: pc6 at 1 or more, at most 306 cycles (about 518, seven runs of an earlier core). Nothing
+#      here shows the steps below reach it.
+# Steps and the cycles a message each is to take, all estimated. A step under half its number is read
+# by line before the next starts, since 7a and 7b gave a fifth of theirs:
+#   7c-6 -40 and 7c-3/4 -19 to -33 (LC-7); 7c-7 -20; 7c-8 -40.
+#   P-1 -35: the static buffer's door compiled to its own case of the one constructor body
+#      (change Ic4270ab2ac38e12b5305fa628ce5701fd0c01199). take_moved_bytes, 30 Ir, not touched.
+#   W -45: legs_unheld makes the state of a wait where a face answers no room, and the kept plan
+#      holds what its set of faces is, its first place and word; one body, one walk.
+#   D -30: the message's form held by the kept plan as one word, made by the head a take uses, so
+#      push builds no FrameEmit for it; an outcome but a sent put goes to one cold body. 7b was to
+#      delete that head and 213 Ir of it are left.
+# LC-7 left the api image 152 B larger (SessionState::look): 7c-8's delta says whether it pays that.
 deletes = ["Session::prepared_lock"]
 after = ["LC-7"]
