@@ -58,8 +58,8 @@ branched from (`568c90f500`).
 - That is the contract, not an accident of the profile: D12 (`docs/upstream-parity.md:549`, owner,
   2026-11-21): every byte a session needs is reserved at open from its configured limits and
   nothing is allocated after, held per operation family at 0 by `deploy/no_heap_ratchet.json`
-  (Layer C1nh). The owner's ruling of 2026-11-23 ships this form, with "allocation after open 0"
-  among the release bar, and orders the work: win in this form first.
+  (Layer C1nh). The owner's ruling of 2026-11-23 makes this the package form, with "allocation after open 0"
+  among its bar, and orders the work: win in this form first.
 - So the build states two facts that today's names keep in one place: whether an allocator is
   linked (`Profile`), and **when** a session takes its memory (D12: at its open). Every piece of
   machinery this lane counts exists for the second fact. A heap-native form changes the second fact
@@ -304,7 +304,7 @@ session takes its row at its open, as every policy's does.
 | **R3's residues, the sequences (landed on the lane: `225c3f0b0e`)** | a peer's interests and repeats on use a `CountedSeq` (`Storage::Pooled`), each value a row of its kind of the session's key budget, so `SESSION_MAX_INBOUND_SUB_INTERESTS` and the repeats' share of `SESSION_MAX_REMOTE_DECLS` bind across faces; `RowList::take_rows`, so a repeat whose alias finds no memory is refused before its key is made or its id bound (7.16) | `crates/wz-session-core` (`row_pool.rs`, `bounded.rs`, `id_map.rs`, `declare/{subscriber,queryable}.rs`, `pubsub.rs`, `peer_tables.rs`) | 0 for every D12 case (`Lent` and `Region` keep their `Pooled`; `take_rows` answers `true` on them, a constant the check folds to); on use each face's set smaller by its inline interest and repeat rows | 0 | the on-use session: a peer's interest and repeat rows from the allocator at its first of each |
 | **R3, 3b: the runtime (landed on the lane: `a0a99b28b6`, `26217c7d5b`)** | the on-use session's runtime and local set of the allocator in the form the D12 forms place in the arena (`CoopRuntime::try_formed`, `try_taskless`; `RuntimeTables::made`); its plan lays out the count the arena is kept by alone (`ArenaPlan::lay_keep`), no runtime span; `OpenHolds::runtime`, `OpenPlaces::runtime`, `SessionLent::runtime`, `RuntimeTables::{runtime, placed_bytes, of_shape}`, `SessionArena::{runtime_place, kept_span}` are the D12 forms' alone (7.17) | `crates/wz-runtime-coop` (`executor.rs`, `runtime_impl.rs`, `table_tests.rs`), `crates/wz-capi-coop` (`arena.rs`, `engine.rs`, the tests of `arena`, `direct_runtime`, `on_use`, `runtime_tables`) | 0 for every D12 case (each predicate added reads `not(wz_on_use)` over the code it guarded); on use: `CoopRuntime::placed` and its span's reckoning (`PlacedParts`) leave the form, one heap maker of the build's form and `CoopLocalSet::try_new` come in | 0 | the on-use session: the runtime's state, task table and timer entries from the allocator at the open in place of the arena's span |
 | R3 and R4 | the zenoh-pico preset's own library (`peer`, `multicast-transport`, so `runtime-plan`) on use: the listening and grouped forms' holders, sets and owed tokens on use and `build.rs`'s `!takes_faces` dropped (R1b, landed), the admission and the direct faces' slots per face (R2, landed), the listening and grouped stacks' memory (R3), its arena out (R4) (11.1) | `crates/wz-capi-coop` (`lib.rs`, `engine.rs`, `engine/registry/counted.rs`, `engine/state_places.rs`, `engine/direct.rs`), `crates/wz-runtime-coop` (the stacks' ports and groups) | the preset's library, read once N5 resolves it so | 0 | section 5 |
-| N5, after R2 to R4 (11.2, 11.3) | the switch and its guards (section 9): the `table-memory` axis, the zenoh-pico defconfig's `on-use`, the release profiles' `at-open`, the size cases of both forms (section 10) and C1nh's second reading | `deploy/wz-config.toml` and what it generates, `configs/zenoh-pico_defconfig`, `configs/profiles/host-peer-ext.conf`, `host-peer.conf`, `scripts/lib/capability_cost_gate.py`, `deploy/size_ledger.json`, `deploy/pico_host_ceiling.json`, `scripts/run-ci.sh` (C1nh) | 0 for the release form; the on-use case reads N3 and N4's figures | 0 | 0 |
+| N5, after R2 to R4 (11.2, 11.3) | the switch and its guards (section 9): the `table-memory` axis, the zenoh-pico defconfig's `on-use`, the host profiles' `at-open`, the size cases of both forms (section 10) and C1nh's second reading | `deploy/wz-config.toml` and what it generates, `configs/zenoh-pico_defconfig`, `configs/profiles/host-peer-ext.conf`, `host-peer.conf`, `scripts/lib/capability_cost_gate.py`, `deploy/size_ledger.json`, `deploy/pico_host_ceiling.json`, `scripts/run-ci.sh` (C1nh) | 0 for the package form; the on-use case reads N3 and N4's figures | 0 | 0 |
 
 N3c to N4 together (N3 of the first reading, split by where the code lies): **about -7,500 to
 -13,200** in the on-use case (section 10), against a gap of 32,525 (the case at 203,025)
@@ -337,14 +337,14 @@ is past, its `grown` counting the first use's blocks; the declaration families (
 a publisher, a subscriber declared and undeclared each round) allocate in every round, as
 zenoh-pico's do. So the choice for the zenoh-pico preset is one of:
 
-- (a) keep D12 for the shipped form: `OnUse` is a form a deployer chooses, the size case does not
+- (a) keep D12 for the package form: `OnUse` is a form a deployer chooses, the size case does not
   move, and section 4's figures are what D12 costs the case in code;
 - (b) scope D12 to the send and the receive: nothing allocated on either after their first use, a
   declaration allocating as zenoh-pico's does;
 - (c) state `first-use` for the zenoh-pico preset, as zenoh-pico allocates on use.
 
 The owner's ruling of 2026-11-27 (delegated) is (c), stated per preset: the storage policy is an
-axis apart from the API, and a preset chooses it. The release of 12-01 (no `std`, no heap after
+axis apart from the API, and a preset chooses it. The package form (no `std`, no heap after
 open) keeps D12: its profiles (`configs/profiles/host-peer-ext.conf`, the Windows package's, and
 `host-peer.conf`, its like-for-like) state `at-open`, and Layer C1nh, which reads
 `host-peer-ext.conf`, holds its families at 0 against `deploy/no_heap_ratchet.json` unchanged. The
@@ -2257,7 +2257,7 @@ Nothing of N1, N2, N3a, N3b or N3c's first two steps was built or run by this la
   `pico-client-coop-nostd-on-use` against `pico-client-coop-nostd` (section 10, `--per-feature`),
   the perf matrix's arm W receive Ir (about 3,066) and put Ir in the on-use form, `docs/c-abi-migration/base-rss.md` M1
   on the pubsub pair (the anonymous, `[heap]` and `[stack]` rows of section 5), and C1nh's two
-  readings: the release form's, unchanged at 0, and the on-use form's against its own table
+  readings: the package form's, unchanged at 0, and the on-use form's against its own table
   (section 9.2).
 
 ## 9. The switch and its guards
@@ -2298,7 +2298,7 @@ features = ["tables-on-use"]
   `configs/zenoh-pico_defconfig` when it is generated (`wz_config.py --emit defconfig:zenoh-pico`),
   as the role axis writes `CONFIG_WZ_ROLE_CLIENT=y` there.
 - `configs/profiles/host-peer-ext.conf` and `host-peer.conf` state `CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y`
-  with the reason (the release keeps D12, the owner's ruling of 2026-11-27): their base is the
+  with the reason (the package keeps D12, the owner's ruling of 2026-11-27): their base is the
   zenoh-pico defconfig, which would otherwise hand them `on-use`.
 - The resolver adds an option's `features` to the base list as it does for the engine axis
   (`wz_config.py` `engine_features`), and `wz_config.pico_reference` leaves `tables-on-use` out of
@@ -2323,8 +2323,8 @@ only to a pico build on the cooperative engine (`wz_config.py` `axis_option_feat
 `resolved_features` and `preset_named_features`), so the other ABIs and the tokio engine build
 as before. And `on-use` states no `requires`: a profile on the tokio engine over the zenoh-pico
 defconfig (`host-peer-raweth.conf`) would otherwise assign a symbol whose dependency fails. The
-resolver's selftest holds the zenoh-pico preset at `tables-on-use` and both release profiles
-without it, and C1nh refuses a release profile resolved to on-use before it builds (9.2, 2;
+resolver's selftest holds the zenoh-pico preset at `tables-on-use` and both host profiles
+without it, and C1nh refuses a host profile resolved to on-use before it builds (9.2, 2;
 `no_heap_ratchet_gate.py --release-form`).
 
 ### 9.2 What keeps the release at D12
@@ -2337,10 +2337,10 @@ without it, and C1nh refuses a release profile resolved to on-use before it buil
    `configs/profiles/host-peer-ext.conf` and, before it builds, fails by name when the resolved
    arguments name `tables-on-use` ("the release form resolved to on-use"), so a profile that lost
    its `at-open` line fails the lane rather than reading the on-use form's allocations against the
-   D12 table. `wz_config.py --selftest` holds the same of both release profiles, and the reverse of
+   D12 table. `wz_config.py --selftest` holds the same of both host profiles, and the reverse of
    the zenoh-pico defconfig.
 3. The table: `deploy/no_heap_ratchet.json` and `no_heap_ratchet_gate.py` are not touched; the
-   release's families stay locked at 0. The on-use form is a second reading (a leg
+   package's families stay locked at 0. The on-use form is a second reading (a leg
    `measure_on_use` of C1nh, the client built from the zenoh-pico defconfig) judged against a
    table of its own (`deploy/no_heap_on_use.json`, the same schema with a `form` key): its steady
    families (put, receive, delete) locked at 0 once their first use is past, its declaration
@@ -2385,11 +2385,11 @@ Every pico case is the D12 form, and so is every case of the size ledger (C1cs:
 
 ### 10.2 Both forms in the ledger
 
-- Every case above stays as it is: the D12 form, the release's, its budget, ceiling row and history
-  valid as they are; `pico-api-coop-nostd` is the release library's own like-for-like.
+- Every case above stays as it is: the D12 form, the package's, its budget, ceiling row and history
+  valid as they are; `pico-api-coop-nostd` is the package library's own like-for-like.
 - One case is added with N3c, `pico-client-coop-nostd-on-use`: `pico-client-coop-nostd`'s package,
   profile, configuration files and pins, its features `os-host,link-udp,tables-on-use`. It is the
-  zenoh-pico preset's client in the form that preset ships, divided by the same zenoh-pico reference
+  zenoh-pico preset's client in the form that preset builds, divided by the same zenoh-pico reference
   as its D12 twin (the moment is no capability). It has no budget until its first reading, which the
   gate's own rule fails `--check` with and `--measure` prints, and its row of
   `deploy/pico_host_ceiling.json` is set from that reading.
@@ -2678,7 +2678,7 @@ The steps, each a build of its own, the D12 forms' bytes and behaviour unchanged
        and the census of the non-default tests (C1cn) read it, and a graph that unifies `peer`,
        `listen` or `group` with `tables-on-use` takes every session's memory on use: the C library
        stays the one graph that names the feature (9.1), and the resolver's guard (9.2, 2) is what
-       keeps the release out of it.
+       keeps the package out of it.
   What the arena still lends after R1b: the transport's tables, the admission's place, the direct
   faces' slots, the kept publishes and the ABI's places (R2 to R4, N4).
 
@@ -2700,10 +2700,10 @@ laid out from its config that takes no face beside its dial role's, and the pres
 and `multicast-transport` (11.1). What N5 writes
 is section 9's: the axis and its two options in `deploy/wz-config.toml`, `wz-capi-pico`'s
 feature `tables-on-use = ["wz-capi-coop?/tables-on-use"]` (the census of public features and
-the prose names read a new feature name, as every new one), the release profiles' `at-open`
+the prose names read a new feature name, as every new one), the host profiles' `at-open`
 lines with their reason (`configs/profiles/host-peer-ext.conf`, `host-peer.conf`; their base is
 the zenoh-pico defconfig), the resolver's features and the reference's leaving the feature out
-(`wz_config.py` `engine_features`, `pico_reference`), C1nh's refusal of a release form that
+(`wz_config.py` `engine_features`, `pico_reference`), C1nh's refusal of a package form that
 resolved to on-use and its second reading (9.2), and the generated files, which the main session
 regenerates (`wz_config.py --emit`). The guards of 9.2 stand as written but for the first: from
 R1a the build-time assertion reads `AtFirstUse` in a build of both features whose session takes no
@@ -2738,7 +2738,7 @@ every budget and ceiling row it fixes are the main session's:
    line 930): `Case("pico-client-coop-nostd-on-use", "wz-capi-pico", "libwz_capi_pico.so",
    "os-host,link-udp,tables-on-use", <the measured budget>, forbid=<pico-client-coop-nostd's>,
    require=<its> + (ON_USE_ROWS,), exports=443, **NOSTD_RELEASE_FORM, note=...)`, the client of the
-   zenoh-pico preset in the form that preset ships, divided by the same reference (10.2). Its
+   zenoh-pico preset in the form that preset builds, divided by the same reference (10.2). Its
    patterns: `ON_USE_ROWS = r"wz_session_core::on_use::take_column"` (`#[inline(never)]`,
    `crates/wz-session-core/src/on_use.rs`), REQUIRED of the on-use case and FORBIDDEN in every D12
    pico case; and a body of the D12 open's lay-out, REQUIRED of `pico-client-coop-nostd` and

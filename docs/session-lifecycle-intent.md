@@ -1369,11 +1369,11 @@ discriminates both ways: a requester that arrived unproven would be refused the
 `status`, and a node that took the requester for anyone would answer the `close`.
 (A verb the build did not compile in is answered with nothing at all: the first
 build of the witness bound `status` alone, and the GET for `close` came back
-empty, not refused. It binds all four, as the product image does.) Step (4) is
+empty, not refused. It binds all four, as the fixed-profile image does.) Step (4) is
 therefore built and witnessed for the commander list on a node of the sockets
 profile.
 
-The product image binds the same assembly. The `zephyr-admin-node` crate takes the
+The fixed-profile image binds the same assembly. The `zephyr-admin-node` crate takes the
 sockets backend as the admin role of the fixed-memory profile (the feature
 `fixed-admin`, `fixed_admin.rs`; the axes of `deploy/wz-config.toml` admit a peer
 role beside the client, and the generated Kconfig and CMake follow). It takes a
@@ -1393,7 +1393,7 @@ the certificate it presented is the key whose zid its READY line names. A contro
 that falsifies the announced zid fails the probe. The query transport through a
 real session is witnessed on the loopback image above, which is the same node with
 the same verbs; what no witness yet has is a session of a real router reaching the
-verbs of the product image, which is D14's witness on the kit.
+verbs of the fixed-profile image, which is D14's witness on the kit.
 
 Building it showed the arena the fixed client builds its host, factory and node
 in (832 bytes, 960 asking, 1,792 over the channel) to be refused by the
@@ -1433,7 +1433,7 @@ runs. The lane's grammar change is the kit lane's file; this ruling is the
 instruction for it.
 
 Witnessed on the kit (2026-11-02, first part). `scripts/kit-lane.sh` has an
-admin image, `zephyr-admin-fixed-tls`: the product node of `fixed_admin.rs` on
+admin image, `zephyr-admin-fixed-tls`: the node of `fixed_admin.rs` on
 the T2G board over Zephyr's sockets and the secure channel
 (`overlays/t2g_admin_fixed_tls.conf` after `qemu_admin_fixed_tls.conf`, which is
 not the QEMU board's alone). The build makes the router's key first and lists
@@ -1589,8 +1589,8 @@ replay window of RFC 8613, section 7.4). The router carries the object and
 holds no authority of its own over it. A sealed command's commander is the
 subject D16 judges, beside the commander a channel proves.
 
-**D18. A witness runs on what ships.** A behaviour of the fixed profile is
-witnessed on the image that ships it, not only on a host process built from the
+**D18. A witness runs on the image itself.** A behaviour of the fixed profile is
+witnessed on the image that carries it, not only on a host process built from the
 same profile. The same scenario is one test over a matrix of targets: the host
 process, the Zephyr image under QEMU, the kit. Residue (c) of the close-ingress
 atom closes on the Zephyr image; the host witness stays as the witness of the

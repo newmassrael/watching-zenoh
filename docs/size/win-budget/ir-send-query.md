@@ -7,7 +7,7 @@ its retraction (subscriber, publisher, queryable), and an open and close. The re
 sample is `docs/size/win-budget/ir-receive.md`'s; the read that ends a get here goes through it and is counted where it
 lands (section 4).
 
-Goal, for each operation, in both shipped forms (the nostd no-heap form of the pico preset's
+Goal, for each operation, in both packaged forms (the nostd no-heap form of the pico preset's
 `zenoh-pico_defconfig`, and the std heap form): wz's instructions per operation at or below
 zenoh-pico's on the same machine, by the same probe, with no allocation per operation in either
 form.
@@ -15,7 +15,7 @@ form.
 ## 1. How it is measured
 
 `scripts/pico-compare.sh opprofile` (perf-harness, 9009f4b74) builds `scripts/host-bench/op_probe.c`
-once against zenoh-pico and once against the shipped `libwz_capi_pico`, runs each operation a small
+once against zenoh-pico and once against the packaged `libwz_capi_pico`, runs each operation a small
 and a large number of times over the same wall time under callgrind, and reports the difference
 divided by the difference of counts: what one operation costs, net of the session's own life
 (lease, keep-alive). Counts: put and declarations 2,000 and 12,000; get 200 and 1,200; open 20
@@ -30,7 +30,7 @@ from the inclusive costs of the named functions in the same callgrind files.
 
 **Measured, 2026-11-26.** `scripts/pico-compare.sh opprofile` on main `cf6ca0963` (the run
 `target/pico-compare/opprofile-runs/host-20261125T224055`: `report.txt`, `per-op.tsv` and the
-callgrind files beside them; one i9-14900HX host, valgrind 3.22.0). The wz arm is the shipped nostd
+callgrind files beside them; one i9-14900HX host, valgrind 3.22.0). The wz arm is the packaged nostd
 form, profile `capi-nostd` with its cargo configuration and the preset's limits, features
 `os-posix,link-udp,scout,peer,multicast-transport,query,queryable,liveliness,liveliness-get,multi-thread`.
 Instructions per operation, net of the paced loop (`none`: 154.7 on wz, 154.8 on pico):
@@ -61,7 +61,7 @@ rose by 10,010.9 (`get-P-200.peer.inclusive-no.txt` against `get-P-1200.peer.inc
 The harness of `f5f8ce646` counts the queryable's connected window alone and nets an idle run of
 the same window; its reading follows.
 
-**Read again with the window harness** (`f5f8ce646`, main `cf6ca0963`, the shipped nostd form,
+**Read again with the window harness** (`f5f8ce646`, main `cf6ca0963`, the packaged nostd form,
 2026-11-26; wz over pico, net of the idle run):
 
 | operation | role | wz/pico, window | wz | pico |
@@ -121,8 +121,8 @@ wrote; nothing is copied but the payload. Three things cost more than pico's pat
   `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg(_z_transport_common_t *ztc, const _z_network_message_t *n_msg,`).
 - **A session that joined a group never takes the plan**: `groups_left` sends every put the
   general way (`publish_everywhere`, `fan_out_in`, the key named again in the tables, each link's
-  key form looked up again). The shipped preset is a listening peer in a group (section 8.12 of
-  `docs/c-abi-architecture.md`), so the shipped form's common case is the slow one.
+  key form looked up again). The packaged preset is a listening peer in a group (section 8.12 of
+  `docs/c-abi-architecture.md`), so the packaged form's common case is the slow one.
 - **About fifteen calls between the ABI and the socket**, two of them out of line with the body
   writer passed as a closure (`crates/wz-session-core/src/session_actions.rs @ fn lend_frame<P>(`),
   and per-call checks that a plan already decided (`rewrites_originated_keys`, the head's naming of
@@ -230,7 +230,7 @@ whose key it intersects, and the matching is read again where a listener asks or
 
 ## 4. The tables
 
-Columns: **now** is wz's shipped nostd arm today (*est.* until a stage is read; each total is the
+Columns: **now** is wz's packaged nostd arm today (*est.* until a stage is read; each total is the
 measured line of section 1), **pico** is zenoh-pico's on the same probe (likewise), **target** is the budget of the stage, whose sum is at
 or below pico's measured total; **structure** is what meets it; **files** are the ones the lane
 changes; **lane** names the boundary of the work (section 6).
@@ -312,7 +312,7 @@ window line, about 8,300, is what a stage landing over its target spends before 
 Today's 12,883 is over it by 2,715: rows 2 (2,106) and 9 (1,218) alone carry it under.
 
 **What the total leans on.** Rows 1 to 3 and 14 are `docs/size/win-budget/ir-receive.md`'s and land with section 8's
-steps 2 to 5: the shipped form builds `threads`, `listen` and `group`, so it reads through the
+steps 2 to 5: the packaged form builds `threads`, `listen` and `group`, so it reads through the
 round until step 5 (architecture 8.11, Status). Rows 11 and 12 are the send side's (S2, X1); row
 12's target holds only with the Response and its final in one batch, flushed once at the read
 stage's end (D6).
@@ -498,7 +498,7 @@ through one function call per field into a buffer of slices.
 | local subscribers | 10 | the plan's flag |
 | **total** | **460 nostd, about 605 with `threads`** | |
 
-So the design target is about 26 to 32 percent of pico's put in the shipped nostd form and about
+So the design target is about 26 to 32 percent of pico's put in the packaged nostd form and about
 34 to 43 percent in the form with threads (the std heap form's locks are the host's, section 5).
 Against the measured 2,376 the nostd target is 19 percent, and wz's put already reads under pico's
 (2,195, 0.92, section 1). The verdict stays the measured opprofile line (D5): at most pico's. The

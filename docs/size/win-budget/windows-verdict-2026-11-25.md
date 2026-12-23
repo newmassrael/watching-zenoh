@@ -1,7 +1,7 @@
-# The Windows release DLL's size rows, 2026-11-25
+# The Windows all-doors DLL's size rows, 2026-11-25
 
 What the Windows size rows measured on 2026-11-25 (base `16a3f7aeb`), why x86's ratio stood above
-x64's, the wz-only doors inside the shipped DLL, and the rows set up to judge the same features.
+x64's, the wz-only doors inside the all-doors DLL, and the rows set up to judge the same features.
 
 ## 1. What each Windows row measured
 
@@ -13,8 +13,8 @@ x64's, the wz-only doors inside the shipped DLL, and the rows set up to judge th
 | `pico-client-coop-nostd-windows` | `os-windows,link-udp` | no_std | `capi-nostd` | - | printed only |
 
 `scripts/lib/pico_windows_package.py` `size_facts` refuses any stdlib but no_std or a form but
-single; the release workflow ships no_std, single alone. So the 4.79 (x64) and 5.64 (x86) were the
-shipped form's ratios, and what kept them from a same-feature comparison was not std but the 15
+single; the package job builds no_std, single alone. So the 4.79 (x64) and 5.64 (x86) were the
+package form's ratios, and what kept them from a same-feature comparison was not std but the 15
 wz-only doors: the zenoh-pico reference takes its switches from the features
 (`wz_config.pico_reference`), and a door with no zenoh-pico switch adds bytes to wz's side alone.
 
@@ -33,7 +33,7 @@ x86's), 5.6390 (.text at x86's):
 1. **.pdata (+0.22):** x86 has no unwind table; it is 6.1% of zenoh-pico's total and 1.8% of wz's.
 2. **.rdata (+0.24):** both fall 0.736 times (x64's holds the .xdata unwind data), but it is a larger
    share of zenoh-pico's total (24% against 9%).
-3. **.text (+0.39):** zenoh-pico's C falls 0.858 times on x86, wz's Rust 0.951 times. By the shipped
+3. **.text (+0.39):** zenoh-pico's C falls 0.858 times on x86, wz's Rust 0.951 times. By the
    no_std DLLs' PDBs, 1,442 of the 3,762 functions named alike grow on x86 (+81,514 B) and 2,320
    shrink (-175,900 B). The growth is 64-bit integer arithmetic: on i686 a u64 is two registers
    and a division a call (`_aulldiv`, `_alldiv`, `_aullrem`): `wz_host_sync::monotonic_ns` 136
@@ -45,7 +45,7 @@ x86's), 5.6390 (.text at x86's):
    whole (0.944): x86's higher ratio is the u64 arithmetic of the zenoh-pico API's part, not the
    doors. zenoh-pico's reference PDB is not uploaded, so its side was read by section alone.
 
-## 3. The wz-only doors in the shipped DLL (x64 no_std PDB, by module, a lower bound)
+## 3. The wz-only doors in the all-doors DLL (x64 no_std PDB, by module, a lower bound)
 
 | doors | x64 | x86 |
 |---|---:|---:|
@@ -65,11 +65,11 @@ the same-feature DLL without them about 1.4 MB on x64, ratio about 3.5.
 ## 4. The rows set up
 
 - `pico-api-windows-x64` and `-x86`, the same-feature judgment: `configs/profiles/host-peer.conf`
-  is `host-peer-ext` less the wz-only doors, built as the shipped DLL is and read against the same
+  is `host-peer-ext` less the wz-only doors, built as the all-doors DLL is and read against the same
   job's zenoh-pico build.
 - `pico-api-windows-<width>-with-<door>`, one a door and a width: the same features and that door,
   so the increment of each door is printed against the same-feature row (zenoh-pico's increment 0).
-- `pico-release-windows-*` stays a ratchet that keeps the shipped DLL from growing.
-- std ships nowhere and has no row.
+- `pico-release-windows-*` stays a ratchet that keeps the all-doors DLL from growing.
+- std is in no package and has no row.
 
-The release DLL's composition and its first step are `docs/size/win-budget/all-doors-dll-by-crate-2026-11-25.md`.
+The all-doors DLL's composition and its first step are `docs/size/win-budget/all-doors-dll-by-crate-2026-11-25.md`.

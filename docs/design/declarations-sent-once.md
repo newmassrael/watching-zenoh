@@ -234,7 +234,7 @@ it.
 | K3 | a group member's CURRENT Interest is answered, then Final(id) | yes (`vendor/zenoh-pico/src/session/interest.c` @ `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`) | yes (group stage) | in zenoh-pico's dialects, from the tables by the transfer's scan, filtered; nothing in zenoh's (section 4.1) | none |
 | K4 | a linked peer's Interest is answered | no (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`) | under `interest-answer` | the same, the filter of `transfer` and the `asked` factor | `interest-answer` (exists), off in the preset |
 | K5 | a FUTURE Interest filters later deltas | no | under `interest-future` | the `asked` factor | `interest-future` (exists), off |
-| K6 | a refused send | client: error, row removed; peer: ignored | entity: row kept, link kept (`Forget`); keyexpr: taken back from every face, error (`Undo`); a lap: the link ends | nothing undone in any build: the declaration stands at every other destination (the client: error, row removed); the refusing destination excluded where the switch is on, missed where it is off | `declaration-refusal-excludes`, off in the preset, on in wz's release profiles |
+| K6 | a refused send | client: error, row removed; peer: ignored | entity: row kept, link kept (`Forget`); keyexpr: taken back from every face, error (`Undo`); a lap: the link ends | nothing undone in any build: the declaration stands at every other destination (the client: error, row removed); the refusing destination excluded where the switch is on, missed where it is off | `declaration-refusal-excludes`, off in the preset, on in wz's host profiles |
 | K7 | the transfer paced in turns | no | `declaration-sync-pacing` | the same | the policy (exists), its domain off in the preset |
 | K8 | per-entity link sets | no | `link-sets` | one factor | `link-sets` + `entity-link-restriction` (exist), off |
 | K9 | a declaration made while a destination's transfer is owed is told once, by the transfer | n/a (the push runs at once) | `lap_owed` | `synced`, only where the transfer is deferred | none (a correctness rule) |
@@ -247,7 +247,7 @@ a stronger guarantee is a switch. The structure stays one predicate: "excluded o
 `excluded` factor of section 3.2, and the switch decides only whether a refusal sets it; there is
 no second path. The zenoh-pico preset leaves it off and diverges as zenoh-pico's peer does
 (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`, the model's run without
-`Exclusion`, section 8.1); wz's release profiles turn it
+`Exclusion`, section 8.1); wz's host profiles turn it
 on. A destination's refusal vetoes no other replica in either form: there is no undo, and a key
 expression a peer refused is not taken back from the peers that took it, as zenoh-pico's peer
 takes nothing back (it unregisters a key expression only when its one send fails whole,
@@ -267,7 +267,7 @@ section 1), and lands with D4.4:
 - its census row, C75 of `docs/c-abi-migration/contract-switches.md` (the next free row after
   C74), with the zenoh-pico evidence (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`,
   which drops each peer's `_z_link_send_wbuf` result), the
-  value in each preset (zp n; the release profiles y), what breaks off (a peer that refused a
+  value in each preset (zp n; the host profiles y), what breaks off (a peer that refused a
   delta keeps a stale or missing row until its lease ends) and the tests of each form;
 - the gate rows of section 8.4.
 

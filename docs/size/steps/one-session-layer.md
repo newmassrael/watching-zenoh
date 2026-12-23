@@ -16,7 +16,7 @@ Readings:
   for the cases pico-api-coop-nostd, pico-client-coop-nostd and pico-peer-coop; jobs are the
   register's families (`deploy/size_register.toml`), and a body's layer is its crate and type;
 - the receipts of main at `e54abad383` from the size verdict of `a66a995b12` (nostd, pdef,
-  api), for the linked bytes of whole bodies (every area). The release DLL was not measured: its
+  api), for the linked bytes of whole bodies (every area). The all-doors DLL was not measured: its
   build failed (`size-ship`, exit 1), an input defect owned elsewhere.
 
 ## 1. The cell
