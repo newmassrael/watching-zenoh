@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The threads that drive a hosted storage, its sweep of wildcard updates and the pulls a diverging digest starts, were tested by racing them on the host: a test polled for five seconds for what was to come, and slept 80 ms to judge that nothing did. Their locks, waits and threads are now wz-host-sync's, so the model checker sees them, and each test searches the schedules of the thread beside its owner up to the checker's bound, on the search's own clock. A verdict of theirs no longer depends on the host's scheduler or its time.
+'''
+changes = '''
+- wz-storage-host: the periodic thread and the pull queue wait on wz-host-sync's lock and condition variable; a feature, model, builds the crate over the model checker, and no library a program links carries it.
+- wz-host-sync: a thread role starts a thread of std's that is named in every build and is one of a search's threads (ThreadRole::spawn), and a thread tells whether it is the calling one (StdThread::is_current).
+- The sweep is held to its period and to its lifespan at the millisecond; a dropped collector, a storage let go of and a stopped queue under every schedule searched.
+- A test for work that drops its own handle, which no test reached.
+- Two rows leave the table of tests that reach the host, and two the count of the lines that read its clock.
+'''
+verification = '''
+- cargo test -p wz-storage-host --lib, with the drivers, the plugin and model, the searches, the periodic thread's and the stopped queue's tests: 9 passed.
+- cargo test -p wz-host-sync --features std-thread --lib std_thread::: the module's tests pass, one of them new.
+- cargo clippy --all-targets, warnings denied: wz-storage-host with the drivers and model, wz-host-sync with model, exit 0.
+- cargo check --all-targets of wz-storage-host with the drivers and no model.
+- deterministic_test_layer_gate passes, and the static gates of a lane.
+- Not run: mutations of what the moved tests held, and the rest of the crate's tests, which open sessions on the host's loopback.
+'''
+carry = '''
+- The crate's five other test modules open sessions on the host's loopback; they wait for the simulated world of the Rust API to be opened to other crates.
+- One red per moved test is owed by mutation: the drop's wake, its wait for the work, and a storage held strongly.
+'''
