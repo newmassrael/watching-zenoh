@@ -65,6 +65,7 @@ use wz_runtime_coop::session_drive::LinksRefused;
 use super::close;
 use super::completion::{CompletionPort, InPlace, WAKE_KEY};
 use super::{close_as, last_error, open_socket, thread_id, RawAddr};
+use crate::windows_marks::{self, MARKED};
 
 /// Nothing standing.
 const IDLE: u8 = 0;
@@ -302,10 +303,6 @@ const HELD: u8 = 1;
 /// A completion of its operation, or a mark, was taken off its port and not yet read: until its
 /// next read finds its operation standing.
 const READY: u8 = 2;
-/// A mark was posted for the socket ([`Port::mark`]) that no read has looked at since. A mark asks
-/// for the socket's next read; one the port gives back after that read was made asks for nothing,
-/// so it readies nothing, and a wait is not answered for a socket whose receive stands.
-const MARKED: u8 = 4;
 /// Its port associated it without the skip of a completion in place: until its drop has ended what
 /// stands ([`Port::let_go`]).
 const UNSKIPPED: u8 = 8;
@@ -313,6 +310,12 @@ const UNSKIPPED: u8 = 8;
 const LANDED: u8 = 16;
 /// Of a socket `UNSKIPPED`, its send's packet was dequeued since it was posted.
 const SENT: u8 = 32;
+
+// The marks' two bits lie beside these in the one byte.
+const _: () = assert!(
+    (HELD | READY | UNSKIPPED | LANDED | SENT) & (MARKED | windows_marks::QUEUED) == 0
+        && MARKED & windows_marks::QUEUED == 0
+);
 
 /// Which of a slot's two operations: the one of [`Slot::op`] (a receive, an armed receive or an
 /// accept) or its send ([`Slot::tx_op`]), each with its own structure and its own landing.
@@ -382,8 +385,8 @@ struct Slot {
     standing: AtomicU8,
     /// What stands in `tx_op`: [`IDLE`] or [`SEND`], written by the socket's own write and its drop.
     sending: AtomicU8,
-    /// [`HELD`], [`READY`], [`MARKED`], [`UNSKIPPED`], [`LANDED`] and [`SENT`], with the port's
-    /// lock held.
+    /// [`HELD`], [`READY`], [`UNSKIPPED`], [`LANDED`], [`SENT`] and the marks' own
+    /// ([`windows_marks`]), with the port's lock held.
     bits: AtomicU8,
     /// Whether the port skips a completion in place: set where the port associated the socket with
     /// the skip (`InPlace::Skipped`), and again by each move of the socket to another port, which
@@ -1504,12 +1507,16 @@ impl Port {
     }
 
     /// Have the next wait answer `slot`'s socket, through the port, so a dequeue under way ends
-    /// for it, unless the socket's read looks at it first ([`MARKED`]). A packet the system
-    /// refuses leaves the socket to the next completion or the wait's bound.
+    /// for it, unless the socket's read looks at it first ([`MARKED`]). A packet of an earlier mark
+    /// still queued tells of this one ([`windows_marks`]). A packet the system refuses leaves the
+    /// socket to the next completion or the wait's bound.
     fn mark(&self, slot: &'static Slot) {
-        self.with_state(|_| slot.set(MARKED, true));
+        if !self.with_state(|_| windows_marks::ask(&slot.bits)) {
+            return;
+        }
         slot.owe();
         if !self.port.post(slot.key.load(Ordering::Relaxed)) {
+            self.with_state(|_| windows_marks::refused(&slot.bits));
             slot.paid();
         }
     }
@@ -1798,9 +1805,7 @@ impl Port {
                 let tells = if operation {
                     !sent
                 } else {
-                    let marked = slot.has(MARKED);
-                    slot.set(MARKED, false);
-                    marked
+                    windows_marks::taken(&slot.bits)
                 };
                 if tells && slot.has(HELD) {
                     slot.set(READY, true);
@@ -1935,6 +1940,9 @@ fn move_socket(slot: &'static Slot, to: Option<&'static Port>, leaving: Option<&
     from.with_state(|_| {
         slot.set(READY, false);
         slot.set(UNSKIPPED, !skips);
+        // A mark's packet left on this port is paid there and tells of nothing: the next is queued
+        // on the port the socket goes to.
+        slot.set(windows_marks::QUEUED, false);
         slot.away.store(away, Ordering::Release);
     });
     slot.returning.store(false, Ordering::Release);
@@ -2807,6 +2815,25 @@ mod tests {
         );
         assert!(posted.end(), "the receive is ended in time");
         close(socket);
+    }
+
+    /// A socket marked again and again before its port is dequeued is owed one packet, which readies
+    /// it, and none is left once it is taken. Turned red by a mark that posts whatever is queued.
+    #[test]
+    fn a_socket_marked_again_is_owed_one_packet() {
+        let (port, posted, socket) = held_datagram_socket();
+        let slot = posted.slot().expect("held");
+        for _ in 0..8 {
+            port.mark(slot);
+        }
+        let owed = slot.owed.load(Ordering::SeqCst);
+        let found = finds(&port, socket, 1_000);
+        let left = slot.owed.load(Ordering::SeqCst);
+        assert!(posted.end(), "nothing stands");
+        close(socket);
+        assert_eq!(owed, 1, "the hold's mark and eight more");
+        assert!(found, "the one packet readies the socket");
+        assert_eq!(left, 0, "nothing is queued behind it");
     }
 
     /// A datagram socket bound to the loopback, held by a session's port: the port, the socket's

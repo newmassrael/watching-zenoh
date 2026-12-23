@@ -21327,7 +21327,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reply = replay::Answer {
             link: reply,
             group: |push: &group::GroupTx<SinkOf<L>, C>| {
-                push.reply(parts);
+                if !push.reply(parts) {
+                    unsent.set(true);
+                }
             },
         };
         let refused = core::cell::Cell::new(None);
