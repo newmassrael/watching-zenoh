@@ -2563,12 +2563,14 @@ fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
     });
 }
 
-/// A link that waits for another link's receive buffer, one that gives the wait no entry, and one
-/// asked to end have their rows turned by the next step though its wait finds nothing: no input of
-/// the link's own ends that wait, so a step that ended there would leave the message, or the close,
-/// until other input came. CONTROL: before any is owed a step reaches no row. Turned red by a pass
-/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row with
-/// no link up or whose link waits for a buffer, or `Session::look_unwaited` without `EndFlags::over`).
+/// A link that waits for another link's receive buffer, one that waits in a loop of its own, whose
+/// input ends no wait of the read's ("no entry"), and one asked to end have their rows turned by
+/// the next step though its wait finds nothing: no input of the link's own ends that wait, so a
+/// step that ended there would leave the message, or the close, until other input came. CONTROL:
+/// before any is owed a step reaches no row. Turned red by a pass
+/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row whose
+/// link waits for a buffer, `Session::seat_wait` quiet where a face's half of the wait is a look, or
+/// `Session::look_unwaited` without `EndFlags::over`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
@@ -2595,6 +2597,52 @@ fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
                 "the step turns the row owed {owed} (seed {seed:#x})"
             );
         }
+    });
+}
+
+/// A link that stands and waits in a loop of its own has its row turned by each step, and what its
+/// peer sends is handed out: such a link names no handle a wait could find ready, so a step that
+/// ended at its wait would leave the message until other input came. CONTROL: before its link waits
+/// so a step reaches no row. Turned red by a pass that ends at its wait with such a link standing
+/// (`Session::seat_wait` quiet where a face's half of the wait is a look).
+#[cfg(all(feature = "push", any(feature = "listen", feature = "group")))]
+#[test]
+fn a_step_reads_a_link_that_waits_in_a_loop_of_its_own() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let heard = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                    let heard = heard.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        let walked = || {
+            let before = engine.takes.face_passes.load(Ordering::SeqCst);
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            engine.takes.face_passes.load(Ordering::SeqCst) - before
+        };
+        assert_eq!(walked(), 0, "CONTROL: a step of nothing (seed {seed:#x})");
+        engine.dial_gives_no_entry();
+        for step in 0..3 {
+            assert!(walked() > 0, "step {step} turns its row (seed {seed:#x})");
+        }
+        router.send(Command::Push("demo/in", b"p"));
+        sim.reads_until(&engine, "the sample", || heard.load(Ordering::SeqCst) > 0);
     });
 }
 
