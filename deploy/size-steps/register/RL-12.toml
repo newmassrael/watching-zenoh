@@ -1,0 +1,17 @@
+title = "refusals held by their place, their sentences made only where a person reads them"
+design = "docs/size/steps/reloc-free.md"
+section = "7.6"
+status = "not-started"
+families = ["rest", "doors"]
+cases = ["*"]
+owner = "one-owner"
+# Step of RL. Error sentences and Display texts, about 2,000 B of the package library's .rodata
+# (wz_runtime_posix 925, unreferenced 850, the rest), written by the diagnostics log-sink turns
+# on (7.8); the reference library logs nothing at its release level. A record is held by its
+# place and its arguments; its sentence is made outside the image. Its shape awaits the owner's
+# ruling (7.8): no code walks before it.
+estimate = [1500, 2000]
+deletes = [
+    "every diagnostic sentence in the image that sets a log sink",
+]
+after = ["RL-10"]

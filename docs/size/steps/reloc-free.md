@@ -758,14 +758,131 @@ text and compare it exactly.
 | policy and limit tables | 9,788 | RL-10, 7.3 |
 | Mbed TLS (C) | 5,807 | none: under the reference's 6,008 of the same files |
 | jump tables of the compiled machines and passes | 5,328 | none: the reference's are 5,380 |
-| `process_pool::Reserved::region`'s constant | 1,064 | not read yet: a value the code copies from .rodata, to be read in the map |
-| `place_session`'s constants | 728 | not read yet, as above |
-| `walk_chain_with::<ExtEntryWalk, ...>`'s constants | 1,048 | SCE, one request with every generated share |
+| `process_pool::Reserved::region`'s constant | 1,064 | another lane: the arena's initializer, copied from .rodata (7.5) |
+| `place_session`'s constants | 728 | another lane: the open's initializers, as above |
+| `walk_chain_with::<ExtEntryWalk, ...>`'s constants | 1,048 | SCE, one request with every generated share (7.7) |
 | `ENCODING_NAMES` | 860 | RL-1 (3.1): the text of the encodings zenoh-pico names |
 | endpoint option names (`EndpointText`) | 467 | the locator grammar's, RL-4 (3.4) |
-| error sentences of the host stack and `Display` texts, read by no row | about 2,000 | not read yet, each by its reader |
+| error sentences of the host stack and `Display` texts | about 2,000 | RL-12: the diagnostics `log-sink` turns on (7.8) |
 
 The cell is complete when the package library's .rodata is at most the reference library's,
 read by the same recipe, and each line above has either gone or stands with its reason. Its
 .data.rel.ro cell is complete the same way, at most the reference library's 1,216 B, its items
 owned by RL-1 to RL-9 (sections 2 and 5.2).
+
+### 7.5 Whether the cells win once every step is done
+
+Read on the split of 7.1's libraries by symbol (2026-12-23, the reference's column corrected
+for its Mbed TLS share). An amount marked est. is an estimate; a line whose amount is not read
+is marked so, and nothing is counted for it. Each column sums to its section.
+
+.rodata, 34,543 B against 13,796 B (gap 20,747):
+
+| Item | wz | reference | Step | Takes off | Left over the reference |
+|---|---:|---:|---|---:|---:|
+| policy and limit tables, ids and rows | 9,788 | 0 (number keys, 7.2) | RL-10 (7.3) | -7,948 est. | 1,840 est. |
+| runtime limit ids (one text) | 336 | 0 | RL-10: no runtime table at a session's open | -336 est. | 0 |
+| error sentences and `Display` texts no row reads (`wz_runtime_posix` 925, unreferenced 850, the rest) | 2,000 est. | 0 (result codes only) | RL-12 (7.6): a refusal held by its place, its text made only where it is read | -2,000 est. | 0 est. |
+| initializers copied from .rodata (`Reserved::region` 1,064, `place_session` 728, `ArenaPlan::blank` 104) | 1,896 | 0 | another lane: the arena's (`region`, `blank`) and the open's (`place_session`), asked by the coordinator | -1,500 est. | 396 est. |
+| `walk_chain_with`'s constants (generated) | 1,048 | 0 | SCE (7.7): accepted, its landing awaited; first whether the walker's leaving takes it | not read | 1,048 |
+| endpoint option names | 467 | 323 | RL-4 (3.4) | 0 | 144 |
+| encoding names | 860 | 808 | RL-1 (3.1) | 0 | 52 |
+| capi-pico's send statics (`REPLY_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND`) | 360 | 0 | RL-5 (3.5) | -360 est. | 0 |
+| `core`'s (digits, `from_utf8`, a jump table) | 784 | 0 | RL-13 (7.6): `core::fmt` out of the 123 rows | not read | 784 |
+| format pieces | 139 | 0 | RL-13 | not read | 139 |
+| other strings (the engine's, the runtimes', the generated code's) | 2,425 | 232 | RL-11 (7.6): read item by item | not read | 2,193 |
+| other constants (the session core's and the engine's rows, literal pools) | 2,977 | 1,130 | RL-11 (7.6): read item by item | not read | 1,847 |
+| jump tables of wz's machines and passes | 5,212 | 4,836 | none | 0 | 376 |
+| alignment | 444 | 459 | follows the rest | 0 | -15 |
+| Mbed TLS | 5,807 | 6,008 | none | 0 | -201 |
+| sum | 34,543 | 13,796 | | -12,144 est. | 8,603 est. |
+
+So .rodata does not win with the steps of RL-1 to RL-10: about 22,400 B against 13,796. The
+8.6 KB left are the lines marked not read, each now a step (7.6): the constants and strings of
+the session core, the engine and the runtimes read item by item (about 4 KB over the reference,
+the largest share), `core::fmt` out of the 123 rows, and the generated constants in the SCE
+request (7.7). The error sentences' line and the initializers' are counted as taken off; the
+first is RL-12's to design, the second another lane's.
+
+.data.rel.ro, 7,200 B against 1,216 B (gap 5,984; with .data and the other data sections,
+8,752 B against 3,072 B, the rest of which wz has less of):
+
+| Item | wz | reference | Step | Takes off | Left |
+|---|---:|---:|---|---:|---:|
+| vtables (43) | 2,064 | 0 | RL-8 static dispatch, RL-9 thin callbacks; `log::Log` a C callback (5.2) | -1,904 est. | 160 (`core::fmt`'s `Write`, `Display`) |
+| hand-made call tables: `erased_socket` (6 x 240) | 1,440 | 0 | RL-3 (3.3) | -1,440 | 0 |
+| hand-made call tables: pools' drops, scout port, the session's, wakers | 448 | 0 | RL-5, RL-3 step 2, RL-9; one waker table kept | -416 est. | 32 |
+| `ChainSite`s of the generated codecs (30, two `&str` each) | 960 | 0 | SCE (7.7): a site's number, its names one text and u16 offsets; accepted, its landing awaited | -960 | 0 |
+| `ChainSiteRule`s of the generated codecs (29, a site's address each) | 464 | 0 | SCE (7.7): integers alone once the site is a number; accepted, its landing awaited | -464 | 0 |
+| pointer structures of wz (`resolve_layers_into`'s layers 128, `Role::named` 120, `read_link_config` 72, `PathTasks::of` 48) | 368 | 0 | RL-10 step 2, RL-4 | -368 est. | 0 |
+| capi-pico's entity statics (18 x 24) | 432 | 0 | RL-5 (3.5) | -432 | 0 |
+| `NO_CELLS`, a `&str` array and format pieces of the engine and the C ABI | 56 | 0 | RL-4 | -32 est. | 24 |
+| C tables (Mbed TLS) | 824 | 1,168 | none: under the reference's same files | 0 | 824 |
+| alignment | 144 | 48 | none of its own: measured again once the tables are gone | not read | 144 |
+| sum | 7,200 | 1,216 | | -6,016 est. | 1,184 est. |
+
+So .data.rel.ro wins, narrowly, when every step lands and SCE's change for the request lands:
+about 1,184 B against 1,216 B, estimated. SCE accepted the request (its probe asserts no
+relocation); without it the cell would be about 2,600 B and lose.
+
+### 7.6 The steps the cell still needs (RL-11 to RL-13)
+
+- RL-11, the rest read item by item: each string and constant of the lines "other strings" and
+  "other constants" (5,402 B against the reference's 1,362), with the function that reads it and
+  whether a row of the 123 needs it, then a structure for each kind found. First, as the largest
+  unowned share.
+- RL-12, records by place: a diagnostic is held by its place (a number) and its arguments, as
+  RL-10 step 1 holds a policy's refusal, and its sentence is made outside the image (7.8). Its
+  shape awaits the owner's ruling.
+- RL-13, `core::fmt` out of the 123 rows: the callers that pull it in are written down first,
+  by the chain of calls to `core::fmt::write`, `<u32 as Display>::fmt` and the format pieces
+  in the measured library (read by the measuring session), then each is given a writer that does
+  not go through `core::fmt` (`PieceOut`, 5.2). It takes `core`'s digits (784), the pieces
+  (139) and the `fmt` vtables (160 of .data.rel.ro).
+
+Mbed TLS opens no step: its .data.rel.ro (824 B) is under the reference's same files (1,112 B).
+
+### 7.7 The generated codecs' share: one request to SCE
+
+Measured at core `fc4d44604c` with SCE `dc6069b8043`; read again with the pin after the
+dispatch rework. Three items, one request, accepted by SCE and awaiting its landing:
+
+1. `ChainSite { codec: &'static str, field: &'static str }` (forge runtime `records.rs`), a
+   constant for each chain of a generated codec (`*_EXTENSIONS_SITE`): 30 of 32 B in
+   .data.rel.ro and 60 relocations. Wanted: a site is a `u16`, its names one generated text of
+   `codec\0field\0` with `u16` ends, read only where a hook shows a chain or writes a refusal.
+2. `ChainSiteRule` (`chain.rs`), a constant for each chain a view scans (`*_SITE_RULE`): 29
+   of 16 B in .data.rel.ro, as its `site: &'static ChainSite` makes the compiler promote the
+   constant there, though the type's own comment says no image relocates a rule. With 1, the
+   rule is integers alone and lives in the code.
+3. The constants `walk_chain_with::<ExtEntryWalk, ..>` reads (952 B and 96 B of .rodata, no
+   relocation): first whether they leave the image with the walker under the dispatch rework's
+   by-document form, in which case that rework pays them; else which of the set's tables
+   (`SCANS`, `ADMIT`, `PLACES`) they are, then their fields' widths and shared rows.
+
+### 7.8 The library's log: where its sentences and `core::fmt` come from (RL-12, RL-13)
+
+Read from the source; the measured library's features are confirmed by the measuring session.
+The session core's diagnostics (`diag_warn!` and its kin, `diag.rs`) write a record only with
+`wz-session-core/log`, which every crate of the package takes with `default-features = false`;
+the package library turns it on with `log-sink` (`wz-capi-pico`), whose door
+`zext_log_set_callback` hands the program a record whose `message` is a NUL-terminated text
+(`zext_log_record_t`, `log_sink.rs`). A record is formatted by `core::fmt` where it is written,
+into the ring, so the door pulls in every sentence a diagnostic writes and `core::fmt` with them;
+`wz_runtime_posix`'s 142 B and 113 B sentences, for one, are written only by `host_group.rs`'s
+warning of a refused join. The reference library logs nothing at its release level.
+
+Two shapes, each awaiting the owner's ruling (each changes what a program's sink is handed), both holding a record by its place (a number for each diagnostic's site) and its
+arguments (integers, addresses, ids) in the ring, written without `core::fmt`:
+
+1. The door hands the place and the arguments (a new member of `zext_log_record_t`, or a new
+   record type) and the sentences live in a table generated beside the library, read by the
+   program's tool. An ABI change.
+2. The door keeps its shape: `message` holds the place and the arguments as text
+   (`W0412 3 10.0.0.1`), made at delivery by the library's own integer and address writers, and
+   the generated table beside the library turns it back into the sentence. The signature and the
+   struct are unchanged; what `message` says changes, from a sentence to a coded line, a change
+   of the door's public behaviour.
+
+Either takes the sentences and `core::fmt` out of the image that sets a sink. An image without
+`log-sink` writes no record and should hold no sentence today: the measuring session confirms it.

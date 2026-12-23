@@ -2,7 +2,7 @@ title = "the shipped C library with no pointer in its constants: values, offsets
 design = "docs/size/steps/reloc-free.md"
 section = "2"
 status = "folded"
-into = ["RL-1", "RL-2", "RL-3", "RL-4", "RL-5", "RL-6", "RL-7", "RL-8", "RL-9", "RL-10"]
+into = ["RL-1", "RL-2", "RL-3", "RL-4", "RL-5", "RL-6", "RL-7", "RL-8", "RL-9", "RL-10", "RL-11", "RL-12", "RL-13"]
 families = ["payload", "links", "text", "residue", "rest"]
 cases = ["*"]
 owner = "one-owner"
@@ -40,7 +40,8 @@ owner = "one-owner"
 # Complete (7): on the package library, read by the package's recipe, .rodata at most the
 # reference library's (13,796 B at fc4d44604c, against 34,543) and .data.rel.ro at most its
 # (1,216 B, against 7,200), each item over it gone or standing with its reason in 7.4.
-# RL-10 takes the policy and limit tables, 9,788 B of the .rodata over it.
+# RL-10 takes the policy and limit tables, 9,788 B of the .rodata over it; RL-11 to RL-13 the
+# rest no step owned (7.5, 7.6), SCE's request the generated share (7.7).
 estimate = [3000, 12000]
 # The socket's kept drop (Dropper, DropOf) is RL-3's, OwnerPool::PROCESS RL-6's.
 deletes = ["SocketOps", "StreamTable::OPS", "DatagramTable::OPS"]
