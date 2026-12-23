@@ -15,7 +15,9 @@ owner = "ao-1222"
 # block resident at the open 32 KiB to 24, the dialler's 40 to 32, one face 48 to 40, ten faces
 # 112 to 104. The branch also pays AO-pools' bytes: Tlsf::new one body again, and the pools give
 # a slot back by one find of its place (ChunkTable::give_place) where chunk_at and give_in each
-# checked it again.
+# checked it again. It also pays the constant tables AO-pools added to the read-only data: the
+# plan of no chunk is zero bytes again (its order named each class, so the DLL kept a 640 B
+# template of it), and a class's lead left the kept plan (ChunkPlan::of takes the leads apart).
 estimate = [-64, 64]
 deletes = ["StateRegion's keys field and its opening in StateRegion::place", "the key row as a constant of the block's build rows", "the session keys' blocks among the head's written fields", "KeySpace::over's blocks read as the bytes after its state", "ChunkTable::chunk_at and ChunkTable::give_in"]
 after = ["AO"]

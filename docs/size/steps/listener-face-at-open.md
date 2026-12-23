@@ -679,7 +679,14 @@ anonymous memory, each one a fault at pc5's fault-around, so each page is 4 KiB 
 process reserves one set of pools (`region_pages`, release: the pools at 1 page, the block at the
 open 8 pages to 6 for the listener and 10 to 8 for the dialler).
 
-By this estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
+**pc5 has not confirmed the estimate, and reads the other way.** At main `6a5fb28f9dd`, with
+`AO-pools` landed, the peaks are 2,248 KiB (pub), 2,242 (sub), 2,276 (ping) and 2,220 (pong), against
+2,096, 2,084, 2,128 and 2,024 at `fc4d44604c0`: 148 to 196 KiB more, and 1.129, 1.100, 1.120 and
+1.086 of the reference. The harness moved between the two readings and other items landed between
+them, so the cause is not read. The -20 of `AO-pools` above is a count of pages written at the open
+in the pico form, and no reading of a process's resident set shows it.
+
+By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
 ping stay over by about 59 and 45 KiB once every AO step has landed. The stack lane's and the
 reloc-free lane's cells (RELRO 12, `.bss` 4, a 4 KiB mapping and the main thread's stack, 24 to 32
 KiB a role, section 8.11) do not close that gap either. pc6 read pub at 0.985, where its

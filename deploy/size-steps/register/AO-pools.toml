@@ -23,6 +23,9 @@ owner = "ao-1222"
 # its class, then given in it), Tlsf::take_holding +87 (the cut from the tail), and in api and ship
 # Tlsf::new inlined where it was called (-430 as a body; CacheMemory::make_in +459,
 # RecordQueue::admit +406, declare_subscriber_state +359), its area no longer laid in it.
+# No resident set shows the five pages: pc5 read the four roles 148 to 196 KiB higher at main with
+# this step (6a5fb28f9dd) than at fc4d44604c0, over other items and another harness, the cause not
+# read (section 8.13).
 estimate = [-128, 128]
 deletes = ["Tlsf::new over one span", "the free block Tlsf::new laid over the whole area", "the one marks array after every pool's slots and Pools::marks", "ChunkTable::give_place's out callback", "the classes laid in the order of their numbers alone", "the config's field order the compiler chose"]
 after = ["AO"]
