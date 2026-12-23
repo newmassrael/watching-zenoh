@@ -807,109 +807,141 @@ unsafe extern "C" fn on_sample(
 ) {
 }
 
-/// Declare a subscriber of `key` on `session`, its handle left to the session's close.
+/// The C query callback of the measured queryables: nothing is asked, so it is never called.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "queryable"))]
+unsafe extern "C" fn on_query(
+    _query: *const wz_capi_pico::z_loaned_query_t,
+    _ctx: *mut std::ffi::c_void,
+) {
+}
+
+/// Declare on `session` one entity of each kind a program of the default build declares, all of
+/// `key`: a key expression, a subscriber, a publisher, a queryable, a querier and a liveliness token.
+/// Their handles are left to the session, which the process ends with.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-unsafe fn subscribe(session: &z_owned_session_t, key: &std::ffi::CStr) {
+unsafe fn declare_one_of_each(session: &z_owned_session_t, key: &std::ffi::CStr) {
+    use std::mem::zeroed;
+    use std::ptr::{null, null_mut};
+    use wz_capi_pico::z_view_keyexpr_loan;
     unsafe {
-        let mut closure = std::mem::zeroed();
+        let session = wz_capi_pico::z_session_loan(session);
+        let key = view(key);
+        let mut declared = zeroed();
         assert_eq!(
-            wz_capi_pico::z_closure_sample(
-                &mut closure,
-                Some(on_sample),
-                None,
-                std::ptr::null_mut()
-            ),
+            wz_capi_pico::z_declare_keyexpr(session, &mut declared, z_view_keyexpr_loan(&key)),
             Z_OK
         );
-        let mut subscriber = std::mem::zeroed();
+        let mut closure = zeroed();
+        assert_eq!(
+            wz_capi_pico::z_closure_sample(&mut closure, Some(on_sample), None, null_mut()),
+            Z_OK
+        );
+        let mut subscriber = zeroed();
         assert_eq!(
             wz_capi_pico::z_declare_subscriber(
-                wz_capi_pico::z_session_loan(session),
+                session,
                 &mut subscriber,
-                wz_capi_pico::z_view_keyexpr_loan(&view(key)),
+                z_view_keyexpr_loan(&key),
                 wz_capi_pico::z_closure_sample_move(&mut closure),
-                std::ptr::null(),
+                null(),
             ),
             Z_OK
         );
-    }
-}
-
-/// Declare a publisher of `key` on `session`, its handle left to the session's close.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-unsafe fn publish(session: &z_owned_session_t, key: &std::ffi::CStr) {
-    unsafe {
-        let mut publisher = std::mem::zeroed();
+        let mut publisher = zeroed();
         assert_eq!(
             wz_capi_pico::z_declare_publisher(
-                wz_capi_pico::z_session_loan(session),
+                session,
                 &mut publisher,
-                wz_capi_pico::z_view_keyexpr_loan(&view(key)),
-                std::ptr::null(),
+                z_view_keyexpr_loan(&key),
+                null(),
             ),
             Z_OK
         );
+        #[cfg(feature = "queryable")]
+        {
+            let mut closure = zeroed();
+            assert_eq!(
+                wz_capi_pico::z_closure_query(&mut closure, Some(on_query), None, null_mut()),
+                Z_OK
+            );
+            let mut queryable = zeroed();
+            assert_eq!(
+                wz_capi_pico::z_declare_queryable(
+                    session,
+                    &mut queryable,
+                    z_view_keyexpr_loan(&key),
+                    wz_capi_pico::z_closure_query_move(&mut closure),
+                    null(),
+                ),
+                Z_OK
+            );
+        }
+        #[cfg(feature = "query")]
+        {
+            let mut querier = zeroed();
+            assert_eq!(
+                wz_capi_pico::z_declare_querier(
+                    session,
+                    &mut querier,
+                    z_view_keyexpr_loan(&key),
+                    null_mut(),
+                ),
+                Z_OK
+            );
+        }
+        #[cfg(feature = "liveliness")]
+        {
+            let mut token = zeroed();
+            assert_eq!(
+                wz_capi_pico::liveliness::z_liveliness_declare_token(
+                    session,
+                    &mut token,
+                    z_view_keyexpr_loan(&key),
+                    null(),
+                ),
+                Z_OK
+            );
+        }
     }
 }
 
-/// Declare the key expression `key` on `session`, its handle left to the session's close.
-#[cfg(all(target_os = "linux", feature = "link-tcp"))]
-unsafe fn name_key(session: &z_owned_session_t, key: &std::ffi::CStr) {
-    unsafe {
-        let mut declared = std::mem::zeroed();
-        assert_eq!(
-            wz_capi_pico::z_declare_keyexpr(
-                wz_capi_pico::z_session_loan(session),
-                &mut declared,
-                wz_capi_pico::z_view_keyexpr_loan(&view(key)),
-            ),
-            Z_OK
-        );
-    }
-}
-
-/// The pages a session writes as it opens, and as the first and the second entity of a kind are
-/// declared on it: a listener with no face, then the session that dials it. Read of one build whose
-/// tables take their memory at the open and of the same build with `tables-on-use`, `grown_kib`
-/// is what the two moments cost in resident memory.
+/// The pages each of two sessions writes as it opens, once a face joins the two, and once each has
+/// declared one, two, four and eight entities of each kind and was told the other's: a listener and
+/// the session that dials it. Read of one build whose tables take their memory at the open and of
+/// the same build with `tables-on-use`, `grown_kib` is what the two moments cost in resident
+/// memory, of both sessions together, as they share the process.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 #[test]
 #[ignore = "a measurement of the pages an entity writes; run with --ignored --nocapture"]
 fn the_pages_an_open_and_each_entity_write_measured() {
     let _alone = alone();
     let endpoint = format!("tcp/127.0.0.1:{}", free_port());
-    for (mode, key) in [
-        (c"peer", Z_CONFIG_LISTEN_KEY),
-        (c"client", Z_CONFIG_CONNECT_KEY),
-    ] {
-        let who = mode.to_str().expect("ASCII");
-        // SAFETY (every unsafe call below): the handles are this test's, made and used on this
-        // thread.
-        let opened = unsafe { open_read(mode, key, &endpoint) };
-        let read = |point: &str| {
-            std::thread::sleep(SETTLE);
-            report(
-                &format!("{who}-{point}"),
-                0,
-                opened.reservation,
-                opened.written_before,
-            );
-        };
-        read("open");
-        print_rows(&opened.session);
-        unsafe { name_key(&opened.session, c"demo/first/key") };
-        read("key-1");
-        unsafe { name_key(&opened.session, c"demo/second/key") };
-        read("key-2");
-        unsafe { subscribe(&opened.session, c"demo/first/subscriber") };
-        read("subscriber-1");
-        unsafe { subscribe(&opened.session, c"demo/second/subscriber") };
-        read("subscriber-2");
-        unsafe { publish(&opened.session, c"demo/first/publisher") };
-        read("publisher-1");
-        unsafe { publish(&opened.session, c"demo/second/publisher") };
-        read("publisher-2");
-        // No session is closed: the peer is the one the client dials.
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
+    let listener = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    let before = listener.written_before;
+    report("listener-open", 0, listener.reservation, before);
+    let dialler = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
+    let both = |point: &str| {
+        std::thread::sleep(SETTLE);
+        report(
+            &format!("listener-{point}"),
+            1,
+            listener.reservation,
+            before,
+        );
+        report(&format!("dialler-{point}"), 1, dialler.reservation, before);
+    };
+    both("joined");
+    let mut declared = 0;
+    for count in [1, 2, 4, 8] {
+        while declared < count {
+            declared += 1;
+            for (who, opened) in [("dial", &dialler), ("listen", &listener)] {
+                let key = CString::new(format!("probe/{who}/{declared}")).expect("no NUL");
+                unsafe { declare_one_of_each(&opened.session, &key) };
+            }
+        }
+        both(&format!("declared-{count}"));
     }
 }
 
