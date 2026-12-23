@@ -300,8 +300,11 @@ impl<Row> Reading<'_, Row> {
     }
 
     /// The rows the list names, with their places, in the order of their places; `None` for a list
-    /// short of a row the tables hold.
-    pub(in crate::engine) fn rows(&self) -> Option<impl Iterator<Item = (usize, &Row)> + '_> {
+    /// short of a row the tables hold. A walk that stops at a full room reads them again for the
+    /// fence of its later pins (`PinnedFanOut::pin_published`), so they are read again as cheaply.
+    pub(in crate::engine) fn rows(
+        &self,
+    ) -> Option<impl Iterator<Item = (usize, &Row)> + Clone + '_> {
         let list = self.list();
         if list.short {
             return None;

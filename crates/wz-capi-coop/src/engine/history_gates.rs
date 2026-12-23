@@ -16,7 +16,6 @@ pub(super) use wz_session_core::link_gate::publishers::GatedBy;
 use wz_session_core::link_gate::publishers::{self, GateRefused, HistoryHold};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, WriteFilterHandle};
 
-use super::query::QueryableCall;
 use super::{row_of, tables, ClockSource, CoopLinks, EngineCallbacks, EngineState, Session};
 
 /// The links of one gated publisher whose gates are closed at once: one for each face the session
@@ -94,19 +93,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
-    /// A callback of the queryable `call` was begun on begins for a query that came over the link
-    /// of `generation`: where it is a gated publisher's history and that link's gate is closed, the
+    /// A callback of the queryable `entity` begins for a query that came over the link of
+    /// `generation`: where it is a gated publisher's history and that link's gate is closed, the
     /// gate is held closed until it returns ([`Self::history_returned`]). No lock is taken while no
     /// publisher of the session was ever gated.
     pub(super) fn history_began(
         &self,
-        call: &QueryableCall<Abi>,
+        entity: &super::EntityLatched<Abi>,
         generation: u64,
     ) -> Option<HistoryHold> {
         if !self.gated_once.load(Ordering::Acquire) {
             return None;
         }
-        let cache = call.queryable_id()?;
+        let cache = super::query::queryable_id::<Abi>(entity)?;
         let mut core = self.live()?;
         let core = &mut core.0;
         let now_us = core.engine.now_us();

@@ -1,0 +1,38 @@
+title = "every Request lent by the sink's one lend of a Request; a group's kept walk lends it apart"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2q1c3-1223"
+change = "I12138eae0b74a68a796bee342bc58854f87878d3"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 1c of S2: the walk of a sink reads no Request in any build (EachRecord::READS_REQUESTS):
+# it stops before each, unread, and the Request is lent by the sink's one lend
+# (EventSink::lend_request), by the walk where the sink hands none apart and by its caller where
+# it does: a link's Frame (S2Q-1), a rejoined message (S2Q-1b) and now a group member's Frame read
+# from a datagram its transport keeps (KeptUnits, lend_member_request). The store's kept Requests
+# are lent by the same lend (LentWalk::kept, coop KeptHand), which deletes lend_kept_request and
+# its consumer KeptRequest. To be read in the scene and by symbol at this step's tip, with S2Q-1
+# and S2Q-1b, against S2Q-1's +1,456 B of .text.
+estimate = [-1000, 0]
+# Measured at 74504243e9 (this branch's tree) against 7d37a7fe34, the whole branch with S2Q-1 and
+# S2Q-1b: nostd .text +1,680, RAM 0; grown: DirectSink's lend +623, frame_head_in_place +536,
+# fragment_in_face +472, lend_left_request +321, lend_view +61. pdef, api and ship were not
+# measured: the measuring work was cancelled before their builds ran.
+measured = ["nostd=+1680"]
+deletes = [
+    "the walk's Request arm, lend_next reading a Request for a sink's walk, in every build",
+    "the hand of a group member's Request under the walk of its frame",
+    "lend_kept_request and its consumer KeptRequest",
+]
+adds = [
+    "EventSink::lend_request",
+    "EachRecord::READS_REQUESTS",
+    "KeptUnits",
+    "lend_member_request",
+    "MemberLend",
+    "LentWalk::kept and RecordPlace::kept",
+    "KeptHand (wz-capi-coop)",
+]
+after = ["S2Q-1b"]

@@ -27,7 +27,7 @@ use crate::keyexpr_match::KeyFacts;
 use crate::query_mode::QueryTarget;
 use crate::query_sink::QueryRef;
 use crate::sample::{QosLevel, SourceInfo};
-use crate::wire_id::RequestId;
+use crate::wire_id::{EntityId, RequestId};
 
 use super::QueryableRef;
 #[cfg(all(feature = "query-get", feature = "carries-local-queryable"))]
@@ -87,6 +87,9 @@ pub struct PinnedQuery<'q> {
     pub(super) own: bool,
     /// The place in the queryables' table the walk goes on from.
     pub(super) next: usize,
+    /// The last entity id a queryable the walk reaches holds, set where a pin first stopped at a
+    /// full room (`SessionTables::pin`): `EntityId::MAX`, which passes no row, until then.
+    pub(super) fence: EntityId,
 }
 
 impl PinnedQuery<'_> {
@@ -129,6 +132,19 @@ impl PinnedQuery<'_> {
     /// The walk goes on from `place` of the queryables' table.
     pub(crate) fn resume_at(&mut self, place: usize) {
         self.next = place;
+    }
+
+    /// The last entity id a queryable the walk reaches holds.
+    pub(crate) fn fence(&self) -> EntityId {
+        self.fence
+    }
+
+    /// Fence the walk at `given`, the last entity id the tables handed out, where it is not
+    /// fenced yet.
+    pub(crate) fn fence_at(&mut self, given: EntityId) {
+        if self.fence == EntityId::MAX {
+            self.fence = given;
+        }
     }
 
     /// The query as each queryable it reaches is shown it: the record the fan-out of a dispatch
@@ -333,6 +349,7 @@ impl QueryPeer {
             #[cfg(feature = "carries-local-queryable")]
             own: false,
             next: 0,
+            fence: EntityId::MAX,
         })
     }
 }
@@ -390,6 +407,7 @@ impl QueryAsk<'_> {
             face: crate::link_restriction::FaceLink::UNNAMED,
             own: true,
             next: 0,
+            fence: EntityId::MAX,
         })
     }
 }

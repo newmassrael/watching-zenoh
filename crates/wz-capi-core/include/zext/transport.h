@@ -84,6 +84,11 @@ typedef uint8_t zext_link_address_family_t;
  *   udp/ connect   a unicast datagram link           ZEXT_LINK_DATAGRAM
  *   udp/ listen    with #iface=, a multicast group   ZEXT_LINK_GROUP
  *   udp/ listen    without, a datagram listener      ZEXT_LINK_DATAGRAM_LISTEN
+ * The open of a connect is handed the endpoint's locator as the config writes
+ * it, byte for byte: its scheme and its address, before any ?metadata or
+ * #config, not written again in a canonical form, as zenoh-pico's open takes
+ * its locator's text. The config's reader admitted the address before the
+ * open is asked, so the text names an address of a scheme above.
  * On a listener of either kind the program names each stream, or each
  * source that sends datagrams to it, with zext_transport_accepted, and
  * hands in what arrives on the link that returns.

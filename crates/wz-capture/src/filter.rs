@@ -1644,7 +1644,80 @@ enum ValueOp {
     Ne,
 }
 
+/// What a term reads of the node census a row is judged under
+/// ([`crate::node::SessionGrouping`]) that a LATER packet can change for a row
+/// already judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CensusFact {
+    /// Nothing: the term's answer about a row stands as the capture grows.
+    Settled,
+    /// The zids: the ones the capture names, which a prefix is read against, and
+    /// the two a list's handshake gives its rows. A list's first INIT is judged
+    /// before the second has named the other end, so even a list that carries
+    /// handshake messages alone holds rows this answer moves for.
+    Zids,
+    /// The flow's word for whether its bytes are zenoh.
+    Word,
+}
+
 impl Term {
+    /// Which fact of the census this term reads that can move after a row was
+    /// judged by it. The ONE place a fold kept between calls learns when it
+    /// must begin again ([`Filter::reads_zid`], [`Filter::reads_flow_word`]).
+    ///
+    /// Every term is written out, with no arm for the rest: a term the language
+    /// gains is a compile error here until someone says which it reads, where a
+    /// catch-all would let a fold go on over rows whose answer moved.
+    fn reads_of_the_census(&self) -> CensusFact {
+        match self {
+            Self::Zid { .. } | Self::Zids { .. } | Self::Session { .. } => CensusFact::Zids,
+            Self::Zenoh { .. } => CensusFact::Word,
+            // The record's own bytes, its key through its session's
+            // declarations, and its exchange: read off network messages, and a
+            // list that carried one is never given a session without the fold
+            // beginning again (`SessionGrouping::regroups_as`).
+            Self::Key { .. }
+            | Self::KeyContains(_)
+            | Self::KeyMatches(_)
+            | Self::Kind { .. }
+            | Self::Bytes { .. }
+            | Self::Delay { .. }
+            | Self::Replies { .. }
+            | Self::Errs { .. }
+            | Self::FirstReply { .. }
+            | Self::Completion { .. }
+            | Self::Closed { .. }
+            | Self::Value { .. }
+            | Self::ValueMatches(_)
+            | Self::E2e { .. }
+            // The message, its packet and its flow's endpoints.
+            | Self::Dir { .. }
+            | Self::Path { .. }
+            | Self::Msg(_)
+            | Self::Address { .. }
+            | Self::Ports { .. }
+            | Self::Link { .. }
+            | Self::Packet { .. }
+            | Self::Offset { .. }
+            // The packet's clock and the capture's origin, which a fold
+            // compares for itself.
+            | Self::Time { .. }
+            | Self::Clock { .. }
+            | Self::Elapsed { .. }
+            // The interface a packet was read off, named before the packet.
+            | Self::Iface { .. }
+            | Self::IfaceIn { .. }
+            // Read against the documents' numbering, which makes another
+            // selector of it when it moves.
+            | Self::Flow { .. }
+            | Self::FlowIn(_)
+            | Self::Row { .. }
+            | Self::RowIn { .. }
+            // Bound to a `zid` term before a selector judges anything.
+            | Self::Node { .. } => CensusFact::Settled,
+        }
+    }
+
     /// The answer of a term about a RECORD over a row that carries none, or
     /// `None` for a term that is not about a record.
     ///
@@ -2511,7 +2584,7 @@ impl Filter {
     /// and only then.
     pub fn reads_flow_word(&self) -> bool {
         self.root
-            .any_term(&|term| matches!(term, Term::Zenoh { .. }))
+            .any_term(&|term| term.reads_of_the_census() == CensusFact::Word)
     }
 
     /// `true` when some term reads the capture interface a row's packet was
@@ -2532,14 +2605,17 @@ impl Filter {
     /// `true` when some term reads the zids the capture names (`zid`, `zids`,
     /// `session`): a fold kept between calls must then begin again when the
     /// nodes the capture names move, since a prefix is read against them
-    /// ([`Self::resolved_against`]).
+    /// ([`Self::resolved_against`]) and a row, a transport message included, is
+    /// judged by the zids its list's handshake gave it.
+    ///
+    /// The answer is the same of a selector and of what it was resolved to: one
+    /// that was AMBIGUOUS in a capture has no term left and still reads the
+    /// zids, since another node named can change what it is ambiguous between.
     pub fn reads_zid(&self) -> bool {
-        self.root.any_term(&|term| {
-            matches!(
-                term,
-                Term::Zid { .. } | Term::Zids { .. } | Term::Session { .. }
-            )
-        })
+        self.root.holds_an_ambiguity()
+            || self
+                .root
+                .any_term(&|term| term.reads_of_the_census() == CensusFact::Zids)
     }
 
     /// `true` when some term reads the end-to-end judge's verdict (`e2e`,
@@ -3004,6 +3080,17 @@ impl Node {
     /// Whether any term names a field of the record's dissection.
     fn reads_tree(&self) -> bool {
         self.any_term(&|term| matches!(term, Term::Path { .. }))
+    }
+
+    /// Whether this tree, or a part of it, stands for a selector whose zid
+    /// prefix began more than one zid of the capture it was resolved against.
+    fn holds_an_ambiguity(&self) -> bool {
+        match self {
+            Self::Ambiguous => true,
+            Self::Any | Self::Term(_) => false,
+            Self::Or(nodes) | Self::And(nodes) => nodes.iter().any(Self::holds_an_ambiguity),
+            Self::Not(inner) => inner.holds_an_ambiguity(),
+        }
     }
 
     fn any_term(&self, which: &dyn Fn(&Term) -> bool) -> bool {
