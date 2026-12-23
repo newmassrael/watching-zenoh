@@ -286,9 +286,10 @@ make two changes that each take sites out contradict each other's rows. The gate
 with one reader, this one and the commit it left main at (on main, its first parent), and refuses
 a crate that has more sites of a rule than before, naming the modules that grew. Fewer or as many
 pass, a module that moves within its crate is no new site, and a crate made later starts at none.
-A clone in which git has no such commit fails the gate, which says so. The two trees take 24 s in
-the test profile on a build host where one took 16: a file both hold alike is parsed once. `--census` prints the layer
-table's rows by crate with the sites of each rule: what is left to move, and where. The
+A clone in which git has no such commit fails the gate, which says so. The two trees take 29 s in
+the test profile on a build host where one took 16: a file both hold alike is parsed once.
+`--census` prints the layer table's rows by crate with the sites of each rule: what is left to
+move, and where. The
 `wall-clock-lines.tsv` ratchet stays as it is.
 
 What it does not see: it has no types and follows no value out of its function, so a clock handed
