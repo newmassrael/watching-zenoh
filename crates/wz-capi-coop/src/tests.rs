@@ -7733,6 +7733,8 @@ mod declare_on_use;
 ))]
 mod declare_on_interest;
 mod dial_in_flight;
+// A step that dials waits for no connection, and the open sleeps for the one it waits for.
+mod redial_step;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
 // What a session's open writes beside its state, and how the words of its life move.

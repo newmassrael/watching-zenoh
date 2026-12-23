@@ -14871,7 +14871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Open the links of the engine [`Self::assemble`] built, as far as `until` says: what
     /// [`Self::open_assembled_until`] and [`CoopDrive::open_links`] share.
-    fn open_links_until(&self, until: OpenUntil) -> Result<(), OpenError> {
+    pub(crate) fn open_links_until(&self, until: OpenUntil) -> Result<(), OpenError> {
         // Nothing holds the link up while the program's steps bring it up, so a write made
         // meanwhile goes nowhere: it is refused and counted rather than dropped unseen. Nor does
         // anything give a link room but those steps, so no send waits for room.
