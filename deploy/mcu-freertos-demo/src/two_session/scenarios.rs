@@ -76,7 +76,7 @@ const GROUP_JOIN_INTERVAL_MS: u64 = 2_500;
 /// each other and from the group session's.
 ///
 /// The cookie key is drawn through the board's entropy hook, the port the
-/// router's cookie nonce already uses, as a shipped acceptor draws it
+/// router's cookie nonce already uses, as an acceptor image draws it
 /// (`SigningKey::from_entropy`, as the acceptor e2e image does). On this QEMU
 /// board the hook is a fixture (see `board::xApplicationGetRandomNumber`); the
 /// image exercises the seam a real board fills with its TRNG, so the profile

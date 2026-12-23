@@ -396,7 +396,7 @@ whose config states no row joins what it joined before. Without it `zext_config_
 `zext_group_options_default` are not exported, a document that states `zext/groups` is refused
 with `Z_ERR_CONFIG_INVALID_VALUE`, as a member the build does not read is, and so is a
 `listen/endpoints` of more than one locator, as the key holds one. `zext_config_link_name` and
-`zext/link_names` ship with the per-entity door's capability, whose lane implements them over
+`zext/link_names` come with the per-entity door's capability, whose lane implements them over
 `LinkNames`.
 
 ## 7. Tests

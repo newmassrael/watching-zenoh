@@ -4,7 +4,7 @@
 """R2103 (no register item) — every cdylib this workspace emits must carry a SONAME.
 
 Closes item 521 of the unregistered register, filed 2026-08-25 from a
-downstream C/C++ consumer's report plus a probe; that register lives outside
+C/C++ link report plus a probe; that register lives outside
 this repository, which is why the citation above reads "no register item"
 rather than naming a store row that does not exist.
 
@@ -21,9 +21,9 @@ Measured on this tree before the fix:
     $ readelf -d probe | grep NEEDED
       (NEEDED)  Shared library: [/home/.../target/release/libwz_capi_dissect.so]
 
-That consumer cannot ship what it built. An absolute `DT_NEEDED` is not a
+Such a library cannot leave its build tree. An absolute `DT_NEEDED` is not a
 search key: the dynamic linker OPENS it, so `RPATH`, `$ORIGIN` and
-`LD_LIBRARY_PATH` are never consulted. The downstream consumer was carrying
+`LD_LIBRARY_PATH` are never consulted. A program that linked it was carrying
 `patchelf --set-soname` over every copy it took, which is a cost paid again by
 every consumer there will ever be.
 
@@ -53,7 +53,7 @@ wrong shows up).
 
 Each cdylib is built by a cargo invocation of its own (`build`), as each
 library's own build builds it. One invocation over all of them unifies their
-features into one graph no library ships, and these libraries' features do not
+features into one graph no library has, and these libraries' features do not
 unify: the pico C library's cooperative engine selects the session core's
 lend-only send, which the tokio runtime under the zenoh-c drop-in refuses at
 build time.
@@ -62,7 +62,7 @@ build time.
 
 The dev profile by default, and that is not a weakening: a SONAME is a linker
 argument recorded in the dynamic section, with no profile-dependent path
-through `wz_cdylib_build` and nothing LTO can remove. The shipped artifact's
+through `wz_cdylib_build` and nothing LTO can remove. The packaged artifact's
 profile is available (`--profile ship`) for a lane that wants it, and costs
 several minutes because that profile links each library as one program
 (`lto = "fat"`, `codegen-units = 1`).
@@ -142,7 +142,7 @@ def build(packages: list[str], profile: str) -> dict[str, list[str]]:
     selects `wz-session-core`'s lend-only send and lent-only receive, which
     `wz-runtime-tokio` (under the zenoh-c drop-in) refuses at build time,
     since a C library names one engine. A joint build therefore fails on a
-    graph no library ships, and one that passed would read artifacts built
+    graph no library has, and one that passed would read artifacts built
     with features their own build does not have. Each library is built as
     its own build builds it; the shared target directory keeps the
     dependencies they have in common from being compiled twice.

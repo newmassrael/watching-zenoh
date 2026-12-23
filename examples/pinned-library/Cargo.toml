@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# A repository that pins wz and ships the pico C library under its own name, as small as it can be:
+# A repository that pins wz and builds the pico C library under its own name, as small as it can be:
 # this workspace manifest, the library's crate (`library/`) and wz itself under the root at `wz/`,
 # the repository's submodule (`git submodule add <wz> wz`), a workspace and a lock of its own.
 #

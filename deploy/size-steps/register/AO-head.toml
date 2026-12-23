@@ -1,15 +1,16 @@
-title = "the image head's written fields in two pages: the state region laid in one order, the keys' blocks past it"
+title = "the image head's written fields in two pages: the keys' blocks lent past the rows"
 design = "docs/size/steps/listener-face-at-open.md"
-section = "8.11"
+section = "8.12"
 status = "not-started"
 families = ["open-close"]
 cases = ["*"]
 owner = "ao-1222"
-# AO's step 2 of 4 still to land. Release, pico form, after A8: the head's written pages 0, 2,
-# 3 and 4; the release build lays the keys' 12,064 B ahead of the places and the debug build
-# after them. The state region in a stated order (repr(C)), the keys' state with it and their
-# blocks past every field the open writes (KeyStore::blocks names them apart): 4 pages to 2 in
-# both builds.
+# AO's step 2 of 4 still to land (design: section 8.12). Release, pico form: the head's written
+# pages 0, 2, 3 and 4; the state's key arena (80 B state, 11,984 B blocks) lies inline in the state,
+# its blocks between the fields and the rows the open writes. A stated order alone gives 0, 3, 4.
+# The blocks are lent past the rows, the last row of the arena's plan (Arena::lend_keys), sized by
+# the config's KEY_ARENA_BYTES; the state keeps the key space's state: 4 pages to 2. Within the one
+# block the open takes, so no allocation after the open (the ruling of 2026-12-19).
 estimate = [-64, 64]
-deletes = ["the state region's field order the compiler chooses", "the session keys' blocks among the head's written fields"]
+deletes = ["StateRegion's keys field and its opening in StateRegion::place", "the key row as a constant of the block's build rows", "the session keys' blocks among the head's written fields"]
 after = ["AO"]

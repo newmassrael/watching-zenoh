@@ -7,7 +7,7 @@
 //! Every build has them. zenoh-pico declares and defines both families outside its
 //! `Z_FEATURE_SCOUTING` (`include/zenoh-pico/api/primitives.h` @ `_Z_OWNED_FUNCTIONS_DEF(hello)`,
 //! `src/api/api.c` @ `void z_closure_hello_call(`), so a program that names one links against a
-//! library that does not scout, and the header this library ships, which is zenoh-pico's, says so.
+//! library that does not scout, and the header this library has, which is zenoh-pico's, says so.
 //! What a hello holds, how it is read and what makes one are the scout's
 #![cfg_attr(
     any(feature = "scout", feature = "scout-mcu"),

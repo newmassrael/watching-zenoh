@@ -28,7 +28,7 @@ impl Span {
     pub(crate) fn table(&mut self) -> CacheTable {
         let base = NonNull::new(self.0.as_mut_ptr().cast::<u8>()).expect("a vector's buffer");
         // SAFETY: the span is used by nothing else while the arena lives.
-        unsafe { CacheTable::new(base, self.0.len() * size_of::<u128>()) }.expect("room for blocks")
+        unsafe { table_over(base, self.0.len() * size_of::<u128>()) }.expect("room for blocks")
     }
 }
 

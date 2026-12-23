@@ -12,7 +12,7 @@
 //! `symbols.o`, the static libraries it unpacks from an rlib), so two links of one build differed
 //! in those paths, and so in the PDB's identity, the debug directory's and the image's time stamp.
 //!
-//! The link here names each directory it reads or writes by a token: every directory of the ship
+//! The link names each directory it reads or writes by a token: every directory of the packaging
 //! rule (an argument file of rustc's `--remap-path-prefix=FROM=TO` lines whose FROM is a directory)
 //! and rustc's own directory of the link ([`RUSTC_LINK_TOKEN`]) stand in a place of their own as
 //! links named by their token, the linker runs there with every path rewritten under its token
@@ -28,7 +28,7 @@ use std::fmt;
 /// ([`crate::links_without_sdk`]): it runs `rust-lld`.
 pub const PROGRAM: &str = "wz-stable-link";
 
-/// The variable that names the ship rule's argument file to the link.
+/// The variable that names the packaging rule's argument file to the link.
 pub const LINK_ROOTS_ENV: &str = "WZ_LINK_ROOTS";
 
 /// The token rustc's directory of the link stands under.
@@ -160,7 +160,7 @@ fn is_token(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// The directories of the ship rule's argument file `text` (rustc's `--remap-path-prefix=FROM=TO`,
+/// Directories of the packaging rule's argument file `text` (rustc's `--remap-path-prefix=FROM=TO`,
 /// one a line, split at the last `=` as rustc splits it), in its order: each map whose FROM is a
 /// directory (`is_dir`) and whose TO is a token. A directory named twice keeps its first token; a
 /// token of two directories and a line of another shape are refused.
@@ -170,7 +170,7 @@ pub fn link_roots(text: &str, is_dir: impl Fn(&str) -> bool) -> Result<Vec<Root>
     for (number, line) in text.lines().enumerate() {
         let Some((from, to)) = line.strip_prefix(ARG).and_then(|map| map.rsplit_once('=')) else {
             return refused(format!(
-                "line {} of the ship rule's argument file is no {ARG}FROM=TO: {line:?}",
+                "line {} of the packaging rule's argument file is no {ARG}FROM=TO: {line:?}",
                 number + 1
             ));
         };
@@ -179,7 +179,7 @@ pub fn link_roots(text: &str, is_dir: impl Fn(&str) -> bool) -> Result<Vec<Root>
         }
         if let Some(other) = roots.iter().find(|root| root.token == to) {
             return refused(format!(
-                "{to} stands for both {} and {from} in the ship rule",
+                "{to} stands for both {} and {from} in the packaging rule",
                 other.path
             ));
         }
@@ -351,8 +351,8 @@ pub fn search_roots(args: &[String], roots: &[Root], host: Host) -> Result<Vec<R
         };
         if let Some(root) = roots.iter().find(|root| root.token == token) {
             return refused(format!(
-                "{token} stands for {} in the ship rule, and for the directory {path} the linker \
-                 searches",
+                "{token} stands for {} in the packaging rule, and for the directory {path} the \
+                 linker searches",
                 root.path
             ));
         }
@@ -390,7 +390,7 @@ pub fn stable_args(args: &[String], roots: &[Root], host: Host) -> Result<Vec<St
             });
         let Some((root, rest)) = deepest else {
             return refused(format!(
-                "the link names {path} ({arg}), under no directory of the ship rule"
+                "the link names {path} ({arg}), under no directory of the packaging rule"
             ));
         };
         out.push(format!("{}{}{rest}", &arg[..start], root.token));

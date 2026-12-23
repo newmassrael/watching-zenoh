@@ -4746,7 +4746,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         session.set_own_mapping_space(own_space);
         // R2862 — and the POSIX SHM resolver, for the reason the two installs
         // above give: until this round only tests called `set_shm_resolver`, so
-        // every shipped wz host negotiated SHM with a zenoh peer and then
+        // every in-tree wz host negotiated SHM with a zenoh peer and then
         // dropped each SHM payload it was sent. Upstream's reader carries the
         // POSIX client whenever `shared-memory` is built
         // (`commons/zenoh-shm/src/reader.rs` @ `let client = self`), and wz

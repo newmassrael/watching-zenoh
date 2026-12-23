@@ -7603,7 +7603,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// that role's ext chain, IDEMPOTENTLY: any prior auth ext is dropped first
     /// so a re-handshake's re-send never duplicates it (the slots persist across
     /// `reset_for_reopen`). `None` (no method contributes) just clears any stale
-    /// auth ext. The shipped methods' send stages are infallible; a fallible
+    /// auth ext. The in-tree methods' send stages are infallible; a fallible
     /// future method's failure would surface on the peer's recv-stage reject,
     /// not here, so a send-stage error is swallowed (no auth ext emitted).
     ///

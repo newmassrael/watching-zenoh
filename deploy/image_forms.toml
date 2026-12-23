@@ -7,7 +7,7 @@
 [[form]]
 name = "pico-client-coop-nostd"
 package = "wz-capi-pico"
-about = "The release's client library without `std`, on zenoh-pico's single-threaded arm."
+about = "The package's client library without `std`, on zenoh-pico's single-threaded arm."
 default_features = false
 features = ["os-host", "link-udp", "link-tcp", "single-thread"]
 image = "host-linux"
