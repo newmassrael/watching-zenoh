@@ -4,11 +4,13 @@
 //! This ABI's judgement of an endpoint's text, `<protocol>/<address>[?metadata][#config]`, before a
 //! session of the cooperative engine dials or listens on it: by the one reading the engine reads
 //! the text by (`wz_capi_coop::locator_text::endpoint_extent`) and the one text it keeps of it
-//! (`wz_capi_coop::open_source::row_text_into`), so the door and the engine cannot read an endpoint
+//! (`wz_capi_coop::open_source::RowText`), so the door and the engine cannot read an endpoint
 //! apart.
 
+use wz_capi_coop::open_source::RowText;
 use wz_session_core::caps::MAX_LOCATOR_LEN;
-use wz_session_core::endpoint::{read_endpoint, Scheme};
+use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
+#[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_directory::LocatorText;
 
 /// What an open asks a locator for, which tells its refusals apart ([`checked`]).
@@ -63,11 +65,22 @@ pub(crate) enum Side {
 /// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of
 /// 0 among them: a listen locator takes one under `listen-port-zero` on
 /// ([`Side::Listen`]).
+///
+/// What it answers of an endpoint it takes is the text of the endpoint's row, which the open hands
+/// the engine as it is, so the endpoint is read here once.
+pub(crate) fn checked(endpoint: &str, side: Side) -> Result<RowText<'_>, crate::result::ZResult> {
+    checked_view(endpoint, &read_endpoint(endpoint), side)
+}
+
+/// [`checked`] of `endpoint` of which `view` is the reading.
 // Out of line: an open judges each endpoint it was handed through it, and each judgement
 // inlined carried the reading of the scheme of its own.
 #[inline(never)]
-pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::ZResult> {
-    let view = read_endpoint(endpoint);
+pub(crate) fn checked_view<'a>(
+    endpoint: &'a str,
+    view: &EndpointView<'a>,
+    side: Side,
+) -> Result<RowText<'a>, crate::result::ZResult> {
     let unread = view.metadata_unread();
     // pico reads the scheme, the address and the metadata of an endpoint of any scheme before it
     // asks for a link, so one unread is refused as unread whether or not a link of the build takes
@@ -87,20 +100,20 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
     let judged = view.scheme.pico_config_keys().is_some() || view.scheme == Scheme::Dtls;
     #[cfg(not(feature = "link-dtls"))]
     let judged = view.scheme.pico_config_keys().is_some();
-    let read = match wz_capi_coop::locator_text::endpoint_extent(endpoint) {
-        read if !judged => read.unwrap_or(endpoint),
-        Some(read) if !unread => read,
-        _ if side == Side::Peer && !unread => {
-            return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
+    let row = if judged {
+        match RowText::read(endpoint, view) {
+            Some(row) if !unread => row,
+            _ if side == Side::Peer && !unread => {
+                return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
+            }
+            _ => return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID),
         }
-        _ => return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID),
+    } else {
+        RowText::whole(endpoint, view)
     };
     // Judged for every scheme here, where a refused endpoint is passed over for the next as pico's
     // walk passes over it: the assembly refuses the whole open for a text past its row.
-    let mut made = LocatorText::new();
-    let fits = wz_capi_coop::open_source::row_text_of(endpoint, read, &mut made)
-        .is_some_and(|handed| handed.len() <= MAX_LOCATOR_LEN);
-    if !fits {
+    if !row.fits(MAX_LOCATOR_LEN) {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
     // A unicast `udp/` endpoint nothing listens on names no link ([`Side::Listen`]); a group is
@@ -115,8 +128,12 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
     // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
     #[cfg(feature = "link-tls-psk")]
     if crate::tls_config::reads_tls_keys(view.scheme) {
-        crate::tls_config::LocatorTls::read_in(endpoint, &mut core::mem::MaybeUninit::uninit())
-            .link_locator(&mut LocatorText::new())?;
+        crate::tls_config::LocatorTls::read_in(
+            endpoint,
+            view,
+            &mut core::mem::MaybeUninit::uninit(),
+        )
+        .link_locator(&mut LocatorText::new())?;
     }
     let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
     let port_zero = matches!(
@@ -131,7 +148,7 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
             .host_port()
             .is_some_and(|(_, port)| port != 0 || port_zero);
     if named && (streams || side != Side::Peer) {
-        Ok(())
+        Ok(row)
     } else {
         Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
     }
@@ -175,7 +192,7 @@ fn link_built(scheme: Scheme) -> bool {
 /// [`checked`] of an endpoint asked for as a locator to dial, as the tests of the reading ask it.
 #[cfg(test)]
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
-    checked(endpoint, Side::Dial)
+    checked(endpoint, Side::Dial).map(|_| ())
 }
 
 #[cfg(test)]
@@ -206,6 +223,11 @@ mod tests {
             port_zero,
             udp: false,
         }
+    }
+
+    /// [`super::checked`] of `endpoint` for `side`, its row's text left out.
+    fn checked(endpoint: &str, side: Side) -> Result<(), ZResult> {
+        super::checked(endpoint, side).map(|_| ())
     }
 
     /// The check's answer to an endpoint pico's reading refuses with `code`: that code under
@@ -247,7 +269,8 @@ mod tests {
 
     /// The text the engine is handed of `written`.
     fn handed(written: &str) -> &str {
-        wz_capi_coop::locator_text::endpoint_extent(written).unwrap_or(written)
+        wz_capi_coop::locator_text::endpoint_extent(written, &read_endpoint(written))
+            .unwrap_or(written)
     }
 
     /// `read`, what pico's rule reads of `written`, under that rule, and `written` whole under
