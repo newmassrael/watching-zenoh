@@ -1532,14 +1532,14 @@ static REPLY_DEFAULTS: Defaults = Defaults::of::<z_query_reply_options_t>(image!
 /// (`zenoh/src/api/queryable.rs` @
 /// `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`), and a
 /// timestamp whose id names no clock is one upstream's cannot hold and no peer can read
-/// (`wz_session_core::sample::names_a_clock`).
+/// (`TimestampZid::names_a_clock`).
 fn reply_is_refused(
     query: &QueryMarshal,
     ke: &str,
     timestamp: Option<&wz_session_core::sample::TimestampHint>,
 ) -> bool {
     !reply_keyexpr_is_covered(query.keyexpr.text(), ke, query.anyke)
-        || timestamp.is_some_and(|stamp| !wz_session_core::sample::names_a_clock(&stamp.zid))
+        || timestamp.is_some_and(|stamp| !stamp.zid.names_a_clock())
 }
 
 /// Reply to a query (zenoh-c `z_query_reply`), consuming the payload.

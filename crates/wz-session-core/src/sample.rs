@@ -137,6 +137,12 @@ impl TimestampZid {
         self.bytes.get(..len).unwrap_or(&[])
     }
 
+    /// Whether the id names a clock, as [`names_a_clock`] judges its bytes: those past its length
+    /// are zero, so the sixteen are read as one word.
+    pub fn names_a_clock(&self) -> bool {
+        u128::from_ne_bytes(self.bytes) != 0
+    }
+
     /// The entity `eid` of the session this id names; `None` for the empty id, which names none.
     pub fn entity(&self, eid: u32) -> Option<EntityGlobalId> {
         EntityGlobalId::of_padded(self.bytes, self.len, eid)
@@ -284,10 +290,10 @@ impl TimestampHint {
     /// an outbound `MsgPut`/`MsgDel`. Mirrors the same byte-level
     /// shape (NTP64 `time` word + variable-length `zid` prefix).
     ///
-    /// `LengthOutOfRange` for an id that names no clock ([`names_a_clock`]), and for one the codec
-    /// cannot hold, which a hint made by [`Self::new`] never has.
+    /// `LengthOutOfRange` for an id that names no clock ([`TimestampZid::names_a_clock`]), and for
+    /// one the codec cannot hold, which a hint made by [`Self::new`] never has.
     pub fn to_codec(&self) -> Result<wz_codecs::lent::Timestamp<'_>, CodecError> {
-        if !names_a_clock(&self.zid) {
+        if !self.zid.names_a_clock() {
             return Err(CodecError::LengthOutOfRange);
         }
         Ok(wz_codecs::lent::Timestamp {
@@ -1692,6 +1698,7 @@ mod tests {
         ] {
             assert_eq!(names_a_clock(zid), names, "{zid:?}");
             let hint = TimestampHint::new(1, zid).expect("at most sixteen bytes");
+            assert_eq!(hint.zid.names_a_clock(), names, "{zid:?}");
             assert_eq!(hint.to_codec().is_ok(), names, "{zid:?}");
         }
     }

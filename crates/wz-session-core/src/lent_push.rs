@@ -534,7 +534,7 @@ fn lay_push(
         || stack.is_some_and(|stack| past_u32(stack.len()))
         || body
             .timestamp
-            .is_some_and(|stamp| !crate::sample::names_a_clock(stamp.zid_prefix()))
+            .is_some_and(|stamp| !stamp.zid.names_a_clock())
     {
         return Err(CodecError::LengthOutOfRange);
     }
