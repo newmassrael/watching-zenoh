@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of the zenoh family's event and cache, of the plugins' admin writes, of the scout and of the links over the host's own sockets no longer wait for time. The event's four waits read their flag round the listener by one body, so a notification that falls between the two is a case a test puts there, and one thread polls the waits that threads and sleeps stood for. A write to the admin space is judged when the put returns, and the end of a scout by the end of its callback. A link that only the host can give keeps its host test, which puts or asks once it is told of the match and has one guard against a stall. Which windows a scout asks in is held on a clock the tests move and is no longer timed over the host. Two test legs that built a form another leg builds are gone.
+'''
+changes = '''
+- crates/wz-zenoh-sync/src/event.rs: the four waits share one reading of the flag before and after the listener; the tests run on one thread, with the notification before the listener, the waiter woken and the close as cases
+- crates/wz-zenoh-sync/src/cache.rs: a version being updated is asked for from inside its update
+- crates/wz-zenoh/src/api/plugins.rs: a write is judged as the put returns, and a get by its end
+- crates/wz-zenoh/src/api/scouting.rs: the roles a scout asks for are read by one function of both engines and tested as such; two tests that timed the host are gone; a stopped scout is one whose callback is gone
+- crates/wz-zenoh/src/api/session/coop_engine/links.rs: a put or a get is made once, after the matching listener is told; peers are read after a put crossed; one stall guard
+- docs/deterministic-tests/system-layer.tsv: three pending rows are gone and four are rows of the host's own subject
+- scripts/lib/nondefault_test_legs.toml: the legs of the links and multilink modules are gone, as the leg of the admin bytes builds their form; the handshake leg stays, the only one of its form
+'''
+verification = '''
+- zenoh-sync, the event and the cache: 5 passed, 0 failed, at 102b3096ce3, whose crate the tip holds unchanged
+- zenoh on the cooperative engine with every link but vsock, the plugins, the scouting and the links: 35 passed, 0 failed, at 91fdb59e900
+- zenoh on the default engine with the plugins and the storage placement, the plugins and the scouting: 14 passed, 0 failed, at 91fdb59e900
+- clippy with warnings denied, all targets, of zenoh in the first of those forms and of zenoh-sync: exit 0
+- the static and the ported gates at 91fdb59e900: exit 0
+- not run: a defect put in for each changed test, held back while the fleet is full; the vsock link; clippy of zenoh by default; the whole library tests; the size of the images
+'''
+carry = '''
+The tests changed in this round are not yet shown to turn red on their defects. The clock is still read once by the event's tests, for a deadline that has passed. The scout's test of a second answer waits a second of the host's time, the first window of a scout.
+'''
