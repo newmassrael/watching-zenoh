@@ -130,3 +130,32 @@ session keeps one counter of the messages dropped for want of a chain buffer
 which outlives the face, read in `rx.n_dropped` of `CoopEngine::transport_stats`. The direct
 read counts it in the engine (`DirectSink::hand`), the round form in the session's round
 (`FaceDispatch`), and the report sums the two.
+
+## 8. Without the Router, every claim (2026-12-22)
+
+Sections 3 and 4 sized one pool for both forms. In the form without the Router (the zenoh-pico
+preset, policy `reassembly-router` off) that was a defect: zenoh-pico allocates a buffer for
+each peer and each reliability at a message's first fragment
+(`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+`*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`) and drops a peer only when the allocator fails,
+so a peer-mode listener rejoins a message from each of its peers at once. Over a pool of 3, a
+listener whose faces each sent a fragmented message at once found the pool empty at the
+fourth face's first fragment, and the face form closes its session there (`Rejoin::NoBuffer` in
+`drive::fragment_in_face`, `session.close`, reason 0). The close came from concurrency alone,
+which the preset's contract does not allow.
+
+Decision: the session's table holds every chain its links and groups claim at once
+(`chains_claimed`: a link's own buffers one for each reliability, a member row's pair, a Router's
+slots and its kept message where the build may hold one), and the plan is refused rather than
+laid out short of it. A link that rejoins in its own buffers so never finds the table empty:
+`Rejoin::NoBuffer` in the face form is left to a staging that has no table, and on use, to a
+buffer the allocator refuses, as in zenoh-pico. `REASSEMBLY_CHAINS` is the part of the table a
+session whose policy `reassembly-router` is on lends its Routers (`TransportRows::lent_chains`),
+so sections 3 to 5 hold for that form unchanged.
+
+Memory. The table is a span of the session's one block, which the open takes zeroed of the
+allocator; laying it writes only its 16-byte record, and a buffer's pages are first written by
+the fragment staged into it. Its free list hands back the buffer given back last, so the pages a
+host makes resident follow the chains open at once, not the faces. The reservation grows back to
+section 1's reckoning (a buffer for each claim of each face the session may hold); the door's
+reassembly row reports it, its basis the faces and the group members.
