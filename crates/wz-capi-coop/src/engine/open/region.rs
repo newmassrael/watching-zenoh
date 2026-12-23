@@ -317,7 +317,10 @@ pub(in crate::engine) fn lend_session<
             state.as_ptr(),
             limits,
             app_rows,
-            laid.span(plan.session().keys_at(), limits.key_arena_bytes()),
+            laid.span(
+                plan.keys_at(limits.key_arena_bytes()),
+                limits.key_arena_bytes(),
+            ),
         )
     };
     // Where the memory commits its pages in parts, the rows are committed here, before any table
