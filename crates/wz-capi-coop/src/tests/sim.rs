@@ -4385,20 +4385,42 @@ impl Sim {
     /// Run `beside` on this thread after each write a stream of the world takes bytes of, until
     /// [`Self::stop_beside_stream_writes`]: what a test reads at the moment a frame is on its way
     /// to the peer, before the call that sent it returns.
-    #[cfg(all(
-        feature = "transport-shm",
-        feature = "listen",
-        feature = "connectivity"
+    #[cfg(any(
+        all(
+            feature = "transport-shm",
+            feature = "listen",
+            feature = "connectivity"
+        ),
+        all(
+            wz_owners,
+            wz_face_places,
+            wz_runtime_link_owes,
+            feature = "driven-reader",
+            feature = "model",
+            feature = "listen",
+            feature = "push"
+        )
     ))]
     pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
         WORLD.with(|world| *world.beside_writes.borrow_mut() = Some(Box::new(beside)));
     }
 
     /// Run nothing more beside the world's stream writes ([`Self::beside_stream_writes`]).
-    #[cfg(all(
-        feature = "transport-shm",
-        feature = "listen",
-        feature = "connectivity"
+    #[cfg(any(
+        all(
+            feature = "transport-shm",
+            feature = "listen",
+            feature = "connectivity"
+        ),
+        all(
+            wz_owners,
+            wz_face_places,
+            wz_runtime_link_owes,
+            feature = "driven-reader",
+            feature = "model",
+            feature = "listen",
+            feature = "push"
+        )
     ))]
     pub(super) fn stop_beside_stream_writes(&self) {
         WORLD.with(|world| world.beside_writes.borrow_mut().take());
@@ -5224,18 +5246,8 @@ fn turn_owners(turned: &RefCell<Vec<TurnedOwner>>, pool: PoolKey, clock: &SetClo
     let now_us = clock.now_us();
     for at in owners.iter_mut().filter(|at| !at.ended) {
         let ends = at.set.is_none_or(|set| net.state().set_ready(set));
-        if !ends && now_us < at.due_us {
-            continue;
-        }
-        match at.owner.turn(&mut waits) {
-            DrivenTurn::Wait { ms } => {
-                at.set = waits.iter().find_map(|wait| match *wait {
-                    DriveHandle::Set { handle } => Some(handle),
-                    _ => None,
-                });
-                at.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
-            }
-            DrivenTurn::Stopped => at.ended = true,
+        if ends || now_us >= at.due_us {
+            at.turn(now_us, &mut waits);
         }
     }
 }
@@ -5243,12 +5255,30 @@ fn turn_owners(turned: &RefCell<Vec<TurnedOwner>>, pool: PoolKey, clock: &SetClo
 /// An owner of a team the world turns (`Sim::hand_team`): the set its last turn named and the
 /// clock's reading its wait is bounded at, and whether it ended.
 #[cfg(all(wz_owners, feature = "driven-reader"))]
-struct TurnedOwner {
+pub(super) struct TurnedOwner {
     owner: Box<dyn DrivenOwner>,
     /// `None` before its first turn, which is made at once.
     set: Option<usize>,
     due_us: u64,
     ended: bool,
+}
+
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+impl TurnedOwner {
+    /// Turn the owner once, the clock reading `now_us`, and note what its next wait is on; the
+    /// handles are written into `waits`.
+    pub(super) fn turn(&mut self, now_us: u64, waits: &mut Vec<DriveHandle>) {
+        match self.owner.turn(waits) {
+            DrivenTurn::Wait { ms } => {
+                self.set = waits.iter().find_map(|wait| match *wait {
+                    DriveHandle::Set { handle } => Some(handle),
+                    _ => None,
+                });
+                self.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
+            }
+            DrivenTurn::Stopped => self.ended = true,
+        }
+    }
 }
 
 #[cfg(all(
@@ -5271,6 +5301,33 @@ struct TurnedOwner {
     )
 ))]
 impl TeamSession {
+    /// The one owner of the team, taken from the world for a thread of a search to turn
+    /// ([`TurnedOwner::turn`]): the world turns none until it is given back
+    /// ([`Self::give_owner_back`]).
+    #[cfg(all(
+        feature = "model",
+        feature = "push",
+        wz_face_places,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn take_owner(&self) -> TurnedOwner {
+        let mut owners = self.owners.borrow_mut();
+        assert_eq!(owners.len(), 1, "the team has one owner");
+        owners.remove(0)
+    }
+
+    /// Give the world back the owner [`Self::take_owner`] took, which it turns from here only
+    /// where the wait of its last turn would end.
+    #[cfg(all(
+        feature = "model",
+        feature = "push",
+        wz_face_places,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn give_owner_back(&self, owner: TurnedOwner) {
+        self.owners.borrow_mut().push(owner);
+    }
+
     /// How many owners its pool made.
     // Read by the tests of a joined link's owner alone (`tests::multilink_join`).
     #[cfg(all(

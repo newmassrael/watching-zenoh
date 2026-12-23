@@ -3986,17 +3986,6 @@ pub(crate) struct Takes {
     /// The faces of [`Self::faces_owned`] given back to the seat.
     #[cfg(wz_owners)]
     pub(crate) owned_given_back: core::sync::atomic::AtomicUsize,
-    /// Set by a test so that an owner whose pass gives faces back holds before the pool lets them
-    /// go, until cleared (`direct`).
-    #[cfg(all(wz_owners, feature = "std"))]
-    pub(crate) owner_backs_held: core::sync::atomic::AtomicBool,
-    /// Whether an owner was held so (`Takes::owner_backs_held`).
-    #[cfg(all(wz_owners, feature = "std"))]
-    pub(crate) owner_back_held: core::sync::atomic::AtomicBool,
-    /// Set by a test so that each step of a face that took input finds a send of another thread
-    /// under way on the face's link (`direct`), as a step finds one that holds the link's send half.
-    #[cfg(all(wz_owners, feature = "std", wz_face_places))]
-    pub(crate) sends_under_way: core::sync::atomic::AtomicBool,
     /// The passes of the seat whose program calls an owner of the pool took to make.
     #[cfg(wz_owners)]
     pub(crate) calls_owed: core::sync::atomic::AtomicUsize,

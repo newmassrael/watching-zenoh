@@ -53,7 +53,7 @@ crates/wz-capi-coop/src/tests/host_ws.rs	3
 crates/wz-capi-coop/src/tests/joins_host.rs	3
 crates/wz-capi-coop/src/tests/link_accessors_host.rs	3
 crates/wz-capi-coop/src/tests/link_facts_host.rs	4
-crates/wz-capi-coop/src/tests/listen_host.rs	91
+crates/wz-capi-coop/src/tests/listen_host.rs	88
 crates/wz-capi-coop/src/tests/multilink_join.rs	2
 crates/wz-capi-coop/src/tests/on_use_listen.rs	2
 crates/wz-capi-coop/src/tests/one_lock.rs	4
