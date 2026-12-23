@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A panic of wz's own between a row call's begin and its end leaves the call counted for good, and the session's close waits for it with no end. It is filed as debt-row-call-left-begun-by-an-unwind-hangs-close.
+'''
+changes = '''
+- atomic store: one inventory entry
+'''
+verification = '''
+- mnemosyne-cli validate-workspace: rc 0, inventory 458 to 459, no new orphan
+- read in the code at main; the hang was not reproduced on a shipped library
+'''
+carry = '''
+The S2 lane fixes it with a drop guard on the call in hand and the calls left in the room.
+'''
