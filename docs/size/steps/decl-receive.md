@@ -427,6 +427,14 @@ each function takes at its entry with its return address, and tell what a step m
   or the other. Every Declare's hand has both on its frame, though only a token's fills one. DRX-6 leaves
   the news's.
 - `walk_lent` is the receive lane's to write again, and no step of this note changes it.
+- **What is left (D, of that note's frames).** 6,864 B of the 9,816 lie above `walk_lent`, so `walk_lent` and all
+  below it have 1,328 B; they take 2,952. DRX-2b, DRX-5 and DRX-6 take about 400 of it (E, off the size
+  images), so about 1,220 stay to go.
+- **The largest is `walk_lent`**: 1,064 B in that note's build and 256 in the pdef image. At 256 about 420 would
+  stay (E): these steps do not bring the chain under by themselves.
+- `dispatch_declare_record` holds no key of its own, 624 B in the pdef image: a plane's key is written where the
+  table keeps it.
+- What more `declare` can give is chosen from its slots in the build that note reads, not from these images.
 - The page comes back only with the other four chains, so no step here is counted as RAM.
 
 ## 6. Steps
