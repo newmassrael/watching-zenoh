@@ -45,6 +45,35 @@ pub struct TimeOut_t {
     /// The tick count.
     pub xTimeOnEntering: TickType_t,
 }
+
+/// The kernel's tick rate, `configTICK_RATE_HZ` of the `FreeRTOSConfig.h` this build was given
+/// (`WZ_FREERTOS_CONFIG`), as the C compiler reads it there. `None` in a build given none, whose
+/// kernel is not known. An image names its rate by [`tick_rate_hz!`], which refuses that build.
+pub const TICK_RATE_HZ: Option<TickType_t> = include!(concat!(env!("OUT_DIR"), "/tick_rate.in"));
+
+/// The tick rate of the kernel this image is built for, a constant ([`TICK_RATE_HZ`]). A build
+/// given no kernel config does not compile: a clock at a guessed rate runs every timeout by the
+/// ratio of the two, with nothing failing.
+///
+/// ```ignore
+/// const TICK_HZ: u32 = freertos_sys::tick_rate_hz!();
+/// ```
+#[macro_export]
+macro_rules! tick_rate_hz {
+    // `cfg!(doc)` expands in the caller's crate: its documentation runs no board and needs the
+    // type alone.
+    () => {
+        match $crate::TICK_RATE_HZ {
+            Some(rate) => rate,
+            None if cfg!(doc) => 1,
+            None => panic!(
+                "WZ_FREERTOS_CONFIG is not set: name the directory of the image's \
+                 FreeRTOSConfig.h, whose configTICK_RATE_HZ is the clock's rate"
+            ),
+        }
+    };
+}
+
 /// Opaque `TaskHandle_t` (pointer to the kernel's TCB).
 pub type TaskHandle_t = *mut c_void;
 /// Task entry point: `void (*)(void *)`.

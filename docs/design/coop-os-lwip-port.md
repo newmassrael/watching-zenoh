@@ -46,8 +46,8 @@ into the port and stays), **delete** (a body of the second engine, deleted with 
 | `datagram.rs:413-`, `links.rs:148-`, `stream.rs:442-`, `multicast_drive.rs:619-` | the tests of the bodies above | as their bodies | the port rows' tests move with them; the rest are deleted |
 
 The three other values of the port are already written and stay where they are:
-`crates/wz-runtime-freertos/src/lib.rs:53` `FreertosClock` (`ClockSource`, `:55`), `:114`
-`FreertosEntropy`, `:154` `FreertosEpoch`, and `:185` `FreertosAllocator`.
+`crates/wz-runtime-freertos/src/lib.rs:53` `FreertosClock` (`ClockSource`, `:55`), `:130`
+`FreertosEntropy`, `:170` `FreertosEpoch`, and `:201` `FreertosAllocator`.
 
 The port's bodies move into `wz-link-lwip`, lwIP's own crate, as Zephyr's sockets are
 `wz-runtime-zephyr`'s (`net.rs`, `stream.rs`): lwIP is the stack of a FreeRTOS image and of a
@@ -102,7 +102,7 @@ Each is stated by file and line; none is designed here.
   arm counts a link's handles in one task's form (`OneTask`), which they fit; the arm of many
   threads does not. It follows G1.
 - **G5, the random source.** `FreertosEntropy` reads the board's `xApplicationGetRandomNumber`
-  (`crates/wz-runtime-freertos/src/lib.rs:92-97`), the hook of FreeRTOS+TCP; zenoh-pico's
+  (`crates/wz-runtime-freertos/src/lib.rs:108-113`), the hook of FreeRTOS+TCP; zenoh-pico's
   `freertos_lwip` reads `LWIP_RAND()` (section 4). Both are a board's; which one the port names is
   stated with the port.
 - **G6, the heap.** `IpLinks` is of the heap form (`ip_stack.rs:248`, `alloc` and not
@@ -112,9 +112,10 @@ Each is stated by file and line; none is designed here.
   returns (`datagram.rs:357-360`): under `NO_SYS` nothing else moves the stack. zenoh-pico's read
   blocks in `lwip_select` for its timeout (section 4). A read task over `os-lwip` spins where
   zenoh-pico's sleeps until a datagram or the timeout.
-- **G8, the tick rate.** `os-zephyr` reads the kernel's tick rate from the image's build
-  (`coop_host.rs`, `tick_hz_from_build!`); `FreertosClock<TICK_HZ>` takes it as a constant
-  (`wz-runtime-freertos/src/lib.rs:47-53`), and no macro reads `configTICK_RATE_HZ`.
+- **G8, the tick rate: met.** `os-zephyr` reads the kernel's tick rate from the image's build
+  (`coop_host.rs`, `tick_hz_from_build!`), and `os-lwip` the `configTICK_RATE_HZ` of the config the
+  kernel is built with (`freertos_sys::tick_rate_hz!`, from `WZ_FREERTOS_CONFIG`). A build given no
+  config is refused, and so is a `FreertosClock<TICK_HZ>` of another rate than its kernel's.
 
 ## 4. zenoh-pico's lwIP port, line by line
 

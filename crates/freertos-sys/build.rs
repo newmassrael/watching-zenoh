@@ -27,7 +27,13 @@
 // Layer G CI lane — exactly as lwip-sys's port/cross-test is passed via
 // WZ_LWIP_PORT — never as an implicit default.
 
+// The rate of the kernel's tick is read from the same config, wherever one is given, a host build
+// too (`tick_rate.rs`), and handed to Rust as `TICK_RATE_HZ`; without one there is none to hand.
+
+mod tick_rate;
+
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 
 fn main() {
@@ -37,6 +43,33 @@ fn main() {
 
     println!("cargo:rerun-if-env-changed=TARGET");
     println!("cargo:rerun-if-env-changed=WZ_FREERTOS_CONFIG");
+    // The compiler of `tests/tick_rate.rs` is the host's.
+    println!("cargo:rustc-env=FREERTOS_SYS_HOST={host}");
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+
+    // Consumer-supplied config dir. Must contain FreeRTOSConfig.h — the kernel + ARM_CM3 port
+    // #include it.
+    let config = wz_freertos_config.map(PathBuf::from);
+    let tick_rate_hz = config.as_ref().map(|config_inc| {
+        if !config_inc.join("FreeRTOSConfig.h").is_file() {
+            panic!(
+                "WZ_FREERTOS_CONFIG={} is missing FreeRTOSConfig.h \
+                 (e.g. crates/freertos-sys/port/cross-test for cross verification)",
+                config_inc.display()
+            );
+        }
+        println!("cargo:rerun-if-changed={}", config_inc.display());
+        let probe = manifest_dir.join("tick_rate_probe.c");
+        println!("cargo:rerun-if-changed={}", probe.display());
+        println!("cargo:rerun-if-changed=tick_rate.rs");
+        let compiler = cc::Build::new().get_compiler();
+        tick_rate::read(&compiler, &probe, config_inc, &out_dir)
+            .unwrap_or_else(|why| panic!("WZ_FREERTOS_CONFIG: {why}"))
+    });
+    fs::write(out_dir.join("tick_rate.in"), format!("{tick_rate_hz:?}"))
+        .expect("write tick_rate.in to OUT_DIR");
 
     // Bare-metal cross detection (the only context the ARM_CM3 port compiles in).
     let is_cross_bare_metal =
@@ -47,12 +80,12 @@ fn main() {
     // metadata-only (no rustc-link-lib), so no `-l freertos` at final link. The
     // FFI decls in src/lib.rs compile regardless; no consumer links them without
     // supplying the config.
-    if !(is_cross_bare_metal && wz_freertos_config.is_some()) {
+    let (true, Some(config_inc), Some(tick_rate_hz)) = (is_cross_bare_metal, config, tick_rate_hz)
+    else {
         println!("cargo:freertos_real_build=0");
         return;
-    }
+    };
 
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let kernel = manifest_dir
         .join("../../vendor/freertos-kernel")
         .canonicalize()
@@ -63,20 +96,6 @@ fn main() {
     let kernel_inc = kernel.join("include");
     let port_dir = kernel.join("portable/GCC/ARM_CM3");
     let heap = kernel.join("portable/MemMang/heap_4.c");
-
-    // Consumer-supplied config dir (presence guaranteed by the guard above).
-    // Must contain FreeRTOSConfig.h — the kernel + ARM_CM3 port #include it.
-    let config_inc = PathBuf::from(
-        wz_freertos_config.expect("guarded: real build implies WZ_FREERTOS_CONFIG is set"),
-    );
-    if !config_inc.join("FreeRTOSConfig.h").is_file() {
-        panic!(
-            "WZ_FREERTOS_CONFIG={} is missing FreeRTOSConfig.h \
-             (e.g. crates/freertos-sys/port/cross-test for cross verification)",
-            config_inc.display()
-        );
-    }
-    println!("cargo:rerun-if-changed={}", config_inc.display());
 
     let mut build = cc::Build::new();
     build
@@ -97,6 +116,7 @@ fn main() {
     let abi_check = manifest_dir.join("abi_check.c");
     println!("cargo:rerun-if-changed={}", abi_check.display());
     build.file(abi_check);
+    build.define("WZ_TICK_RATE_HZ", tick_rate_hz.to_string().as_str());
     build.file(&heap);
 
     // cc::Build derives arm-none-eabi-gcc + the -mcpu/-mthumb flags from TARGET

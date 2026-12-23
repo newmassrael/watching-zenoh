@@ -325,9 +325,9 @@ mod zephyr_host {
 mod lwip_host {
     use wz_link_lwip::LwipLink;
 
-    /// The kernel's tick rate, `configTICK_RATE_HZ` of the FreeRTOS images this tree builds
-    /// (`deploy/mcu-freertos-demo/FreeRTOSConfig.h`, `crates/freertos-sys/port/cross-test`).
-    pub(crate) const TICK_HZ: u32 = 1000;
+    /// The kernel's tick rate as the image's `FreeRTOSConfig.h` states it (`WZ_FREERTOS_CONFIG`),
+    /// so the clock is the kernel's and not a number written here.
+    pub(crate) const TICK_HZ: u32 = freertos_sys::tick_rate_hz!();
 
     /// The receive buffer of a `tcp/` connection, which `LwipTcpSocket::connect` refuses below the
     /// receive window lwIP advertises: above the window of every port of `lwip-sys` (two segments
