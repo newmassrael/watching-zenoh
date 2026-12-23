@@ -120,7 +120,7 @@ use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
-    LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
+    LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RecordsPlace, RowLink,
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
@@ -154,6 +154,115 @@ mod row_site;
 /// lent to a walk that is one body for the asking and the sending.
 #[cfg(all(wz_face_places, feature = "push", wz_promises))]
 type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
+
+/// What a walk of a publish's faces sends each face it reaches, under the hold of the face's place
+/// (`Session::face_leg`): a put's pass sends its own leg (`PassLeg`), sent in the pass's frame, and
+/// a leg lent under the faces' promises or a test's closure is sent as any `FnMut` is. What the
+/// pass gathers over its faces (`P`, a put's the faces it found no room on) is its caller's, lent
+/// to each face's send, so no leg keeps it.
+#[cfg(wz_face_writes)]
+pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Sized> {
+    /// Send the leg on the face whose place `tx` holds, what the pass gathers in `pass`: what its
+    /// send failed with, else `Ok(0)`.
+    fn send(&mut self, tx: FaceTx<'_, C, D>, pass: &mut P) -> Result<usize, FanoutError>;
+}
+
+#[cfg(wz_face_writes)]
+impl<C, D, F> FaceLeg<C, D, ()> for F
+where
+    C: ClockSource + 'static,
+    D: ?Sized + DynSink,
+    F: FnMut(FaceTx<'_, C, D>) -> Result<usize, FanoutError> + ?Sized,
+{
+    #[inline(always)]
+    fn send(&mut self, tx: FaceTx<'_, C, D>, _: &mut ()) -> Result<usize, FanoutError> {
+        self(tx)
+    }
+}
+
+/// What a walk of a publish's faces' legs keeps from one face to the next
+/// (`Session::walk_face_legs`): whether the publish may be dropped and is judged on all of its
+/// faces together (`whole`), whether the next face's place is tried rather than waited for, and the
+/// last leg's failure, a small value apart from the answer, so the walk keeps no `Result` of a leg
+/// to copy each face.
+#[cfg(wz_face_writes)]
+struct PlaceWalk {
+    droppable: bool,
+    whole: bool,
+    tries: bool,
+    failed: Option<FanoutError>,
+    #[cfg(wz_behind_waiters)]
+    behind: BehindWaiters,
+}
+
+/// The places a set of faces names, lowest first (`Session::set_places`): the word being taken
+/// and the place its lowest bit stands for, the words left, and where a set of every face ends.
+#[cfg(wz_face_writes)]
+struct SetPlaces<'s> {
+    words: core::slice::Iter<'s, u64>,
+    word: u64,
+    base: usize,
+    next: usize,
+    every_to: usize,
+}
+
+#[cfg(wz_face_writes)]
+impl<'s> SetPlaces<'s> {
+    /// The places of `words`, the set's bits, and past them every place below `every_to`, the
+    /// end of a set of every face (none of a set named by its bits). The first word is taken here,
+    /// so a set of one word is walked by its bits alone and ends at the first look past them.
+    #[inline(always)]
+    fn over(words: &'s [u64], every_to: usize) -> Self {
+        let (word, rest) = match words.split_first() {
+            Some((first, rest)) => (*first, rest),
+            None => (places_below(every_to), &[][..]),
+        };
+        Self {
+            words: rest.iter(),
+            word,
+            base: 0,
+            next: u64::BITS as usize,
+            every_to,
+        }
+    }
+}
+
+#[cfg(wz_face_writes)]
+impl Iterator for SetPlaces<'_> {
+    type Item = usize;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<usize> {
+        loop {
+            if self.word != 0 {
+                let at = self.base.wrapping_add(self.word.trailing_zeros() as usize);
+                self.word &= self.word.wrapping_sub(1);
+                return Some(at);
+            }
+            self.word = match self.words.next() {
+                Some(word) => *word,
+                None => match self.every_to.saturating_sub(self.next) {
+                    0 => return None,
+                    left => places_below(left),
+                },
+            };
+            self.base = self.next;
+            self.next = self.next.wrapping_add(64);
+        }
+    }
+}
+
+/// The word of a set of every face whose first `left` places are rows of the walk, past the words
+/// of the set: every bit where `left` is a word's width or more.
+#[cfg(wz_face_writes)]
+#[inline(always)]
+fn places_below(left: usize) -> u64 {
+    if left >= u64::BITS as usize {
+        u64::MAX
+    } else {
+        !u64::MAX.wrapping_shl(left as u32)
+    }
+}
 
 pub(super) use row_site::PlaceKey;
 pub(super) use row_site::RowSite;
@@ -1020,7 +1129,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Request dispatched now: one the link owes nothing before, one whose key does not
     /// resolve, which its dispatch answers as it comes, and one of a session that keeps none, whose
     /// walk left it where it lay if it was to wait (`Self::leaves_request`).
+    // Out of line: the key's room lies in this frame alone, not in the frame of every Request's
+    // hand.
     #[cfg(wz_owes_answers)]
+    #[inline(never)]
     fn keep_request(
         &mut self,
         mut held: LiveCore<'a, L, C, Abi>,
@@ -2547,6 +2659,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owes_unkept()
     }
 
+    /// A link's Request is lent once the walk of its frame has returned
+    /// (`wz_session_core::drive`), so what its queryables and subscribers are called with runs on
+    /// none of the walk's frames. A group's walk lends none apart: it hands its members' Requests
+    /// as it reads them.
+    #[cfg(any(feature = "queryable", feature = "push"))]
+    fn hands_requests_apart(&self) -> bool {
+        true
+    }
+
     // A group's frame ends as a link's does: a member's answer was written as its record was
     // handed, under the row's send place, so the end owes nothing the step's lock keeps out but
     // the answers its frame put off (`Self::answer_put_off`).
@@ -3797,12 +3918,54 @@ pub(super) type RowSlot<L, C, Abi> = StateLock<Confined<RowRead<L, C, Abi>>>;
 // Held in place in the row's read slot for the row's life and never moved by value, as the
 // `Option` it replaces was; a build with no group weighs the link's records against no data,
 // and boxing them would take the heap once per row, which a row's making never does.
+// Laid out by its tag (`repr(u8)`), so a link's records are written where the row keeps them
+// (`Self::link_place`).
 #[allow(clippy::large_enum_variant)]
+#[repr(u8)]
 pub(super) enum RowRecords<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    Empty,
-    Link(LinkRecords<C, SinkOf<L>, Abi>),
+    Empty = ROW_EMPTY,
+    Link(LinkRecords<C, SinkOf<L>, Abi>) = ROW_LINK,
     #[cfg(feature = "group")]
-    Group(super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>),
+    Group(super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>) = 2,
+}
+
+/// The tag of [`RowRecords::Empty`].
+const ROW_EMPTY: u8 = 0;
+/// The tag of [`RowRecords::Link`].
+const ROW_LINK: u8 = 1;
+
+/// A variant of an enum laid out by its tag (`repr(u8)`) whose one field is of the type `P`, as
+/// the representation lays it: a `repr(C)` struct of the tag and then the field.
+#[repr(C)]
+struct TagLaid<P> {
+    tag: u8,
+    field: P,
+}
+
+/// The place of the one field `P` of the variant whose constructor is `_variant`, of the enum at
+/// `this`, which is laid out by its tag (`repr(u8)`), whatever variant it holds: written while
+/// `this` holds a variant of no field, whose padding it is, it leaves that value whole. The
+/// constructor's type says the field is a `P`; the variant is made of its place and its tag
+/// (`write_tag`), never by the constructor's call.
+///
+/// # Safety
+///
+/// `E` is `repr(u8)` and `_variant` is the constructor of one of its variants.
+unsafe fn field_place<E, P>(this: *mut E, _variant: fn(P) -> E) -> *mut core::mem::MaybeUninit<P> {
+    // SAFETY: by the caller's contract the variant is laid out as `TagLaid<P>` (RFC 2195), and a
+    // `MaybeUninit<P>` as a `P`.
+    unsafe { core::ptr::addr_of_mut!((*this.cast::<TagLaid<core::mem::MaybeUninit<P>>>()).field) }
+}
+
+/// Write `tag` as the tag of the enum at `this`, laid out by its tag (`repr(u8)`).
+///
+/// # Safety
+///
+/// `E` is `repr(u8)`, `tag` is the tag of one of its variants, and every field of that variant
+/// is whole at its place.
+unsafe fn write_tag<E>(this: *mut E, tag: u8) {
+    // SAFETY: the tag is the first byte of every variant (`TagLaid`); the caller's contract.
+    unsafe { this.cast::<u8>().write(tag) }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowRecords<L, C, Abi> {
@@ -3813,6 +3976,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
             Self::Link(records) => Some(records),
             _ => None,
         }
+    }
+
+    /// The place a link's records are made in, where the row keeps them, so they are never a value
+    /// of the making's frames: the row holds none from here, what it held let go of, until
+    /// [`Self::hold_link`].
+    #[inline(always)]
+    fn link_place(&mut self) -> &mut core::mem::MaybeUninit<LinkRecords<C, SinkOf<L>, Abi>> {
+        *self = Self::Empty;
+        // SAFETY: `RowRecords` is `repr(u8)` and `Link`'s one field is the records; the place is
+        // borrowed from `self` for as long as the answer.
+        unsafe { &mut *field_place(self, Self::Link) }
+    }
+
+    /// The row holding the link's records written at [`Self::link_place`].
+    ///
+    /// # Safety
+    ///
+    /// The records were written whole there, and the row was not written since.
+    #[inline(always)]
+    unsafe fn hold_link(&mut self) {
+        debug_assert!(
+            matches!(self, Self::Empty),
+            "the row holds none while they are made"
+        );
+        // SAFETY: the caller's contract; `ROW_LINK` is `Link`'s tag.
+        unsafe { write_tag(self, ROW_LINK) }
     }
 
     /// Take a link's records out, where the row holds them, leaving none.
@@ -10112,6 +10301,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owners.hand(at, from, to, run)
     }
 
+    /// Whether row `at` is the owner `member`'s in the run `run`, and that run is the engine's
+    /// still. A row's mark holds the run's low bits alone (`owners::RUN_MARKS`), so a row given
+    /// as many runs later reads as this run's; the engine's run, read in full after the mark,
+    /// tells them apart: the run a mark was written in began before it was written.
+    #[cfg(wz_owners)]
+    pub(crate) fn owns_now(&self, at: usize, member: usize, run: usize) -> bool {
+        self.owners.owns(at, member, run) && !self.run_over(Some(run))
+    }
+
     /// One turn of the faces of the run `run` that the owner `member` holds (`mine`), `set` its
     /// set and `base` plus a row the key its wait answers the row by: a turn of each face the wait
     /// found ready (`came`), that holds input or owes its stack a write, or whose due came, made as
@@ -10170,7 +10368,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     pending = true;
                     continue;
                 };
-                if !self.owners.owns(owned.at, member, run) {
+                if !self.owns_now(owned.at, member, run) {
                     continue;
                 }
                 // Held by the owner's set from its first turn, under the slot it holds.
@@ -10184,7 +10382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 stepped = true;
                 let turned = self.group_turn(face, &mut held.0, &mut RowWalk::new(None), now_us);
-                if self.owners.owns(owned.at, member, run) {
+                if self.owns_now(owned.at, member, run) {
                     if self.group_entry(face, &held.0) != Some(on) {
                         gone.lend(owned.at);
                     } else {
@@ -10230,7 +10428,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 pending = true;
                 continue;
             };
-            if !self.owners.owns(owned.at, member, run) {
+            if !self.owns_now(owned.at, member, run) {
                 continue;
             }
             // Held by the owner's set from its first turn, under the slot it holds.
@@ -10268,7 +10466,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.owner_steps[1].fetch_add(1, Ordering::Release);
             // Let go of by a stop the turn made on this thread: the set holds it no more.
-            if self.owners.owns(owned.at, member, run) {
+            if self.owns_now(owned.at, member, run) {
                 if claims.iter().any(|claim| self.keeps_owned(claim, on)) {
                     #[cfg(wz_runtime_link_owes)]
                     let owes = face.site.facts().owes_write();
@@ -13555,6 +13753,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(walked)
     }
 
+    /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
+    /// its own, its read slot held as `slot`.
+    // Out of line: the view each kept Request is read into lies in this frame, apart from the
+    // turn's, which every record of the link's input is handed under.
+    #[cfg(wz_owes_answers)]
+    #[inline(never)]
+    fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
+        if let RowRecords::Link(records) = slot.beside_mut() {
+            DirectSink::link(
+                self,
+                face,
+                records,
+                #[cfg(feature = "query")]
+                0,
+                #[cfg(feature = "threads")]
+                None,
+            )
+            .hand_kept();
+        }
+    }
+
     /// The hand of a walk of the link's row whose records beside its receive are `records`
     /// (`Self::walk_read`), holding `held`, the session's lock the walk is made under where it
     /// holds one. `None` where the row holds no link's records: a group's hand is made with its
@@ -13695,19 +13914,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
         if !owes && debts.keeps_requests() {
-            if let RowRecords::Link(records) = slot.beside_mut() {
-                DirectSink::link(
-                    self,
-                    #[cfg(wz_owes_answers)]
-                    face,
-                    records,
-                    #[cfg(feature = "query")]
-                    0,
-                    #[cfg(feature = "threads")]
-                    None,
-                )
-                .hand_kept();
-            }
+            self.hand_kept_of(face, slot);
         }
         // Taken before the link is read, so what is sorted for it from here on is told anew. A face
         // its router does not read keeps it for the step that does.
@@ -14963,6 +15170,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.at(),
             endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),
         );
+        // The one value of the link's parameters, moved down to the link's actions, the endpoint's
+        // statements written over it on the way.
         let params = state.engine.link_params()?;
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = face.face_id(state).ok_or(TransportRefusal::NoEndpoint)?;
@@ -14972,7 +15181,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held_face = HeldFace::new(0, face_id);
         // The link's session is made under the session's lock, its pump in the row's receive
         // column, which the read that makes it holds.
-        let (place, stage) = slot.rx_mut().placing(&state.engine.face_chains);
+        let (rx, beside) = slot.parts_mut();
+        let (place, stage) = rx.placing(&state.engine.face_chains);
+        // The records each step of the link's session is handed are made where the row keeps
+        // them, not as a value of this frame; the row holds them once the link is whole.
+        let records = RecordsPlace::new(beside.link_place());
         // The link's session is made in the session's namespace and keeps it for its life, as
         // upstream's face takes it from its session's config at open.
         #[cfg(feature = "routing-namespace")]
@@ -15030,49 +15243,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 node: dialled_for(endpoint, state.engine.found_node()),
                 dial_role: face_id == DIAL_FACE,
             },
+            params,
             WireMaking {
-                params,
                 made_in,
                 local: &state.engine.local,
                 entropy: &mut state.engine.entropy,
                 clock: &state.engine.session_time,
                 timeouts: state.engine.config.timeouts,
             },
-            PumpPlace {
-                place,
-                stage,
-                // SAFETY: the row lies where it was made for the session's life, longer than any
-                // link it holds, and the word is written by the link it is lent to, as its form
-                // allows (`RowWord`); a link let go of may still have it read anew (a close's
-                // re-arm), which costs the next wait a read, and a read reads it only while the
-                // row's link is established (`DirectFace::word_due_us`).
-                #[cfg(any(feature = "listen", feature = "group"))]
-                due: Some(unsafe {
-                    wz_session_core::due_word::DueLend::new(NonNull::from(&face.words.due_word.0))
-                }),
-                #[cfg(not(any(feature = "listen", feature = "group")))]
-                due: None,
-                // SAFETY: the row lies where it was made for the engine's life
-                // (`DirectFace::init_at`), longer than any link it holds and than any permit of
-                // their promises, each held within a call on the engine; the word is made with the
-                // row and not made again while the row lives.
-                #[cfg(wz_runtime_room_promises)]
-                promises: Some(unsafe {
-                    wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
-                }),
-                // Every send of the link's session resolves it through the face's gate, which the
-                // drop of the last link retired.
-                gate: &face.words.gate.0,
-                // The room holds no session: the last link's went with its parts, dropped by the
-                // drop of the link above or, owed, before this placing was made.
-                session: face.session.place(),
-            },
+            (
+                PumpPlace {
+                    place,
+                    stage,
+                    // SAFETY: the row lies where it was made for the session's life, longer than any
+                    // link it holds, and the word is written by the link it is lent to, as its form
+                    // allows (`RowWord`); a link let go of may still have it read anew (a close's
+                    // re-arm), which costs the next wait a read, and a read reads it only while the
+                    // row's link is established (`DirectFace::word_due_us`).
+                    #[cfg(any(feature = "listen", feature = "group"))]
+                    due: Some(unsafe {
+                        wz_session_core::due_word::DueLend::new(NonNull::from(
+                            &face.words.due_word.0,
+                        ))
+                    }),
+                    #[cfg(not(any(feature = "listen", feature = "group")))]
+                    due: None,
+                    // SAFETY: the row lies where it was made for the engine's life
+                    // (`DirectFace::init_at`), longer than any link it holds and than any permit of
+                    // their promises, each held within a call on the engine; the word is made with the
+                    // row and not made again while the row lives.
+                    #[cfg(wz_runtime_room_promises)]
+                    promises: Some(unsafe {
+                        wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
+                    }),
+                    // Every send of the link's session resolves it through the face's gate, which the
+                    // drop of the last link retired.
+                    gate: &face.words.gate.0,
+                    // The room holds no session: the last link's went with its parts, dropped by the
+                    // drop of the link above or, owed, before this placing was made.
+                    session: face.session.place(),
+                },
+                records,
+            ),
         )?;
         let PlacedWire {
             session,
             input_wait: input,
             room_wait: room,
-            dispatch,
             record: _,
             held: link_cell,
         } = placed;
@@ -15094,7 +15311,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reads_key_ids = false;
         // What the face's set is told of its link, before the link carries anything.
         state.link_tables(held_face, TablesOf::Link { reads_key_ids });
-        *slot.beside_mut() = RowRecords::Link(dispatch);
+        // SAFETY: the making wrote the records whole at their place (`LinkCalls::wire_parts`), and
+        // nothing wrote the row since.
+        unsafe { slot.beside_mut().hold_link() };
         #[cfg(any(feature = "listen", feature = "group"))]
         self.direct.set_rests(face, false);
         // No publish whose take came before is sent on the link the place is given now: the
@@ -16223,14 +16442,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// to, else `Ok(0)`. What a test counts the legs of a publish by.
     #[cfg(all(wz_face_places, test, feature = "std"))]
     #[inline(always)]
-    pub(super) fn on_face_legs(
+    pub(super) fn on_face_legs<P: ?Sized>(
         &self,
         droppable: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
+        pass: &mut P,
     ) -> Result<usize, FanoutError> {
-        self.walk_face_legs(droppable, false, reached, again, leg)
+        self.walk_face_legs(droppable, false, reached, again, leg, pass)
     }
 
     /// [`Self::on_face_legs`], a droppable publish judged on all of its faces together where
@@ -16239,99 +16459,133 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// after it is waited for, as it was judged before (`Self::held_past_first`).
     #[cfg(wz_face_writes)]
     #[inline(always)]
-    pub(super) fn walk_face_legs(
+    pub(super) fn walk_face_legs<P: ?Sized>(
         &self,
         droppable: bool,
         whole: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
+        pass: &mut P,
     ) -> Result<usize, FanoutError> {
-        let mut tries = droppable;
-        // The last leg's failure, a small value apart from the answer: the answer of a walk that
-        // fails no leg is `Ok(0)`, so the walk keeps no `Result` of the leg's to copy each face.
-        let mut failed = None;
-        // A face a blocking send waits on for its room is passed over by a droppable leg before
-        // its place is taken (`BehindWaiters`): the room the
-        // wait is for is not given to the droppable send that happens to look first.
-        #[cfg(wz_behind_waiters)]
-        let mut behind = BehindWaiters::new(droppable && !whole, self.wait_before_drop_us);
+        let mut walk = self.place_walk(droppable, whole);
         // The faces are walked by the bits of the set the pass is for, those a pass after the first
-        // offers the leg again to or else those the take found up, a word copied once and its bits
-        // taken lowest first, and no other row is read, as zenoh-pico's put reads its one
-        // transport and walks no table. A set that stands for every face names no place by its
-        // bits: it has no words to walk, and its places are the masks past them, every row the
-        // walk reaches up to the last made; a set of words reads no mask, and its end ends the walk.
-        let walked = again.unwrap_or(reached);
-        let (words, every_to): (&[u64], usize) = if walked.is_every() {
+        // offers the leg again to or else those the take found up (`Self::set_places`), and no
+        // other row is read, as zenoh-pico's put reads its one transport and walks no table: a set
+        // of one face is one turn of the walk.
+        for at in self.set_places(again.unwrap_or(reached)) {
+            if let Some(ended) = self.send_on_place(&mut walk, at, reached, again, leg, pass) {
+                return ended;
+            }
+        }
+        self.walk_ends(&walk)
+    }
+
+    /// The places `walked` names, lowest first: a word of its bits copied once and its bits taken
+    /// lowest first, its end the end of the walk. A set that stands for every face names no place
+    /// by its bits: it has no words to walk, and its places are the masks past them, every row the
+    /// walk reaches up to the last made. The one walk of a set of faces, a pass's
+    /// (`Self::walk_face_legs`) and its judgement's on every face (`Self::held_past_first`).
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn set_places<'s>(&self, walked: &'s DroppedOn) -> SetPlaces<'s> {
+        if walked.is_every() {
             let to = self
                 .direct
                 .walked_at()
                 .last()
                 .map_or(0, |(at, _)| at.wrapping_add(1));
-            (&[], to)
+            SetPlaces::over(&[], to)
         } else {
-            (walked.held(), 0)
-        };
-        let mut words = words.iter();
-        let mut next = 0usize;
-        loop {
-            let mut word = match words.next() {
-                Some(word) => *word,
-                None => match every_to.saturating_sub(next) {
-                    0 => break,
-                    left if left < 64 => !u64::MAX.wrapping_shl(left as u32),
-                    _ => u64::MAX,
-                },
-            };
-            let base = next;
-            next = next.wrapping_add(64);
-            while word != 0 {
-                let at = base.wrapping_add(word.trailing_zeros() as usize);
-                word &= word.wrapping_sub(1);
-                // Read in the walk, not through the store's one out-of-line read of a row: the
-                // walk reads one row a face it sends to.
-                let Some(face) = self.direct.store().get(at) else {
-                    continue;
-                };
-                // The place is one of the set walked, so the take's set names it unless a pass
-                // before chose it: what is left to ask of the face is when it took its link.
-                if !face.up_when_read(reached) || again.is_some_and(|_| !reached.contains(at)) {
-                    continue;
-                }
-                #[cfg(wz_behind_waiters)]
-                if behind.drops(&self.rooms, self.held_drop, at) {
-                    continue;
-                }
-                #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
-                self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-                let sent = match self.face_leg(tries, face, at, reached, leg) {
-                    Ok(None) => continue,
-                    Ok(Some(sent)) => {
-                        tries = droppable && !whole;
-                        sent
-                    }
-                    Err(told) => {
-                        let dropped = self.dropped_on_face(told);
-                        if whole {
-                            return dropped;
-                        }
-                        dropped
-                    }
-                };
-                if let Err(error) = sent {
-                    failed = Some(error);
-                }
-            }
+            SetPlaces::over(walked.held(), 0)
+        }
+    }
+
+    /// What a walk of a publish's faces' legs keeps from one face to the next
+    /// ([`Self::walk_face_legs`]), a `droppable` one judged on all of its faces where `whole`.
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn place_walk(&self, droppable: bool, whole: bool) -> PlaceWalk {
+        PlaceWalk {
+            droppable,
+            whole,
+            tries: droppable,
+            failed: None,
+            // A face a blocking send waits on for its room is passed over by a droppable leg
+            // before its place is taken (`BehindWaiters`): the room the wait is for is not given
+            // to the droppable send that happens to look first.
+            #[cfg(wz_behind_waiters)]
+            behind: BehindWaiters::new(droppable && !whole, self.wait_before_drop_us),
+        }
+    }
+
+    /// The leg of a walk on the face at place `at`, one of the set the walk is for
+    /// ([`Self::walk_face_legs`]): the one body every face of a publish's pass is sent its leg by,
+    /// under its own place (`Self::face_leg`). A face whose row is gone, whose link is not the one
+    /// the take that read `reached` found, which a pass before this one did not choose (`again`),
+    /// or behind whose waiter a droppable leg is passed over, is not sent it. `Some` of what the
+    /// walk answers where the leg's drop ends it, a publish judged whole dropped on this face.
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn send_on_place<P: ?Sized>(
+        &self,
+        walk: &mut PlaceWalk,
+        at: usize,
+        reached: &DroppedOn,
+        again: Option<&DroppedOn>,
+        leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
+        pass: &mut P,
+    ) -> Option<Result<usize, FanoutError>> {
+        // Read in the walk, not through the store's one out-of-line read of a row: the walk reads
+        // one row a face it sends to.
+        #[cfg(test)]
+        self.takes.rows_walked.fetch_add(1, Ordering::Relaxed);
+        let face = self.direct.store().get(at)?;
+        // The place is one of the set walked, so the take's set names it unless a pass before
+        // chose it: what is left to ask of the face is when it took its link.
+        if !face.up_when_read(reached) || again.is_some_and(|_| !reached.contains(at)) {
+            return None;
         }
         #[cfg(wz_behind_waiters)]
-        if let Some(told) = behind.dropped() {
+        if walk.behind.drops(&self.rooms, self.held_drop, at) {
+            return None;
+        }
+        #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
+        self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+        let sent = match self.face_leg(walk.tries, face, at, reached, leg, pass) {
+            Ok(None) => return None,
+            Ok(Some(sent)) => {
+                walk.tries = walk.droppable && !walk.whole;
+                sent
+            }
+            Err(told) => {
+                let dropped = self.dropped_on_face(told);
+                if walk.whole {
+                    return Some(dropped);
+                }
+                dropped
+            }
+        };
+        if let Err(error) = sent {
+            walk.failed = Some(error);
+        }
+        None
+    }
+
+    /// What a walk of a publish's faces' legs answers once every face of its set was walked
+    /// ([`Self::walk_face_legs`]): the last leg's failure, a drop told behind a waiter where no
+    /// leg failed, else `Ok(0)`.
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn walk_ends(&self, walk: &PlaceWalk) -> Result<usize, FanoutError> {
+        #[cfg(wz_behind_waiters)]
+        if let Some(told) = walk.behind.dropped() {
             self.count_unsent_drop();
-            if told && failed.is_none() {
-                failed = Some(FanoutError::HeldConduit);
+            if told && walk.failed.is_none() {
+                return Err(FanoutError::HeldConduit);
             }
         }
-        failed.map_or(Ok(0), Err)
+        walk.failed.map_or(Ok(0), Err)
     }
 
     /// [`Self::walk_face_legs`] for the legs of a put sent under its faces' promises, the asking's
@@ -16347,7 +16601,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&DroppedOn>,
         leg: &mut LentLeg<'_, C, L>,
     ) -> Result<usize, FanoutError> {
-        self.walk_face_legs(droppable, whole, reached, again, leg)
+        self.walk_face_legs(droppable, whole, reached, again, leg, &mut ())
     }
 
     /// The first pass of a droppable publish under `held-publish-drop = every-face`
@@ -16356,22 +16610,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// found up, past the first, judged by a try of its send place, as a droppable leg's first pass
     /// tries it (`Self::on_face_legs`), and nothing sent on any. The first is judged last, by the
     /// try its own leg is sent under (`Self::walk_face_legs`), so a publish to one face takes that
-    /// face's place once. `Some` of whether the caller is told where it is dropped, on every face,
-    /// counted once; `None` where every face past the first takes it.
+    /// face's place once. The faces are those the set's bits name (`Self::set_places`), so a set
+    /// of one face is judged by none past it. `Some` of whether the caller is told where it is
+    /// dropped, on every face, counted once; `None` where every face past the first takes it.
     #[cfg(all(wz_face_places, wz_drops_whole))]
     pub(super) fn held_past_first(&self, reached: &DroppedOn) -> Option<bool> {
         let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
         let mut told = None;
-        let walked = if behind.judges_whole(&self.rooms) {
-            None
-        } else {
-            Some(self.direct.walked_at())
-        };
+        let walked = (!behind.judges_whole(&self.rooms)).then(|| self.set_places(reached));
         let mut first = true;
-        for (at, face) in walked.into_iter().flatten() {
+        for at in walked.into_iter().flatten() {
+            let Some(face) = self.direct.store().get(at) else {
+                continue;
+            };
             if !face.reached_by(reached, at) || core::mem::take(&mut first) {
                 continue;
             }
+            #[cfg(test)]
+            self.takes.rows_walked.fetch_add(1, Ordering::Relaxed);
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             while let Lend::Held = face.site.try_lend(|_| ()) {
@@ -16456,7 +16712,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sent
             };
             let sent = self
-                .face_leg(droppable, face, at, reached, &mut leg)
+                .face_leg(droppable, face, at, reached, &mut leg, &mut ())
                 .unwrap_or_else(|told| Some(self.dropped_on_face(told)));
             if let Some(made) = offered {
                 passes.note(made);
@@ -16480,13 +16736,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// did not find up; `Err` as `Self::leg_place_of` answers it.
     #[cfg(wz_face_writes)]
     #[inline(always)]
-    fn face_leg(
+    fn face_leg<P: ?Sized>(
         &self,
         droppable: bool,
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
-        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
+        leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
+        pass: &mut P,
     ) -> Result<Option<Result<usize, FanoutError>>, bool> {
         let Some(mut send) = self.leg_place_of(face, at, droppable)? else {
             return Ok(None);
@@ -16498,16 +16755,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Let go of before the send, so the mark is cleared under the hold.
         #[cfg(wz_put_marks)]
         let _put = PutOnRow::enter(&face.words.put_holds);
-        Ok(Some(leg(FaceTx {
-            held: Held::Alone {
-                #[cfg(feature = "push")]
-                at,
-                face: &face.words.end,
-                #[cfg(all(wz_behind_waiters, feature = "queryable"))]
-                owes: &face.words.owes,
-                wire: send.tx().and_then(|tx| tx.wire()),
+        Ok(Some(leg.send(
+            FaceTx {
+                held: Held::Alone {
+                    #[cfg(feature = "push")]
+                    at,
+                    face: &face.words.end,
+                    #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+                    owes: &face.words.owes,
+                    wire: send.tx().and_then(|tx| tx.wire()),
+                },
             },
-        })))
+            pass,
+        )))
     }
 
     /// The send place of `row`, a face's or a group's, at place `at`, held for one leg of a
@@ -17995,7 +18255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let faces =
                 self.faces_reached_on(wz_session_core::link_restriction::LinkRestriction::Any);
-            let _ = self.on_face_legs(false, &faces, None, &mut { leg });
+            let _ = self.on_face_legs(false, &faces, None, &mut { leg }, &mut ());
         }
         #[cfg(all(not(wz_face_places), not(wz_send_lock), not(wz_dial_alone)))]
         let _ = self.on_faces(false, leg, |_| Ok(0));
@@ -18036,10 +18296,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
     pub(crate) fn legs_of_pass(&self, reached: &DroppedOn, again: Option<&DroppedOn>) -> usize {
         let legs = core::cell::Cell::new(0);
-        let _ = self.on_face_legs(false, reached, again, &mut |_: LinkTxOf<'_, C, L>| {
-            legs.set(legs.get() + 1);
-            Ok(0)
-        });
+        let _ = self.on_face_legs(
+            false,
+            reached,
+            again,
+            &mut |_: LinkTxOf<'_, C, L>| {
+                legs.set(legs.get() + 1);
+                Ok(0)
+            },
+            &mut (),
+        );
         legs.get()
     }
 
@@ -18817,6 +19083,38 @@ mod quiet_pass {
     }
 }
 
+#[cfg(test)]
+mod tag_laid_tests {
+    /// An enum laid out by its tag, of a variant of no field and one of a field, as
+    /// `super::RowRecords` is.
+    #[derive(Debug, PartialEq)]
+    #[repr(u8)]
+    enum Laid {
+        Empty = 0,
+        Held([u64; 4]) = 1,
+    }
+
+    /// A variant's one field written at its place while the enum holds its variant of no field,
+    /// and then the variant's tag, make the enum that variant with that field, and leave the
+    /// variant of no field whole meanwhile (`RowRecords::link_place`, `RowRecords::hold_link`).
+    /// Turned red by `field_place` answering a place other than the field's (`TagLaid`), or by
+    /// `write_tag` writing anything but the tag.
+    #[test]
+    fn a_field_written_at_its_place_and_then_its_tag_is_the_variant() {
+        let mut laid = Laid::Empty;
+        // SAFETY: `Laid` is `repr(u8)` and `Held`'s one field is a `[u64; 4]`.
+        unsafe { (*super::field_place(&mut laid, Laid::Held)).write([1, 2, 3, 4]) };
+        assert_eq!(
+            laid,
+            Laid::Empty,
+            "CONTROL: the field's bytes are the empty one's padding"
+        );
+        // SAFETY: `Held`'s tag is 1 and its field is whole.
+        unsafe { super::write_tag(&mut laid, 1) };
+        assert_eq!(laid, Laid::Held([1, 2, 3, 4]));
+    }
+}
+
 #[cfg(all(test, feature = "std"))]
 mod parts_size_tests {
     /// The bytes the parts of one link may take in the closed form of the host's links, the
@@ -19194,5 +19492,72 @@ mod took_tests {
         assert_eq!(Took::of_step(0, || true).read(), ReadTook::NoDatagram);
         assert_eq!(Took::of_step(0, || false).read(), ReadTook::Nothing);
         assert_eq!(Took::NONE.read(), ReadTook::Nothing, "a read of no step");
+    }
+}
+
+#[cfg(all(test, wz_face_writes))]
+mod set_places_walk {
+    use super::SetPlaces;
+
+    /// The places a walk of `words` and of every place below `every_to` names, in order, and
+    /// how many: at most eight are kept.
+    fn walked(words: &[u64], every_to: usize) -> ([usize; 8], usize) {
+        let mut at = [usize::MAX; 8];
+        let mut n = 0;
+        for place in SetPlaces::over(words, every_to) {
+            if let Some(slot) = at.get_mut(n) {
+                *slot = place;
+            }
+            n += 1;
+        }
+        (at, n)
+    }
+
+    /// A set of one word names its places by its bits and nothing past them. Turned red by a
+    /// walk that drops the first word's bits, that takes a word past the set, or that reads a
+    /// place of a set of every face into a set named by its bits.
+    #[test]
+    fn a_set_of_one_word_walks_its_bits_alone() {
+        assert_eq!(
+            walked(&[0b100], 0),
+            (
+                [
+                    2,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX,
+                    usize::MAX
+                ],
+                1
+            )
+        );
+        let (at, n) = walked(&[(1 << 0) | (1 << 63)], 0);
+        assert_eq!((n, at[0], at[1]), (2, 0, 63));
+        assert_eq!(walked(&[0], 0).1, 0, "an empty word names no place");
+        assert_eq!(walked(&[], 0).1, 0, "a set of no word names no place");
+    }
+
+    /// The places of a word past the first stand past its width. Turned red by a base that does
+    /// not step a word's width from one word to the next.
+    #[test]
+    fn a_set_of_two_words_walks_the_second_past_the_first() {
+        let (at, n) = walked(&[1 << 5, 1 << 1], 0);
+        assert_eq!((n, at[0], at[1]), (2, 5, 65));
+        let (at, n) = walked(&[0, 1], 0);
+        assert_eq!((n, at[0]), (1, 64));
+    }
+
+    /// A set of every face names every place below its end, past a word's width too. Turned red
+    /// by a mask that names a place at or past the end, or one that stops at the first word.
+    #[test]
+    fn a_set_of_every_face_walks_every_place_below_its_end() {
+        let (at, n) = walked(&[], 3);
+        assert_eq!((n, at[0], at[1], at[2]), (3, 0, 1, 2));
+        assert_eq!(walked(&[], 70).1, 70);
+        assert_eq!(walked(&[], 64).1, 64);
+        assert_eq!(walked(&[], 0).1, 0, "a table with no row made names none");
     }
 }

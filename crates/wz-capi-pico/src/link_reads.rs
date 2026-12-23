@@ -807,11 +807,11 @@ mod tests {
             let engine = crate::session::engine_ref(handle);
             let wire = match links {
                 Some(links) => crate::keyexpr::wire_key_on(
-                    loan,
+                    &*loan,
                     engine,
                     wz_session_core::link_restriction::RowLinks::keeping(links),
                 ),
-                None => crate::keyexpr::wire_key_of(loan, engine),
+                None => crate::keyexpr::wire_key_of(&*loan, engine),
             };
             wire.mapping_id
         }

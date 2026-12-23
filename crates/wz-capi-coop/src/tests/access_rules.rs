@@ -355,13 +355,13 @@ mod refused_asks {
             let mut opts = remote_get();
             opts.timeout_ms = 300_000;
 
-            let (issued, allowed) = ask(&engine, "lab/open/a", GetOf::Query(&opts.ask()));
+            let (issued, allowed) = ask(&engine, "lab/open/a", GetOf::Query(opts.ask()));
             assert_eq!(issued, Ok(1), "CONTROL: asked of the peer");
             sim.rest(&engine);
             assert_eq!(router.seen(|s| s.queries), 1, "CONTROL: the query went out");
             assert!(!allowed.lock().unwrap().ended, "CONTROL: it stands");
 
-            let (issued, denied) = ask(&engine, "lab/secret/a", GetOf::Query(&opts.ask()));
+            let (issued, denied) = ask(&engine, "lab/secret/a", GetOf::Query(opts.ask()));
             assert_eq!(issued, Ok(1), "the denied query is issued");
             sim.rest(&engine);
             assert_eq!(router.seen(|s| s.queries), 1, "nothing went out");

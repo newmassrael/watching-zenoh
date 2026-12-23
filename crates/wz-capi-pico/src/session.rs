@@ -978,25 +978,6 @@ pub(crate) unsafe fn session_handle<'a>(
     held_at(val)
 }
 
-/// The handle of a session a get is made on: `Z_ERR_NULL` when there is none,
-/// `_Z_ERR_SESSION_CLOSED` when it is closed, as pico's entry points answer both. One body every
-/// get calls, so the reading and its codes are not copied into each; a declaration reads its
-/// session with its key ([`declaration_prologue`]). Only a build with gets has one.
-///
-/// # Safety
-/// As [`session_handle`].
-#[cfg(feature = "query")]
-#[inline(never)]
-pub(crate) unsafe fn open_session_handle<'a>(
-    zs: *const z_loaned_session_t,
-) -> Result<&'a PicoSessionHandle, ZResult> {
-    let handle = session_handle(zs).ok_or(Z_ERR_NULL)?;
-    if handle.is_closed() {
-        return Err(Z_ERR_SESSION_CLOSED);
-    }
-    Ok(handle)
-}
-
 /// What a door that declares an entity does with a session that is closed.
 #[derive(Clone, Copy)]
 pub(crate) enum OnClosed {
@@ -1630,9 +1611,10 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
 /// opened), and what the open acts on once the config is admitted. The limits are written over
 /// `stated` where the caller holds them ([`resolve_open`]). `z_open` and the door that describes
 /// the open (`zext_config_get_device_requires`) read a config by this one body, so the door refuses
-/// what `z_open` refuses, with its code, in its order. Not inlined where both call it; a build
-/// without the door has `z_open`'s request its one caller, which holds it inline.
-#[cfg_attr(feature = "device-requires", inline(never))]
+/// what `z_open` refuses, with its code, in its order. Never inlined: its frame, the reading's
+/// iterators and the TLS material's on their way among it, has returned before the open's
+/// assembly runs under `place_session`'s.
+#[inline(never)]
 pub(crate) fn read_open<'cfg>(
     cfg: &'cfg ConfigState,
     stated: &mut crate::config_limits::Stated,
@@ -3737,7 +3719,7 @@ mod dial_set_tests {
 /// The unicast endpoints the open writes, where the door keeps them: `dial`, the endpoints the
 /// config states to connect to, in the order they are dialled ([`judged_endpoints`]), and `listen`,
 /// the one it states to listen on, each as the program wrote it: the engine writes of it what its
-/// row holds (`wz_capi_coop::open_source::row_text`, judged at `read_open`).
+/// row holds (`wz_capi_coop::open_source::row_text_into`, judged at `read_open`).
 fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
     listen: &'a Option<&'a str>,
@@ -9322,32 +9304,6 @@ mod session_place_tests {
         }
     }
 
-    /// The gets read their session through one body: an open session is read, and once closed it
-    /// is refused with pico's code for a closed session.
-    #[cfg(feature = "query")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_door_reads_an_open_session_and_refuses_a_closed_one() {
-        // SAFETY: every pointer is to a live owned value of this frame.
-        unsafe {
-            let mut session = listening_on_loopback();
-            assert!(open_session_handle(z_session_loan(&session)).is_ok());
-            assert_eq!(
-                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
-                Z_OK
-            );
-            assert_eq!(
-                open_session_handle(z_session_loan(&session)).err(),
-                Some(Z_ERR_SESSION_CLOSED)
-            );
-            z_session_drop(z_session_move(&mut session));
-        }
-    }
-
     /// A door that declares an entity reads the session, then the key, through one body: on an
     /// open session the key is judged whichever way the door treats a close; once the session is
     /// closed, a door that refuses a close answers `_Z_ERR_SESSION_CLOSED` before its key is read,
@@ -9414,27 +9370,8 @@ mod session_place_tests {
 }
 
 #[cfg(test)]
-mod open_session_handle_tests {
+mod no_session_tests {
     use super::*;
-
-    /// No session, and a session whose handle slot is empty, are `Z_ERR_NULL` to every get, whatever
-    /// engine the build has.
-    #[cfg(feature = "query")]
-    #[test]
-    fn no_session_is_refused_as_null() {
-        // SAFETY: a null pointer, and a loaned session of this frame whose slot is null.
-        unsafe {
-            assert_eq!(
-                open_session_handle(core::ptr::null()).err(),
-                Some(Z_ERR_NULL)
-            );
-            let empty = z_owned_session_t::null_value();
-            assert_eq!(
-                open_session_handle(z_session_loan(&empty)).err(),
-                Some(Z_ERR_NULL)
-            );
-        }
-    }
 
     /// No session is `Z_ERR_NULL` to a declaration whichever way it treats a close, before its
     /// key is read: a null key beside it is not judged. Turned red by `declaration_prologue`

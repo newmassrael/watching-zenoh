@@ -898,7 +898,7 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
             &wz_capi_port::GetOrder::plain(
                 keyexpr,
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&opts.ask()),
+                wz_capi_port::GetOf::Query(opts.ask()),
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -1631,6 +1631,103 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
     let after = turns();
     assert_ne!(pass(&[]), 0);
     assert_eq!(turns(), after, "CONTROL: a drained group is turned no more");
+    SessionDrive::close(&*engine);
+}
+
+/// A row's mark holds its run's low bits alone (`owners::RUN_MARKS`), so a row given to the same
+/// owner as many runs later reads by its mark as the earlier run's. An owner of the earlier run
+/// does not take it for its own: its compare reads the engine's run in full, and its pass, made
+/// after the engine moved on, turns nothing. CONTROL: the mark alone reads the later row as the
+/// earlier run's, and the owner of the later run turns it. Turned red by an owner's compare that
+/// reads the mark alone (`Session::owns_now` not asking `run_over`).
+#[cfg(all(wz_owners, target_os = "linux"))]
+#[test]
+fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_runs() {
+    use crate::engine::owners::{OwnedRun, PooledSession, RUN_MARKS};
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+    use wz_session_core::policy::ConcurrentReads;
+
+    const MEMBER: usize = 0;
+    // No read task was started, so the session's run of them is its first.
+    const RUN: usize = 0;
+    const LATER: usize = RUN + RUN_MARKS;
+
+    /// A set whose waits find nothing.
+    struct Silent;
+    impl ReadySet for Silent {
+        fn hold(&self, _on: WaitOn, _key: usize, _room: bool) -> bool {
+            true
+        }
+        fn let_go(&self, _on: WaitOn) {}
+        fn wake(&self) {}
+        fn wait(&self, _keys: &mut [usize], _timeout_ms: u32) -> usize {
+            0
+        }
+    }
+
+    let port = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| probe.local_addr())
+        .expect("a free port")
+        .port();
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_concurrent_reads(ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    let endpoint = format!("udp/224.0.0.1:{port}#iface=lo");
+    let engine = open_member_with(1, &endpoint, policy, |config| {
+        config.lease_ms = 240_000;
+        for group in &mut config.groups {
+            group.profile.lease_ms = 240_000;
+            group.profile.join_interval_ms = 60_000;
+        }
+    });
+    let faces = engine.groups_to_own();
+    assert_eq!(faces.len(), 1, "the one group's row may go to an owner");
+    let at = faces[0].at;
+    let owners = PooledSession::owners(&engine);
+    owners.give(at, MEMBER, RUN);
+    assert!(
+        engine.owns_now(at, MEMBER, RUN),
+        "CONTROL: the row is the run's"
+    );
+
+    engine.move_run_to(LATER);
+    owners.give(at, MEMBER, LATER);
+    assert!(
+        owners.owns(at, MEMBER, RUN),
+        "CONTROL: the mark alone reads the later row as the earlier run's"
+    );
+    assert!(
+        !engine.owns_now(at, MEMBER, RUN),
+        "not the earlier run's row"
+    );
+    assert!(engine.owns_now(at, MEMBER, LATER), "the later run's row");
+
+    let turns = || engine.takes.group_row_turns.load(SeqCst);
+    let before = turns();
+    let mut earlier = OwnedRun {
+        faces: faces.clone(),
+        ..OwnedRun::default()
+    };
+    let pass = PooledSession::own_pass(&engine, MEMBER, RUN, 0, &mut earlier, &[at], &Silent);
+    assert!(pass.wait_ms.is_none(), "the earlier run is over");
+    assert_eq!(
+        turns(),
+        before,
+        "the row is not turned as the earlier run's"
+    );
+    let mut later = OwnedRun {
+        faces,
+        ..OwnedRun::default()
+    };
+    let pass = PooledSession::own_pass(&engine, MEMBER, LATER, 0, &mut later, &[at], &Silent);
+    assert!(pass.wait_ms.is_some(), "CONTROL: the later run goes on");
+    assert_eq!(
+        turns() - before,
+        1,
+        "CONTROL: the later run's owner turns it"
+    );
     SessionDrive::close(&*engine);
 }
 

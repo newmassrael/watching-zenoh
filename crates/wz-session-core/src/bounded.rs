@@ -846,6 +846,17 @@ pub trait SeqGrow<T>: SeqBacking<T> {
     /// slot, so a large element is not a value of its own in the frame of the caller as it is
     /// when passed to [`Self::push`].
     fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool;
+    /// The next row, for `write` to build a value in where the sequence keeps it, counted as held
+    /// once `write` returns, and the value built; `None`, `write` not called, where the policy's
+    /// capacity is full or its memory refused the row. For a value too large to be one of its own
+    /// in a frame, which [`Self::push_with`] does not promise.
+    ///
+    /// # Safety
+    /// `write` leaves a whole `T` in the row it is handed, and does not unwind.
+    unsafe fn push_in_place(
+        &mut self,
+        write: impl FnOnce(&mut core::mem::MaybeUninit<T>),
+    ) -> Option<&mut T>;
     /// Grow or shorten to `len`, filling new slots with `fill`. The refusal is
     /// the policy's declared capacity, not whatever the backing happens to have
     /// room for.
@@ -1595,6 +1606,20 @@ impl<T> SeqGrow<T> for Vec<T> {
         }
         push_heap_row(self, make()).is_ok()
     }
+    unsafe fn push_in_place(
+        &mut self,
+        write: impl FnOnce(&mut core::mem::MaybeUninit<T>),
+    ) -> Option<&mut T> {
+        if self.try_reserve(1).is_err() {
+            return None;
+        }
+        let len = self.len();
+        write(self.spare_capacity_mut().first_mut()?);
+        // SAFETY: the caller's contract: `write` left a whole value in the first cell past the
+        // length.
+        unsafe { self.set_len(len.saturating_add(1)) };
+        self.last_mut()
+    }
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone,
@@ -1669,6 +1694,26 @@ impl<T, const N: usize> SeqGrow<T> for heapless::Vec<T, N> {
     }
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
         heapless::Vec::push(self, value).map_err(CapacityFull)
+    }
+    unsafe fn push_in_place(
+        &mut self,
+        write: impl FnOnce(&mut core::mem::MaybeUninit<T>),
+    ) -> Option<&mut T> {
+        let len = self.len();
+        if len == N {
+            return None;
+        }
+        // SAFETY: `len < N`, so the slot at `len` is inside the buffer and holds no value; a
+        // `MaybeUninit<T>` has the layout of `T`.
+        write(unsafe {
+            &mut *self
+                .as_mut_ptr()
+                .add(len)
+                .cast::<core::mem::MaybeUninit<T>>()
+        });
+        // SAFETY: the caller's contract: `write` left a whole value in the slot.
+        unsafe { self.set_len(len.wrapping_add(1)) };
+        self.last_mut()
     }
     fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
         let len = self.len();
@@ -1934,37 +1979,6 @@ impl<T, const N: usize> BoundedVec<T, N, Lent> {
         // `MaybeUninit<T>` is laid out as as many rows of `T`.
         unsafe { Self::lent_over(places.cast::<T>(), room) }
     }
-
-    /// The next row, for `write` to build a value in where the table keeps it, counted as held
-    /// once `write` returns, and the value built; `None`, `write` not called, when the table holds
-    /// every row it was lent. For a value too large to be one of its own in a frame, which
-    /// [`Self::push_with`] does not promise.
-    ///
-    /// # Safety
-    /// `write` leaves a whole `T` in the row it is handed, and does not unwind.
-    pub unsafe fn push_in_place(
-        &mut self,
-        write: impl FnOnce(&mut core::mem::MaybeUninit<T>),
-    ) -> Option<&mut T> {
-        let seq = &mut self.inner;
-        seq.refuse_unlent();
-        if seq.len == seq.room {
-            return None;
-        }
-        // SAFETY: `len < room`, so the row at `len` is one this table was lent and holds no
-        // value; a `MaybeUninit<T>` has the layout of `T`.
-        let row = unsafe {
-            &mut *seq
-                .rows()
-                .as_ptr()
-                .add(seq.len())
-                .cast::<core::mem::MaybeUninit<T>>()
-        };
-        write(&mut *row);
-        seq.len = seq.len.saturating_add(1);
-        // SAFETY: the caller's contract: `write` left a whole value in the row.
-        Some(unsafe { row.assume_init_mut() })
-    }
 }
 
 /// Where one pin of a table puts the calls it begins (`SessionTables::pin_subscribers`): how
@@ -2149,22 +2163,6 @@ impl<T, const N: usize> BoundedVec<T, N, OnUse> {
     pub fn count(&self) -> usize {
         self.inner.count()
     }
-
-    /// The next row, for `write` to build a value in where the table keeps it, counted as held
-    /// once `write` returns, and the value built: the table's rows taken now where none were, all of
-    /// its count at once, as its first push takes them. `None`, `write` not called, when the table
-    /// holds its count or the allocator refuses the rows. For a value too large to be one of its own
-    /// in a frame, as the lent policy's table builds one in place.
-    ///
-    /// # Safety
-    /// `write` leaves a whole `T` in the row it is handed, and does not unwind.
-    pub unsafe fn push_in_place(
-        &mut self,
-        write: impl FnOnce(&mut core::mem::MaybeUninit<T>),
-    ) -> Option<&mut T> {
-        // SAFETY: the caller's contract, which is the column's.
-        unsafe { self.inner.push_in_place(write) }
-    }
 }
 
 #[cfg(feature = "alloc")]
@@ -2258,6 +2256,24 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
         P: SeqsGrow,
     {
         P::grow(&mut self.inner).push_with(make)
+    }
+
+    /// The next row, for `write` to build a value in where the table keeps it, counted as held
+    /// once `write` returns, and the value built; `None`, `write` not called, when the table holds
+    /// every row it may, or its policy takes its rows now and the allocator refuses them. For a
+    /// value too large to be one of its own in a frame, which [`Self::push_with`] does not promise.
+    ///
+    /// # Safety
+    /// `write` leaves a whole `T` in the row it is handed, and does not unwind.
+    pub unsafe fn push_in_place(
+        &mut self,
+        write: impl FnOnce(&mut core::mem::MaybeUninit<T>),
+    ) -> Option<&mut T>
+    where
+        P: SeqsGrow,
+    {
+        // SAFETY: the caller's contract, which is the sequence's.
+        unsafe { P::grow(&mut self.inner).push_in_place(write) }
     }
 
     /// Remove and return the last entry, if any.
@@ -4356,6 +4372,28 @@ impl<T> SeqGrow<T> for LentSeq<T> {
             }
             None => Err(CapacityFull(value)),
         }
+    }
+    unsafe fn push_in_place(
+        &mut self,
+        write: impl FnOnce(&mut core::mem::MaybeUninit<T>),
+    ) -> Option<&mut T> {
+        self.refuse_unlent();
+        if self.len == self.room {
+            return None;
+        }
+        // SAFETY: `len < room`, so the row at `len` is one this table was lent and holds no
+        // value; a `MaybeUninit<T>` has the layout of `T`.
+        let row = unsafe {
+            &mut *self
+                .rows()
+                .as_ptr()
+                .add(self.len())
+                .cast::<core::mem::MaybeUninit<T>>()
+        };
+        write(&mut *row);
+        self.len = self.len.wrapping_add(1);
+        // SAFETY: the caller's contract: `write` left a whole value in the row.
+        Some(unsafe { row.assume_init_mut() })
     }
     fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
         self.refuse_unlent();
@@ -6839,6 +6877,47 @@ mod tests {
         assert!(refused.is_none(), "past the lent rows");
         assert!(!called, "and nothing was written");
         assert_eq!(v.as_ref(), &[15, 16], "CONTROL: in the order built");
+    }
+
+    /// A push in place on the static policy builds in the next slot of its `N` and refuses past
+    /// them with `write` not called, and on the heap's builds in the row it asked the heap for; each
+    /// hands back the value it built. Turned red by a slot written past the length it then sets, a
+    /// write called past the capacity, or a row handed back other than the one built.
+    #[test]
+    fn a_push_in_place_builds_in_place_on_the_static_and_the_heap_policies() {
+        let mut fixed: BoundedVec<u32, 2, Static> = BoundedVec::new_static();
+        for value in [1_u32, 2] {
+            // SAFETY: the closure writes a whole `u32` and does not unwind.
+            let held = unsafe {
+                fixed.push_in_place(|row| {
+                    row.write(value);
+                })
+            };
+            assert_eq!(held.copied(), Some(value), "the value built is handed back");
+        }
+        let mut called = false;
+        // SAFETY: as above; this closure is never called.
+        let refused = unsafe {
+            fixed.push_in_place(|row| {
+                called = true;
+                row.write(0);
+            })
+        };
+        assert!(refused.is_none(), "past the capacity");
+        assert!(!called, "and nothing was written");
+        assert_eq!(fixed.as_ref(), &[1, 2], "CONTROL: in the order built");
+        #[cfg(feature = "alloc")]
+        {
+            let mut grown: BoundedVec<u32, 2, Heap> = BoundedVec::new_heap();
+            // SAFETY: as above.
+            let held = unsafe {
+                grown.push_in_place(|row| {
+                    row.write(3);
+                })
+            };
+            assert_eq!(held.copied(), Some(3));
+            assert_eq!(grown.as_ref(), &[3], "CONTROL: the row is held");
+        }
     }
 
     /// A lent table holds the rows its open lent it, under the ceiling `N` its type names: the

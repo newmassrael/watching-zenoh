@@ -585,12 +585,9 @@ pub unsafe extern "C" fn z_liveliness_get(
     options: *mut z_liveliness_get_options_t,
 ) -> ZResult {
     guarded(|| {
-        crate::get::order_get(
-            crate::get::GetFrom::Liveliness {
-                on: crate::get::OnSession::of(zs, keyexpr),
-                options,
-            },
-            &[],
+        crate::get::snapshot_on_session(
+            crate::get::OnSession::of(zs, keyexpr),
+            options,
             callback,
             crate::get_end::GetExt::NONE,
         )

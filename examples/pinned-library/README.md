@@ -15,7 +15,7 @@ wz/                   wz, the repository's submodule (not carried in this tree)
 ```
 
 Everything else of the build is wz's and is read from the pinned checkout by path; nothing is
-copied (docs/design/capi-library-shipping.md, section 5).
+copied (docs/design/capi-library-build.md, section 5).
 
 Put wz under the workspace's root: cargo names a path dependency outside the root by its absolute
 path in every crate's `-C metadata`, so the library's bytes would differ with the directory it is

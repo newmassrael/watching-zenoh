@@ -1076,12 +1076,16 @@ pub(crate) fn issue_get(
     if let Some(never) = value {
         match never {}
     }
-    let query = wz_session_core::query_parts::QueryAsk {
-        owner,
-        ..opts.ask()
-    };
     let wire = wz_capi_port::WireKey::literal();
-    let order = wz_capi_port::GetOrder::plain(&keyexpr, &wire, wz_capi_port::GetOf::Query(&query));
+    // The query written where the order holds it, the one record of the get.
+    let order = wz_capi_port::GetOrder::plain(
+        &keyexpr,
+        &wire,
+        wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk {
+            owner,
+            ..opts.ask()
+        }),
+    );
     // Named by the trait: the cooperative engine has an issue of its own beside the port's.
     let issued = SessionApi::issue_get(engine, &order, token.map(TokenRef::shared), callback);
     get_answer(issued)

@@ -213,13 +213,15 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     // Forwarded, or every session over this link would find room on a stream that has none.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
+    #[inline(always)]
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         on_flow!(self, flow => flow.wait_for_room(priority, wait))
     }
 
     // Forwarded, or every session over this link asks for its slot apart from its room again.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
+    #[inline(always)]
     fn wait_for_room_lent(
         &self,
         class: Reliability,
@@ -270,7 +272,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
 
     // The slot and its memory in one answer of the variant's region: the parts the trait derives
     // it from by default are not asked of the body.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
+    #[inline(always)]
     fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
         on_flow!(self, flow => flow.tx_lend(want, priority))
     }
@@ -283,7 +286,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.tx_lend_promised(want, priority))
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
+    #[inline(always)]
     fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -315,7 +319,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
+    #[inline(always)]
     fn tx_offer(
         &self,
         slot: TxSlot,
@@ -395,7 +400,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
+    #[inline(always)]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_flow!(self, flow => flow.tx_slot_abort(slot))
     }

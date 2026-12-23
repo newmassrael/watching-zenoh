@@ -213,6 +213,15 @@ const OWED_JOBS: u8 = 8;
 /// The bits of a row's owner that name the owner's place; the run it was given in is above them.
 const PLACE_BITS: u32 = 8;
 
+/// How many runs a row's mark tells apart (`mark`): a run this many after another is marked as
+/// it is, which every compare of a mark pairs with the run read in full (`marked_alike`).
+pub(crate) const RUN_MARKS: usize = 1 << (u32::BITS - PLACE_BITS);
+
+/// Whether the runs `a` and `b` differ and a row's mark reads them as one.
+fn marked_alike(a: usize, b: usize) -> bool {
+    a != b && a % RUN_MARKS == b % RUN_MARKS
+}
+
 /// The owners a row's mark may name: the pool's places, and past them the tasks of the session's
 /// paths (`path_tasks`), which own rows of their own session alone.
 #[cfg(feature = "link-tasks")]
@@ -228,7 +237,7 @@ const _: () = assert!(MARKED < (1 << PLACE_BITS) - 1);
 fn mark(member: usize, run: usize) -> Option<u32> {
     let place = u32::try_from(member).ok().filter(|_| member < MARKED)?;
     // Only the run's low bits: the runs a row's owner is read across are next to each other.
-    let run = u32::try_from(run % (1 << (u32::BITS - PLACE_BITS))).ok()?;
+    let run = u32::try_from(run % RUN_MARKS).ok()?;
     Some((run << PLACE_BITS) | place)
 }
 
@@ -1872,7 +1881,7 @@ impl OwnerPool {
                 if let (Some(set), Some(on)) = (set, owned.on) {
                     set.let_go(on);
                 }
-                if owners.release(owned.at, me, run) {
+                if release_registered(&state.register, of, owners, owned.at, me) {
                     back.lend(owned.at);
                     released = released.saturating_add(1);
                 }
@@ -3859,7 +3868,7 @@ mod tests {
             !owners.release(MAX_FACE_SETS, 0, RUN),
             "no row past the table"
         );
-        let wrapped = RUN + (1 << 24);
+        let wrapped = RUN + super::RUN_MARKS;
         owners.give(7, 1, wrapped);
         assert!(owners.release(7, 1, RUN), "a run past the bits wraps");
     }

@@ -25,9 +25,9 @@
 //! pico's querier holds `(session, keyexpr, get options)` and each
 //! `z_querier_get` issues a query with them. wz's `Querier` is the same three
 //! fields (`wz-runtime-tokio/src/session/querier.rs`), so the C handle is that
-//! triple against the face registry, and `z_querier_get` delegates to the very
-//! body `z_get` uses (`crate::get::order_get`). Restating the get instead of
-//! sharing it would have put the `_anyke` selector normalisation and the
+//! triple against the face registry, and `z_querier_get` writes its query with the
+//! very helpers `z_get` uses (`crate::get::get_on_querier`). Restating them instead
+//! of sharing them would have put the `_anyke` selector normalisation and the
 //! receive-side reply gate in two places, and those two must agree or a reply is
 //! silently dropped.
 //!
@@ -53,7 +53,7 @@ use wz_session_core::session_tables::{FilterFacts, Plane};
 
 use crate::abi::{impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
-use crate::get::{z_moved_closure_reply_t, GetFrom, MovedAt};
+use crate::get::{z_moved_closure_reply_t, MovedAt};
 use crate::get::{z_query_consolidation_t, z_query_target_t};
 use crate::matching::{
     declare_on_filter, status_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
@@ -102,7 +102,7 @@ pub struct z_querier_options_t {
 /// without it the struct is the 24 B head). Both are HONOURED — `source_info`
 /// since R311y562, `cancellation_token` since R311y575, which is also when it
 /// stopped being a `c_void` that leaked one token per get. The two entry points
-/// describe the same query and share `crate::get::order_get`, so the
+/// describe the same query and share `crate::get::Moved`, so the
 /// cancellation semantics here are the same ones `z_get` has by construction
 /// rather than by a second implementation.
 #[repr(C)]
@@ -233,7 +233,10 @@ impl WriteFilter {
         // session `engine` holds, as the caller says.
         unsafe {
             crate::keyexpr::wire_key_of(
-                self.key_words().as_ptr().cast(),
+                &*self
+                    .key_words()
+                    .as_ptr()
+                    .cast::<crate::abi::z_loaned_keyexpr_t>(),
                 EngineHold::as_ref(engine),
             )
         }
@@ -448,8 +451,8 @@ crate::abi::retire_doors! {
     z_undeclare_querier(z_moved_querier_t => z_owned_querier_t) -> ZResult;
 }
 
-/// Issue a get through a querier (pico `z_querier_get`): a row of the one get body
-/// (`crate::get::order_get`).
+/// Issue a get through a querier (pico `z_querier_get`): its door
+/// (`crate::get::get_on_querier`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get(
     querier: *const z_loaned_querier_t,
@@ -477,11 +480,11 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
-    crate::get::order_get(
-        GetFrom::Querier { querier, options },
+    crate::get::get_on_querier(
+        querier,
+        options,
         crate::get::parameters_in(parameters, parameters_len),
         callback,
-        crate::get_end::GetExt::NONE,
     )
 }
 
@@ -844,7 +847,7 @@ mod handle_tests {
                     Some(text),
                     "lent as given"
                 );
-                let wire = crate::keyexpr::wire_key_of(lent, shared);
+                let wire = crate::keyexpr::wire_key_of(&*lent, shared);
                 assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
                 assert_eq!(
                     wire.names_in(text),
@@ -922,7 +925,7 @@ mod handle_tests {
                 "the loan lies in the filter's row"
             );
             assert_eq!(held.asked_key(), key);
-            let wire = crate::keyexpr::wire_key_of(lent, shared);
+            let wire = crate::keyexpr::wire_key_of(&*lent, shared);
             assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
             assert_eq!(
                 wire.names_in(key),

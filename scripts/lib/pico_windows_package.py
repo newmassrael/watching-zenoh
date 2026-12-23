@@ -733,7 +733,7 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py pairs
 # a capability with the build without it: wz's own doors, each to a size budget the owner
 # approves, and the behaviours of wz's own the release carries, each off until a session's policy
-# turns it on, each to a ratchet only (owner, 2026-12-03; docs/release-proof-pico-windows.md
+# turns it on, each to a ratchet only (owner, 2026-12-03; docs/pico-windows-proof.md
 # section 9.1 gives the reason each behaviour is on, carried or off). `--size-features` holds the release's features to the two
 # lists, so a feature the release gains without its rows is a finding where they are read.
 #
@@ -8051,7 +8051,7 @@ def sha256_line(archive: pathlib.Path) -> str:
 
 
 # The judgements `--release` holds every package it is about to attach to, beyond its files, its
-# build and its arm, each by the name the criterion of docs/release-proof-pico-windows.md that it
+# build and its arm, each by the name the criterion of docs/pico-windows-proof.md that it
 # proves cites (release judgement `<name>`); release_proof_ledger_gate.py reads this table, and a
 # criterion naming a judgement not in it proves nothing. A manual and the proof of its translation
 # are the package maker's, judged in the maker's own release.
@@ -11843,7 +11843,7 @@ def selftest() -> int:
     # docs/upstream-parity.md D9 rule 10), in bytes a door adds over the library without it, x64 and
     # x86, and switch-doors' of 2026-12-01 (its reading on the owner's Windows host and the gate's
     # tolerance beside it); every other door's is the owner's rule of 2026-12-03 (W04 of
-    # docs/release-proof-pico-windows.md): its reading on pc3-win at e184d6f6de, the bytes it adds
+    # docs/pico-windows-proof.md): its reading on pc3-win at e184d6f6de, the bytes it adds
     # over the like-for-like library of that width, times 1.025 and rounded up. A budget moves only
     # by the owner's ruling. The five doors of 2026-12-02 split off switch-doors and proto-text, each
     # read over its own base (`case_bases`: the closure it implies and each host it rides on), are

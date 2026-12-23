@@ -107,7 +107,7 @@ of `_z_mutex_*` and `_z_condvar_*`); text 642 (`text_out::decimal` 156, `hexadec
 the `write_str` implementations, which zenoh-pico does with snprintf); doors 4,650-7,750 (the
 guarantee census's G1 and G2 4,000-7,000, G3 about 500, G4 about 150, G5 under 100).
 
-**4.3 The image's Rust residue.** D8 (`docs/design/d8-rust-residue.md` section 3) aims to take
+**4.3 The image's Rust residue.** D8 (`docs/design/rust-only-residue.md` section 3) aims to take
 at least 7,500 B of the language runtime's classes; the floor left (panic paths, formatting, drop
 glue) is about 4 to 6.5 KB, the just share of Rust against C. Inlined language runtime by area,
 wz against zenoh-pico: sessions 83,631 against 62, doors 33,257, driver 24,106, codec 14,056,
@@ -151,7 +151,7 @@ rebuilt beside the session, two codec paths over one layout, wz's own locks and 
 
 ## 7. The lanes as they stood
 
-**7.1 Landed on main** (by Change-Id, at `7e1cd6bf3e`) [measured]: D1 0/25 (`docs/design/receive-one-reader.md` section 8, D1.2 -1 to -3, D1.3 -6 to -9, D1.5 -15 to -25, D1.6 -1 to -3 KB, acceptance twin -45 KB or more); D2 0/5, stopped (`docs/design/d2-multicast-one-transport.md` section 8, -27 to -43.7 KB); D3 not begun (`docs/design/d3-one-call-path.md`, D3-5 and D3-8 blocked, D3-10 waits for D1.6); D4 0/19 (`docs/design/declarations-sent-once.md`, -4 to -10 KB); D7 24/137 (`docs/design/d7-one-body-helpers.md`, .text -20,096 and -3,296, the SCE interpreter request); D8 0/11 (at least 7,500); D9 0/21 (`docs/design/entity-relation.md`, -8.7 to -14.5 KB, floor -5.8 KB); PO (D5) 1/153 (`docs/design/session-laid-out-by-build.md`, floors -13 KB, D5.6 measured +254); U1 0/158 (`docs/design/u1-one-session-core.md`, -51 to -81 KB, K3 and K4 stopped).
+**7.1 Landed on main** (by Change-Id, at `7e1cd6bf3e`) [measured]: D1 0/25 (`docs/design/receive-one-reader.md` section 8, D1.2 -1 to -3, D1.3 -6 to -9, D1.5 -15 to -25, D1.6 -1 to -3 KB, acceptance twin -45 KB or more); D2 0/5, stopped (`docs/design/multicast-one-transport.md` section 8, -27 to -43.7 KB); D3 not begun (`docs/design/one-call-path.md`, D3-5 and D3-8 blocked, D3-10 waits for D1.6); D4 0/19 (`docs/design/declarations-sent-once.md`, -4 to -10 KB); D7 24/137 (`docs/design/one-body-helpers.md`, .text -20,096 and -3,296, the SCE interpreter request); D8 0/11 (at least 7,500); D9 0/21 (`docs/design/entity-relation.md`, -8.7 to -14.5 KB, floor -5.8 KB); PO (D5) 1/153 (`docs/design/session-laid-out-by-build.md`, floors -13 KB, D5.6 measured +254); U1 0/158 (`docs/design/one-session-core.md`, -51 to -81 KB, K3 and K4 stopped).
 
 **7.2 Measured at each lane's tip** (tip less base, twin, B) [measured]:
 

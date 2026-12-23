@@ -188,7 +188,7 @@ Where it is judged, each at the point a unicast face already has:
   the group. The QoS overwrite rewrites a put and a query there. A refused send is not written,
   and is answered as a link's gate refusal is.
 - A node: its router holds no group face yet (`engine/router_role.rs` @
-  `type GroupTx = Infallible;`, `docs/design/t5-router-on-coop.md` section 2), so no point
+  `type GroupTx = Infallible;`, `docs/design/router-on-coop-engine.md` section 2), so no point
   judges its groups. An open of a node that states the policy on and joins a group is refused by
   the policy's name, rather than opening a node that enforces nothing where it was told to. The
   refusal goes when the router holds group faces (T4), whose chains then read the same policy.

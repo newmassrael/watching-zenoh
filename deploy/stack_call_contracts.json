@@ -1034,9 +1034,9 @@
     },
     {
       "id": "run-each-laid",
-      "where": {"file": "forge-runtime/src/table/layout.rs", "anchor": "f(slice.as_slice());"},
-      "callees": "bounded::write_walked::\\{closure#0\\}$",
-      "why": "a run laid out hands each of its slices to the function it is given (`FrameRun::each`, a `&mut dyn FnMut(&[u8])`): in these images that is the closure of the codec runtime's one write of a walked run (`bounded::write_walked`, one copy for each sink), which writes the slice to the sink, the only `FnMut(&[u8])` whose address the image holds"
+      "where": {"file": "forge-runtime/src/table/layout.rs", "anchor": "unsafe { (self.call)(self.context, bytes) }"},
+      "callees": "sce_forge_runtime::table::layout::hand$",
+      "why": "a walk hands each slice to the callback it is given (`OnBytes::call`, a closure's address and the one function `OnBytes::new` made for that closure's type, `layout::hand`, which calls it directly): a run laid out calls it once for each of its slices (`FrameRun::each`), and in these images the only closure lent to a walk is the codec runtime's one write of a walked run (`bounded::write_walked`, one copy for each sink), which writes the slice to the sink, so every `hand` the image holds is the one made for that closure"
     },
     {
       "id": "run-each-walked",
@@ -1046,7 +1046,7 @@
     },
     {
       "id": "write-walked-each",
-      "where": {"file": "forge-runtime/src/bounded.rs", "anchor": "walk.each(&mut |slice| {"},
+      "where": {"file": "forge-runtime/src/bounded.rs", "anchor": "walk.each(OnBytes::new(&mut |slice: &[u8]| {"},
       "callees": "FrameRun as sce_forge_runtime::table::layout::RunWalk>::each$",
       "why": "the codec runtime's one write of a run through its walker (`bounded::write_walked`, one copy for each sink, out of line by design: docs/adr/0204, decision 8 of the codec engine) asks the walker for its slices; the only walker whose table these images hold is a run, lent by `cold::put_run` (rule run-each-walked)"
     },

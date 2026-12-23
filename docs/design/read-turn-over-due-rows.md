@@ -79,7 +79,7 @@ Judgment of R2 ("`faces` and `once_rows` 15.6K beside `FacePlace`", the size not
 - The bytes R2 can free are the face site's second holder of a face's link. That is
   `FaceSite`/`FaceAt`/`Wire`, the lend path inlined at 93 sites, and `once_rows`'s lending at the
   open. They go only where the face row's L0 column holds the link under the one lock
-  (`session-tasks-system-job-ceilings.md` CP-T2, `u1-one-session-core.md` r3).
+  (`session-tasks-system-job-ceilings.md` CP-T2, `one-session-core.md` r3).
 - At most 9.1 K is line-owned there. What replaces it is the column's read and one wait over the
   rows (CP-T2's target: 1,500 / 900). So R2 is -4,000 to -6,000 at most, and only with U1 r3's
   record in the row. It is not a step of its own.

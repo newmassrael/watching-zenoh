@@ -240,7 +240,7 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| B1 | the table core: a changing operation lends its row and runs in one call (`u1-table-core.md` 3's T1 to T4 as far as they are not already one untyped body) | the typed halves inlined at every caller | -800 to -1,800 (the main session's reading of 2026-12-06; `u1-table-core.md`'s -6,500 to -11,500 counted copies that are one instance) | none | U1 table core |
+| B1 | the table core: a changing operation lends its row and runs in one call (`session-table-core.md` 3's T1 to T4 as far as they are not already one untyped body) | the typed halves inlined at every caller | -800 to -1,800 (the main session's reading of 2026-12-06; `session-table-core.md`'s -6,500 to -11,500 counted copies that are one instance) | none | U1 table core |
 | B2 | withdrawn: the slot map's `place`, `columns`, `lend_ref` and `at` one body each | none | 0: an out-of-line `place` costs what its call costs, as the slot map's step 3 showed when it read +233 B and +1,313 B and was refused | | none |
 | B3 | the engine and the session not generic over the link set, the socket, the dial, the group driver or the clock: the face row's L0 column holds a closed-enum link matched in one out-of-line body (or a table of functions) | none in a build of one link set: the engine is instantiated once (T4) | about 0 (the main session's reading of 2026-12-06: 57 `CoopEngine` symbols of one argument set, 3.1 KB of copies over one instance) | U3 TL1, A7 | structure, not size; U3 |
 
@@ -368,7 +368,7 @@ estimate, not set against MP11 alone. Order: D4a, D4c, D4d, then D5.
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1126-1132`) |
+| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `one-session-core.md:1126-1132`) |
 | E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | closed, 2026-12-13: the cooperative engine links no loop of `driver_loop` or `session_drive` (`run_session` 0 B, read at `31b7dd7981`); what is left of an executor is 89 B of empty rows |
 
 Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `driver_loop`, `session_drive`, `faces`): no two bodies of the tasks job do one job. `TransportState::open_group`'s 1,392 B are `state.rs` lines inlined into the group's open, a multicast job's work the line rule files under tasks.
@@ -381,7 +381,7 @@ Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `dri
 | F2 | codec | codec-scale S1 to S3, W3 to W6 | to 32,000 to 45,000 for the area (closure.md 3) | codec-scale, SCE |
 | F3 | codec | read where 12-05's +8,000 came from (the jump between `mlis-1204` and `int-batch-1204` coincides with the SCE pin `47a3e50b32b`) before F2 is priced again | 0 | this note's bisection (5.3) |
 | G1 | text, collections | `core::fmt` out of the twin: a panic without its message, text written by the core's writers | -6,000 to -8,000 (the panic handler's message read kept every panic's `fmt::Arguments`, `f64fee8057`; reading O: `core::fmt` 1,345, `fmt::num` 1,012, `str` 1,803, `memchr` 554, `unicode::printable` 395, `escape` 336) | open, 2026-12-14: `core::fmt`, `fmt::num`, `memchr` and `unicode` are 0 B in the twin (read at `31b7dd7981`), but zenoh-pico's bytes are not reached: at `aa274fe69f` the text job is 16,665 B against zenoh-pico's 10,041, 6,624 B left; five `fmt::Write` impls of the core's own writers are left, 140 B |
-| L | links, text | U3 -10,200 to -13,500 (`u3-closed-link-set.md` 8.4); edge-parity-2 LK1 to LK3 to 5,258 to 6,658 | U3, edge-parity-2 |
+| L | links, text | U3 -10,200 to -13,500 (`closed-link-set.md` 8.4); edge-parity-2 LK1 to LK3 to 5,258 to 6,658 | U3, edge-parity-2 |
 | V | doors | U2 (-28,300 to -38,400 whole, D1, G1 and W1 in part landed); edge-parity-2 DR1 to DR4, DK1, DS1 to 20,374 to 25,415 | U2, edge-parity-2 |
 | W | advanced | edge-parity-2 AV1 to AV3 to 21,519 to 28,737 | edge-parity-2 |
 | X | scouting | edge-parity-2 SW1, SW2 to 2,042 to 2,897 | edge-parity-2 |
@@ -405,7 +405,7 @@ here is an estimate from the line table, not a reading.
 | H5 | the matching listener one more kind in A1's one declare and undeclare (`matching-listener-entity-row.md`) | `undeclare_listener`, `publish_verdicts`, `unwatch` (of 4,462 B) | -2,000 to -2,700 | the same lane |
 | H6 | `remove_row` and `walk_column` in A1's list | (of 2,601 B) | about -1,000 | the same lane |
 | H7 | `z_open`, the engine's drop and its zid in A5 and A7 | (of 3,972 B) | -1,500 to -2,500 | U1 |
-| R1 | `wz_session_core::face` and `face_table` one store (`d8-rust-residue.md` D8.3) | `face`'s own place walk (6,503 B beside 3,714 B at position 145) | -1,500 to -3,500 | the plan's lane, after H6 |
+| R1 | `wz_session_core::face` and `face_table` one store (`rust-only-residue.md` D8.3) | `face`'s own place walk (6,503 B beside 3,714 B at position 145) | -1,500 to -3,500 | the plan's lane, after H6 |
 | K1x | the three holders of a declared key one table with an id column; one resolve body | `resolve_parts`' two copies, `read_declare`'s and `admit_key`'s own walks (of 8,146 B) | -3,500 to -5,000 | K1 |
 | E2x | one read turn: the session's own work (expiring gets, matching, dialling, accepting, tickers) due rows of the tasks job; the pump of each mode gone | `session_turn`, `pump`, `group_read`, `serve_session`, `walk` (of 17,077 B) | -6,000 to -10,000 | E2 (with E1) |
 
@@ -496,8 +496,8 @@ The ranges are this note's and the cited notes' estimates; none is a reading.
 | A5, A7 | U1 R1, S3, P2 (= U4-12) | S3 judged by bytes, not by types: `CoopEngine`'s bodies gone, not its name |
 | A6, C1, C2, D5, E1, E2, G1 | none | new steps; E2 is closed (section 3), each other one needs a lane |
 | D4 | `one-send-place.md` D4a to D4d | its step list and owner |
-| B3 | `u3-closed-link-set.md` TL1 | a structure step with about 0 B; it is not a reason to take a lane for size |
-| B1 | `u1-table-core.md` T1 to T4 | none |
+| B3 | `closed-link-set.md` TL1 | a structure step with about 0 B; it is not a reason to take a lane for size |
+| B1 | `session-table-core.md` T1 to T4 | none |
 | D1, D2, D3 | U5-4, U5-6, U5-7 | none |
 | L, V, W, X | U2, U3, U4 (done), edge-parity-2 | none |
 | T0 to T9 | `tokio-engine-exit.md` | 0 B on the twin: its case forbids `TOKIO_ENGINE` (`scripts/lib/capability_cost_gate.py:1511`), and section 3.1 of that note states 0 for `pico-default` at every step. The twin's risk is T4's capabilities reaching the cooperative engine behind a feature the twin does not forbid; section 5's rule catches it at the landing that brings it |

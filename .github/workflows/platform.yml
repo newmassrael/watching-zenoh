@@ -1264,7 +1264,7 @@ jobs:
       # is made from: the profile `host-peer-ext-admin` resolved by the pinned Kconfig interpreter as
       # the packager resolves it (`wz_config.py --resolve-build`: its cargo arguments and the limits
       # and policies it sets), on the cooperative engine without `std`, where the `capi` job runs the
-      # crate's default build (docs/release-proof-pico-windows.md, W13). `--tests` runs every test
+      # crate's default build (docs/pico-windows-proof.md, W13). `--tests` runs every test
       # target that build enables, the merged `it` among them. A filter or a feature list that runs
       # no test is no pass, so the summary lines are counted and `it` must have run. Last, because
       # it builds the library with another feature list in the shared target directory. Not on
@@ -1862,7 +1862,7 @@ jobs:
   # observed while new, and read green on both rows on the three Platform runs on main after the link
   # of the library without the C runtime resolved a float's remainder again (47725216179,
   # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads the library's
-  # size as `package-windows` reads the release DLL's, by its own rows (docs/release-proof-pico-windows.md
+  # size as `package-windows` reads the release DLL's, by its own rows (docs/pico-windows-proof.md
   # W04); its like-for-like rows are the multi-threaded arm's alone. No Rust cache, as for
   # `package-windows`.
   package-windows-single-thread:
@@ -2038,7 +2038,7 @@ jobs:
   # --manifest-path examples/pinned-library/Cargo.toml`, laid out by the action outside the checkout
   # with wz under its root, scripts/lib/pinning_layout.py), and tested as every package is: the proof
   # that a repository which pins wz ships the same checked package under its own name, by reference
-  # to wz's build alone (docs/design/capi-library-shipping.md, sections 4 and 5.6). x64, in the one
+  # to wz's build alone (docs/design/capi-library-build.md, sections 4 and 5.6). x64, in the one
   # form a release ships; no release carries it. Its release DLL is held to the ceiling row of wz's
   # own x64 package by the same action, so the plan and the judge are shown to read a package of
   # another name; a red row is the release row's, as `package-windows` reads it. No Rust cache, as
@@ -2096,7 +2096,7 @@ jobs:
           directory: ${{ steps.package.outputs.directory }}
 
   # zenoh-pico's own API tests and example programs on the DLL a release ships
-  # (scripts/lib/pico_upstream_programs.py; docs/release-proof-pico-windows.md, item W03): the
+  # (scripts/lib/pico_upstream_programs.py; docs/pico-windows-proof.md, item W03): the
   # package without `std` of each width, as `package-windows` built it and its regression test
   # passed it (the artifact is uploaded only after that test), extracted, held to its manifest, and
   # every program compiled with MSVC's cl of the package's width against the package's headers and

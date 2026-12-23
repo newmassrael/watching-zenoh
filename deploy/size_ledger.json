@@ -84,7 +84,7 @@
     }
   },
   "transition": {
-    "about": "The boundary before the session core's multicast session was counted in transport with the rest of its layer (docs/design/l3-sessions-1215.md section 3): the group's member table and its rows, the machines of the group's session and of each member, the group's step, and the scope of each member's declarations, whose receive, send, JOIN and counters (multicast_rx, multicast_tx, multicast_join, multicast_stats) transport already counted, where zenoh-pico counts its multicast transport (src/transport/multicast). Each rule with the area it held; `rebased` restates each case's rows on the new boundary from one build read on both. Removed once a hosted run has read both.",
+    "about": "The boundary before the session core's multicast session was counted in transport with the rest of its layer (docs/design/l3-session-owners.md section 3): the group's member table and its rows, the machines of the group's session and of each member, the group's step, and the scope of each member's declarations, whose receive, send, JOIN and counters (multicast_rx, multicast_tx, multicast_join, multicast_stats) transport already counted, where zenoh-pico counts its multicast transport (src/transport/multicast). Each rule with the area it held; `rebased` restates each case's rows on the new boundary from one build read on both. Removed once a hosted run has read both.",
     "wz": {
       "wz_session_core::multicast_dispatch": "sessions",
       "wz_session_core::multicast_peer_rows": "sessions",

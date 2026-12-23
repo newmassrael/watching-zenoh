@@ -4,7 +4,7 @@ Status: reference, 2026-12-03.
 
 The acceptance criteria of identical code folding and the facts they rest on, read at
 `027519cb22`; the fold is taken for the two MCU binaries of section 10. Scope: the per-crate copies of `alloc`'s growth routines that D7
-section 8 (`docs/design/d7-one-body-helpers.md`) handed to the link stage, and identical code
+section 8 (`docs/design/one-body-helpers.md`) handed to the link stage, and identical code
 folding (ICF) of the images in general. Every reading is of an
 image the size gate had already built, read with `nm`, `objdump` and `readelf`, or of a tool's
 own documentation, each named beside it. The sizes the criteria are judged by are measured by the

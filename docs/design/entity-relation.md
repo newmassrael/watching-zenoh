@@ -200,7 +200,7 @@ together.
 
 Each is one body of no row type, the kind a value; the typed shell around it does what only the type
 can (the cast of a payload place to `K::Payload`, a value's move in or out), as section 2 of
-`docs/design/u1-table-core.md` states the rule.
+`docs/design/session-table-core.md` states the rule.
 
 | operation | what it does | replaces |
 |---|---|---|
@@ -219,7 +219,7 @@ out-of-line body of no row type, which the cooperative engine calls once and who
 lock; a link's refusal takes the entity back by its undeclaration (`undeclare_row`), the one walk
 that takes a row and its holds back, read at D9.2 to replace a second body (`undo`, +1,779 B api at
 D9.1). Its shape is lane D3's (D3-2,
-`docs/design/d3-one-call-path.md` section 6.1 on its branch):
+`docs/design/one-call-path.md` section 6.1 on its branch):
 
 ```rust
 #[inline(never)]
@@ -302,7 +302,7 @@ operation admits it.
   the walk that counted, and the byte's test lies in the pass that already tests the slot's state.
 - **A table per kind behind one trait object.** The tables and their typed code stay, and a call
   through a vtable is added.
-- **Erase only the typed halves of the tables** (`docs/design/u1-table-core.md`, T3). It deletes
+- **Erase only the typed halves of the tables** (`docs/design/session-table-core.md`, T3). It deletes
   copies, but keeps a table, a bound and a walk per kind. D9 deletes the tables, which T3's bodies
   then serve once.
 - **The peers' declarations in the same relation.** Their key is (face, kind, the peer's id), their
@@ -578,7 +578,7 @@ built by the lane; the image figures are section 9's, on the ruler named there.
 | path | what | in an image |
 |---|---|---|
 | `crates/wz-session-core/src/session_tables/tests.rs` | the three tests of the declaration's contract of 9.4, on main's declaration path | no, `#[cfg(test)]` |
-| this note, `docs/design/d8-rust-residue.md` | design notes | no |
+| this note, `docs/design/rust-only-residue.md` | design notes | no |
 | `scripts/lib/rust_residue_census.py`, its selftest leg in `scripts/run-ci.sh` | lane D8's census of a library's Rust-only residue | no |
 
 The crates' code is main's: the client and api images are main's, a difference of 0 B in each, which
@@ -597,7 +597,7 @@ what its build added, or, for a step not built, what D9.2's build added for the 
 | D9.2 filters and listeners | 0deef08c7f | 948 / 1,091 | 1,008 / 2,202 | +60 / +1,111 | refused; reverted by d8b95485ce |
 | D9.3 gets | no | 0 / 1,019 | (1,008 / 2,202) | 0 at best / +1,183 | refused on D9.2's reading |
 | D9.4 key expressions | no | 1,074 / 1,141 | (1,008 / 2,202) | -66 / +1,061 | refused on D9.2's reading |
-| D9.5 one word, one fan | no; its deletes are lane D3-2's, without the relation (`d3-one-call-path.md` 11.6) | 900 / 4,409 | not read | at best -900 / -4,409 | the relation's form stands on D9.1, which is refused |
+| D9.5 one word, one fan | no; its deletes are lane D3-2's, without the relation (`one-call-path.md` 11.6) | 900 / 4,409 | not read | at best -900 / -4,409 | the relation's form stands on D9.1, which is refused |
 | D9 complete, every ceiling reached | - | - | - | +2,645 / -2,100 (9.3) | refused: the client rises at every reading |
 
 The D9.1 row's deletes and adds sum the bodies 9.1 names; the rest of its net is in bodies 9.1 does not
@@ -622,7 +622,7 @@ the tables of 1.2; the readings of 9.1 and 9.2 replace them, and they do not com
 - The per-kind `begin_*` and `release_*` pairs, `pin_subscribers` and `pin_queryables` (D9.5's
   deletes; the two pins alone are client 784 and api 2,201 B) can become one fan over main's one table of
   entities without the relation, its kind the variant it holds today. D1.2 landed (`8f001280bc`)
-  without them; lane D3-2 takes them over main's `slot_map::Core` (`d3-one-call-path.md` 11.6), and
+  without them; lane D3-2 takes them over main's `slot_map::Core` (`one-call-path.md` 11.6), and
   D9 does not.
 - The rows' memory: a payload column a kind read api -4,160 B and client equal (2.2). It stands on the
   kind byte and the kind directory of D9.1, and is not taken without them.
