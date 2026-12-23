@@ -366,16 +366,46 @@ and ST-8d2 leave .text above ST-8b4's, what is left is split again by nm and pai
 next step.
 
 Measured at ST-8d (983a1ab1784) **M**: nostd +32, pdef +176, api +224, ship +96, RAM 0. The
-machine code of the api image names two causes, and ST-8d2 takes both away:
+machine code of the api image names two causes:
 
 | cause | B (api) | ST-8d2 |
 |---|---:|---|
 | `link_params` inlined into `place_group_link` as well as `place_link_session`, with a `memset` of the kernel in each | +330 | one body both makings call |
-| `init_core`'s stores of zero, dropped by the compiler only where the zeroing lies in the same body | +76 | the kernel zeroed in `init_core`, on both sides of its parameters |
+| `init_core`'s stores of zero, dropped by the compiler where the zeroing lay in the same body as a whole write of the kernel | +76 | kept: zeroing the kernel in `init_core` on both sides of its parameters was tried at 4ddaa129e24 and measured 90 B more in `init_core` (nostd), as every store of zero stayed beside the `memset` |
 
 None of the four images is built with `link-settings`, so the readings' glue is in none of them:
 its bytes are the MT twin's.
 
+Its stacks, d9's measure of the same tip **M**: s2 10,664 to 10,360 (-304), all of it in
+`SessionState::look` (3,408 to 3,104), where the estimate was -1,072; s1 6,632, unmoved. The
+estimate took the size of a deleted value for what its frame loses. A frame's slots are shared by
+values whose lives do not meet, so a deleted value takes off only what it held above the next
+largest values of its slot: here 304 of 1,072, the rest still held by what the other branches of
+`look` keep there **E**. And s1's peak is the assembly's chain, which ST-8d does not touch. So an
+estimate of a frame is counted by the bands of its slot table, with what stays in each band, as
+section 1.1 does, and never by the size of the value.
+
+#### ST-8d2: the open's input made by a stage of its own
+
+s1 is the chain `place_session` 3,536 > `assemble_unpublished` 2,480 > `from_config` 320 >
+`lay_out_judged` 192, 8 B over the compared library's 6,624. What stood in `place_session` under
+the assembly, read in the source at 3570ef3312a:
+
+| value | needed by the assembly | after ST-8d2 |
+|---|---|---|
+| the reading (`OpenReading`), in its `Result` and again in the locals it was taken apart into | its texts, policy and material, once | read where its answer holds it |
+| the policy, copied into the snapshots and out of them | one | borrowed where the reading resolved it (`OpenSnapshots`) |
+| the lookup's `Result`, the group's profile and joins on their way, the queue's and the links' numbers, the reconnect pace, the counts, the judgement | none: they are in the input once it is made | values of `state_input`'s frame, which has returned |
+| the entities' sets and the admin space's end of the transport | none | made where the handle takes them |
+| the input (`OpenInput`) | yes | at one place of the frame, written by `state_input` and read there by the assembly; the config is copied once, from there to the engine's place |
+
+What is left is the input 816, `Stated` 632, the reading once, the links' parts 264 and the
+stage's words: `place_session` 2,600 **E**, the chain 5,700 **E**, with `read_open`'s branch under
+it about 4,500 **E**. s1's next phase is a declare's, 5,608 **M**.
+
+What it deletes: `place_session`'s destructuring of the reading; `OpenSnapshots`' policy by value;
+`assemble_unpublished`'s input by value and its rebinding of the config. It adds `state_input`,
+`InputAsk`, `OpenBeside` and `OpenInput::written_at`.
 
 The input read twice deletes the input and `Stated` from `place_session` (to about 820) but
 measures in a read's frame above the assembly that holds them again with the measure's own values
