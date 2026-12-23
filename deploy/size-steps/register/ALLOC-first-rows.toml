@@ -1,8 +1,8 @@
-title = "the first rows of a session's tables on one page with its keys' first block, its peers' pools' by the receive buffers"
+title = "a session's tables' slots beside one another, ending where its keys start, its peers' pools' where the receive buffers do"
 design = "docs/size/steps/tables-at-open.md"
-section = "6.5"
+section = "6.6"
 status = "branch"
-branch = "alloc-rounds-1224"
+branch = "alloc-finds-1224"
 change = "Iaf8c3e69b58a1d5d289add84815db2b5746724e6"
 families = ["heap"]
 cases = ["*"]
@@ -13,7 +13,12 @@ owner = "alloc-open-1223"
 # KiB the test's process grew by, on-use form, before, after: one entity of each kind on both roles
 # 176, 236, 152; two 176, 244, 156; four 208, 248, 184; eight 224, 260, 196; the listener's open 80,
 # 84, 80; the dialler joined 148, 156, 136; the listener joined 132, 148, 136, the 4 over left to
-# AO-link-page. Only a build whose block is the system's pages (host-pages) lays the run.
+# AO-link-page. Those are of a run of first rows, which this step's last form replaces: each slot at
+# its first and a signed step, with no comparison of its index. Estimated against the run's readings
+# over main, totals of the measured run: the asking session's queries +568 instructions to -270, the
+# other's declarations +1,240 to -180, and the first query a page more on one side. Only a build whose block is the system's pages (host-pages)
+# lays the tables beside one another; its one request grows by 46,400 B past the arena, up to 4,080 B
+# before the rows and the pools' own share, all of it left unwritten by the open.
 # Images nostd, pdef, api, ship of a6e2a7ef28c against bd712704361, ALLOC-1 and AO-block-rows in it:
 # -7, -8,778, +105, +84, RAM 0 on each. The estimate is of what this step adds to that.
 estimate = [-200, 900]

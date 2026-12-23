@@ -439,8 +439,8 @@ The pages of its session's block a declaration writes beside those the join wrot
 | 4 | 9 | 4 | 6 | 5 |
 | 8 | 10 | 5 | 7 | 6 |
 
-At that tip the page was a run of whole rounds, a round being the slots one declaration of each kind takes of
-the session's tables, and the build's plan laid as many rounds as a page holds, two here. So the
+At that tip the page was a run of whole rounds, a round being the slots one declaration of each kind
+takes of the session's tables, and the build's plan laid as many rounds as a page holds, two here. So the
 third entity of a kind was the first to write its table's own pages, and the step between two and
 four is all of them at once. The keys' blocks started where the run ended, on the same page. 6.6
 states the form that takes the run's place, and why.
@@ -489,12 +489,13 @@ buffers end a page sooner; and the 743 B of its read task's stack.
 
 The run costs instructions. A slot found has two places it may lie, so every find and every step of
 a walk compares its index with the run's length. Instructions at 5ebcac02bfa over main 4b5e47a8740,
-for the first and the second entity of a session:
+each a total over the measured run of its call, for the run's two sessions, of which s1 asks and s2
+answers:
 
-| call | first | second |
+| call | s1 | s2 |
 |---|---:|---:|
-| a query | +568 | +8 |
-| a declaration | +618 | +1,240 |
+| the queries | +568 | +8 |
+| the declarations | +618 | +1,240 |
 | the open | +314 | +307 |
 | the close | +437 | +484 |
 | a put of 8 B | -8 | +6 |
@@ -514,12 +515,12 @@ room and the count of slots in 16 bits each, the room at most the 65,535 slots a
 
 What it asks for and does not write. The shared step makes every table as long as the longest, so
 the open's one request is larger than main's by 46,400 B at the build's limits, and by up to 4,080 B
-that bring the tables' end to its place in a page. The pools' shared step adds bytes of its own to the
-arena, not summed here yet. They are bytes of the reservation alone: the open writes none of those past
-the arena, even over a memory that is not said zero
+that bring the tables' end to its place in a page. The pools' shared step adds bytes of its own to
+the arena, not summed here yet. They are bytes of the reservation alone: the open writes none of
+those past the arena, even over a memory that is not said zero
 (`the_applications_rows_lie_last_and_the_open_writes_none_of_them`), and the memory report states
-these in a row of their own, `places between tables`. A build with `commit-rows` commits the shared column
-from its end, a chunk at a time and once for all its tables.
+these in a row of their own, `places between tables`. A build with `commit-rows` commits the
+shared column from its end, a chunk at a time and once for all its tables.
 
 Estimates, before any reading of this form; the readings go beside them:
 
@@ -528,8 +529,8 @@ Estimates, before any reading of this form; the readings go beside them:
 | a slot found, instructions | 24 | 25 | 20 |
 | a walk's step | 15 | 18 | 10 |
 | a slot let go of, over main | | +15 | 0 |
-| the first query, over main | | +568 | -270 |
-| the second declaration, over main | | +1,240 | -180 |
+| s1's queries, over main | | +568 | -270 |
+| s2's declarations, over main | | +1,240 | -180 |
 | pages of the block a listener's 1, 2, 4, 8 of each kind write | | 1, 1, 4, 5 | 1, 1, 2, 3 |
 
 The first query may write one page more on one side, where the pools and the receive buffer it
