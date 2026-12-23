@@ -3873,15 +3873,78 @@ impl MadeIn {
     }
 }
 
+/// What a link's kernel is made with ([`HalvesMaking::write`]): its parameters, a value laid where
+/// the kernel is made, or written there already by the making of the link
+/// ([`SessionCore::params_place`]), so they are never a value of its frames.
+pub trait KernelParams {
+    /// Lay the parameters in the kernel at `core`, which then holds them alone, every other byte
+    /// zero.
+    ///
+    /// # Safety
+    ///
+    /// `core` is valid for writes of a `SessionCore` and holds no live value but, for parameters
+    /// written there already, those.
+    unsafe fn lay<R: SessionRuntime, T: TimeSource>(self, core: *mut SessionCore<R, T>);
+}
+
+impl KernelParams for SessionInitParams {
+    #[inline(always)]
+    unsafe fn lay<R: SessionRuntime, T: TimeSource>(self, core: *mut SessionCore<R, T>) {
+        // SAFETY: the caller's contract.
+        unsafe { SessionCore::params_place(core) }.write(self);
+    }
+}
+
+impl KernelParams for crate::placed::ValueWritten<'_, SessionInitParams> {
+    #[inline(always)]
+    unsafe fn lay<R: SessionRuntime, T: TimeSource>(self, core: *mut SessionCore<R, T>) {
+        // SAFETY: a field's place of the kernel (the caller's contract), taken as an address.
+        let field = unsafe { core::ptr::addr_of!((*core).params) };
+        debug_assert!(
+            core::ptr::eq(self.lies_at().as_ptr(), field),
+            "the parameters were written in this kernel"
+        );
+        // The kernel holds them from here: its drop is theirs.
+        self.keep();
+    }
+}
+
+impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
+    /// The place of the parameters of the kernel at `at`, which is zeroed first: the making of a
+    /// link writes them there ([`crate::placed::ValuePlace::write`]), and the kernel's other fields
+    /// after them
+    /// ([`KernelParams`]).
+    ///
+    /// # Safety
+    ///
+    /// `at` is valid for writes of a `SessionCore` for `'p`, holds no live value, and nothing
+    /// else reaches it meanwhile.
+    #[inline(always)]
+    pub unsafe fn params_place<'p>(
+        at: *mut Self,
+    ) -> crate::placed::ValuePlace<'p, SessionInitParams> {
+        // SAFETY: the caller's contract; a zero byte is a byte of `MaybeUninit`.
+        unsafe {
+            core::ptr::write_bytes(at, 0, 1);
+            crate::placed::ValuePlace::new(
+                &mut *core::ptr::addr_of_mut!((*at).params)
+                    .cast::<core::mem::MaybeUninit<SessionInitParams>>(),
+            )
+        }
+    }
+}
+
 /// The two halves of a link's action bundle, not yet made: what
 /// [`SessionLinkActions::build_held`] hands the holder of the halves, which writes them where it
 /// keeps them ([`Self::write`]) or takes them as values ([`Self::into_values`]). Written in place,
 /// the session's kernel, the larger half, is never a value of the frame that makes the link.
 #[cfg(not(feature = "session-slot"))]
-pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
+pub struct HalvesMaking<R: SessionRuntime, T: TimeSource, P: KernelParams = SessionInitParams> {
     /// The link, placed.
     place: R::LinkPlace,
-    params: SessionInitParams,
+    /// The kernel's parameters: a value, or written already where the kernel is made
+    /// ([`KernelParams`]).
+    params: P,
     clock: T,
     /// The word the link's due is lent, where its holder lends one (`Self::lend_due`).
     due: Option<DueLend<R::Word>>,
@@ -3890,7 +3953,7 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
+impl<R: SessionRuntime, T: TimeSource, P: KernelParams> HalvesMaking<R, T, P> {
     /// Keep the link's due in `lend`'s word, a row's of the table that holds the link
     /// (`crate::due_word`), rather than in a word of its own.
     pub fn lend_due(mut self, lend: DueLend<R::Word>) -> Self {
@@ -3914,7 +3977,8 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     /// # Safety
     ///
     /// `link` and `core` are valid for writes of their types, do not overlap and hold no live
-    /// value, which is not dropped. Both are whole once this returns; a write that unwinds leaves
+    /// value, which is not dropped, but the parameters where they were written in `core` already
+    /// ([`KernelParams`]). Both are whole once this returns; a write that unwinds leaves
     /// them partly written, and whoever reserved them then neither reads nor drops them.
     pub unsafe fn write(self, link: *mut LinkState<R>, core: *mut SessionCore<R, T>) {
         let Self {
@@ -3929,7 +3993,8 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
         // that holds nothing, apart from the other.
         unsafe {
             SessionLinkActions::<R, T>::init_link(link, place, &seed, DueWord::of(due));
-            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, made_in);
+            params.lay(core);
+            SessionLinkActions::<R, T>::init_core(core, clock, seed, made_in);
         }
     }
 
@@ -4061,13 +4126,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::build_held`] over a link its holder placed itself: a place the runtime's holder made
     /// where it keeps the link (a face's row), which every send resolves and which resolves to
     /// nothing once the holder retired the link.
+    /// The parameters are a value, or written already where `hold` makes the kernel
+    /// ([`KernelParams`]).
     #[cfg(not(feature = "session-slot"))]
-    pub fn build_placed<E>(
+    pub fn build_placed<E, P: KernelParams>(
         place: R::LinkPlace,
-        params: SessionInitParams,
+        params: P,
         clock: T,
         hold: impl FnOnce(
-            HalvesMaking<R, T>,
+            HalvesMaking<R, T, P>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
         let (link, core) = hold(HalvesMaking {
@@ -4113,13 +4180,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 &seed,
                 crate::due_word::OwnDue::default(),
             );
-            Self::init_core(
-                core::ptr::addr_of_mut!((*at).core),
-                params,
-                clock,
-                seed,
-                MadeIn::default(),
-            );
+            let kernel = core::ptr::addr_of_mut!((*at).core);
+            params.lay(kernel);
+            Self::init_core(kernel, clock, seed, MadeIn::default());
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             core::ptr::addr_of_mut!((*at).block_first_handoff).write(R::new_mutex(None));
@@ -4176,15 +4239,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// # Safety
     ///
-    /// `at` is valid for writes of a `SessionCore` and holds no live value.
+    /// `at` is valid for writes of a `SessionCore`, holds no live value but its parameters, laid
+    /// there ([`KernelParams::lay`]), and is zero bytes but those.
     #[inline(never)]
-    unsafe fn init_core(
-        at: *mut SessionCore<R, T>,
-        params: SessionInitParams,
-        clock: T,
-        seed: LinkSeed,
-        made_in: MadeIn,
-    ) {
+    unsafe fn init_core(at: *mut SessionCore<R, T>, clock: T, seed: LinkSeed, made_in: MadeIn) {
+        // SAFETY: the parameters are whole at their place (the caller's contract), and no other
+        // field is read or written while this reference lives.
+        let params = unsafe { &(*at).params };
         // The two halves of the namespace are made of one validated prefix, so they never
         // disagree on it.
         #[cfg(feature = "routing-namespace")]
@@ -4199,11 +4260,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // value via its reliable-channel window tracking
         // (zenoh-pico unicast/transport.c:182-194).
         let initial_frame_sn = params.initial_sn;
-        // Read before `params` moves into the core: the ring the inbound gates judge on before
-        // the peer's capabilities are known.
-        let own_sn_mask = Self::sn_mask_of(&params, None);
-        // Upstream's form until the engine that opened the link says otherwise, read before
-        // `params` moves into the core: the queries a link remembers the key form of.
+        // The ring the inbound gates judge on before the peer's capabilities are known.
+        let own_sn_mask = Self::sn_mask_of(params, None);
+        // Upstream's form until the engine that opened the link says otherwise: the queries a link
+        // remembers the key form of.
         #[cfg(feature = "shared-key-ids")]
         let link_keys = crate::shared_key_ids::LinkKeys::new(
             None,
@@ -4221,10 +4281,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = seed;
             crate::transport_tx::TransportTx::new(initial_frame_sn)
         };
-        // Zeroed first, so a field whose first value is zero bytes costs no store of its own: the
-        // compiler drops a store of what the memory already holds.
-        // SAFETY: `at` is valid for writes of a `SessionCore` and holds no live value.
-        unsafe { core::ptr::write_bytes(at, 0, 1) };
+        // Zeroed before the parameters were laid (`SessionCore::params_place`), so a field whose
+        // first value is zero bytes costs no store of its own: the compiler drops a store of what
+        // the memory already holds.
         write_fields!(
             at,
             SessionCore {
@@ -4237,7 +4296,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // which is why `Default` is this kernel's only interaction
                 // with the value.
                 iteration_work: R::IterationWork::default(),
-                params: params,
                 #[cfg(feature = "routing-namespace")]
                 namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
@@ -4404,6 +4462,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-multilink")]
                 links: LinkSet::<R>::default(),
             } in_place {
+                // Laid before the rest, where the making of the link wrote them.
+                params => |_: *mut SessionInitParams| {},
                 // R121f1 — default ext chains seed both Init roles with the
                 // patch-extension entry that zenoh-pico's accept-side
                 // size-negotiation requires. See
@@ -5922,6 +5982,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             "close sent at {at} reason={reason} to {:02x?}",
             self.peer_session_zid().as_deref()
         );
+    }
+
+    /// This end closes its link first, with a Close of `reason` from `at`
+    /// ([`Self::note_close_sent`]): a link that reached its session keeps it as why the link ended,
+    /// unless a cause was told before, so the peer's answer or the link's end that follows is not
+    /// read as the peer's close. A handshake's end keeps its own reading ([`Self::handshake_loss`]).
+    #[cfg(feature = "codec-close")]
+    // Out of line: the machine's close, the session's own ask and a link's end told from outside
+    // share one body of the note and the write.
+    #[inline(never)]
+    fn close_here(&self, at: &str, reason: u8) {
+        self.note_close_sent(at, reason);
+        self.note_closed_here();
+        self.write_close_on_this_link(reason);
+    }
+
+    /// This end sends its link's Close first: a link that reached its session keeps it as why
+    /// the link ended, unless a cause was told before ([`Self::close_here`]).
+    #[cfg(feature = "codec-close")]
+    #[inline]
+    fn note_closed_here(&self) {
+        if self.link.reached_session() {
+            self.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedHere,
+                0,
+            ));
+        }
     }
 
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
@@ -10293,6 +10380,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `tx-expiry-keeps-session` policy ([`TxExpiry`]). Upstream's answer closes the session
     /// ([`Self::request_congestion_close`]); the policy's keeps it, and the caller reports the
     /// drop to the sender. The one place both senders ask, so the two cannot disagree.
+    // Out of line: every sender that gave up on a blocking message settles by this one body.
+    #[inline(never)]
     pub fn settle_blocking_expiry(&self) -> TxExpiry {
         let outcome = TxExpiry::of(&self.params.tx_queue);
         match outcome {
@@ -10596,6 +10685,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 "the take-down of a session its node does not hold",
                 reason as u8,
             );
+            self.note_closed_here();
             self.hand_close(reason as u8, crate::transport_tx::Unframed::CloseAtOnce);
         }
         #[cfg(not(all(feature = "codec-close", feature = "transport-keepalive")))]
@@ -18389,8 +18479,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // worker emit) must take the same pre-drain.
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
-            self.note_close_sent("the session's own ask", reason as u8);
-            self.write_close_on_this_link(reason as u8);
+            self.close_here("the session's own ask", reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
@@ -18416,8 +18505,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.flush_open_batch();
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
-            self.note_close_sent("the link's end told from outside the machine", reason as u8);
-            self.write_close_on_this_link(reason as u8);
+            self.close_here("the link's end told from outside the machine", reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
@@ -20553,12 +20641,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             if self.inner.ends_establishment_silently() {
                 return;
             }
-            self.inner
-                .note_close_sent("the machine's Closing", staged.unwrap_or_default() as u8);
             // The close rides the link whose drive loop reached Closing, and its scope follows
             // that: the sibling `release_link` action removes only this link.
             self.inner
-                .write_close_on_this_link(staged.unwrap_or_default() as u8);
+                .close_here("the machine's Closing", staged.unwrap_or_default() as u8);
         }
     }
 

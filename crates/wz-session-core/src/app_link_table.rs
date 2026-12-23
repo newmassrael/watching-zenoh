@@ -15,7 +15,7 @@
 //!
 //! # Handles
 //!
-//! The table names every link: [`AppLinkTable::reserve`] gives the handle before the program is
+//! The table names every link: [`HeldTable::reserve`] gives the handle before the program is
 //! asked to open anything, so a program that reports the link up (or hands in its first bytes)
 //! from its own thread before its `open` call has returned finds the row already there. A handle
 //! is never reused for the table's life, so a call naming a link that is gone is refused rather
@@ -23,8 +23,8 @@
 //!
 //! # Sending
 //!
-//! A send is two steps around the program's call: [`AppLinkTable::begin_send`], which says
-//! whether the link takes bytes now, and [`AppLinkTable::send_answered`] with what the program
+//! A send is two steps around the program's call: [`HeldTable::begin_send`], which says
+//! whether the link takes bytes now, and [`HeldTable::send_answered`] with what the program
 //! answered. The bytes themselves are the caller's: a partial send answers how many were
 //! written, and the caller sends the rest from that offset, as a writer over a socket does. A
 //! would-block parks the writer until the program says the link is writable again. A writable
@@ -45,11 +45,11 @@
 //!
 //! A program whose stack tells where each group datagram was sent says so once for its
 //! transport ([`AppLinkTable::state_datagram_facts`]) and hands each one with its destination
-//! ([`AppLinkTable::received_meta`]). Such a datagram goes to every open group link that keeps
+//! ([`HeldTable::received_meta`]). Such a datagram goes to every open group link that keeps
 //! that destination, whichever link it was handed on, so groups that share a port are each read
 //! their own datagrams alone; one that no open group link keeps is dropped and counted. A group
 //! link keeps the canonical text of its group and of each `join=` group on its port, written
-//! when it is reserved ([`AppLinkTable::aim_group`]), and a destination is compared with them
+//! when it is reserved ([`HeldTable::aim_group`]), and a destination is compared with them
 //! byte for byte, so nothing is parsed per datagram.
 
 use alloc::string::String;
@@ -289,7 +289,7 @@ impl DatagramFacts {
     }
 }
 
-/// What the program hands with one datagram ([`AppLinkTable::received_meta`]): the locator it
+/// What the program hands with one datagram ([`HeldTable::received_meta`]): the locator it
 /// came from, the address it was sent to and the interface it arrived on, each when it names one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DatagramMeta<'a> {
@@ -322,7 +322,7 @@ pub struct Received {
     pub source: Option<String>,
 }
 
-/// One datagram as [`AppLinkTable::read_datagram`] finds it, lent from its link's queue for the
+/// One datagram as [`HeldTable::read_datagram`] finds it, lent from its link's queue for the
 /// read: its bytes, in at most two runs where the queue wraps, and the locator it came from.
 #[derive(Debug, Clone, Copy)]
 pub struct QueuedDatagram<'a> {
@@ -481,7 +481,7 @@ impl Owed {
 /// raises, so no side that came is told to a waiter and left unmarked for its session's step.
 struct Dues<'a> {
     owed: &'a mut Owed,
-    mark: Mark,
+    mark: Mark<'a>,
 }
 
 /// What a table method left for the host to do, with no lock held: whether anything is due. What
@@ -518,7 +518,7 @@ pub enum DriveRefused {
 #[derive(Debug)]
 pub enum Due {
     /// Call the program's `close` for the link, then report it with
-    /// [`AppLinkTable::close_done`].
+    /// [`HeldTable::close_done`].
     Close(LinkHandle),
     /// Tell the program the link, which refused its bytes for being full
     /// ([`InboundRefusal::Full`]), has been read down to half its bound.
@@ -587,7 +587,7 @@ pub enum SendGate {
     Busy,
 }
 
-/// A send that [`AppLinkTable::begin_send`] let through, to be answered once.
+/// A send that [`HeldTable::begin_send`] let through, to be answered once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendTicket {
     handle: LinkHandle,
@@ -856,7 +856,7 @@ struct Link {
     /// datagrams' heads and locators left out.
     queued: usize,
     /// The listener that accepted the link while the session has not taken it from there
-    /// ([`AppLinkTable::next_accepted`]); 0 for any other link.
+    /// ([`HeldTable::next_accepted`]); 0 for any other link.
     accepted_by: LinkHandle,
     /// The order the link was accepted in, which a listener hands its links out by.
     accepted_order: u64,
@@ -871,10 +871,10 @@ struct Link {
     /// that send answers is sent again at once ([`SendStep::Retry`]).
     writable_since_send: bool,
     /// Calls of the program's the table let through on the link and has not heard the end of:
-    /// an open from [`AppLinkTable::reserve_open`] to [`AppLinkTable::opened`], a send from
-    /// [`AppLinkTable::begin_send`] to [`AppLinkTable::send_answered`], a close or a drained
-    /// from [`AppLinkTable::next_due`] to [`AppLinkTable::close_done`] or
-    /// [`AppLinkTable::drained_done`]. The table lets one through at a time, and frees no row
+    /// an open from [`HeldTable::reserve_open`] to [`HeldTable::opened`], a send from
+    /// [`HeldTable::begin_send`] to [`HeldTable::send_answered`], a close or a drained
+    /// from [`AppLinkTable::next_due`] to [`HeldTable::close_done`] or
+    /// [`HeldTable::drained_done`]. The table lets one through at a time, and frees no row
     /// with one out (docs/formal/app-transport, `OneCallPerLink` and `FreeWhenNoCallOut`).
     calls_out: u8,
     /// The session has let the link go; the row is free again once the link is closed.
@@ -892,7 +892,7 @@ struct Link {
     drained_due: bool,
     /// The tasks due to be woken ([`Due::Wake`]).
     wake_due: Wakes,
-    /// Why the program said the link failed ([`AppLinkTable::state_cause`]), `None` until it
+    /// Why the program said the link failed ([`HeldTable::state_cause`]), `None` until it
     /// says: what the session tells of the link's end when the link ends. A statement of no kind
     /// is a statement still: the program's stack ended the link and said no more.
     cause: Option<crate::link::LinkCause>,
@@ -901,13 +901,13 @@ struct Link {
     /// meets the end reads it here ([`AppLinkTable::end_cause`]), so the cause told does not
     /// depend on whether a read or a send met the end first.
     ended: Option<crate::link::LostCause>,
-    /// The destinations a group link keeps ([`AppLinkTable::aim_group`]), each a canonical
+    /// The destinations a group link keeps ([`HeldTable::aim_group`]), each a canonical
     /// `udp/<address>:<port>` and a space after it; empty for any other link.
     aimed_at: String,
     /// The interface a group link's locator names (`iface=`), as written; empty for none.
     iface: String,
     /// The session whose lent rows the link took, and the links accepted on it take
-    /// ([`AppLinkTable::reserve_lent`]); `None` for a link of a session that lent none.
+    /// ([`HeldTable::reserve_lent`]); `None` for a link of a session that lent none.
     rows_of: Option<Lender>,
 }
 
@@ -1025,7 +1025,7 @@ impl Link {
 
     /// Lower the `mark` of a link that holds bytes or datagrams once a read left it nothing more to
     /// read.
-    fn lower_if_read(&self, mark: Mark) {
+    fn lower_if_read(&self, mark: Mark<'_>) {
         if !self.is_readable(false) {
             mark.lower();
         }
@@ -1302,7 +1302,7 @@ fn keep(slot: &mut Option<Waker>, waker: Option<&Waker>) {
     }
 }
 
-/// What a wait on a link is for ([`AppLinkTable::wait_link`]): input to read, room to write, or
+/// What a wait on a link is for ([`HeldTable::wait_link`]): input to read, room to write, or
 /// both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkInterest {
@@ -1313,7 +1313,7 @@ pub struct LinkInterest {
 }
 
 /// A session's lend of storage for the rows of its links (`AppLinkTable::lend_rows`): what its
-/// links take those rows by ([`AppLinkTable::reserve_lent`]), and what it gives them back by
+/// links take those rows by ([`HeldTable::reserve_lent`]), and what it gives them back by
 /// (`AppLinkTable::withdraw`). It is the tag of its run's places, which no other linked run has,
 /// so the run is named by the one byte its head keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1343,7 +1343,7 @@ impl KeepsStorage for () {
 }
 
 /// A memory that gives each link of a session's lent rows a block of its own for its queues as
-/// the link takes its row ([`AppLinkTable::reserve_lent`]), and takes the block back when the row
+/// the link takes its row ([`HeldTable::reserve_lent`]), and takes the block back when the row
 /// is free again: what a host's fresh pages are, so a session reserves at its open the rows of its
 /// links and no queue of a link it has not opened or been given.
 pub trait LinkQueueMemory: Sync {
@@ -1665,7 +1665,7 @@ impl Row {
 }
 
 /// The links of one transport. The transport may carry the links of several sessions, so each
-/// link keeps the queue bound of the session that opened it ([`Self::reserve`]). A row and its
+/// link keeps the queue bound of the session that opened it ([`HeldTable::reserve`]). A row and its
 /// storage outlive the link in it: a link that comes later takes a free row that holds what it
 /// needs, and only a link that finds none allocates.
 pub struct AppLinkTable {
@@ -1683,8 +1683,33 @@ pub struct AppLinkTable {
     for_no_link: u32,
     /// What the rows hold due.
     owed: Owed,
-    /// The links a listener accepted and its session has not taken ([`Self::next_accepted`]).
+    /// The links a listener accepted and its session has not taken ([`HeldTable::next_accepted`]).
     accepted_waiting: u32,
+}
+
+/// The table in a hold of its lock, with the word its links are marked in: what the program's
+/// calls and the session's are made on ([`AppLinkTable`] reads the rest). The word is lent by
+/// whoever holds the table, which is where it lies (`AppTransport::with`), so the table keeps no
+/// address of it.
+pub struct HeldTable<'h> {
+    table: &'h mut AppLinkTable,
+    word: &'h ReadyWord,
+}
+
+impl core::ops::Deref for HeldTable<'_> {
+    type Target = AppLinkTable;
+
+    #[inline]
+    fn deref(&self) -> &AppLinkTable {
+        self.table
+    }
+}
+
+impl core::ops::DerefMut for HeldTable<'_> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut AppLinkTable {
+        self.table
+    }
 }
 
 impl Default for AppLinkTable {
@@ -1710,7 +1735,8 @@ impl AppLinkTable {
 
     /// The program hands `facts` with every group datagram of this transport: from here a group
     /// datagram handed without one of them is refused ([`InboundRefusal::FactMissing`]), and one
-    /// handed with its destination goes to the group links that keep it ([`Self::received_meta`]).
+    /// handed with its destination goes to the group links that keep it
+    /// ([`HeldTable::received_meta`]).
     pub fn state_datagram_facts(&mut self, facts: DatagramFacts) {
         self.facts = facts;
     }
@@ -1764,9 +1790,9 @@ impl AppLinkTable {
     }
 
     /// Take `queues`, a session's storage, as the rows of its links: one for each link it opens,
-    /// the program accepts for it or the group it joins ([`Self::reserve_lent`]), each holding what
-    /// a link of any kind held to the session's bound takes. A link the session opens takes one of
-    /// these rows and nothing of the heap, and none past them. The lender the session opens its
+    /// the program accepts for it or the group it joins ([`HeldTable::reserve_lent`]), each holding
+    /// what a link of any kind held to the session's bound takes. A link the session opens takes one
+    /// of these rows and nothing of the heap, and none past them. The lender the session opens its
     /// links by, and withdraws the rows by once its links are let go ([`Self::withdraw`]). A
     /// session lends them by `SessionTransport::lend_rows` alone, whose lease withdraws them.
     pub(crate) fn lend_rows(
@@ -1790,7 +1816,7 @@ impl AppLinkTable {
     /// `lender` lets go of the rows it lent ([`Self::lend_rows`]): no link it opens takes one
     /// again, and the run retires once no link holds a row of it, at once where none does. A link
     /// still in one, which the program has not closed yet, keeps its row and its storage until it
-    /// is done ([`Self::free_if_done`]). What the run kept is given back by the next
+    /// is done ([`HeldTable::free_if_done`]). What the run kept is given back by the next
     /// [`Self::take_retired`].
     pub(crate) fn withdraw(&mut self, lender: Lender) {
         self.rows.withdraw(lender);
@@ -1811,11 +1837,11 @@ impl AppLinkTable {
         self.rows.take_retired()
     }
 
-    /// Mark every link of the table in `word` from this hold on: the word of the transport the
-    /// table is reached through, which stands for as long as that reach does
-    /// (`AppTransport::with`).
-    pub(crate) fn mark_in(&mut self, word: NonNull<ReadyWord>) {
-        self.rows.mark_in(word);
+    /// The table for one hold of it, its links marked in `word`: the one word every hold of this
+    /// table lends (`AppTransport::with`).
+    #[inline]
+    pub(crate) fn held<'h>(&'h mut self, word: &'h ReadyWord) -> HeldTable<'h> {
+        HeldTable { table: self, word }
     }
 
     /// The rows the table holds in storage sessions lent it (`Self::lend_rows`), free and held
@@ -1835,7 +1861,7 @@ impl AppLinkTable {
     /// and moves every row of it. Free rows count toward the room, so a session opened again over
     /// the transport takes no more.
     pub fn count_rows(&mut self, links: usize, ports: usize) {
-        // A free row a session lent is that session's alone ([`Self::reserve_lent`]).
+        // A free row a session lent is that session's alone ([`HeldTable::reserve_lent`]).
         let free = self.rows.heap_free();
         self.rows
             .reserve_heap(links.saturating_add(ports).saturating_sub(free));
@@ -1847,15 +1873,6 @@ impl AppLinkTable {
 
     fn link_mut(&mut self, handle: LinkHandle) -> Option<&mut Link> {
         self.rows.find_mut(handle).map(|row| &mut row.link)
-    }
-
-    /// The link of `handle` and what a call on it may leave due ([`Dues`]), for a call that may
-    /// make or clear a due or wake a side of it.
-    fn link_owed(&mut self, handle: LinkHandle) -> Option<(&mut Link, Dues<'_>)> {
-        let owed = &mut self.owed;
-        self.rows
-            .find_marked(handle)
-            .map(|(row, mark)| (&mut row.link, Dues { owed, mark }))
     }
 
     /// The next thing due for the host to do, taken from the table: a close, then a drained, then
@@ -1950,6 +1967,41 @@ impl AppLinkTable {
         self.link(handle).map_or(0, Link::queued)
     }
 
+    /// Why `handle`'s link ended, as its session tells it: the cause the program stated
+    /// ([`HeldTable::state_cause`]) when it stated one, of no kind included, else the one the event
+    /// that ended the link decided. `None` while the link carries and nothing was stated, for a
+    /// link the session closed itself, and for a handle the table does not hold. Every reach that
+    /// meets the end (a read, a send, a wait) reads this one answer.
+    pub fn end_cause(&self, handle: LinkHandle) -> Option<crate::link::LostCause> {
+        let link = self.link(handle)?;
+        link.cause
+            .map(crate::link::LostCause::Stated)
+            .or(link.ended)
+    }
+
+    /// Whether the table owes nothing to a reader: no link holds bytes or a datagram its session
+    /// has not read, and no link a listener accepted waits for its session to take it. With the
+    /// sessions' own input held, what a simulated world whose program is the table reads as its
+    /// rest, rather than a count of steps that carried nothing.
+    pub fn rests(&self) -> bool {
+        self.rows
+            .iter()
+            .filter(|row| row.handle != 0)
+            .all(|row| row.link.rx.is_empty() && row.link.accepted_by == 0)
+    }
+}
+
+impl HeldTable<'_> {
+    /// The link of `handle` and what a call on it may leave due ([`Dues`]), for a call that may
+    /// make or clear a due or wake a side of it.
+    fn link_owed(&mut self, handle: LinkHandle) -> Option<(&mut Link, Dues<'_>)> {
+        let owed = &mut self.table.owed;
+        self.table
+            .rows
+            .find_marked(self.word, handle)
+            .map(|(row, mark)| (&mut row.link, Dues { owed, mark }))
+    }
+
     /// A new link of `kind`, Opening, before the program is asked to open it, which queues at most
     /// `queue` bytes in each direction: the `APP_LINK_QUEUE_BYTES` of the session that opens it.
     /// Its row's storage holds the bound, and a call of the program's that hands in more than the
@@ -1976,11 +2028,12 @@ impl AppLinkTable {
     ) -> Option<LinkHandle> {
         // Where the lender's memory gives each link its queues, a free row holds none until a link
         // takes it.
-        let per_link = lender.and_then(|lender| self.rows.memory_of(lender));
+        let table = &mut *self.table;
+        let per_link = lender.and_then(|lender| table.rows.memory_of(lender));
         // Read before the row is: the walk of every row's link is the rows' own borrow.
-        let count = self.rows.count_from(self.next);
+        let count = table.rows.count_from(table.next);
         // The smallest that fits: a listener takes a row of no queue where one is free.
-        let (tag, rows) = self.rows.region_mut(lender)?;
+        let (tag, rows) = table.rows.region_mut(lender)?;
         let free = rows
             .iter_mut()
             .enumerate()
@@ -1991,7 +2044,7 @@ impl AppLinkTable {
         let (place, row) = match free {
             Some((index, row)) => (Place::at(tag, index), row),
             None if lender.is_some() => return None,
-            None => self.rows.push_with(|row| {
+            None => table.rows.push_with(|row| {
                 let rx = RxRing::with_capacity(rx_capacity(kind, queue));
                 // SAFETY: `Rows::push_with` hands the new row's place once, unwritten.
                 unsafe { Row::write_over(row, rx) }
@@ -2002,11 +2055,11 @@ impl AppLinkTable {
                 return None;
             }
         }
-        let handle = next_handle(&mut self.next, count, place);
+        let handle = next_handle(&mut table.next, count, place);
         row.handle = handle;
         row.link.reset(kind, queue);
         row.link.rows_of = lender;
-        self.rows.mark(handle).anew();
+        Mark::of(self.word, handle).anew();
         Some(handle)
     }
 
@@ -2028,7 +2081,7 @@ impl AppLinkTable {
     }
 
     /// [`Self::reserve`] for a link of the session that lent the table rows as `lender`
-    /// (`Self::lend_rows`): the link takes a free row of those and nothing of the heap, and
+    /// (`AppLinkTable::lend_rows`): the link takes a free row of those and nothing of the heap, and
     /// `None`, with nothing taken, when every one of them holds a link. A listener carries no
     /// bytes and takes a row with no storage of its own, as [`Self::reserve`] does; the links the
     /// program accepts on it take the lender's rows.
@@ -2176,18 +2229,6 @@ impl AppLinkTable {
         self.event(handle, ProgramEvent::Closed)
     }
 
-    /// Why `handle`'s link ended, as its session tells it: the cause the program stated
-    /// ([`Self::state_cause`]) when it stated one, of no kind included, else the one the event
-    /// that ended the link decided. `None` while the link carries and nothing was stated, for a link the session
-    /// closed itself, and for a handle the table does not hold. Every reach that meets the end (a
-    /// read, a send, a wait) reads this one answer.
-    pub fn end_cause(&self, handle: LinkHandle) -> Option<crate::link::LostCause> {
-        let link = self.link(handle)?;
-        link.cause
-            .map(crate::link::LostCause::Stated)
-            .or(link.ended)
-    }
-
     /// The program says `event` happened to `handle`.
     pub fn event(
         &mut self,
@@ -2282,10 +2323,11 @@ impl AppLinkTable {
     }
 
     /// [`Self::received`] with what the program hands with the datagram. On a group link a fact
-    /// the transport states ([`Self::state_datagram_facts`]) is required, and a datagram with a
-    /// destination goes to every open group link that keeps it, on the interface it arrived on
+    /// the transport states ([`AppLinkTable::state_datagram_facts`]) is required, and a datagram
+    /// with a destination goes to every open group link that keeps it, on the interface it arrived on
     /// where both name one, whichever group link it was handed on: refused whole when one of
-    /// them refuses it, dropped and counted when none keeps it ([`Self::take_datagrams_for_no_link`]).
+    /// them refuses it, dropped and counted when none keeps it
+    /// ([`AppLinkTable::take_datagrams_for_no_link`]).
     /// On any other link the destination and interface are not read.
     pub fn received_meta(
         &mut self,
@@ -2361,8 +2403,8 @@ impl AppLinkTable {
             return Ok(Effects::default());
         }
         let mut effects = Effects::default();
-        let owed = &mut self.owed;
-        for (row, mark) in self.rows.iter_marked_mut() {
+        let owed = &mut self.table.owed;
+        for (row, mark) in self.table.rows.iter_marked_mut(self.word) {
             if row.handle != 0 && row.link.is_sent_to(destination, meta.interface) {
                 let mut dues = Dues {
                     owed: &mut *owed,
@@ -2537,10 +2579,10 @@ impl AppLinkTable {
         }
         // One walk finds the listener's row, the oldest link accepted on it and whether another
         // waits behind that one.
-        let mut own: Option<(&mut Row, Mark)> = None;
+        let mut own: Option<(&mut Row, Mark<'_>)> = None;
         let mut oldest: Option<&mut Row> = None;
         let mut behind = false;
-        for (row, mark) in self.rows.iter_marked_mut() {
+        for (row, mark) in self.table.rows.iter_marked_mut(self.word) {
             if row.handle == listener {
                 own = Some((row, mark));
             } else if row.link.accepted_by == listener {
@@ -2568,7 +2610,7 @@ impl AppLinkTable {
             return AcceptRead::Empty;
         };
         row.link.accepted_by = 0;
-        self.accepted_waiting = self.accepted_waiting.saturating_sub(1);
+        self.table.accepted_waiting = self.table.accepted_waiting.saturating_sub(1);
         // A link accepted behind it, or the listener's end, is still to read.
         if !own.link.is_readable(behind) {
             mark.lower();
@@ -2674,17 +2716,6 @@ impl AppLinkTable {
         (step, effects)
     }
 
-    /// Whether the table owes nothing to a reader: no link holds bytes or a datagram its session
-    /// has not read, and no link a listener accepted waits for its session to take it. With the
-    /// sessions' own input held, what a simulated world whose program is the table reads as its
-    /// rest, rather than a count of steps that carried nothing.
-    pub fn rests(&self) -> bool {
-        self.rows
-            .iter()
-            .filter(|row| row.handle != 0)
-            .all(|row| row.link.rx.is_empty() && row.link.accepted_by == 0)
-    }
-
     /// The session lets `handle` go. A link that is not closed is closed: its close is due
     /// ([`Due::Close`]), for the host to call the program's close and then report it with
     /// [`Self::close_done`]. The row is free again once the link is closed. A listener's accepted
@@ -2726,7 +2757,7 @@ impl AppLinkTable {
         effects
     }
 
-    /// The program's drained of `handle`, which [`Self::next_due`] handed out, returned.
+    /// The program's drained of `handle`, which [`AppLinkTable::next_due`] handed out, returned.
     pub fn drained_done(&mut self, handle: LinkHandle) -> Effects {
         let Some(link) = self.link_mut(handle) else {
             return Effects::default();
@@ -2760,7 +2791,7 @@ impl AppLinkTable {
     /// Free the row of `handle` once its link is gone and nothing due names it: a row whose
     /// lender's memory gave the link its queues gives them back, so a free row holds none, and
     /// the run of a lender that withdrew retires with its last link. Due, for the host's perform
-    /// to give back what the run kept ([`Self::take_retired`]), where it retired.
+    /// to give back what the run kept ([`AppLinkTable::take_retired`]), where it retired.
     fn free_if_done(&mut self, handle: LinkHandle) -> Effects {
         let Some(row) = self.rows.find(handle).filter(|row| row.link.is_done()) else {
             return Effects::default();
@@ -2810,9 +2841,37 @@ mod tests {
         wakes: usize,
     }
 
+    /// A table no transport holds, the word its links are marked in beside it as a transport's is,
+    /// and the storage a test keeps for the rows it lent, which goes after the table over it.
+    struct Alone {
+        table: AppLinkTable,
+        word: ReadyWord,
+        /// Kept for its drop alone.
+        _storage: Option<TestSpan>,
+    }
+
+    impl Alone {
+        fn new() -> Self {
+            Self {
+                table: AppLinkTable::new(),
+                word: ReadyWord::new(),
+                _storage: None,
+            }
+        }
+
+        fn held(&mut self) -> HeldTable<'_> {
+            self.parts().0
+        }
+
+        /// The table held, and the word a look reads.
+        fn parts(&mut self) -> (HeldTable<'_>, &ReadyWord) {
+            (self.table.held(&self.word), &self.word)
+        }
+    }
+
     /// Do what `effects` says is due, as a transport's perform does it, without a program: a
     /// close is noted and not reported done.
-    fn perform(table: &mut AppLinkTable, effects: Effects) -> Performed {
+    fn perform(table: &mut HeldTable<'_>, effects: Effects) -> Performed {
         assert_counted(table);
         let mut done = Performed::default();
         if effects.is_empty() {
@@ -2856,13 +2915,13 @@ mod tests {
     }
 
     /// How many tasks `call` made due to be woken, woken.
-    fn wakes(table: &mut AppLinkTable, call: impl FnOnce(&mut AppLinkTable) -> Effects) -> usize {
+    fn wakes(table: &mut HeldTable<'_>, call: impl FnOnce(&mut HeldTable<'_>) -> Effects) -> usize {
         let effects = call(table);
         perform(table, effects).wakes
     }
 
     /// The links the table is due to tell the program were drained, told.
-    fn drained(table: &mut AppLinkTable) -> Vec<LinkHandle> {
+    fn drained(table: &mut HeldTable<'_>) -> Vec<LinkHandle> {
         let effects = table.take_drained();
         perform(table, effects).drained
     }
@@ -2876,12 +2935,12 @@ mod tests {
     const QUEUE: Quota = Quota::at_most(1 << 16);
 
     /// A dialled stream, reported up by the program.
-    fn open_stream(table: &mut AppLinkTable) -> LinkHandle {
+    fn open_stream(table: &mut HeldTable<'_>) -> LinkHandle {
         open_stream_under(table, QUEUE)
     }
 
     /// [`open_stream`] of a link that queues at most `queue` bytes.
-    fn open_stream_under(table: &mut AppLinkTable, queue: Quota) -> LinkHandle {
+    fn open_stream_under(table: &mut HeldTable<'_>, queue: Quota) -> LinkHandle {
         let handle = table.reserve(AppLinkKind::StreamDial, queue);
         assert!(table.opened(handle, ProgramOpen::Pending).is_empty());
         let _ = table.event(handle, ProgramEvent::Connected).expect("up");
@@ -2928,7 +2987,8 @@ mod tests {
     /// row by its storage and not by its handle, or one that keeps a waker for a stale handle.
     #[test]
     fn a_wait_on_a_stale_handle_answers_at_once_and_the_rows_next_link_wakes_no_one() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let old = open_stream(&mut table);
         let _ = table.release(old);
         let _ = table.close_done(old);
@@ -2961,7 +3021,8 @@ mod tests {
     /// nothing to read.
     #[test]
     fn a_wait_on_a_live_link_is_woken_when_its_side_comes() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let link = open_stream(&mut table);
         let (count, waker) = counter();
         let input = LinkInterest {
@@ -2997,7 +3058,8 @@ mod tests {
     #[test]
     fn a_stated_cause_is_kept_for_the_links_end() {
         use crate::link::{LinkCause, LinkCauseKind, LostCause};
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
         assert_eq!(table.end_cause(handle), None, "CONTROL: nothing said");
         let _ = table.opened(handle, ProgramOpen::Up);
@@ -3039,7 +3101,7 @@ mod tests {
     #[test]
     fn a_links_end_is_told_as_the_event_that_ended_it() {
         use crate::link::{LinkCause, LinkCauseKind, LostCause};
-        fn ticket(table: &mut AppLinkTable, link: LinkHandle) -> SendTicket {
+        fn ticket(table: &mut HeldTable<'_>, link: LinkHandle) -> SendTicket {
             match table.begin_send(link, None) {
                 SendGate::Go(ticket) => ticket,
                 other => panic!("an open link sends, not {other:?}"),
@@ -3047,7 +3109,8 @@ mod tests {
         }
         let peers = LostCause::Stated(LinkCause::new(LinkCauseKind::ClosedByPeer, 0));
         let unnumbered = LostCause::Stated(LinkCause::new(LinkCauseKind::Other, 0));
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         for (answer, end) in [
             (ProgramSend::Closed, peers),
             (ProgramSend::Failed, unnumbered),
@@ -3115,7 +3178,8 @@ mod tests {
 
     #[test]
     fn a_handle_is_never_zero_and_never_reused() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let first = table.reserve(AppLinkKind::StreamDial, QUEUE);
         assert_ne!(first, 0);
         let _ = table.release(first);
@@ -3141,7 +3205,8 @@ mod tests {
         const PLACE: LinkHandle = (1 << 24) - 1;
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(2, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let heap = table.reserve(AppLinkKind::StreamDial, queue);
         let lent = table
@@ -3182,14 +3247,15 @@ mod tests {
     /// back once, after the last close done and outside the table, never before. Turned red by a
     /// withdraw that retires a run a link still holds (`Rows::retire_if_done`), which gives the
     /// storage back under the open link, by a close done that never retires the run
-    /// (`AppLinkTable::free_if_done`), and by a keep given back where it is retired rather than
+    /// (`HeldTable::free_if_done`), and by a keep given back where it is retired rather than
     /// by the take that follows.
     #[test]
     fn a_link_the_program_has_not_closed_outlives_its_sessions_storage() {
         let queue = Quota::at_most(64);
         let gone = Arc::new(AtomicUsize::new(0));
         let (_storage, queues) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table
             .lend_rows(queues, || RunKeep::of(Keep(Arc::clone(&gone))))
             .expect("a tag");
@@ -3214,7 +3280,7 @@ mod tests {
         drop(table.take_retired());
         assert_eq!(gone.load(Ordering::SeqCst), 1, "given back after the close");
         assert_eq!(table.lent_rows(), 0, "the run left the table");
-        drop(table);
+        drop(alone);
         assert_eq!(gone.load(Ordering::SeqCst), 1, "once");
     }
 
@@ -3226,7 +3292,8 @@ mod tests {
     /// come down.
     #[test]
     fn what_is_due_is_counted_where_it_is_made_and_where_it_is_taken() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let link = open_stream_under(&mut table, Quota::at_most(4));
         assert!(!table.owes_calls(), "CONTROL: nothing due");
         assert!(table.next_due().is_none());
@@ -3276,7 +3343,8 @@ mod tests {
     /// (`accepted`), which leaves the accepted link unseen.
     #[test]
     fn a_listener_is_readable_while_a_link_accepted_on_it_waits() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let listener = table.reserve(AppLinkKind::StreamListen, QUEUE);
         let _ = table.opened(listener, ProgramOpen::Up);
         assert!(
@@ -3310,7 +3378,8 @@ mod tests {
 
     #[test]
     fn an_open_the_program_answers_up_is_open_and_wakes_the_opener() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
         let (count, waker) = counter();
         assert_eq!(table.poll_open(handle, Some(&waker)), OpenProgress::Opening);
@@ -3325,7 +3394,8 @@ mod tests {
 
     #[test]
     fn a_pending_open_comes_up_on_connected() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
         assert!(table.opened(handle, ProgramOpen::Pending).is_empty());
         assert_eq!(table.state(handle), Some(AppLinkState::Opening));
@@ -3347,7 +3417,8 @@ mod tests {
 
     #[test]
     fn a_report_from_the_program_before_its_open_returned_stands() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
         let _ = table.event(handle, ProgramEvent::Connected).unwrap();
         // Then the open returns, answering pending: the link stays up.
@@ -3357,7 +3428,8 @@ mod tests {
 
     #[test]
     fn a_refused_open_is_closed_and_the_opener_hears_it() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
         let (_count, waker) = counter();
         let _ = table.poll_open(handle, Some(&waker));
@@ -3376,7 +3448,8 @@ mod tests {
 
     #[test]
     fn bytes_before_connected_are_refused() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
         assert_eq!(
             table.received(handle, b"early", None).unwrap_err(),
@@ -3386,7 +3459,8 @@ mod tests {
 
     #[test]
     fn received_bytes_are_copied_and_read_across_chunk_boundaries() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let (count, waker) = counter();
         let mut buf = [0u8; 4];
@@ -3421,7 +3495,8 @@ mod tests {
 
     #[test]
     fn bytes_queued_before_a_close_are_read_and_then_the_stream_ends() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let _ = table.received(handle, b"tail", None).unwrap();
         let _ = table.event(handle, ProgramEvent::Closed).unwrap();
@@ -3435,7 +3510,8 @@ mod tests {
 
     #[test]
     fn receive_after_close_is_refused() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let _ = table.event(handle, ProgramEvent::Closed).unwrap();
         assert_eq!(
@@ -3456,7 +3532,8 @@ mod tests {
 
     #[test]
     fn a_reader_waiting_on_a_closing_link_is_woken_and_ends() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let (count, waker) = counter();
         let mut buf = [0u8; 2];
@@ -3476,7 +3553,8 @@ mod tests {
 
     #[test]
     fn a_partial_send_leaves_the_link_open_and_answers_the_count() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
             panic!("an open link takes a send");
@@ -3491,7 +3569,8 @@ mod tests {
 
     #[test]
     fn a_second_send_before_the_first_is_answered_is_busy() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
             panic!("an open link takes a send");
@@ -3503,7 +3582,8 @@ mod tests {
 
     #[test]
     fn a_would_block_parks_the_writer_until_writable() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let (count, waker) = counter();
         let SendGate::Go(ticket) = table.begin_send(handle, Some(&waker)) else {
@@ -3531,7 +3611,8 @@ mod tests {
     /// does, so the send that follows meets its end.
     #[test]
     fn a_link_is_writable_when_it_is_open_and_holds_nothing() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         assert!(
             table.poll_writable(handle, None),
@@ -3559,7 +3640,8 @@ mod tests {
             matches!(table.begin_send(handle, None), SendGate::Go(_)),
             "the poll began no send"
         );
-        let mut closed = AppLinkTable::new();
+        let mut closed_alone = Alone::new();
+        let mut closed = closed_alone.held();
         let gone = open_stream(&mut closed);
         let _ = closed.event(gone, ProgramEvent::Closed).expect("closed");
         assert!(
@@ -3570,7 +3652,8 @@ mod tests {
 
     #[test]
     fn nothing_written_of_something_offered_is_a_would_block() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
             panic!("an open link takes a send");
@@ -3582,7 +3665,8 @@ mod tests {
 
     #[test]
     fn a_writable_between_the_would_block_and_its_answer_is_not_lost() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
             panic!("an open link takes a send");
@@ -3601,7 +3685,8 @@ mod tests {
 
     #[test]
     fn a_program_that_answers_more_than_it_was_given_fails_the_link() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
             panic!("an open link takes a send");
@@ -3617,7 +3702,8 @@ mod tests {
             (ProgramSend::Closed, SendStep::Closed),
             (ProgramSend::Failed, SendStep::Failed),
         ] {
-            let mut table = AppLinkTable::new();
+            let mut alone = Alone::new();
+            let mut table = alone.held();
             let handle = open_stream(&mut table);
             let (_count, waker) = counter();
             let mut buf = [0u8; 1];
@@ -3639,7 +3725,8 @@ mod tests {
 
     #[test]
     fn a_link_closed_while_its_send_was_out_answers_closed() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
             panic!("an open link takes a send");
@@ -3651,7 +3738,8 @@ mod tests {
 
     #[test]
     fn close_while_blocked_wakes_the_writer_and_closes_the_program_side() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let (count, waker) = counter();
         let SendGate::Go(ticket) = table.begin_send(handle, Some(&waker)) else {
@@ -3674,7 +3762,8 @@ mod tests {
 
     #[test]
     fn a_link_the_program_closed_is_forgotten_when_released_without_closing_it_again() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let _ = table.event(handle, ProgramEvent::Closed).unwrap();
         let effects = table.release(handle);
@@ -3687,7 +3776,8 @@ mod tests {
 
     #[test]
     fn releasing_an_opening_link_closes_it_on_the_program() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
         let _ = table.opened(handle, ProgramOpen::Pending);
         let effects = table.release(handle);
@@ -3708,7 +3798,8 @@ mod tests {
     /// will not come up, which a session that looks late reads as a refused dial.
     #[test]
     fn an_open_answers_up_for_a_link_that_came_up_whenever_it_is_asked() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let up = open_stream(&mut table);
         let _ = table.event(up, ProgramEvent::Closed).expect("held");
         assert_eq!(table.state(up), Some(AppLinkState::Closed));
@@ -3747,7 +3838,8 @@ mod tests {
 
     #[test]
     fn a_listener_queues_the_streams_the_program_accepts() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let listener = table.reserve(AppLinkKind::StreamListen, QUEUE);
         // Not listening yet.
         assert_eq!(
@@ -3788,7 +3880,8 @@ mod tests {
 
     #[test]
     fn a_datagram_listener_accepts_each_source_as_a_datagram_link() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let listener = table.reserve(AppLinkKind::DatagramListen, QUEUE);
         let _ = table.opened(listener, ProgramOpen::Up);
         let (link, _) = table.accepted(listener, "udp/198.51.100.7:40000").unwrap();
@@ -3810,7 +3903,8 @@ mod tests {
 
     #[test]
     fn only_a_listener_accepts() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let stream = open_stream(&mut table);
         assert_eq!(
             table
@@ -3826,7 +3920,8 @@ mod tests {
 
     #[test]
     fn a_released_listener_takes_its_untaken_streams_with_it() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let listener = table.reserve(AppLinkKind::StreamListen, QUEUE);
         let _ = table.opened(listener, ProgramOpen::Up);
         let (stream, _) = table.accepted(listener, "tcp/198.51.100.9:40003").unwrap();
@@ -3845,7 +3940,8 @@ mod tests {
 
     #[test]
     fn a_datagram_is_read_whole_with_the_locator_it_came_from() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::Group, QUEUE);
         let _ = table.opened(handle, ProgramOpen::Up);
         let _ = table
@@ -3887,7 +3983,8 @@ mod tests {
 
     #[test]
     fn a_stream_drops_the_source_the_program_named() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let _ = table
             .received(handle, b"ab", Some("tcp/198.51.100.4:1"))
@@ -3897,7 +3994,8 @@ mod tests {
 
     #[test]
     fn bytes_past_the_bound_are_refused_and_change_nothing() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream_under(&mut table, Quota::at_most(8));
         let _ = table.received(handle, b"abcdef", None).unwrap();
         assert_eq!(
@@ -3916,7 +4014,8 @@ mod tests {
 
     #[test]
     fn a_refused_program_is_told_once_the_queue_is_read_down_to_half() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream_under(&mut table, Quota::at_most(8));
         let _ = table.received(handle, b"abcdefgh", None).unwrap();
         assert!(table.received(handle, b"i", None).is_err());
@@ -3942,7 +4041,8 @@ mod tests {
 
     #[test]
     fn a_link_never_refused_is_never_reported_drained() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream_under(&mut table, Quota::at_most(8));
         let _ = table.received(handle, b"abc", None).unwrap();
         let mut buf = [0u8; 8];
@@ -3952,7 +4052,8 @@ mod tests {
 
     #[test]
     fn a_datagram_up_to_the_bound_is_taken_and_one_past_it_is_too_large() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::Datagram, Quota::at_most(4));
         let _ = table.opened(handle, ProgramOpen::Up);
         assert_eq!(
@@ -3975,7 +4076,8 @@ mod tests {
     }
     #[test]
     fn each_link_is_held_to_the_bound_it_was_opened_with() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let narrow = open_stream_under(&mut table, Quota::at_most(4));
         let wide = open_stream_under(&mut table, Quota::at_most(8));
         let _ = table.received(narrow, b"abc", None).unwrap();
@@ -3991,7 +4093,8 @@ mod tests {
 
     #[test]
     fn an_accepted_link_keeps_the_bound_of_its_listener() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let listener = table.reserve(AppLinkKind::StreamListen, Quota::at_most(4));
         let _ = table.opened(listener, ProgramOpen::Up);
         let (stream, _) = table.accepted(listener, "tcp/198.51.100.9:40004").unwrap();
@@ -4018,7 +4121,8 @@ mod tests {
         if <crate::limits::AppLinkQueueBytes as crate::limit_binding::LimitSpec>::HELD == 1 {
             assert!(unbounded.is_ok(), "a growable build may state no bound");
         }
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream_under(&mut table, Quota::UNBOUNDED);
         for _ in 0..4 {
             let _ = table.received(handle, &[0u8; 1024], None).unwrap();
@@ -4028,7 +4132,8 @@ mod tests {
 
     #[test]
     fn a_link_of_no_bytes_holds_one_byte_at_a_time() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream_under(&mut table, Quota::at_most(0));
         assert_eq!(
             table.received(handle, b"ab", None).unwrap_err(),
@@ -4042,7 +4147,7 @@ mod tests {
     }
 
     /// A datagram link opened under `queue`, up.
-    fn open_datagram_under(table: &mut AppLinkTable, queue: Quota) -> LinkHandle {
+    fn open_datagram_under(table: &mut HeldTable<'_>, queue: Quota) -> LinkHandle {
         let handle = table.reserve(AppLinkKind::Datagram, queue);
         let _ = table.opened(handle, ProgramOpen::Up);
         handle
@@ -4055,10 +4160,11 @@ mod tests {
 
     #[test]
     fn datagrams_are_read_whole_where_the_queue_wraps() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_datagram_under(&mut table, Quota::at_most(60_000));
         let source = Some("udp/198.51.100.4:7447");
-        let read = |table: &mut AppLinkTable| {
+        let read = |table: &mut HeldTable<'_>| {
             table.read_datagram(handle, None, |datagram| datagram.to_received())
         };
         // Two held at a time, so each one queued after the first lands where the last left off
@@ -4093,7 +4199,8 @@ mod tests {
 
     #[test]
     fn stream_bytes_are_read_in_order_where_the_queue_wraps() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream_under(&mut table, Quota::at_most(60_000));
         let first = pattern(40_000, 1);
         let second = pattern(40_000, 2);
@@ -4136,7 +4243,8 @@ mod tests {
 
     #[test]
     fn a_stream_read_short_of_the_wrap_leaves_the_rest_in_order() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream_under(&mut table, Quota::at_most(16));
         let older = pattern(12, 0);
         let _ = table.received(handle, &older, None).unwrap();
@@ -4174,7 +4282,8 @@ mod tests {
 
     #[test]
     fn a_datagram_is_copied_cut_to_the_buffer() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_datagram_under(&mut table, QUEUE);
         let _ = table.received(handle, b"abcdef", None).unwrap();
         let mut buf = [0u8; 4];
@@ -4195,7 +4304,8 @@ mod tests {
 
     #[test]
     fn an_empty_locator_is_read_back_as_named() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_datagram_under(&mut table, QUEUE);
         let _ = table.received(handle, b"x", Some("")).unwrap();
         assert_eq!(
@@ -4209,7 +4319,8 @@ mod tests {
 
     #[test]
     fn what_no_storage_could_hold_is_refused_as_too_large() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let datagrams = open_datagram_under(&mut table, QUEUE);
         assert_eq!(
             table
@@ -4250,7 +4361,8 @@ mod tests {
 
     #[test]
     fn a_queue_whose_storage_is_full_refuses_under_the_bound_and_says_when_it_drains() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let bound = 2 * DATAGRAM_MAX;
         let handle = open_datagram_under(&mut table, Quota::at_most(bound));
         let source = "s".repeat(SOURCE_MAX);
@@ -4280,7 +4392,8 @@ mod tests {
 
     #[test]
     fn a_stream_link_lends_no_datagram() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let _ = table.received(handle, b"ab", None).unwrap();
         assert!(matches!(
@@ -4414,13 +4527,15 @@ mod tests {
     /// stays past its last link.
     #[test]
     fn rows_counted_at_the_open_take_their_room_once() {
-        let mut idle = AppLinkTable::new();
+        let mut idle_alone = Alone::new();
+        let mut idle = idle_alone.held();
         idle.count_rows(0, 0);
         assert_eq!(idle.room(), 0, "no row counted, no room taken");
 
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(3, 1, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         table.count_rows(2, 2);
         let room = table.room();
         assert!(room >= 4, "room for two links and two ports: {room}");
@@ -4471,7 +4586,8 @@ mod tests {
     fn a_lent_row_is_taken_by_a_dial_an_accept_and_a_group_and_kept_for_the_next() {
         let queue = Quota::at_most(64);
         let (storage, queues) = lent_storage(3, 1, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         assert_eq!(rows(&table), 4);
         assert!(table.is_empty(), "a lent row holds no link");
@@ -4539,7 +4655,8 @@ mod tests {
     fn a_session_that_lent_rows_takes_no_row_past_them() {
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(1, 1, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let listener = table
             .reserve_lent(AppLinkKind::StreamListen, queue, lender)
@@ -4588,7 +4705,8 @@ mod tests {
         let queue = Quota::at_most(64);
         let (_first_storage, first) = lent_storage(1, 0, queue);
         let (_second_storage, second) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let first = table.lend_rows(first, || None).expect("a tag");
         let second = table.lend_rows(second, || None).expect("a tag");
         assert_ne!(first, second, "each lend is its own lender");
@@ -4616,7 +4734,8 @@ mod tests {
     fn a_vacated_row_is_the_next_links_and_the_old_handle_names_nothing() {
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let old = table
             .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
@@ -4653,7 +4772,8 @@ mod tests {
             (0..253).map(|_| lent_storage(1, 0, queue)).unzip();
         let (_first_storage, first) = lent_storage(1, 0, queue);
         let (_second_storage, second) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let first = table.lend_rows(first, || None).expect("a tag");
         for queues in queues {
             let lender = table.lend_rows(queues, || None).expect("a tag");
@@ -4661,7 +4781,7 @@ mod tests {
         }
         drop(between);
         let second = table.lend_rows(second, || None).expect("a tag");
-        let open = |table: &mut AppLinkTable, lender| {
+        let open = |table: &mut HeldTable<'_>, lender| {
             let link = table
                 .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
                 .expect("a row of its own");
@@ -4684,7 +4804,8 @@ mod tests {
         let queue = Quota::at_most(64);
         let (_storages, queues): (Vec<_>, Vec<_>) =
             (0..257).map(|_| lent_storage(1, 0, queue)).unzip();
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let mut queues = queues.into_iter();
         let lenders: Vec<_> = queues
             .by_ref()
@@ -4751,7 +4872,8 @@ mod tests {
     fn a_withdraw_keeps_the_rows_its_links_hold_and_lends_none_again() {
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(2, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let heap = table.reserve(AppLinkKind::StreamDial, queue);
         let held = table
@@ -4815,7 +4937,8 @@ mod tests {
         assert_eq!(LentQueues::bytes(2, 1, Quota::UNBOUNDED), Some(0));
         let (_storage, queues) = lent_storage(2, 0, Quota::UNBOUNDED);
         assert!(queues.row(0).is_none(), "no row of no bound");
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         assert_eq!(
             table.lend_rows(queues, || unreachable!("no row: nothing kept")),
             None,
@@ -4880,14 +5003,15 @@ mod tests {
     /// gives each block back, a withdraw leaving the blocks of the links still held to their
     /// close. Turned red by rows that hold queues before a link takes them (`LentQueues::row`
     /// lending the queues of a memory of links), a freed row that keeps its block
-    /// (`AppLinkTable::free_if_done`), or a withdraw that takes a held link's block.
+    /// (`HeldTable::free_if_done`), or a withdraw that takes a held link's block.
     #[test]
     fn a_link_takes_its_queues_of_its_memory_and_gives_them_back_when_its_row_is_free() {
         static MEMORY: Blocks = Blocks::new(false);
         let queue = Quota::at_most(64);
         let (_storage, queues) = TestSpan::lend_rows(2, 1, queue, &MEMORY);
         assert!(queues.per_link());
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         assert_eq!(rows(&table), 3);
         assert_eq!(MEMORY.out(), 0, "a row no link took holds no queue");
@@ -4943,7 +5067,8 @@ mod tests {
         static MEMORY: Blocks = Blocks::new(true);
         let queue = Quota::at_most(64);
         let (_storage, queues) = TestSpan::lend_rows(1, 1, queue, &MEMORY);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let listener = table
             .reserve_lent(AppLinkKind::StreamListen, queue, lender)
@@ -4972,13 +5097,14 @@ mod tests {
         static MEMORY: Blocks = Blocks::new(false);
         let queue = Quota::at_most(64);
         let (_storage, queues) = TestSpan::lend_rows(1, 0, queue, &MEMORY);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let _dial = table
             .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
             .unwrap();
         assert_eq!(MEMORY.out(), 1);
-        drop(table);
+        drop(alone);
         assert_eq!(MEMORY.out(), 0);
     }
 
@@ -4991,7 +5117,8 @@ mod tests {
         let gone = Arc::new(AtomicUsize::new(0));
         let (_linked_storage, linked) = lent_storage(1, 0, queue);
         let (_retired_storage, retired) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let keep = || RunKeep::of(Keep(Arc::clone(&gone)));
         let linked = table.lend_rows(linked, keep).expect("a tag");
         let retired = table.lend_rows(retired, keep).expect("a tag");
@@ -5000,7 +5127,7 @@ mod tests {
             .unwrap();
         table.withdraw(retired);
         assert_eq!(gone.load(Ordering::SeqCst), 0, "CONTROL: none taken yet");
-        drop(table);
+        drop(alone);
         assert_eq!(gone.load(Ordering::SeqCst), 2, "each given back once");
     }
 
@@ -5015,7 +5142,8 @@ mod tests {
         let gone = Arc::new(AtomicUsize::new(0));
         let (kept_storage, kept) = lent_storage(1, 0, queue);
         let (bare_storage, bare) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let kept = table
             .lend_rows(kept, || RunKeep::of(Keep(Arc::clone(&gone))))
             .expect("a tag");
@@ -5040,7 +5168,8 @@ mod tests {
         let queue = Quota::at_most(64);
         let (counter, waker) = counter();
         let (_storage, queues) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let link = table
             .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
@@ -5049,7 +5178,7 @@ mod tests {
         assert!(!table.poll_readable(link, Some(&waker)), "nothing to read");
         drop(waker);
         assert_eq!(Arc::strong_count(&counter), 2, "the row keeps the waker");
-        drop(table);
+        drop(alone);
         assert_eq!(
             Arc::strong_count(&counter),
             1,
@@ -5079,7 +5208,8 @@ mod tests {
     /// one taken with bytes unread, or bytes held for the program.
     #[test]
     fn a_table_rests_once_every_link_is_taken_and_read() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let listener = table.reserve(AppLinkKind::StreamListen, QUEUE);
         let _ = table.opened(listener, ProgramOpen::Up);
         assert!(table.rests(), "CONTROL: an open listener alone");
@@ -5099,7 +5229,8 @@ mod tests {
 
     #[test]
     fn a_listener_hands_out_its_links_oldest_first() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let listener = table.reserve(AppLinkKind::StreamListen, QUEUE);
         let _ = table.opened(listener, ProgramOpen::Up);
         let (first, _) = table.accepted(listener, "tcp/198.51.100.9:1").unwrap();
@@ -5123,7 +5254,8 @@ mod tests {
 
     #[test]
     fn what_is_due_is_handed_out_closes_first_then_drained_then_wakes() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let full = open_stream_under(&mut table, Quota::at_most(2));
         let _ = table.received(full, b"ab", None).unwrap();
         assert!(table.received(full, b"c", None).is_err());
@@ -5159,7 +5291,8 @@ mod tests {
     /// due. Turned red by a close handed to a host that may not call, or one lost when skipped.
     #[test]
     fn a_host_that_may_not_call_the_program_is_handed_the_wakes_alone() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let (count, waker) = counter();
         let read = open_stream(&mut table);
         let mut buf = [0u8; 2];
@@ -5192,7 +5325,8 @@ mod tests {
     /// Turned red by a binding a second thread takes over, or one let go while a binder holds it.
     #[test]
     fn the_drive_binding_is_one_threads_until_its_last_binder_lets_it_go() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         assert_eq!(table.bind_drive(0, 0), Err(DriveRefused::NoThread));
         let bound = table.bind_drive(0, 7).expect("unbound: any thread binds");
         assert_eq!(bound, 7);
@@ -5215,7 +5349,8 @@ mod tests {
     /// (docs/formal/app-transport, AppTransport_without_one_call_per_link.cfg).
     #[test]
     fn a_send_waits_for_the_open_the_program_reported_up_from_inside() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve_open(AppLinkKind::StreamDial, QUEUE);
         let _ = table.event(handle, ProgramEvent::Connected).unwrap();
         assert_eq!(table.begin_send(handle, None), SendGate::Busy);
@@ -5229,7 +5364,8 @@ mod tests {
     /// (AppTransport_without_free_when_no_call_out.cfg).
     #[test]
     fn a_released_link_keeps_its_row_while_a_call_is_out_on_it() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = table.reserve_open(AppLinkKind::StreamDial, QUEUE);
         // The program says the link is gone from inside its open; the session lets it go.
         let _ = table.event(handle, ProgramEvent::Closed).unwrap();
@@ -5252,7 +5388,8 @@ mod tests {
     /// (AppTransport_without_one_call_per_link.cfg).
     #[test]
     fn a_close_waits_for_the_send_out_on_its_link() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
             panic!("an open link takes a send");
@@ -5275,7 +5412,8 @@ mod tests {
     fn an_answer_that_ends_a_link_already_let_go_leaves_its_close_due() {
         for answer in [ProgramSend::Closed, ProgramSend::Failed] {
             for heard_first in [false, true] {
-                let mut table = AppLinkTable::new();
+                let mut alone = Alone::new();
+                let mut table = alone.held();
                 let handle = open_stream(&mut table);
                 let SendGate::Go(ticket) = table.begin_send(handle, None) else {
                     panic!("an open link takes a send");
@@ -5305,7 +5443,8 @@ mod tests {
     /// the drained due (AppTransport_without_release_owes_no_drained.cfg).
     #[test]
     fn a_link_let_go_owes_no_drained() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream_under(&mut table, Quota::at_most(2));
         let _ = table.received(handle, b"ab", None).unwrap();
         assert_eq!(
@@ -5327,7 +5466,8 @@ mod tests {
     /// copy (AppTransport_counter_wraps.cfg).
     #[test]
     fn a_writable_during_the_send_is_seen_whatever_came_before() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let handle = open_stream(&mut table);
         for _ in 0..3 {
             let _ = table.event(handle, ProgramEvent::Writable).unwrap();
@@ -5354,7 +5494,7 @@ mod tests {
 
     /// A group link the program reports up, which keeps the destinations `locator` names and
     /// queues at most `queue` bytes.
-    fn open_group_under(table: &mut AppLinkTable, locator: &str, queue: Quota) -> LinkHandle {
+    fn open_group_under(table: &mut HeldTable<'_>, locator: &str, queue: Quota) -> LinkHandle {
         let handle = table.reserve(AppLinkKind::Group, queue);
         table.aim_group(handle, locator);
         let _ = table.opened(handle, ProgramOpen::Up);
@@ -5362,7 +5502,7 @@ mod tests {
     }
 
     /// [`open_group_under`] of a link whose test does not reach its bound.
-    fn open_group(table: &mut AppLinkTable, locator: &str) -> LinkHandle {
+    fn open_group(table: &mut HeldTable<'_>, locator: &str) -> LinkHandle {
         open_group_under(table, locator, QUEUE)
     }
 
@@ -5377,7 +5517,7 @@ mod tests {
     }
 
     /// The next datagram queued on `handle`, its bytes alone, or `None` for none.
-    fn next_bytes(table: &mut AppLinkTable, handle: LinkHandle) -> Option<Vec<u8>> {
+    fn next_bytes(table: &mut HeldTable<'_>, handle: LinkHandle) -> Option<Vec<u8>> {
         match table.read_datagram(handle, None, |datagram| datagram.to_received()) {
             DatagramRead::Datagram(received) => Some(received.bytes),
             _ => None,
@@ -5403,7 +5543,8 @@ mod tests {
             "a fact this build does not read"
         );
         assert_eq!(DatagramFacts::from_bits(5), None);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         assert_eq!(
             table.datagram_facts(),
             DatagramFacts::default(),
@@ -5419,7 +5560,8 @@ mod tests {
     /// handed in, or a join left out.
     #[test]
     fn a_group_link_keeps_the_canonical_text_of_each_group_it_joins() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let v4 = open_group(&mut table, "udp/239.10.0.1:7450#iface=lo;join=239.10.0.8");
         let v6 = open_group(&mut table, "udp/[FF02::AB]:7451#iface=lo");
         let held = |table: &AppLinkTable, handle| {
@@ -5460,7 +5602,8 @@ mod tests {
     /// or a destination parsed rather than compared.
     #[test]
     fn a_datagram_goes_to_the_group_link_it_was_sent_to_alone() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         table.state_datagram_facts(DatagramFacts::DESTINATION);
         let g1 = open_group(&mut table, "udp/239.10.0.1:7450#iface=lo");
         let g2 = open_group(&mut table, "udp/239.10.0.2:7450#iface=lo");
@@ -5541,7 +5684,8 @@ mod tests {
     /// refused one.
     #[test]
     fn a_destination_reaches_each_link_that_keeps_it_or_none() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         table.state_datagram_facts(DatagramFacts::from_bits(3).expect("both"));
         let joined = open_group(&mut table, "udp/239.10.0.1:7450#iface=eth0;join=239.10.0.8");
         let small = Quota::at_most(4);
@@ -5606,7 +5750,8 @@ mod tests {
     /// unicast link, or a port-0 group that no destination reaches.
     #[test]
     fn a_transport_that_states_no_fact_hands_each_link_its_own() {
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let g1 = open_group(&mut table, "udp/239.10.0.1:7450#iface=lo");
         let g2 = open_group(&mut table, "udp/239.10.0.2:7450#iface=lo");
         let _ = table.received(g1, b"own", Some(MEMBER)).expect("taken");
@@ -5656,17 +5801,14 @@ mod tests {
         assert_eq!(next_bytes(&mut table, any_port), None);
     }
 
-    /// A table whose session lent it `rows` rows of queues and one of none, its links marked in
-    /// `word`, a dial of the session's for each that came up and was read empty, its storage kept
-    /// past it.
-    fn lent_dials(
-        rows: usize,
-        word: &ReadyWord,
-    ) -> (TestSpan, AppLinkTable, Lender, Vec<LinkHandle>) {
+    /// A table whose session lent it `rows` rows of queues and one of none, a dial of the session's
+    /// for each that came up and was read empty, its storage kept past it.
+    fn lent_dials(rows: usize) -> (Alone, Lender, Vec<LinkHandle>) {
         let queue = Quota::at_most(64);
         let (storage, queues) = lent_storage(rows, 1, queue);
-        let mut table = AppLinkTable::new();
-        table.mark_in(NonNull::from(word));
+        let mut alone = Alone::new();
+        alone._storage = Some(storage);
+        let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let dials: Vec<LinkHandle> = (0..rows)
             .map(|_| {
@@ -5679,7 +5821,7 @@ mod tests {
                 dial
             })
             .collect();
-        (storage, table, lender, dials)
+        (alone, lender, dials)
     }
 
     /// The answer to an open and the bytes that came each mark the link they came to and no
@@ -5689,8 +5831,8 @@ mod tests {
     /// (`ReadyWord::marked`).
     #[test]
     fn a_row_is_marked_from_what_the_program_brings_until_it_is_read_empty() {
-        let word = ReadyWord::new();
-        let (_storage, mut table, _, dials) = lent_dials(2, &word);
+        let (mut alone, _, dials) = lent_dials(2);
+        let (mut table, word) = alone.parts();
         let [fed, quiet] = dials[..] else {
             unreachable!("two dials")
         };
@@ -5710,8 +5852,8 @@ mod tests {
     /// (`Mark::lower`).
     #[test]
     fn a_read_of_one_row_leaves_the_others_that_came_marked() {
-        let word = ReadyWord::new();
-        let (_storage, mut table, _, dials) = lent_dials(3, &word);
+        let (mut alone, _, dials) = lent_dials(3);
+        let (mut table, word) = alone.parts();
         for &dial in &dials {
             let _ = table.received(dial, b"in", None).unwrap();
         }
@@ -5735,8 +5877,8 @@ mod tests {
     /// free, or a read that lowers the shared bit (`Mark::lower`).
     #[test]
     fn every_link_open_at_once_takes_a_bit_of_its_own_until_the_shared_one() {
-        let word = ReadyWord::new();
-        let (_storage, mut table, _, lent) = lent_dials(16, &word);
+        let (mut alone, _, lent) = lent_dials(16);
+        let (mut table, word) = alone.parts();
         let heap: Vec<LinkHandle> = (0..15)
             .map(|_| {
                 let dial = table.reserve_open(AppLinkKind::StreamDial, QUEUE);
@@ -5784,9 +5926,8 @@ mod tests {
     /// (`ReadyWord::count_from`).
     #[test]
     fn a_link_named_beside_one_marked_never_takes_its_bit() {
-        let word = ReadyWord::new();
-        let mut table = AppLinkTable::new();
-        table.mark_in(NonNull::from(&word));
+        let mut alone = Alone::new();
+        let (mut table, word) = alone.parts();
         let held = table.reserve_open(AppLinkKind::StreamDial, QUEUE);
         let _ = table.opened(held, ProgramOpen::Up);
         let _ = table.received(held, b"in", None).unwrap();
@@ -5840,8 +5981,8 @@ mod tests {
     /// (`Link::lower_if_read`), or leaves it on the row it read empty.
     #[test]
     fn a_read_that_leaves_something_queued_leaves_its_row_marked() {
-        let word = ReadyWord::new();
-        let (_storage, mut table, _, dials) = lent_dials(2, &word);
+        let (mut alone, _, dials) = lent_dials(2);
+        let (mut table, word) = alone.parts();
         let stream = dials[0];
         let _ = table.received(stream, &[1u8; 10], None).unwrap();
         let mut buf = [0u8; 4];
@@ -5859,8 +6000,8 @@ mod tests {
 
         let queue = Quota::at_most(64);
         let (_lent, queues) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
-        table.mark_in(NonNull::from(&word));
+        let mut alone = Alone::new();
+        let (mut table, word) = alone.parts();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let datagram = table
             .reserve_open_lent(AppLinkKind::Datagram, queue, lender)
@@ -5868,7 +6009,7 @@ mod tests {
         let _ = table.opened(datagram, ProgramOpen::Up);
         let _ = table.received(datagram, b"one", None).unwrap();
         let _ = table.received(datagram, b"two", None).unwrap();
-        let read = |table: &mut AppLinkTable| table.read_datagram(datagram, None, |_| ());
+        let read = |table: &mut HeldTable<'_>| table.read_datagram(datagram, None, |_| ());
         assert!(matches!(read(&mut table), DatagramRead::Datagram(_)));
         assert!(word.marked(datagram), "a datagram is left");
         assert!(matches!(read(&mut table), DatagramRead::Datagram(_)));
@@ -5886,15 +6027,14 @@ mod tests {
     fn a_listener_is_marked_until_its_last_accepted_link_is_taken() {
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(2, 1, queue);
-        let word = ReadyWord::new();
-        let mut table = AppLinkTable::new();
-        table.mark_in(NonNull::from(&word));
+        let mut alone = Alone::new();
+        let (mut table, word) = alone.parts();
         let lender = table.lend_rows(queues, || None).expect("a tag");
         let listener = table
             .reserve_lent(AppLinkKind::StreamListen, queue, lender)
             .unwrap();
         let _ = table.opened(listener, ProgramOpen::Up);
-        let next = |table: &mut AppLinkTable| table.next_accepted(listener, None, |link, _| link);
+        let next = |table: &mut HeldTable<'_>| table.next_accepted(listener, None, |link, _| link);
         assert_eq!(next(&mut table), AcceptRead::Empty);
         assert!(!word.marked(listener), "none accepted");
         let (first, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
@@ -5913,8 +6053,8 @@ mod tests {
     /// ended (`Link::is_readable`).
     #[test]
     fn an_end_alone_marks_the_row_and_stays() {
-        let word = ReadyWord::new();
-        let (_storage, mut table, _, dials) = lent_dials(3, &word);
+        let (mut alone, _, dials) = lent_dials(3);
+        let (mut table, word) = alone.parts();
         let [closed, refuses, fails] = dials[..] else {
             unreachable!("three dials")
         };
@@ -5936,16 +6076,15 @@ mod tests {
     /// The program's answer to a dial marks the dial whichever it is and whenever it comes: up in
     /// the open's call, up later, refused. A dial taking the row of a link that ended marked is not
     /// marked by it. Turned red by an answer that wakes no side of the link and so marks nothing
-    /// (`AppLinkTable::opened`, `AppLinkTable::event`).
+    /// (`HeldTable::opened`, `HeldTable::event`).
     #[test]
     fn an_answer_to_a_dial_marks_its_row_and_a_row_taken_anew_is_unmarked() {
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(3, 0, queue);
-        let word = ReadyWord::new();
-        let mut table = AppLinkTable::new();
-        table.mark_in(NonNull::from(&word));
+        let mut alone = Alone::new();
+        let (mut table, word) = alone.parts();
         let lender = table.lend_rows(queues, || None).expect("a tag");
-        let dial = |table: &mut AppLinkTable| {
+        let dial = |table: &mut HeldTable<'_>| {
             table
                 .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
                 .unwrap()
@@ -6001,8 +6140,8 @@ mod tests {
     }
 
     #[cfg(feature = "model")]
-    fn mark_in(word: &ReadyWord) -> Mark {
-        Mark::of(Some(NonNull::from(word)), in_row_3())
+    fn mark_in(word: &ReadyWord) -> Mark<'_> {
+        Mark::of(word, in_row_3())
     }
 
     /// Bytes the program brings while a step reads the row empty, in every schedule the model
@@ -6083,15 +6222,16 @@ mod tests {
     #[test]
     fn a_listener_takes_its_own_accepted_links_oldest_first_in_one_walk() {
         const QUEUE: Quota = Quota::at_most(64);
-        let mut table = AppLinkTable::new();
+        let mut alone = Alone::new();
+        let mut table = alone.held();
         let first = table.reserve(AppLinkKind::StreamListen, QUEUE);
         let second = table.reserve(AppLinkKind::StreamListen, QUEUE);
         let _ = table.opened(first, ProgramOpen::Up);
         let _ = table.opened(second, ProgramOpen::Up);
-        let next = |table: &mut AppLinkTable, listener, waker: Option<&Waker>| {
+        let next = |table: &mut HeldTable<'_>, listener, waker: Option<&Waker>| {
             table.next_accepted(listener, waker, |link, _| link)
         };
-        let accept = |table: &mut AppLinkTable, listener, remote: &str| {
+        let accept = |table: &mut HeldTable<'_>, listener, remote: &str| {
             table.accepted(listener, remote).unwrap().0
         };
         let a = accept(&mut table, first, "tcp/198.51.100.9:40001");

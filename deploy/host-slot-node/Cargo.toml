@@ -33,10 +33,14 @@ description = "The fixed-memory client node run as a Linux process: shared MCU s
 name = "host_slot_node_glue"
 path = "src/lib.rs"
 
-# The front end that reads its router and documents from the command line.
+# The front end that reads its router and documents from the command line. Neither front end has a
+# test or a bench build: it is `no_std` with a panic handler of its own, and the harness of either
+# links `std`, which defines another. `tests/` runs the built program.
 [[bin]]
 name = "host-slot-node"
 path = "src/main.rs"
+test = false
+bench = false
 
 # The front end that has them from a declaration (`deploy/nodes/*.toml`): its constants are the
 # file `scripts/lib/wz_node.py --emit` prints, which the build names in `WZ_DECLARED_RS`. Without
@@ -45,6 +49,8 @@ path = "src/main.rs"
 name = "declared-node"
 path = "src/bin/declared_node.rs"
 required-features = ["declared"]
+test = false
+bench = false
 
 [features]
 default = []
