@@ -11180,10 +11180,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // takes the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(holds.program_queues);
-    // The blocks of the session's keys, which the open lays past the arena and the application's
-    // rows, so they are the plan's last.
-    #[cfg(not(wz_on_use))]
-    plan.lay_keys(limits);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -14614,14 +14610,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The layout of the block an open of this engine by `region` takes for its session's image: the
-    /// image, the rows the build sizes beside its state and the arena the region reserves, as the
-    /// open asks its memory for them. `None` past the address space. A `const fn`, so a build that
+    /// image, the rows the build sizes beside its state, the arena the region reserves and the keys'
+    /// blocks of `limits`, the ones the region was laid out under, as the open asks its memory for
+    /// them. `None` past the address space. A `const fn`, so a build that
     /// lays its images out in its static storage (`crate::arena::StaticBlocks`) sizes each block
     /// by the layout the open asks for, when it is compiled. Where the tables take their memory at
     /// their first row the image is its head alone.
-    pub const fn image_block_layout(region: &ShapeRegion) -> Option<core::alloc::Layout> {
+    pub const fn image_block_layout(
+        region: &ShapeRegion,
+        limits: &SessionLimits,
+    ) -> Option<core::alloc::Layout> {
         match region.reserved_bytes() {
-            Some(reserved) => image_block_layout::<L, C, Abi>(reserved),
+            Some(reserved) => image_block_layout::<L, C, Abi>(reserved, limits),
             None => None,
         }
     }
@@ -16115,11 +16115,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .send_without_link()
             .fails_unsent(core.engine.config.whatami);
         #[cfg(not(wz_on_use))]
-        // The keys' blocks are a row of the plan, laid past the arena's end.
-        let arena_bytes = core.holds.arena.bytes().saturating_add(
-            wz_session_core::bounded::Arena::span(core.engine.limits.key_arena_bytes())
-                .unwrap_or(0),
-        );
+        let arena_bytes = core.holds.arena.bytes();
         // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
         // taken out of its row at its close and first in its drop, before its place is given
         // back.
@@ -16645,7 +16641,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The bytes the session's open reserved for its arena: the sum of its plan's spans
-    /// ([`ArenaPlan::reserved_bytes`]); none where the tables take their memory on use, whose
+    /// ([`ArenaPlan::reserved_bytes`]), the application's rows and the keys' blocks past it in the
+    /// session's block apart; none where the tables take their memory on use, whose
     /// open reserves no arena.
     pub fn arena_bytes(&self) -> usize {
         #[cfg(not(wz_on_use))]

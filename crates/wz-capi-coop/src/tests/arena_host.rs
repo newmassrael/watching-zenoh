@@ -196,10 +196,6 @@ fn print_where_each_row_of_a_sessions_block_lies() {
         let mut at = arena_at;
         for row in plan.rows() {
             let span = row.span().expect("within the address space");
-            // The keys' blocks are the block's end, past the application's rows.
-            if matches!(row.name, crate::arena::ArenaPart::SessionKeys) {
-                at = block - span;
-            }
             std::println!(
                 "block-row: {role} {} at {at} bytes {} pages {}-{} count {} entry {} basis {}",
                 row.part(),
@@ -212,6 +208,12 @@ fn print_where_each_row_of_a_sessions_block_lies() {
             );
             at += span;
         }
+        let keys = config.limits.key_arena_bytes();
+        std::println!(
+            "block-row: {role} session keys to {block}, {keys} bytes, pages {}-{}",
+            (block - keys) / PAGE,
+            (block - 1) / PAGE,
+        );
     }
 }
 

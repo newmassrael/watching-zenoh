@@ -4771,7 +4771,7 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
     let mut most = 0;
     while let [region, after @ ..] = rest {
         if let Ok(region) = region {
-            match Engine::image_block_layout(region) {
+            match Engine::image_block_layout(region, &opening_limits()) {
                 Some(layout) if layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN => {
                     if layout.size() > most {
                         most = layout.size();
@@ -4872,7 +4872,8 @@ mod preset_open_tests {
             .iter()
             .filter_map(|region| region.as_ref().ok())
             .map(|region| {
-                super::Engine::image_block_layout(region).expect("the image lies in memory")
+                super::Engine::image_block_layout(region, &super::opening_limits())
+                    .expect("the image lies in memory")
             })
             .collect();
         assert!(!laid.is_empty(), "the build lays a region out");
@@ -5242,7 +5243,7 @@ mod preset_region_tests {
 
     /// The block each shape of session the build opens takes, by part: the engine's bytes, the
     /// image's head with the application's rows, and the arena's tables and the places the engine
-    /// and this ABI keep beside them. What names the pages a process wrote of a session's block
+    /// and this ABI keep beside them; the keys' blocks count with the head and the rows. What names the pages a process wrote of a session's block
     /// (`docs/size/steps/listener-face-at-open.md`, section 8). Run with `cargo test -p
     /// wz-capi-pico --lib the_block_of_each_shape_by_part_measured -- --ignored --nocapture` under
     /// the features and limits of the build to read.
@@ -5265,7 +5266,7 @@ mod preset_region_tests {
             let (Ok(region), Ok(shape)) = (region, shape) else {
                 continue;
             };
-            let block = super::Engine::image_block_layout(region)
+            let block = super::Engine::image_block_layout(region, &limits)
                 .expect("the image lies in memory")
                 .size();
             let reserved = region.reserved_bytes().expect("the region's bytes");
@@ -5274,8 +5275,8 @@ mod preset_region_tests {
                 .reserved_bytes()
                 .expect("the tables' bytes");
             std::println!(
-                "block-part: {shape:?}: block {block} B, {} pages; head and application rows \
-                 {} B; arena {reserved} B, its tables {tables} B and its places {} B",
+                "block-part: {shape:?}: block {block} B, {} pages; head, application rows and \
+                 keys {} B; arena {reserved} B, its tables {tables} B and its places {} B",
                 block.div_ceil(PAGE),
                 block - reserved,
                 reserved - tables,

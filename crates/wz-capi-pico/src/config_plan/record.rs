@@ -108,7 +108,9 @@ const fn entry(
     let udp_listens = shape.udp_listens;
     #[cfg(not(feature = "udp-listen"))]
     let udp_listens = 0;
-    let (bytes, align, region_bytes) = match crate::session::Engine::image_block_layout(region) {
+    let block =
+        crate::session::Engine::image_block_layout(region, &crate::session::opening_limits());
+    let (bytes, align, region_bytes) = match block {
         Some(block) => placed(block),
         None => (0, 0, 0),
     };

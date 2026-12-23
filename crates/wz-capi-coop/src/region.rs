@@ -4,7 +4,7 @@
 //! The state of a session whose shape the build fixes, as one struct: the session's registry (the
 //! application's tables and its one face's), the rows each lays out beside it and the state of the
 //! key space their keys lie in, whose blocks are a row of the session's arena past every row the
-//! open writes (`ArenaPlan::lay_keys`). Its
+//! open writes (`registry::placed::AfterArena`). Its
 //! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
 //! the session's image (`crate::image::take_with_arena`), every table of it empty
 //! (`ZeroEmpty`), and `StateRegion::place` opens its key space, lends the application's half its

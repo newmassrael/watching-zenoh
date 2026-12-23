@@ -199,11 +199,11 @@ fn a_state_its_memory_refuses_is_refused_by_the_bytes_of_its_whole_block() {
 }
 
 /// An open of a session whose shape the build fixes reserves one block, and its size is the span of
-/// its image (the region and the engine's place), what the open's plan lays out, the keys' blocks
-/// among it, and what lies past the arena beside them (`AfterArena`), which the build sizes: none asks
+/// its image (the region and the engine's place), what the open's plan lays out, the
+/// application's rows past the arena (`AfterArena`) and the keys' blocks past those: none asks
 /// anything apart, and the arena holds nothing the image does. Turned red by an open that reserves
 /// the region, the engine, the rows or a table apart from the block, by a plan that counts the rows
-/// again, or a block sized by anything but the three.
+/// again, or a block sized by anything but the four.
 #[test]
 fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     use super::CatchAll;
@@ -221,10 +221,11 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     let head = Arena::span(IpEngine::IMAGE_BYTES).expect("an image in the space");
     let rows = crate::engine::AfterArena::<wz_capi_port::PortCallbacks>::BYTES;
     assert!(rows > 0, "CONTROL: the half lays rows out");
+    let keys = Arena::span(wz_session_core::caps::KEY_ARENA_BYTES).expect("keys in the space");
     assert_eq!(
         BLOCK.last.load(Ordering::SeqCst),
-        head + rows + engine.arena_bytes().max(ARENA_ALIGN),
-        "the block is the image's span, its half's rows and the plan's arena"
+        head + rows + keys + engine.arena_bytes().max(ARENA_ALIGN),
+        "the block is the image's span, its half's rows, its keys and the plan's arena"
     );
 }
 

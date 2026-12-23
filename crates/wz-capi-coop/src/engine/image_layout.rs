@@ -47,24 +47,17 @@ const TEST_ONLY: [&str; 13] = [
 ];
 
 /// The parts of the block of a session whose open lays its tables out in it by a plan of `reserved`
-/// bytes, the build's keys' blocks its last row, as `image::take_with_arena` lays them: the head's
+/// bytes, as `image::take_with_arena` lays them: the head's
 /// bytes, where the arena starts, where it ends, from which the application's rows start within a
 /// page (`AfterArena`), and the block's bytes, the keys' blocks past those rows.
 #[cfg(not(wz_on_use))]
 pub(crate) fn block_parts(reserved: usize) -> [usize; 4] {
-    let block = image_block_layout::<Links, Clock, Abi>(reserved)
+    let block = image_block_layout::<Links, Clock, Abi>(reserved, &SessionLimits::BUILD)
         .expect("the block lies within the address space")
         .size();
     let head = size_of::<crate::image::ImageHead<Own, Engine>>();
     let arena_at = wz_session_core::bounded::Arena::span(head).expect("the head is spanned");
-    let keys = wz_session_core::bounded::Arena::span(SessionLimits::BUILD.key_arena_bytes())
-        .expect("the keys are spanned");
-    [
-        head,
-        arena_at,
-        arena_at + reserved.saturating_sub(keys),
-        block,
-    ]
+    [head, arena_at, arena_at + reserved, block]
 }
 
 /// Print the parts of one level, which starts `start` bytes into the image and is `bytes` long,

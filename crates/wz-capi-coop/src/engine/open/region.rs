@@ -23,21 +23,33 @@ fn lend_links(links: &mut impl CoopLinks, records: crate::arena::LinkSource) {
     links.lend_cells(cells);
 }
 
-/// The layout of the block an open takes for its session's image whose plan sums to `reserved` bytes,
-/// the keys' blocks past its rows among them, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function of
-/// the engine's types and the region's bytes, so a build that lays its images out when it is
-/// compiled sizes each block by the very layout the open asks for.
+/// The layout of the block an open under `limits` takes for its session's image whose plan sums to
+/// `reserved` bytes, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function
+/// of the engine's types, the region's bytes and the keys' ([`past_arena`]), so a build that lays
+/// its images out when it is compiled sizes each block by the very layout the open asks for.
 pub(in crate::engine) const fn image_block_layout<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >(
     reserved: usize,
+    limits: &SessionLimits,
 ) -> Option<core::alloc::Layout> {
+    let Some(past) = past_arena::<Abi>(limits) else {
+        return None;
+    };
     crate::image::block_layout::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
-        AfterArena::<Abi>::BYTES,
-        reserved,
+        past, reserved,
     )
+}
+
+/// The bytes an open under `limits` takes past its arena: the application's rows and right past them
+/// the blocks of the session's keys, which no plan counts. `None` past the address space.
+const fn past_arena<Abi: EngineCallbacks>(limits: &SessionLimits) -> Option<usize> {
+    match wz_session_core::bounded::Arena::span(limits.key_arena_bytes()) {
+        Some(keys) => AfterArena::<Abi>::BYTES.checked_add(keys),
+        None => None,
+    }
 }
 
 /// Judge, before the open takes anything, that the span its plan laid out for the faces' table
@@ -126,10 +138,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(not(feature = "app-transport"))]
     let reserved = plan.reserved_bytes();
     let reserved = reserved.ok_or(ArenaRefused::TooLarge)?;
-    // The keys' blocks, a row of the plan, lie past the application's rows and not in the arena.
-    let key_bytes = wz_session_core::bounded::Arena::span(limits.key_arena_bytes())
-        .ok_or(ArenaRefused::TooLarge)?;
-    let arena_bytes = reserved.saturating_sub(key_bytes);
+    let past = past_arena::<Abi>(limits).ok_or(ArenaRefused::TooLarge)?;
     // The texts of the endpoints, counted against the rows the plan counts for each role before the
     // open takes anything, and the first text the judgement before the open's frame refused, each
     // answered in the order the open writes them, with nothing to give back.
@@ -163,8 +172,8 @@ pub(in crate::engine) fn lend_session<
         after_arena,
         tail,
     ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
-        AfterArena::<Abi>::BYTES.saturating_add(key_bytes),
-        arena_bytes,
+        past,
+        reserved,
         #[cfg(wz_rows_late)]
         late,
         memory,
@@ -321,8 +330,8 @@ pub(in crate::engine) fn lend_session<
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
     // the image's, after its arena, of the bytes its description lays out, which stand as long; the
-    // keys' blocks are the bytes the plan counts for them (`ArenaPlan::lay_keys`), past the rows in
-    // the same block.
+    // keys' blocks are the bytes the limits count for them (`past_arena`), past the rows in the
+    // same block.
     let keys = unsafe { StateLayout::place(state.as_ptr(), limits, app_rows, key_blocks) };
     // Where the memory commits its pages in parts, the rows are committed here, before any table
     // adds one, and what lies past them: every page before them was as the block was taken.
@@ -526,6 +535,7 @@ pub(in crate::engine) fn lend_session<
             addr_of_mut!((*engine_at).memory),
             state.block_bytes(),
             plan,
+            limits.key_arena_bytes(),
             #[cfg(feature = "app-transport")]
             per_link.is_some(),
             #[cfg(wz_rows_late)]

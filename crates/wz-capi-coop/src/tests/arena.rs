@@ -290,9 +290,10 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let _router = sim.stand_in(CatchAll::None);
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         let bytes = plan.reserved_bytes().expect("within the address space");
-        // A session of the region's form asks for its image, its plan's rows and what the build lays
-        // past its arena beside its keys as one block, on a span's alignment; one whose tables take their memory on use
-        // reserves no arena, and the one block it asks the memory for is its image.
+        // A session of the region's form asks for its image, its plan's rows, what the build lays
+        // past its arena and its keys' blocks as one block, on a span's alignment; one whose tables
+        // take their memory on use reserves no arena, and the one block it asks the memory for is its
+        // image.
         #[cfg(wz_on_use)]
         let bytes = {
             assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
@@ -302,7 +303,9 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let bytes = bytes
             + wz_session_core::bounded::Arena::span(SimEngine::IMAGE_BYTES)
                 .expect("an image within the address space")
-            + crate::engine::AfterArena::<wz_capi_port::PortCallbacks>::BYTES;
+            + crate::engine::AfterArena::<wz_capi_port::PortCallbacks>::BYTES
+            + wz_session_core::bounded::Arena::span(SessionLimits::defaults().key_arena_bytes())
+                .expect("the keys within the address space");
         let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
         assert_eq!(
             refused,
@@ -3487,9 +3490,6 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_links_wake(64);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(true);
-    // The blocks of the session's keys, whose space's state its region keeps, last.
-    #[cfg(not(wz_on_use))]
-    plan.lay_keys(&SessionLimits::defaults());
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
@@ -4341,8 +4341,9 @@ impl ArenaMemory for LastBlock {
 
 /// The block an open by a region asks its memory for is the one the engine says it takes for that
 /// region (`Session::image_block_layout`), which a build that lays its images out in its static
-/// storage sizes each block by. Turned red by a layout that leaves out the image's head, the rows
-/// beside its state or the region's arena, or pads them otherwise than the take does.
+/// storage sizes each block by, and it follows the keys' limit, which no plan counts. Turned red by a
+/// layout that leaves out the image's head, the rows beside its state, the region's arena or the
+/// keys' blocks, or pads them otherwise than the take does.
 #[test]
 fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom};
@@ -4374,10 +4375,22 @@ fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
             )
             .expect("the session opens by its region");
         assert_eq!(memory.held.load(Ordering::SeqCst), 1, "one block");
-        assert_eq!(
-            SimEngine::image_block_layout(region).map(|layout| layout.size()),
-            Some(memory.size.load(Ordering::SeqCst))
-        );
+        let limits = sim.config().limits;
+        let sized = |limits: &SessionLimits| {
+            SimEngine::image_block_layout(region, limits)
+                .expect("the block lies in memory")
+                .size()
+        };
+        assert_eq!(sized(&limits), memory.size.load(Ordering::SeqCst));
+        // Where the tables take their memory on use the keys take their blocks as they are made.
+        let fewer = super::entity_tables::lowered(|l| l.select_key_arena_bytes(512));
+        let keys = if cfg!(wz_on_use) {
+            0
+        } else {
+            limits.key_arena_bytes().next_multiple_of(16) - 512
+        };
+        assert!(cfg!(wz_on_use) || keys > 0, "CONTROL: the limit is lower");
+        assert_eq!(sized(&limits) - sized(&fewer), keys);
         drop(engine);
     });
 }
@@ -4867,11 +4880,9 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
 /// peers' pools and their heads in the arena's head, and in the body the ABI's places, then the
-/// faces' rows, ahead of the pools' rows, and the keys' blocks last, which the open takes off the
-/// arena's end. In a build whose pools lie beside one another a session of many faces lays its links'
+/// faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session of many faces lays its links'
 /// receive buffers right past them, and one that dials alone right past its face's row. Turned red by a
-/// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, a row
-/// past the keys, or a buffer the pools' first slots do not meet.
+/// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, or a buffer the pools' first slots do not meet.
 #[cfg(wz_face_spans)]
 #[test]
 fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
@@ -4901,7 +4912,6 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
         let session = plan.session();
         let (rows, _) = session.face_rows_at();
         assert!(rows.is_body());
-        assert_eq!(body.last(), Some(&ArenaPart::SessionKeys));
         if wz_session_core::peer_tables::SHARES_ROWS {
             let (pools, bytes) = session.pools_at();
             assert!(bytes > 0, "CONTROL: the plan lays the pools' rows out");
