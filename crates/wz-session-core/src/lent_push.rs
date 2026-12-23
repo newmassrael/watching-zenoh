@@ -655,6 +655,11 @@ pub struct KeptHead(pub(crate) PutHead);
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const PUT_HEAD_ROOM: usize = 8;
 
+/// The first payload length whose VLE takes three bytes, which a [`PutHead`] lays apart from its
+/// word.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+const PUT_RUN_MAX: usize = 1 << 14;
+
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 impl PutHead {
     /// The head of a plain Put on declaration `mapping_id` with `qos`; `None` for the id `0`,
@@ -725,55 +730,66 @@ impl PutHead {
     /// run, whose room is asked for once, the bytes [`write_plain_put`] writes for the head's key and
     /// QoS. A window with less room holds none of it. A payload past the protocol's `u32` length is
     /// refused with `LengthOutOfRange` before a byte is written, as that writer refuses it.
+    #[inline(always)]
     pub fn write(
         &self,
         out: &mut Layout<'_>,
         value: &crate::byte_run::RunRef<'_>,
     ) -> Result<(), CodecError> {
-        // A length of one VLE byte lies in the head's own word, past its last byte, and that word
-        // is stored whole: the payload lies over what of it is past the front.
-        let head_len = usize::from(self.len);
-        let front_len = head_len.saturating_add(1);
-        let flat = value.flat().filter(|flat| {
-            flat.len() < 0x80
-                && head_len < PUT_HEAD_ROOM
-                && front_len.saturating_add(flat.len()) >= PUT_HEAD_ROOM
-        });
-        if let Some(flat) = flat {
-            let word = u64::from_le_bytes(self.bytes)
-                | (flat.len() as u64).wrapping_shl(u32::from(self.len).wrapping_mul(8));
-            if let Some(run) = out.run(front_len.saturating_add(flat.len())) {
-                if let Some(front) = run.first_chunk_mut() {
-                    *front = word.to_le_bytes();
-                }
-                if let Some(to) = run.get_mut(front_len..) {
-                    if to.len() == flat.len() {
-                        to.copy_from_slice(flat);
-                    }
-                }
-                return Ok(());
-            }
+        if value.flat().is_some_and(|flat| self.write_run(out, flat)) {
+            return Ok(());
         }
         self.write_apart(out, value)
     }
 
-    /// [`Self::write`] store by store, the room of the whole Put asked for first: for a length of
-    /// several VLE bytes, a payload of pieces, a Put shorter than its head's word, and a layout
-    /// that lends no run, which counts each store or hands it to its sink.
+    /// The Put carrying `flat` in one run of the window: the head and a length of one or two VLE
+    /// bytes as one word, stored whole, and the payload over what of the word is past them. Whether
+    /// it was laid: not where the length does not fit the word beside the head, where the Put is
+    /// shorter than the word, and where the layout lends no such run.
+    #[inline(always)]
+    fn write_run(&self, out: &mut Layout<'_>, flat: &[u8]) -> bool {
+        let head_len = usize::from(self.len);
+        let len = flat.len();
+        let (length, length_len) = if len < 0x80 {
+            (len, 1)
+        } else {
+            (
+                (len & 0x7f) | 0x80 | (len.wrapping_shr(7).wrapping_shl(8)),
+                2,
+            )
+        };
+        let front_len = head_len.saturating_add(length_len);
+        let size = front_len.saturating_add(len);
+        if len >= PUT_RUN_MAX || front_len > PUT_HEAD_ROOM || size < PUT_HEAD_ROOM {
+            return false;
+        }
+        let Some(run) = out.run(size) else {
+            return false;
+        };
+        let word = u64::from_le_bytes(self.bytes)
+            | (length as u64).wrapping_shl(u32::from(self.len).wrapping_mul(8));
+        if let Some(front) = run.first_chunk_mut() {
+            *front = word.to_le_bytes();
+        }
+        if let Some(to) = run.get_mut(front_len..) {
+            if to.len() == flat.len() {
+                to.copy_from_slice(flat);
+            }
+        }
+        true
+    }
+
+    /// [`Self::write`] by the direct writer, the room of the whole Put asked for first: for what
+    /// [`Self::write_run`] lays not, a payload of pieces and a layout that counts its stores or
+    /// hands them to its sink among them.
     #[inline(never)]
     fn write_apart(
         &self,
         out: &mut Layout<'_>,
         value: &crate::byte_run::RunRef<'_>,
     ) -> Result<(), CodecError> {
-        if u32::try_from(value.len()).is_err() {
-            return Err(CodecError::LengthOutOfRange);
-        }
         out.hold(self.len_with(value));
-        let head = self.bytes.get(..usize::from(self.len));
-        out.bytes(head.unwrap_or(&self.bytes));
-        out.zbuf_run(value);
-        Ok(())
+        write_plain_put(out, self.id, None, value, self.qos)
     }
 }
 
@@ -864,19 +880,19 @@ mod tests {
 
     /// A Put laid from its head into a window is what the direct writer lays there, and a window one
     /// byte short is refused with none of it: for the ids and QoS bytes a head differs by, and each
-    /// payload length up to the first of two VLE bytes, in one slice and in two. Turned red by a
-    /// front word that covers a payload byte, a length laid beside the head's last byte, or a
+    /// payload length up to the first of two VLE bytes and beside the first of three, in one slice
+    /// and in two. Turned red by a front word that covers a payload byte, a length laid beside the head's last byte, or a
     /// front laid before the room of the whole Put is asked for.
     #[test]
     fn a_put_laid_from_its_head_fills_its_window_or_leaves_it() {
         use crate::byte_run::{Pieces, Rest, RunRef};
-        let bytes: alloc::vec::Vec<u8> = (0..300u32).map(|n| (n % 251) as u8 + 1).collect();
+        let bytes: alloc::vec::Vec<u8> = (0..16_384u32).map(|n| (n % 251) as u8 + 1).collect();
         let mut compared = 0usize;
         for id in [1u16, 127, 128, 16_384, 65_535] {
             for raw in [0x05u8, 0x1a, 0xff, crate::sample::QosLevel::DEFAULT.raw] {
                 let qos = crate::sample::QosLevel::from_raw(raw);
                 let head = PutHead::new(id, qos).expect("an id that is not the literal's");
-                for len in (0..=130).chain([300]) {
+                for len in (0..=130).chain([300, 16_383, 16_384]) {
                     let payload = &bytes[..len];
                     let (first, second) = payload.split_at(len / 3);
                     let pieces = Pieces(core::slice::from_ref(&second));
@@ -910,7 +926,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(compared, 5 * 4 * 132 * 2);
+        assert_eq!(compared, 5 * 4 * 134 * 2);
     }
 
     /// The literal key has no head, and a head names its own declaration alone: not that
