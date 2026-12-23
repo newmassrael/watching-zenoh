@@ -101,10 +101,9 @@ pub const MAX_POOL_ROWS: usize = crate::slot_map::MAX_CHAIN_SLOTS;
 /// How a kind of row is laid out, as values: all the core knows of a kind ([`RowKind::SHAPE`]).
 ///
 /// Made by this module's kinds alone, as a constant of each, whose fields are checked when it is
-/// made: a row starts on at most an arena's alignment.
+/// made: a row asks for no more alignment than the metadata before it ends on.
 pub struct RowShape {
-    /// The bytes of a row: the item's fields, a multiple of the row's alignment, which is at most
-    /// [`ARENA_ALIGN`]. A row's link lies in its slot's metadata, not in the row.
+    /// The bytes of a row: the item's fields, a multiple of the row's alignment. A row's link lies in its slot's metadata, not in the row.
     slot_bytes: usize,
     /// The whole layout in one word (`Self::layout_of`): what a space read as another kind's must
     /// share (`SlotSpace::read`), so a read compares one word.
@@ -120,8 +119,8 @@ impl RowShape {
     /// The shape of rows that are a `Row`.
     const fn of<Row>(keyed: bool, drop: Option<unsafe fn(NonNull<u8>)>) -> Self {
         assert!(
-            align_of::<Row>() <= ARENA_ALIGN,
-            "a row asks for more alignment than an arena's spans start on"
+            align_of::<Row>() <= crate::slot_map::MARK_BYTES,
+            "a row asks for more alignment than its slot's metadata ends on"
         );
         Self {
             slot_bytes: size_of::<Row>(),
@@ -149,8 +148,8 @@ impl RowShape {
             | (dropped as usize)
     }
 
-    /// The bytes a pool of `rows` rows takes in an arena: its slot table's head, its column of
-    /// metadata and its rows. `None` past [`MAX_POOL_ROWS`] or the address space.
+    /// The bytes a pool of `rows` rows takes in an arena: its slot table's head and its slots, each
+    /// its metadata and its row. `None` past [`MAX_POOL_ROWS`] or the address space.
     const fn pool_bytes(&self, rows: usize) -> Option<usize> {
         if rows > MAX_POOL_ROWS {
             return None;

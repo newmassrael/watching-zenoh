@@ -65,14 +65,11 @@ impl<T, const N: usize> RegionMap<T, N> {
         unsafe { &mut *core::ptr::addr_of_mut!((*self.block.as_ptr()).table) }
     }
 
-    /// The lines of the block's description: its set's handle and the table's two columns.
-    fn lines() -> [SeqPlace; 3] {
-        let [meta, rows] =
-            SlotMap::<Test, T, N, Region>::places(core::mem::offset_of!(Placed<T, N>, table));
+    /// The lines of the block's description: its set's handle and the table's slots.
+    fn lines() -> [SeqPlace; 2] {
         [
             SeqPlace::handle(core::mem::offset_of!(Placed<T, N>, rows)),
-            meta,
-            rows,
+            SlotMap::<Test, T, N, Region>::place(core::mem::offset_of!(Placed<T, N>, table)),
         ]
     }
 
@@ -90,16 +87,16 @@ impl<T, const N: usize> RegionMap<T, N> {
         unsafe { *core::ptr::addr_of!((*self.block.as_ptr()).rows) }
     }
 
-    fn read(&self) -> SlotsRef<'_, Test, T, Flat> {
+    fn read(&self) -> SlotsRef<'_, Test, T, InSlot> {
         self.table().lend_ref(self.lend())
     }
 
-    fn write(&mut self) -> SlotsMut<'_, Test, T, Flat> {
+    fn write(&mut self) -> SlotsMut<'_, Test, T, InSlot> {
         let lend = self.lend();
         self.table_mut().lend(lend)
     }
 
-    fn for_insert(&mut self) -> SlotsMut<'_, Test, T, Flat> {
+    fn for_insert(&mut self) -> SlotsMut<'_, Test, T, InSlot> {
         let lend = self.lend();
         self.table_mut().lend_for_insert(lend)
     }
@@ -772,13 +769,20 @@ fn the_walk_names_the_last_nameable_slot_and_walks_past_the_next() {
     let mut bytes = std::vec![0u8; MAX_SLOTS + 1];
     let first = NonNull::new(bytes.as_mut_ptr()).expect("a vector's place");
     let rows = Flat::at(first);
+    // SAFETY: the vector's slots, which nothing writes while they are walked.
+    let marks = unsafe {
+        Marks::over(MarksAt::column(
+            NonNull::from(&mut *meta).cast(),
+            MAX_SLOTS + 1,
+        ))
+    };
     let mut cursor = MAX_SLOTS - 2;
     let (bits, place) =
-        next_row(&meta, rows, 1, &mut cursor, State::Live).expect("the last nameable slot");
+        next_row(marks, rows, 1, &mut cursor, State::Live).expect("the last nameable slot");
     assert_eq!(Some(RawHandle::of(bits)), RawHandle::at(MAX_SLOTS - 1, 7));
     assert_eq!(place.as_ptr(), first.as_ptr().wrapping_add(MAX_SLOTS - 1));
     assert_eq!(cursor, MAX_SLOTS);
-    assert_eq!(next_row(&meta, rows, 1, &mut cursor, State::Live), None);
+    assert_eq!(next_row(marks, rows, 1, &mut cursor, State::Live), None);
     assert_eq!(cursor, MAX_SLOTS + 1, "the walk reached the column's end");
 }
 
@@ -1034,6 +1038,14 @@ fn an_entry_discards_its_row_as_its_handle_does() {
     assert_eq!(map.len(), 0);
 }
 
+/// The metadata of the slots a column holds, as the core takes it.
+fn marks_of(meta: &mut BoundedVec<Meta, 4, Static>) -> MarksMut<'_> {
+    let slots = meta.len();
+    let first = NonNull::from(&mut **meta).cast();
+    // SAFETY: the column's slots, borrowed as what is handed is.
+    unsafe { MarksMut::over(MarksAt::column(first, slots)) }
+}
+
 /// A slot is taken only off the free list, and is put there only once it was added after every
 /// slot there was: taken, it is live at the generation it was added at; freed, it is taken again
 /// at its next. Turned red by a take that makes a slot live that was never added, or an added slot
@@ -1042,19 +1054,22 @@ fn an_entry_discards_its_row_as_its_handle_does() {
 fn the_core_takes_a_slot_only_off_its_free_list() {
     let mut meta = BoundedVec::<Meta, 4, Static>::default();
     let mut slots = Core::new(4);
-    assert!(slots.take_free(&mut meta).is_none(), "no slot was added");
+    assert!(
+        slots.take_free(marks_of(&mut meta)).is_none(),
+        "no slot was added"
+    );
     assert!(meta.push(Meta::FREED).is_ok());
-    slots.adopt(&mut meta, 0);
+    slots.adopt(marks_of(&mut meta), 0);
     assert_eq!(slots.held, 0, "an added slot holds no row");
-    assert_eq!(slots.take_free(&mut meta), Some((0, 0)));
+    assert_eq!(slots.take_free(marks_of(&mut meta)), Some((0, 0)));
     assert_eq!(slots.held, 1);
     assert!(
-        slots.take_free(&mut meta).is_none(),
+        slots.take_free(marks_of(&mut meta)).is_none(),
         "the one slot is taken"
     );
-    slots.free(&mut meta, 0);
+    slots.free(marks_of(&mut meta), 0);
     assert_eq!(
-        slots.take_free(&mut meta),
+        slots.take_free(marks_of(&mut meta)),
         Some((0, 1)),
         "a freed slot is taken again at its next generation"
     );
@@ -1071,24 +1086,30 @@ fn the_core_takes_again_the_slot_freed_longest_ago() {
     let mut slots = Core::new(4);
     for at in 0..3 {
         assert!(meta.push(Meta::FREED).is_ok());
-        slots.adopt(&mut meta, at);
+        slots.adopt(marks_of(&mut meta), at);
     }
-    let taken: std::vec::Vec<_> = (0..3).filter_map(|_| slots.take_free(&mut meta)).collect();
+    let taken: std::vec::Vec<_> = (0..3)
+        .filter_map(|_| slots.take_free(marks_of(&mut meta)))
+        .collect();
     assert_eq!(
         taken,
         [(0, 0), (1, 0), (2, 0)],
         "CONTROL: added slots in order"
     );
-    slots.free(&mut meta, 2);
-    slots.free(&mut meta, 0);
-    assert_eq!(slots.take_free(&mut meta), Some((2, 1)), "freed first");
-    slots.free(&mut meta, 1);
-    assert_eq!(slots.take_free(&mut meta), Some((0, 1)));
-    assert_eq!(slots.take_free(&mut meta), Some((1, 1)));
-    assert_eq!((slots.free, slots.last), (NIL, NIL), "the list is empty");
-    slots.free(&mut meta, 1);
+    slots.free(marks_of(&mut meta), 2);
+    slots.free(marks_of(&mut meta), 0);
     assert_eq!(
-        slots.take_free(&mut meta),
+        slots.take_free(marks_of(&mut meta)),
+        Some((2, 1)),
+        "freed first"
+    );
+    slots.free(marks_of(&mut meta), 1);
+    assert_eq!(slots.take_free(marks_of(&mut meta)), Some((0, 1)));
+    assert_eq!(slots.take_free(marks_of(&mut meta)), Some((1, 1)));
+    assert_eq!((slots.free, slots.last), (NIL, NIL), "the list is empty");
+    slots.free(marks_of(&mut meta), 1);
+    assert_eq!(
+        slots.take_free(marks_of(&mut meta)),
         Some((1, 2)),
         "alone on the list"
     );
@@ -1107,32 +1128,35 @@ fn a_slot_freed_past_the_generations_its_handle_names_apart_is_spent() {
         let mut slots = Core::new(4);
         slots.floor = floor;
         assert!(meta.push(Meta::FREED).is_ok());
-        slots.adopt(&mut meta, 0);
-        assert_eq!(slots.take_free(&mut meta), Some((0, floor as u16)));
+        slots.adopt(marks_of(&mut meta), 0);
+        assert_eq!(
+            slots.take_free(marks_of(&mut meta)),
+            Some((0, floor as u16))
+        );
         // The 32 bits end before the handle's half does from the last floor.
         let last = floor.saturating_add(u32::from(u16::MAX));
         if let Some(slot) = meta.get_mut(0) {
             slot.generation = last - 1;
         }
-        slots.free(&mut meta, 0);
+        slots.free(marks_of(&mut meta), 0);
         assert_eq!(
-            slots.take_free(&mut meta),
+            slots.take_free(marks_of(&mut meta)),
             Some((0, last as u16)),
             "CONTROL: {floor:#x}"
         );
-        slots.free(&mut meta, 0);
+        slots.free(marks_of(&mut meta), 0);
         assert_eq!(slots.held, 0, "a spent slot holds no row");
         assert!(
-            slots.take_free(&mut meta).is_none(),
+            slots.take_free(marks_of(&mut meta)).is_none(),
             "nor is it taken again"
         );
         assert_eq!(meta.first().map(|slot| slot.state), Some(State::Spent));
         assert_eq!(meta.first().map(|slot| slot.generation), Some(last));
         assert!(slots.high >= last, "the next session's floor reads past it");
         assert!(meta.push(Meta::FREED).is_ok());
-        slots.adopt(&mut meta, 1);
+        slots.adopt(marks_of(&mut meta), 1);
         assert_eq!(
-            slots.take_free(&mut meta),
+            slots.take_free(marks_of(&mut meta)),
             Some((1, floor as u16)),
             "an added slot, at the floor"
         );
@@ -1594,16 +1618,15 @@ fn a_region_table_of_zero_bytes_lent_its_rows_holds_n_rows() {
 }
 
 /// A table reached before its set's region is opened makes no slot and reads no row, even holding
-/// spans: each insert and read stops at its set's handle, which only the open writes, with the
-/// spans, before any span is made a place (`Span::first`). Turned red by a table that makes a
-/// slot's place from its spans while its handle is none (`SpanCols::columns`).
+/// a span: each insert and read stops at its set's handle, which only the open writes, with the
+/// span, before it is made a place (`Span::first`). Turned red by a table that makes a slot's place
+/// from its span while its handle is none (`SpanCols::first`).
 #[test]
 fn a_table_reached_before_its_region_opens_stops_at_its_handle() {
     let mut map = unlent::<u32, 4>();
-    // Spans no open wrote, far past the block: a place made from them is outside it.
+    // A span no open wrote, far past the block: a place made from it is outside it.
     let far = Span::new(u32::MAX as usize - 1, 4).expect("in 32 bits");
     map.table_mut().cols.cols = SpanCols {
-        meta: far,
         rows: far,
         ..SpanCols::default()
     };
@@ -2188,8 +2211,8 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
 /// The slot map columns of four `u32` rows a policy keeps.
 type U32Columns<P> = <P as crate::bounded::Storage>::SlotColumns<RowCell<(), u32>, 4>;
 
-/// The lent and the region policies keep one slot map column, the spans of its two columns from
-/// its set's handle: naming one policy's for the other compiles only so. A table of either lent no
+/// The lent and the region policies keep one slot map column, the span of its slots from its set's
+/// handle: naming one policy's for the other compiles only so. A table of either lent no
 /// rows finds no row. Turned red (it stops compiling)
 /// by a policy that gets a column of its own again, or by a table that reads rows it was not lent.
 #[test]
@@ -2207,6 +2230,33 @@ fn a_lent_and_a_region_slot_map_are_one_type() {
     ] {
         assert_eq!(found, None, "a table lent no rows finds none");
     }
+}
+
+/// A table lent its rows keeps each slot's metadata beside its row, so the slots a table made are
+/// the front of its span and nothing past them is written: the first row's place is past its
+/// metadata, the next a slot further, and a table of four that made two slots left the rest of its
+/// bytes as they were lent. Turned red by metadata kept in a column of its own, by a slot whose row
+/// starts elsewhere, or by a table that writes a slot it did not make.
+#[test]
+fn a_lent_tables_slots_are_the_front_of_its_span() {
+    let mut map = placed::<u64, 4>();
+    let first = map.lend().get().expect("lent its rows").cast::<u8>();
+    let slot = slot_stride(core::mem::size_of::<Option<u64>>());
+    let rows = [map.insert(1).unwrap(), map.insert(2).unwrap()];
+    for (at, row) in rows.into_iter().enumerate() {
+        let lies: *const u64 = map.get(row).unwrap();
+        let from = lies as usize - first.as_ptr() as usize;
+        assert!(
+            (at * slot + MARK_BYTES..(at + 1) * slot).contains(&from),
+            "the row at {at} lies {from} bytes in, slots of {slot}"
+        );
+    }
+    // SAFETY: the bytes of the two slots no call made, inside the rows the fixture was lent, which
+    // are zero bytes.
+    let rest = unsafe {
+        core::slice::from_raw_parts(first.as_ptr().wrapping_add(2 * slot).cast_const(), 2 * slot)
+    };
+    assert!(rest.iter().all(|byte| *byte == 0), "no slot past them");
 }
 
 /// A table's one-call read (`SlotMap::get_in`) finds what a read through its lend finds, on every
@@ -2395,12 +2445,12 @@ fn a_tables_one_call_change_reaches_what_its_lend_reaches() {
     assert!(region.get_mut_in(SetHandle::default(), kept).is_none());
 }
 
-/// The bytes of a table's columns whose rows a set lends: two spans of two counts each and the
-/// count of slots, with no pointer to the rows and no bound. A build with `commit-rows` keeps
+/// The bytes of a table's columns whose rows a set lends: one span of two counts and the count of
+/// slots, with no pointer to the rows and no bound. A build with `commit-rows` keeps
 /// beside them how far the rows are committed ([`LateRows`]), which the region's and the lent
 /// policy's columns hold alike, being the one type.
 const SPAN_COLUMNS_BYTES: usize = {
-    let spans = 2 * 8 + 4;
+    let spans = 8 + 4;
     #[cfg(feature = "commit-rows")]
     let spans = usize::next_multiple_of(spans, core::mem::align_of::<LateRows>())
         + core::mem::size_of::<LateRows>();
@@ -2408,8 +2458,8 @@ const SPAN_COLUMNS_BYTES: usize = {
 };
 
 /// A slot map whose set lends it its rows holds no pointer to them: lent the handle of another
-/// block laid out as its own, the same table finds both its columns there, the rows that lie there
-/// and the metadata that says which of them its handles still name. The lent policy's columns are
+/// block laid out as its own, the same table finds its slots there, the rows that lie there and
+/// the metadata that says which of them its handles still name. The lent policy's columns are
 /// the region's, by type. Turned red if a pointer to the rows or to the metadata returns to the
 /// columns (`SpanCols`), which would go on answering from the block the table was first lent.
 #[test]
@@ -2451,12 +2501,12 @@ fn a_lent_slot_map_holds_offsets_not_a_pointer() {
     );
 }
 
-/// The columns a set lends take no more than their spans, their count of slots and, with
+/// The columns a set lends take no more than their span, their count of slots and, with
 /// `commit-rows`, how far their rows are committed ([`SPAN_COLUMNS_BYTES`]). Turned red by a field
 /// added to them, a bound among them. That none of these is a pointer is
 /// `a_lent_slot_map_holds_offsets_not_a_pointer`'s to say: a span is as large as a pointer.
 #[test]
-fn a_lent_slot_maps_columns_are_their_spans_and_a_count() {
+fn a_lent_slot_maps_columns_are_a_span_and_a_count() {
     assert_eq!(core::mem::size_of::<U32Columns<Lent>>(), SPAN_COLUMNS_BYTES);
 }
 
@@ -2776,8 +2826,8 @@ fn a_lent_row_read_in_place_stands_while_later_lends_change_the_table() {
     assert_eq!(map.get(c), Some(&[7, 8]));
 }
 
-/// A table's columns of the region policy hold their spans, not pointers nor their bound: two
-/// spans and a count of slots, whatever the rows' type and bound. Turned red by columns that keep
+/// A table's columns of the region policy hold their span, not a pointer nor their bound: a span
+/// and a count of slots, whatever the rows' type and bound. Turned red by columns that keep
 /// a pointer to their rows, or the build's bound, in their bytes.
 #[test]
 fn a_set_column_holds_its_span_not_a_pointer() {
@@ -2801,18 +2851,19 @@ mod late {
 
     /// A row of 1 KiB with its `Option`'s tag.
     type Row = [u8; 1023];
-    /// 200 rows of them: the slots' metadata takes 1,600 bytes and the rows 50 pages after it.
+    /// 200 rows of them.
     type Rows = RegionMap<Row, 200>;
-    const ROWS_AT: usize = 1600;
-    const BYTES: usize = ROWS_AT + 200 * 1024;
+    /// The bytes of a slot, its metadata and its row, and of all of them: 50 pages and a part.
+    const SLOT: usize = 8 + 1024;
+    const BYTES: usize = 200 * SLOT;
 
     /// A table over `block`, its first `kept` rows committed and the rest waiting in `account`.
     fn opened(block: &Block, account: &LateBlock, kept: usize) -> Option<Rows> {
         let map = unlent::<Row, 200>();
         let base = map.block.cast::<u8>();
-        let mut laid = [LaidLine::EMPTY; 3];
+        let mut laid = [LaidLine::EMPTY; 2];
         assert_eq!(fold_laid_out(&Rows::lines(), &mut laid), Ok(BYTES));
-        assert_eq!(late_room(&laid), 200, "the rows' column alone may wait");
+        assert_eq!(late_room(&laid), 200, "the slots may wait");
         // SAFETY: the table is the fixture's and holds nothing; the block holds its rows, and both
         // it and the account are dropped after the table (the callers').
         unsafe {
@@ -2824,7 +2875,7 @@ mod late {
         }
     }
 
-    /// An open commits the metadata, the guaranteed rows and the page the column ends in, and no
+    /// An open commits the guaranteed rows and the page the column ends in, and no
     /// page between; a table that fills asks for a chunk where it first adds a slot past them, and
     /// a slot that was given back and is taken again asks for nothing. Turned red by a slot added
     /// before its row is committed, by a commit for a slot taken from the free list, or by an open
@@ -2840,7 +2891,7 @@ mod late {
             "four rows end in the second page"
         );
         assert_eq!(account.waiting(), 48 * PAGE);
-        let held = (2 * PAGE - ROWS_AT) / 1024;
+        let held = 2 * PAGE / SLOT;
         let mut first = None;
         for at in 0..held {
             first = first.or(map.insert([at as u8; 1023]).ok());
@@ -2866,13 +2917,13 @@ mod late {
     fn a_refused_commit_refuses_the_slot_and_changes_nothing() {
         let block = Block::of(BYTES.div_ceil(PAGE));
         let account = LateBlock::new(door);
-        let mut map = opened(&block, &account, 0).expect("the door answers");
+        let mut map = opened(&block, &account, 4).expect("the door answers");
         while taken().len() != 1 {
             map.insert([1; 1023]).expect("the table has room");
         }
         let (slots, waiting) = (map.slots(), account.waiting());
         // Fill the chunk, so the next slot lies past it.
-        let held = (PAGE + CHUNK - ROWS_AT) / 1024;
+        let held = (2 * PAGE + CHUNK) / SLOT;
         for _ in slots..held {
             map.insert([2; 1023]).expect("the table has room");
         }
@@ -2906,38 +2957,31 @@ mod late {
     }
 }
 
-/// A table of the region policy takes its room from the spans its description lent it, not from
-/// its type's bound: lent two rows of each column by lines narrowed from its bound of eight, it
+/// A table of the region policy takes its room from the span its description lent it, not from
+/// its type's bound: lent two slots by a line narrowed from its bound of eight, it
 /// takes two values and refuses the third, and its capacity is two. Turned red by a table whose
 /// capacity or slots are read from `N`.
 #[test]
 fn a_column_takes_its_room_from_its_span() {
     let mut map = unlent::<u32, 8>();
-    let [handle, meta, rows] = RegionMap::<u32, 8>::lines();
-    assert_eq!(
-        (meta.room, rows.room),
-        (8, 8),
-        "the description holds the bound"
-    );
-    let narrowed = [
-        handle,
-        SeqPlace { room: 2, ..meta },
-        SeqPlace { room: 2, ..rows },
-    ];
+    let [handle, rows] = RegionMap::<u32, 8>::lines();
+    assert_eq!(rows.room, 8, "the description holds the bound");
+    let narrowed = [handle, SeqPlace { room: 2, ..rows }];
     // SAFETY: the block is this fixture's alone, its table holds nothing yet, and the rows go back
     // after the table's are dropped (the fixture's drop).
     map.rows = Some(unsafe { TestRows::lend(map.block.cast::<u8>(), &narrowed) });
-    assert_eq!(map.capacity(), 2, "its room is its spans'");
+    assert_eq!(map.capacity(), 2, "its room is its span's");
     assert!(map.insert(1).is_ok());
     assert!(map.insert(2).is_ok());
     assert!(map.insert(3).is_err(), "two rows are all it was lent");
     assert_eq!(map.len(), 2);
 }
 
-/// A table's rows are found by the layout of its columns' type: one place, a word with no flag or
-/// list beside it, for the tables whose rows follow one another (the fixed and the region
-/// policies', and the growable policy's in a build that refuses its tables), whatever else the build
-/// keeps; and with `alloc` the place of a list of pages, a word too, for the on-use policy's and
+/// A table's rows are found by the layout of its columns' type: past their slots' metadata, by no
+/// word of the layout's own, for the tables a set lends their rows (the lent and the region
+/// policies'); one place, a word with no flag or list beside it, for the other tables whose rows
+/// follow one another (the fixed policy's, and the growable policy's in a build that refuses its
+/// tables), whatever else the build keeps; and with `alloc` the place of a list of pages, a word too, for the on-use policy's and
 /// the growable one's, the rows a page holds read off the bytes of a row every body is handed. The
 /// refused growable column has no room for a row. Turned red by a flag or a list carried by the
 /// flat layout, by a shift carried beside the list, by a policy read by the other layout than its
@@ -2951,9 +2995,13 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
         TypeId::of::<<Static as Storage>::Layout>(),
         TypeId::of::<Flat>()
     );
+    assert_eq!(core::mem::size_of::<InSlot>(), 0);
     assert_eq!(
-        TypeId::of::<<Region as Storage>::Layout>(),
-        TypeId::of::<Flat>()
+        [
+            TypeId::of::<<Lent as Storage>::Layout>(),
+            TypeId::of::<<Region as Storage>::Layout>()
+        ],
+        [TypeId::of::<InSlot>(); 2]
     );
     #[cfg(feature = "alloc")]
     {

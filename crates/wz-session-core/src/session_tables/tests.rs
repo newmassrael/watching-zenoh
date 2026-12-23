@@ -6688,21 +6688,21 @@ impl RowCallbacks for NoneKept {
 #[test]
 fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     let rows = small_rows();
-    // The set's handle, two lines of each table's columns, and one of the held replies where the
-    // build holds any.
+    // The set's handle, a line of each table's slots, and one of the held replies where the build
+    // holds any.
     let held = usize::from(cfg!(feature = "storage-profile"));
     assert_eq!(
         SessionTables::<NoneKept, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        1 + 2 + 2 + held,
+        1 + 2 + held,
         "the optional kinds take no line"
     );
     assert_eq!(
         SessionTables::<Calls, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        1 + 4 * 2 + held,
+        1 + 4 + held,
         "CONTROL: every kind kept takes its lines"
     );
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);

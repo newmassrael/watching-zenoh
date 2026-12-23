@@ -247,7 +247,7 @@ pub trait Storage: 'static {
     /// sequences ([`OwnSlots`](crate::slot_map::OwnSlots)), the rows' one in chunks that are only
     /// ever added on the growable policy (`Chunked`, or a column no value has in a build that
     /// refuses that policy's tables, `heap-tables-refused`); on the lent and the region policies
-    /// the count of slots made and the spans of its two columns
+    /// the count of slots made and the span they lie in, each its metadata and its row
     /// ([`SpanSlots`](crate::slot_map::SpanSlots)), whose rows the table's set lends it for each
     /// operation ([`Self::Lend`]). The on-use policy's rows' column is taken a page at a time
     /// (`on_use::PagedRows`).
@@ -257,8 +257,9 @@ pub trait Storage: 'static {
         Layout = Self::Layout,
     >;
 
-    /// How the rows of this policy's slot maps lie: one place they follow one another from
-    /// ([`Flat`](crate::slot_map::Flat)), or pages listed by their places
+    /// How the rows of this policy's slot maps lie: each past its slot's metadata
+    /// ([`InSlot`](crate::slot_map::InSlot): the lent and the region policies'), one place they
+    /// follow one another from ([`Flat`](crate::slot_map::Flat)), or pages listed by their places
     /// (`slot_map::Paged`: the on-use policy's, and the growable policy's chunks). One for
     /// every table of the policy, so a lend of any of them is read by the bodies of that layout.
     type Layout: crate::slot_map::RowLayout;
@@ -1236,7 +1237,7 @@ impl Storage for Lent {
     type Seq<T, const N: usize> = LentSeq<T>;
     type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
         crate::slot_map::SpanSlots<C, N>;
-    type Layout = crate::slot_map::Flat;
+    type Layout = crate::slot_map::InSlot;
     type VecColumn<T, const N: usize> = SpanVec<T, N>;
     type Lend<R> = SetHandle;
     const ROWS_LENT_BY_SET: bool = true;
@@ -1310,7 +1311,7 @@ impl Storage for Region {
     type Seq<T, const N: usize> = NoRows<T>;
     type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
         crate::slot_map::SpanSlots<C, N>;
-    type Layout = crate::slot_map::Flat;
+    type Layout = crate::slot_map::InSlot;
     type VecColumn<T, const N: usize> = SpanVec<T, N>;
     type Lend<R> = SetHandle;
     const ROWS_LENT_BY_SET: bool = true;
@@ -3116,13 +3117,13 @@ unsafe impl LaidOut for Lent {}
 /// ```
 /// use wz_session_core::bounded::{Region, Shape};
 /// use wz_session_core::slot_map::SlotMap;
-/// let lines = SlotMap::<u8, u32, 4, Region>::places(0);
-/// assert_eq!((lines[0].shape, lines[0].room), (Shape::Column, 4));
+/// let line = SlotMap::<u8, u32, 4, Region>::place(0);
+/// assert_eq!((line.shape, line.room), (Shape::Column, 4));
 /// ```
 ///
 /// # Safety
 /// For every `T` and `N`, what `Self::SET_COLUMN` names lies at `LINE_AT` of
-/// `Self::VecColumn<T, N>` and at `META_AT` and `ROWS_AT` of `Self::SlotColumns<T, N>`; and where
+/// `Self::VecColumn<T, N>` and at `ROWS_AT` of `Self::SlotColumns<T, N>`; and where
 /// `Self::ROWS_LENT_BY_SET`, `Self::Lend<R>` is a [`SetHandle`] for every `R`.
 pub unsafe trait Described: Storage {
     /// What a line of a set's column writes.
@@ -4149,11 +4150,11 @@ impl<T> Drop for LentSeq<T> {
 
 /// A region's description: the lines that place its tables' rows ([`SeqPlace`]) and the offsets of
 /// the tables' handles to the region's key arena, at most `MAX` of each. A constant of the
-/// region's type, joined from its tables' own descriptions (`SlotMap::places` and the like) by
+/// region's type, joined from its tables' own descriptions (`SlotMap::place` and the like) by
 /// const fns, so one walk of it ([`lend_region`](crate::key_arena::lend_region)) joins every table
 /// of a session to its rows and its keys, whichever kinds the build keeps.
 ///
-/// [`SlotMap::places`]: crate::slot_map::SlotMap::places
+/// [`SlotMap::place`]: crate::slot_map::SlotMap::place
 #[derive(Clone, Copy, Debug)]
 pub struct RegionLines<const MAX: usize> {
     seqs: [SeqPlace; MAX],
