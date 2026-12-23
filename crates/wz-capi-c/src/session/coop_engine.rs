@@ -444,10 +444,7 @@ pub(crate) struct SessionHandle {
     #[cfg(any(
         feature = "switch-doors",
         feature = "rx-callback-offload",
-        all(
-            feature = "transfer-endpoint",
-            not(feature = "zenoh-c-no-unstable-api")
-        )
+        feature = "transfer-endpoint"
     ))]
     policy: wz_session_core::policy::SessionPolicy,
     /// The session's own provider of shared memory, as its configuration states it: made on its
@@ -532,10 +529,7 @@ impl SessionHandle {
     #[cfg(any(
         feature = "switch-doors",
         feature = "rx-callback-offload",
-        all(
-            feature = "transfer-endpoint",
-            not(feature = "zenoh-c-no-unstable-api")
-        )
+        feature = "transfer-endpoint"
     ))]
     pub(crate) fn session_policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
@@ -1581,10 +1575,7 @@ fn open_planned(
     #[cfg(any(
         feature = "switch-doors",
         feature = "rx-callback-offload",
-        all(
-            feature = "transfer-endpoint",
-            not(feature = "zenoh-c-no-unstable-api")
-        )
+        feature = "transfer-endpoint"
     ))]
     let opened_policy = policy;
     #[cfg(feature = "peer-scouting")]
@@ -1714,10 +1705,7 @@ fn open_planned(
         #[cfg(any(
             feature = "switch-doors",
             feature = "rx-callback-offload",
-            all(
-                feature = "transfer-endpoint",
-                not(feature = "zenoh-c-no-unstable-api")
-            )
+            feature = "transfer-endpoint"
         ))]
         policy: opened_policy,
         #[cfg(all(

@@ -108,6 +108,7 @@ const CAPABILITIES: &[Capability] = &[
             "ze_undeclare_advanced_publisher",
             "ze_undeclare_advanced_subscriber",
             "ze_undeclare_sample_miss_listener",
+            "wz_capi_c_declare_advanced_publisher_ext",
         ],
     },
     Capability {
