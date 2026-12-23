@@ -363,8 +363,7 @@ impl<N: CountKind> LinkShape<N> {
 }
 
 /// Where a link of a stack is placed once made, and whether its owner waits for its input: the
-/// part of the stack's shape a link still needs once its buffers are claimed, so a dial whose
-/// stream is still being made holds this and not the whole shape (`PendingStream`).
+/// part of the stack's shape a link still needs once its buffers are claimed.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub(crate) struct LinkPlace<N: CountKind> {
     pub(crate) owner_waits: bool,
@@ -494,6 +493,19 @@ impl<N: CountKind> LinkShape<N> {
     /// what such a link reads into ([`Self::datagram_rx_ask`]).
     fn datagram_buffers<U: DatagramSocket>(&self) -> Result<LinkBuffers<N>, LinkOpenError> {
         self.claim(self.datagram_rx_ask::<U>())
+    }
+
+    /// The link of a dial over `over`, over buffers claimed for it now ([`Self::claim`] of `rx`),
+    /// written in `place` ([`LinkPlace::link`]). The one body the dials of a stack write a link by:
+    /// a datagram link's as it begins, a stream's once it is made.
+    fn link<P: PlacedSockets, X: HeldKind>(
+        &self,
+        over: Opening<P, N::Flag>,
+        rx: RxAsk,
+        place: &mut dyn BodyPlace<IpLink<N, P, X>>,
+    ) -> Result<(), LinkOpenError> {
+        let (rx, tx) = self.claim(rx)?;
+        self.place.link::<P, X>(over, rx, tx, place)
     }
 
     /// What a datagram link over a socket of `U` reads into: a receive buffer of its own of the
@@ -834,8 +846,8 @@ where
     /// link (`PendingStream`), its connection waited for by whoever holds it; for a datagram link,
     /// which has no connection to wait for, the link made in `place`. The one body every dial of
     /// these links begins by: a protocol the links do not carry is refused before any socket is
-    /// opened, and the buffers are claimed once it is, the socket let go of when there are none. Out
-    /// of line: every address a dial begins at, the one an endpoint's text names and each of a
+    /// opened, and the buffers are claimed once the link is made (`LinkShape::link`), its socket let
+    /// go of when there are none. Out of line: every address a dial begins at, the one an endpoint's text names and each of a
     /// host's (`crate::dial`), calls it.
     #[inline(never)]
     fn begin_by(
@@ -853,8 +865,7 @@ where
         // The socket first and the buffers after it, as zenoh-pico opens its link before it makes the
         // transport's buffers (`vendor/zenoh-pico/src/transport/manager.c` @
         // `ret = _z_open_link(zl, locator, session_cfg);`), so a refused dial has none to give back.
-        let mut ask = RxAsk::Own(STREAM_RX_CAPACITY);
-        let opened = match ip.proto {
+        let dialling = match ip.proto {
             LinkProto::Udp => {
                 // Port 0 has the stack choose a free one, one per initiator session.
                 let socket = dial_socket::<U>(
@@ -864,30 +875,20 @@ where
                     peer.endpoint(),
                     self.shape.interface_bind,
                 )?;
-                ask = self.shape.datagram_rx_ask::<U>();
-                Opened::Link(over_own::<U, N, P>(socket, Some(ip.at))?)
+                let over = over_own::<U, N, P>(socket, Some(ip.at))?;
+                let ask = self.shape.datagram_rx_ask::<U>();
+                return self
+                    .shape
+                    .link::<P, X>(over, ask, place)
+                    .map(|()| DialBegun::Made);
             }
-            LinkProto::Tcp => Opened::Dial(Dialing::Tcp(PendingStream(Some(
-                self.dial.dial_for(ip.at, peer)?,
-            )))),
-            LinkProto::Tls => Opened::Dial(Dialing::Tls(PendingStream(Some(
-                self.tls.dial_for(ip.at, peer)?,
-            )))),
+            LinkProto::Tcp => Dialing::Tcp(PendingStream(Some(self.dial.dial_for(ip.at, peer)?))),
+            LinkProto::Tls => Dialing::Tls(PendingStream(Some(self.tls.dial_for(ip.at, peer)?))),
         };
-        // One claim for either, so a build that only dials holds its body once.
-        let (rx, tx) = self.shape.claim(ask)?;
-        match opened {
-            Opened::Link(over) => self
-                .shape
-                .place
-                .link::<P, X>(over, rx, tx, place)
-                .map(|()| DialBegun::Made),
-            Opened::Dial(dialling) => Ok(DialBegun::Pending(LinkDial {
-                dialling,
-                buffers: Some((rx, tx)),
-                place: self.shape.place,
-            })),
-        }
+        Ok(DialBegun::Pending(LinkDial {
+            dialling,
+            shape: self.shape,
+        }))
     }
 }
 
@@ -1359,9 +1360,10 @@ where
 
 /// A dial of [`IpLinks`] left under way ([`SessionLinks::begin_initiator_in`]): a `tcp/` (`S`)
 /// or `tls/` (`T`) stream still being made, whose link is one of the stack's links of the
-/// stack's one type, with the buffers claimed for that link and where it is placed once the stream
-/// says it is made. The stream is held as its own type until then, and only then as its link holds
-/// it (`Opening::stream`), so the wait for it asks the stream itself.
+/// stack's one type, with the shape that link is given once the stream says it is made: its buffers
+/// are claimed then, so a dial nothing answers holds none. The stream is held as its own type until
+/// then, and only then as its link holds it (`Opening::stream`), so the wait for it asks the
+/// stream itself.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub struct LinkDial<S, T, N: CountKind = OneTask>
 where
@@ -1369,8 +1371,7 @@ where
     T: StreamSocket + 'static,
 {
     dialling: Dialing<S, T>,
-    buffers: Option<LinkBuffers<N>>,
-    place: LinkPlace<N>,
+    shape: LinkShape<N>,
 }
 
 /// Where a [`LinkDial`] stands: a stream of either protocol being made.
@@ -1386,14 +1387,6 @@ where
 {
     Tcp(PendingStream<S>),
     Tls(PendingStream<T>),
-}
-
-/// What a dial opened of its address before its buffers are claimed (`IpLinks::begin_by`): a
-/// datagram link `L`, whose socket is all it needs, or a stream dial `D` under way.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-enum Opened<L, D> {
-    Link(L),
-    Dial(D),
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1430,13 +1423,14 @@ where
             Dialing::Tcp(stream) => stream.made::<P, N>()?,
             Dialing::Tls(channel) => channel.made::<P, N>()?,
         };
-        // Given back with a refusal.
-        let (rx, tx) = self.buffers.take()?;
-        Some(made.and_then(|over| self.place.link::<P, X>(over, rx, tx, place)))
+        Some(made.and_then(|over| {
+            let ask = RxAsk::Own(STREAM_RX_CAPACITY);
+            self.shape.link::<P, X>(over, ask, place)
+        }))
     }
 
     fn link_cells(&self) -> N::Cells {
-        self.place.cells
+        self.shape.place.cells
     }
 
     fn answer_wait(&self) -> Option<LinkWait> {
@@ -4030,9 +4024,10 @@ mod tests {
     }
 
     /// A `tls/` dial is begun and asked, never waited for: while the channel is still opening the
-    /// begun dial answers nothing however often it is asked, and holds the link's buffers; once
-    /// the channel is made it answers the secure stream link, once; a channel whose opening fails
-    /// is refused and gives its buffers back. The channel's waiting dial is never called.
+    /// begun dial answers nothing however often it is asked, and holds none of the session's
+    /// buffers; once the channel is made it answers the secure stream link, which claims them,
+    /// once; a channel whose opening fails is refused and claimed none. The channel's waiting dial
+    /// is never called. Turned red by buffers claimed as the dial begins (`IpLinks::begin_by`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_heap_tls_dial_is_begun_and_asked_never_waited_for() {
@@ -4138,7 +4133,7 @@ mod tests {
         for _ in 0..3 {
             assert!(pending.poll().is_none(), "the channel is still opening");
         }
-        assert_eq!(tables.in_use(), 1, "the dial holds its link's buffers");
+        assert_eq!(tables.in_use(), 0, "a dial not answered holds no buffers");
         answer.set(Some(true));
         let tls = pending
             .poll()
@@ -4151,6 +4146,7 @@ mod tests {
             Some("tls/10.0.0.1:7447")
         );
         assert_eq!(tls.peer_credential_zid(), Some(PROVEN));
+        assert_eq!(tables.in_use(), 1, "the link it made holds its buffers");
         assert!(pending.poll().is_none(), "a dial answers once");
         drop(tls);
         assert_eq!(tables.in_use(), 0);
@@ -4159,9 +4155,8 @@ mod tests {
         let mut failing = links
             .begin_initiator(Locator::tls(ROUTER))
             .expect("the dial begins");
-        assert_eq!(tables.in_use(), 1);
         assert!(matches!(failing.poll(), Some(Err(LinkOpenError::Refused))));
-        assert_eq!(tables.in_use(), 0, "a refused dial gives its buffers back");
+        assert_eq!(tables.in_use(), 0, "a refused dial claimed no buffers");
         assert_eq!(waited.get(), 0, "no dial waited for its channel");
     }
 
@@ -5368,12 +5363,12 @@ mod tests {
         );
     }
 
-    /// Every dial a stack begins claims its link's buffers at one site, after the protocol is
-    /// checked: while another link holds
-    /// the only buffers of the tables the links were lent, a dial of a protocol they do not carry
-    /// is refused as unsupported, for good, and a dial of one they carry, datagram or stream, as
-    /// exhausted, the connection it opened let go of; once that link is gone a datagram dial is
-    /// made in its call and takes them. Turned red by a claim made before the protocol is checked
+    /// Every dial of a stack claims its link's buffers at one site, once its socket is made: while
+    /// another link holds the only buffers of the tables the links were lent, a dial of a protocol
+    /// they do not carry is refused as unsupported, for good, and a dial of one they carry as
+    /// exhausted, a datagram's as it begins and a stream's as its stream is made, the connection
+    /// it opened let go of; once that link is gone a datagram dial is made in its call and takes
+    /// them. Turned red by a claim made before the protocol is checked
     /// or the connection made, by a dial path that does not claim from the tables,
     /// or by one that keeps the connection of a dial it refuses.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -5467,12 +5462,20 @@ mod tests {
             ),
             "an uncarried protocol is refused before any claim"
         );
-        for to in [Locator::udp(ROUTER), Locator::tcp(ROUTER)] {
-            assert!(
-                matches!(links.begin_initiator(to), Err(LinkOpenError::Exhausted)),
-                "a dial past the tables is refused as it begins"
-            );
-        }
+        assert!(
+            matches!(
+                links.begin_initiator(Locator::udp(ROUTER)),
+                Err(LinkOpenError::Exhausted)
+            ),
+            "a datagram dial past the tables is refused as it begins"
+        );
+        let mut stream = links
+            .begin_initiator(Locator::tcp(ROUTER))
+            .expect("a stream dial begins with no buffers");
+        assert!(
+            matches!(stream.poll(), Some(Err(LinkOpenError::Exhausted))),
+            "a stream made past the tables is refused"
+        );
         assert!(
             matches!(
                 links.begin_initiator(Locator::tcp(refusing())),
@@ -5483,10 +5486,10 @@ mod tests {
         let counts = Counts::default();
         let mut counted = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_tls(counts.clone());
         counted.lend_buffers(Some(tables));
-        assert!(matches!(
-            counted.begin_initiator(Locator::tls(ROUTER)),
-            Err(LinkOpenError::Exhausted)
-        ));
+        let mut past = counted
+            .begin_initiator(Locator::tls(ROUTER))
+            .expect("a stream dial begins with no buffers");
+        assert!(matches!(past.poll(), Some(Err(LinkOpenError::Exhausted))));
         assert_eq!(
             counts.0.get(),
             (1, 1),
