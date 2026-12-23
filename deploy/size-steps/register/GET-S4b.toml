@@ -1,0 +1,22 @@
+title = "one body of what every get door shares, a moved value's run only where one is moved in"
+design = "docs/size/steps/get.md"
+section = "10.2.3"
+status = "branch"
+branch = "gets4-1222"
+change = "I3922575933066ad2a9bbd7543dbe1ade9a72ab50"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["GET-S4"]
+# Step S4b of GET: S1's three doors each held an inlined copy of the parts every kind shares
+# (get.md 10.2.3); those parts are one body each again, so each door keeps only its own reading.
+# Target: the three doors together at most order_get's bytes in each image (api 2,686), and the
+# entry under GET-S4a's 495 Ir. The first form (6a96ebdd52c) put every part out of line for every
+# get: entry 548, op 11,198.4 against S4a's 11,145.2. A get that moves no value in now runs none of
+# the value's bodies; this form's Ir is not measured yet.
+# Images were measured for S4a, S4b and S2 together (row GET-S2). By symbol, this step grows them:
+# pdef +215, api +195, ship +266, its shared bodies over what the doors gave back. The image target
+# is missed; the doors are about 4,030 bytes in api (get.md 10.2.3).
+deletes = [
+  "the inlined copies of issue, write_query and the taking and lending of a moved value in get_on_session, get_on_querier and snapshot_on_session",
+]

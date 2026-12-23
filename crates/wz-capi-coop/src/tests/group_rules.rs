@@ -692,7 +692,7 @@ mod asked {
     /// to it, ends before it returns though the group's two members were owed a Final each, and the
     /// member's queryable is asked nothing, while the get on the open key after it is answered.
     /// Turned red by a governed group's query not asked of the rules (`GroupFace::ask`), or by the
-    /// unsent group's Finals not all taken back (`members` in `Session::ask_legs`): the get stands
+    /// unsent group's Finals not all taken back (`members` in `Session::issue_order`): the get stands
     /// until its deadline.
     #[test]
     fn a_governed_group_is_not_asked_a_denied_query() {
