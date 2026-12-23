@@ -656,7 +656,7 @@ fn a_link_that_joins_a_face_and_leaves_it_is_told_as_its_link_alone() {
 /// such reading. The CONTROL is that no look took the lock again while the readings held.
 /// Turned red by a look that takes its places off the reading before the lock alone: the joined
 /// link leaves the face's links with the face's place free, which a debug build stops at.
-#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+#[cfg(all(wz_joins_apart, debug_assertions))]
 #[test]
 fn a_look_that_read_no_join_before_the_lock_takes_the_place_before_it_again() {
     use std::sync::atomic::Ordering;
@@ -685,6 +685,49 @@ fn a_look_that_read_no_join_before_the_lock_takes_the_place_before_it_again() {
             "seed {seed:#x}: a look of a row with a joined link read before the lock"
         );
         assert_eq!(retakes(), 1, "seed {seed:#x}: the lock taken again once");
+    });
+}
+
+/// Where every send ends in its call, a look of a row whose joined link leaves takes the session's
+/// send lock before that face's place, as a send takes them, so the link leaves its face's links
+/// (`del_link`) under the one lock every writer of the face's batches holds, the face's place: a
+/// send that holds the place while it waits for its link's room holds the send lock too, so none
+/// holds the place once the lock is taken. The CONTROL is that no look took the send lock while
+/// no row held a joined link. Turned red by a look that takes the place without the send lock
+/// first, or neither (`Session::hold_parting`); a debug build stops a link that leaves with the
+/// place free.
+#[cfg(all(wz_joins_apart, wz_in_place, debug_assertions))]
+#[test]
+fn a_joined_link_leaves_under_the_send_lock_and_its_faces_place_where_sends_end_in_their_call() {
+    use std::sync::atomic::Ordering;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        sim.turns_to_rest();
+        let sends = || listener.takes.parting_sends.load(Ordering::SeqCst);
+        assert_eq!(
+            sends(),
+            0,
+            "CONTROL, seed {seed:#x}: no look takes the send lock with no joined link"
+        );
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        sim.turns_until("each end to lose the joined link", || {
+            listener.joined_links() == 0 && client.joined_links() == 0
+        });
+        sim.turns_to_rest();
+        hold(&listener, &client, (0, 0));
+        assert!(
+            sends() >= 1,
+            "seed {seed:#x}: the look the joined link left at took the send lock first"
+        );
     });
 }
 

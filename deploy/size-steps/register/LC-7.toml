@@ -126,6 +126,19 @@ owner = "link-pick-1221"
 #   the place as the one lock every writer holds. Measured after landing: the face form's 8 B put
 #   locked RMW (2 -> 0 expected) and Ir, a multilink look's Ir; the DLL's put unchanged, its
 #   read/keepalive cells of the pico matrix with no new losing cell; TxConduits::sending stores.
+#   Defect fix, apart from the consistency above: where every send ends in its call and links
+#   join a face (wz_joins_apart with wz_in_place; the DLL has no transport-multilink, so not the
+#   shipped image), a link left its face's links (del_link) under the session's lock alone, while
+#   a put and the read's writes hold {send lock, place}, the program's close {send lock, session,
+#   place}, a rival link's end by the reader {session, place}: no lock common to all, before 3b
+#   too. Commit 5 has the look of a joined row take the send lock, then the place, then the
+#   session (Session::hold_parting, the one condition of the joined row for both), so the place
+#   is common to every writer; the place under the send lock waits for no send, and the wait for
+#   the send lock is the one a read's step that waits makes. A place let go for a room wait was
+#   not chosen: such a send ends in its call. Shown by the taker table, not by a test run on the
+#   tip before; test a_joined_link_leaves_under_the_send_lock_and_its_faces_place_where_sends_
+#   end_in_their_call holds the fixed order, the debug rank check (SendLock < SendPlace <
+#   Session) and the place assert at del_link's callers on its path.
 # Finished only when send_prepared's `reached.only()` branch is gone (by 7c's end): the walk of
 #   a set costs in the faces it reaches (one face, one turn and done), and held_past_first is
 #   read inside that walk, so no put has a fast path of its own.

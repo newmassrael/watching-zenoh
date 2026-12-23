@@ -4052,13 +4052,17 @@ pub(crate) struct Takes {
     /// The looks that found under the session's lock a row whose link may leave a face whose send
     /// place their reading before the lock did not ask, and let go of the lock to take that place
     /// first (`Session::lock_parting`).
-    #[cfg(all(wz_joins_apart, not(wz_in_place)))]
+    #[cfg(wz_joins_apart)]
     pub(crate) parting_retakes: core::sync::atomic::AtomicUsize,
     /// Set by a test: the next reading before the session's lock of the place a look of a row with
     /// a joined link asks reads none, as a reading made before the join would
     /// (`Session::hold_parting`).
-    #[cfg(all(wz_joins_apart, not(wz_in_place)))]
+    #[cfg(wz_joins_apart)]
     pub(crate) parting_unread: core::sync::atomic::AtomicBool,
+    /// How often a look of a row with a joined link took the session's send lock before the
+    /// row's place, where every send ends in its call (`Session::hold_parting`).
+    #[cfg(all(wz_joins_apart, wz_in_place))]
+    pub(crate) parting_sends: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the thread that comes to wait for the session's lock, before the
     /// wait: where a test that holds the lock learns, with no clock, that another thread reached
     /// that wait, and looks at what it holds there (`tests::one_lock`).
