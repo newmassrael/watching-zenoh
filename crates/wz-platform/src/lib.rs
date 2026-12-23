@@ -48,6 +48,7 @@ pub mod file;
 #[cfg(feature = "std")]
 pub mod host_load;
 pub mod os;
+pub mod secret_bytes;
 pub mod sync;
 pub mod tls_material;
 

@@ -47,7 +47,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::bounded::{heap_text_copy, push_heap_row, push_heap_text, CapacityFull};
+use crate::bounded::{heap_text_copy, push_heap_row, push_heap_text, wipe_text, CapacityFull};
 use crate::text_out::{HeapText, TextOut};
 
 /// A parsed JSON5 document node.
@@ -86,6 +86,18 @@ pub use crate::json5_lex::Json5Error;
 use crate::json5_lex::{Json5Keyword, Json5Str, Lexer};
 
 impl Json5Value {
+    /// Overwrite the text of every value of this document, the names of its members left: a
+    /// holder's last act on a document that can state a private key or a password. What is left
+    /// is of the document's shape, its texts empty.
+    pub fn wipe(&mut self) {
+        match self {
+            Self::Null | Self::Bool(_) => {}
+            Self::Number(text) | Self::String(text) => wipe_text(text),
+            Self::Array(items) => items.iter_mut().for_each(Self::wipe),
+            Self::Object(members) => members.iter_mut().for_each(|(_, value)| value.wipe()),
+        }
+    }
+
     /// The value at a `/`-separated leaf path, or `None` if any step is absent
     /// or not an object. `""` addresses the root.
     pub fn get(&self, path: &str) -> Option<&Json5Value> {
@@ -661,7 +673,9 @@ impl Parser<'_> {
     /// A scanned string into a heap text. The scan checked the text, so the only failure left is
     /// the heap's, which answers [`Json5Error::NO_ROOM`].
     fn decode(&self, s: &Json5Str<'_>) -> Result<String, Json5Error> {
-        let mut out = HeapText::new();
+        // No escape spells more bytes than it is written in, so the text never grows out of this
+        // block, which would keep part of a secret it holds.
+        let mut out = HeapText::with_room(s.raw().len());
         s.decode_into(&mut out)?;
         out.finish().map_err(|_| self.lex.err(Json5Error::NO_ROOM))
     }
@@ -767,6 +781,40 @@ mod tests {
         match v {
             Json5Value::Object(e) => e,
             other => panic!("not an object: {other:?}"),
+        }
+    }
+
+    /// Every text of a document is emptied, at any depth, its shape and names left. Turned red by a
+    /// wipe that passes over a member of an object or an item of a list.
+    #[test]
+    fn a_wiped_document_holds_no_text() {
+        let mut document =
+            parse(r#"{ a: "secret", b: [1.5, ["x"], null], c: { d: "y", e: true } }"#).unwrap();
+        document.wipe();
+        let empty = || Json5Value::String(String::new());
+        assert_eq!(document.get("a"), Some(&empty()));
+        assert_eq!(
+            document.get("b"),
+            Some(&Json5Value::Array(vec![
+                Json5Value::Number(String::new()),
+                Json5Value::Array(vec![empty()]),
+                Json5Value::Null,
+            ]))
+        );
+        assert_eq!(document.get("c/d"), Some(&empty()));
+        assert_eq!(document.get("c/e"), Some(&Json5Value::Bool(true)));
+    }
+
+    /// A decoded text lies in the one block it was given, whatever its escapes. Turned red by an
+    /// escape that spells more bytes than it is written in, or a text that is given no room first.
+    #[test]
+    fn a_decoded_text_never_outgrows_its_room() {
+        for raw in [r"\n\n\n\n\n\n\n\n\n\n", r"\u00e9\u20ac\t\\", "a\\\nb", ""] {
+            let read = parse(&alloc::format!("\"{raw}\"")).unwrap();
+            let Json5Value::String(text) = read else {
+                panic!("a string")
+            };
+            assert!(text.capacity() <= raw.len(), "{raw}: {}", text.capacity());
         }
     }
 
