@@ -2388,6 +2388,9 @@ wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false, fea
 # path-dep boundary keeps zero test-only code in the production
 # artifact regardless of workspace-level Cargo feature unification.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
+# The Init and Open a peer sends, as bytes written by hand: what the handshake tests
+# (`tests/it/files/handshake`) feed a session and hold its answer to.
+wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
 # The files of the checkout the tests read at run time, each named by its tree path.
 wz-codegen-build = { path = "../wz-codegen-build" }
 # R311fu — owned->wire `TestWire` projection SSOT for the request/

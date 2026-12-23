@@ -5673,6 +5673,7 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-core",
  "wz-session-core-test-support",
+ "wz-session-wire-fixtures",
  "wz-switchboard-schema",
  "zeroize",
  "zmij",

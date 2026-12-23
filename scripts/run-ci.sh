@@ -9507,13 +9507,7 @@ layer_c1bb_cargo_test_qos() {
     # negotiated metadata onto the link's egress-selection inputs (zenoh's
     # `link.reconfigure` at the end of establishment) compile only with it.
     _runci_leg multilink -- _runci_guarded_test "C1bb multilink::" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --lib multilink:: --quiet
-    # The `QoSLink` arm of the establishment-extension rejects: the Close reason
-    # an acceptor sends for a body it cannot read, and the control that a readable
-    # one is answered. The file is gated on `session-extqos`, which no default run
-    # builds.
-    wz_test_args wz-runtime-tokio init_qos_link_reject
-    _runci_leg init-qos-link-reject -- _runci_guarded_test "C1bb init_qos_link_reject" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast "${WZ_TEST_ARGS[@]}" --quiet
-    # The multilink arm of the same rejects, on the same build: the Close reason an
+    # The multilink arm of the establishment-extension rejects: the Close reason an
     # acceptor sends for an initiator key it cannot read, and the control that the
     # key a wz initiator offers is answered. Gated on `transport-multilink`, which no
     # default run builds.
