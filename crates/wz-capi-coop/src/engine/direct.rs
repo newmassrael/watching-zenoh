@@ -18427,7 +18427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _sender: u64,
             ) -> LegSent {
                 self.0.set(self.0.get() + 1);
-                LegSent::of(Ok(0), LegFate::Took)
+                LegSent::of(None, LegFate::Took)
             }
         }
         let legs = core::cell::Cell::new(0);
