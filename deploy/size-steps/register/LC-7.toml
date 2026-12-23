@@ -165,6 +165,7 @@ owner = "link-pick-1221"
 #   minted for every put (7c-7) stand, and take it to about 4. Stores: the push's arguments
 #   (7c-3/4) and a leg's two-word answer (7c-3w) are in the tip, their count not taken; nothing
 #   here says 193 is reached. Cycles, stores, RMW and both cells: d9's, on this tip.
+# The steps left of 7c, 7c-7 and 7c-8, and with them the finish at 8 B, are LC-8's.
 # Finished only when send_prepared's `reached.only()` branch is gone (by 7c's end): the walk of
 #   a set costs in the faces it reaches (one face, one turn and done), and held_past_first is
 #   read inside that walk, so no put has a fast path of its own.

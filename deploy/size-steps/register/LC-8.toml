@@ -1,0 +1,14 @@
+title = "a kept put with no lock around its copy and no sender named for every put"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# The steps 7c-7 and 7c-8 of the design's 12.6, split from LC-7 where 7c-6 lands, since a step lands
+# once. 7c-7: a sender's name made when a chain is cut, not for every put (one locked
+# read-modify-write). 7c-8: the kept puts read under a sequence word (two, and the lock's 8 B).
+# LC-7's finish at 8 B is judged here: puts at least as fast as the compared stack's, a message's
+# cycles at most 306, its stores at most 193, its locked read-modify-writes at most 6.
+deletes = ["Session::prepared_lock"]
+after = ["LC-7"]
