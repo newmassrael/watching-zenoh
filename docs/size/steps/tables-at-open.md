@@ -358,6 +358,11 @@ to byte 4,272; then the prepared puts (`HeldPuts`, 8,448 B), whose marks the ope
 too. The step lays the engine's fields before the two tables, ends them on page 0, and leaves the
 tables as the image was taken.
 
+Page 4 of a listener with no face is the end of the dial role's row: the compiler laid the rooms a
+link is placed in between the parts the making writes, so a row with no link was written at both
+ends. The step states the order: the parts first, those each message reads before the rest, the
+read slot last of them, and then the rooms.
+
 So the form (c) in every table does not bring the four under by itself. Three readings come under with
 the first three steps; the listener joined does not until the fourth, and comes out equal, with no
 page to spare. What stands in its way is no table's row: a listener lays its links' receive buffers
