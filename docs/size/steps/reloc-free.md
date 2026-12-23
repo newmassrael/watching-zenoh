@@ -702,6 +702,33 @@ beside the images.
 - **Left.** An open's copy of its config, 101 instructions, which the input handed by its place
   (below, replacement ST-8) takes off. The 87 of `PathTasks::of`'s closure are this step's.
 
+#### 3.10.1 What a take asks its sink (RL-18)
+
+Read at 3829e14bbf6 by functions, a message handed to a subscriber costs 114 instructions more
+than at 4b5e47a87400, whatever its length. None is a table's: they came with the two items this
+branch was joined with.
+
+| place | more | from | paid back |
+|---|---:|---|---|
+| `take_input`'s closure | 33 | ea8f31851c8, 501a896e1ca | this step |
+| `reads_stop_for_room`, called twice | 4 | ea8f31851c8 | this step |
+| `take_held` | 5 | 501a896e1ca | no: it answers how many units it took |
+| `seat_wait`, twice a message | 42 | the kept wait (rxs-W3) | the receive's lane, IDLE-1 |
+| `pump`, twice a message | 32 | the kept wait (rxs-W3) | the receive's lane, IDLE-1 |
+
+A take read on from a unit only where it had called nothing of the program, so one that handed a
+message out asked nothing further. Since ea8f31851c8 it reads on from every unit, and asked its
+sink after each whether it does (`EventSink::reads_on`): whether the link owes answers, whether
+its read stops for room, whether the session closed. Most takes find one unit, and for those the
+answer is thrown away, as the link has no more.
+
+So the take tells its link to read on while its bound allows, and asks the sink where a unit
+behind the first is lent. One the sink does not read on to is kept by the link
+(`SessionDatagramLink::keep`), as the link kept it unread before. Nothing runs between the two
+places the question was asked, so its answer is the same.
+
+#### 3.10.2 The doors of an open that take a value
+
 The doors of an open that take or answer a large value by value. The doors are read in the source
 with the input handed by its place (`ValueWritten`, replacement ST-8); the bytes are the lengths
 of the copies in the machine code at 2420b5cb13e, before that form, but where the row says

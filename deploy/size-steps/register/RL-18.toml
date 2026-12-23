@@ -1,0 +1,15 @@
+title = "a take of one unit asks its sink nothing about the next"
+design = "docs/size/steps/reloc-free.md"
+section = "3.10.1"
+status = "branch"
+branch = "rl17-1224"
+change = "Ib9cb9d7ae1fee9ef7c71b27f76ac8f4a86553fea"
+families = ["read-turn"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read at 3829e14bbf6 by functions, a message: take_input's closure 198 to 231 instructions and
+# reads_stop_for_room called twice for once. seat_wait and pump, 74 more, are IDLE-1's. No byte is
+# claimed. Not measured yet.
+estimate = [0, 0]
+deletes = ["the question whether the read goes on, asked after a unit with none behind it"]
+after = ["RL-17"]
