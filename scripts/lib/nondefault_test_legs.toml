@@ -10239,6 +10239,12 @@
 "wz-tls-mbedtls:quic:8d8d19a5 quic" = ""
 "wz-tls-mbedtls:quic:8d8d19a5 vendored" = ""
 
+# Two threads on one stream of the channel, a write beside a read and two ends that fill each
+# other's stream, under every schedule up to the model checker's bound (`model`).
+"wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd" = "wz-tls-mbedtls|hook|stream::over_memory::searches::|"
+"wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd model" = ""
+"wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd vendored" = ""
+
 # Datagram sessions of a pre-shared key (`dtls`): DTLS 1.2 after one cookie exchange, a hello
 # without the cookie of its address answered with a cookie request alone, a lost flight sent again
 # when its timer runs out, and every datagram within the MTU (`tests::dtls::`).
