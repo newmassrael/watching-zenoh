@@ -6490,6 +6490,14 @@
 "wz-node-time:time_base:::05b7a956 threads" = ""
 "wz-node-time:time_base:::05b7a956 time-base" = ""
 
+# The time base's readings beside a retirement and a drop beside a wake
+# (`time_base::tests::interleavings`), under the model checker's every schedule
+# (`wz-host-sync`'s `model`): the form in which the checker moves a time base between threads.
+"wz-node-time:time_base::tests::interleavings:::4154410d" = "wz-node-time|hook|time_base::tests::interleavings::|"
+"wz-node-time:time_base::tests::interleavings:::4154410d model" = ""
+"wz-node-time:time_base::tests::interleavings:::4154410d threads" = ""
+"wz-node-time:time_base::tests::interleavings:::4154410d time-base" = ""
+
 # The configuration reader's crate at every feature it has: the reader's tests that a capability
 # gates (the access-control compile, the interceptor and QoS sections, the link keys, the
 # session defaults, the gossip and scouting plans, the usrpwd dictionary file) are built by
