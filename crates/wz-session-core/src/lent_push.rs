@@ -930,6 +930,38 @@ mod tests {
         assert_eq!(compared, 5 * 4 * 134 * 2);
     }
 
+    /// A flat payload goes down behind its head in one run, with no run of the direct writer, to the
+    /// last length of two VLE bytes; the first of three, and a payload of pieces, are the direct
+    /// writer's. Turned red by a run that ends at a shorter length, whose bytes are the same and
+    /// which only makes every longer put dearer.
+    #[test]
+    fn a_flat_payload_goes_down_in_one_run_to_the_last_two_byte_length() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        let bytes = alloc::vec![0x5au8; PUT_RUN_MAX];
+        let head = PutHead::new(1, crate::sample::QosLevel::DEFAULT).expect("a declared key");
+        let direct = |value: &RunRef<'_>| {
+            let runs = || WRITER_RUNS.with(core::cell::Cell::get);
+            let mut out = alloc::vec![0u8; head.len_with(value)];
+            let before = runs();
+            let laid = crate::tx_buf::over_slice(&mut out, |out| head.write(out, value));
+            assert_eq!(laid, Ok(out.len()));
+            runs() - before
+        };
+        for len in [8, 64, 127, 128, 1024, PUT_RUN_MAX - 1] {
+            assert_eq!(direct(&RunRef::of(&bytes[..len])), 0, "{len} bytes");
+        }
+        assert_eq!(
+            direct(&RunRef::of(&bytes)),
+            1,
+            "a length of three VLE bytes"
+        );
+        let (first, second) = bytes[..1024].split_at(8);
+        let pieces = Pieces(core::slice::from_ref(&second));
+        let rest = Rest::walked(&pieces);
+        let split = RunRef::along(first, &rest).expect("a put's run lends its rest");
+        assert_eq!(direct(&split), 1, "a payload of pieces");
+    }
+
     /// The literal key has no head, and a head names its own declaration alone: not that
     /// declaration with a suffix after it, not another declaration, not the literal. Turned red by
     /// a head that would be written for a key it does not name.
