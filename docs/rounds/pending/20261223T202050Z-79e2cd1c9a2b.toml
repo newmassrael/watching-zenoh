@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of the zenoh crate that read what a document states for a session's links on the cooperative engine, its authentication, its batch compression and its interceptors, are decided by content and a seed. Ten tests over loopback sockets become nine in the simulated world under each fixed seed. What a rule refuses is what is not heard once the world rests, and a client refused by its listener is one whose session is over, which the world now lets a test state of a session. The leg of the whole module builds the unstable and internal surfaces, so the tests of the world that need them run in a lane, which none did.
+'''
+changes = '''
+- crates/wz-zenoh/src/api/session/coop_engine/tests/auth.rs: a user of the dictionary admitted, a wrong password and none refused, an RSA identity presented, and a peer key added or refused
+- crates/wz-zenoh/src/api/session/coop_engine/tests/compression.rs: a put each way over a link whose ends both or singly offer compression
+- crates/wz-zenoh/src/api/session/coop_engine/tests/interceptors.rs: the access rule, the downsampling, the size limit and the QoS overwrite; the rule narrowed to a NIC is gone, which crates/wz-capi-coop/src/tests/access_rules_host.rs holds on a peer and a node
+- crates/wz-zenoh/src/api/sim_world.rs: a session whose run a test states may end, and whether it did; any other run found over fails the test as before
+- crates/wz-zenoh/src/api/session/coop_engine.rs: the three modules are built with the simulated world
+- docs/deterministic-tests/system-layer.tsv: the three pending rows of those modules are gone
+- scripts/lib/nondefault_test_legs.toml: the leg of the whole coop_engine module builds unstable and internal, and the leg of the admin bytes unstable
+'''
+verification = '''
+- zenoh, the coop_engine module, the simulated world and the admin bytes in the form of the module's leg: 109 passed, 0 failed, at the tip before two comments were wrapped
+- clippy of zenoh with warnings denied, all targets, in that form at 6be0d4b9fbc: exit 0
+- the static and the ported gates at 6be0d4b9fbc: exit 0
+- not run: a defect put in for each moved test, held back while the fleet is full; the admin bytes in their own leg's form; clippy by default; the whole library tests
+'''
+carry = '''
+The moved tests of this round and of the one before it are not yet shown to turn red on their defects. The legs of the handshake, links and multilink modules now run a part of what the module's leg runs, in a smaller build; whether they stay is not decided. The weights of the two changed legs are the ones measured before their builds grew.
+'''

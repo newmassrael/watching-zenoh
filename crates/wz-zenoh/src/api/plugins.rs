@@ -665,8 +665,6 @@ mod tests {
     #[cfg(wz_engine)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_started_plugin_of_a_runtime_checks_the_writes_of_its_admin_space() {
-        use std::time::{Duration, Instant};
-
         use zenoh_core::Wait;
 
         use crate::api::runtime::{init, RuntimeBuilder};
@@ -698,10 +696,7 @@ mod tests {
             )
             .wait()
             .expect("puts");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while asked.lock().unwrap().is_empty() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // A put is handed to its own session's subscribers before it returns, on every engine.
         {
             let asked = asked.lock().unwrap();
             let [(path, current, new)] = asked.as_slice() else {
@@ -728,8 +723,6 @@ mod tests {
     #[cfg(wz_engine)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_storage_intent_of_the_admin_space_is_a_write_of_the_managers_document() {
-        use std::time::{Duration, Instant};
-
         use zenoh_core::Wait;
 
         let config = crate::config::Config::from_json5(
@@ -754,23 +747,19 @@ mod tests {
                 .wait()
                 .expect("puts");
         };
-        let asked_times = |times: usize| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while asked.lock().unwrap().len() < times && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            asked.lock().unwrap().len()
-        };
+        // A put is handed to its own session's subscribers before it returns, on every engine.
+        let asked_times = || asked.lock().unwrap().len();
 
         act("storage-add", "s1:demo/**");
-        assert_eq!(asked_times(1), 1);
+        assert_eq!(asked_times(), 1);
         act("storage-add", "s1:other/**");
-        act("storage-del", "s1");
         assert_eq!(
-            asked_times(2),
-            2,
+            asked_times(),
+            1,
             "an add of a declared storage writes nothing"
         );
+        act("storage-del", "s1");
+        assert_eq!(asked_times(), 2);
 
         let declared = serde_json::json!({
             "storages": { "s1": { "key_expr": "demo/**", "volume": "memory" } }
@@ -807,8 +796,6 @@ mod tests {
     #[cfg(all(feature = "storage-placement", wz_engine))]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_storage_intent_naming_no_volume_is_written_where_the_node_places_it() {
-        use std::time::{Duration, Instant};
-
         use zenoh_core::Wait;
 
         use super::UnnamedStorageVolume;
@@ -833,12 +820,10 @@ mod tests {
         };
         let document = || session.config().get("plugins/storage_manager").ok();
 
+        // A put is handed to its own session's subscribers before it returns, on every engine.
         act("a/b:refused/**");
+        assert_eq!(document(), None, "a refused name writes nothing");
         act("s1:demo/**");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while document().is_none() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
         let written: serde_json::Value =
             serde_json::from_str(&document().expect("the document is held")).expect("JSON");
         assert_eq!(
@@ -1014,8 +999,6 @@ mod tests {
     #[cfg(wz_engine)]
     #[test]
     fn the_admin_space_answers_each_started_plugin_with_what_it_answers() {
-        use std::time::Duration;
-
         use zenoh_core::Wait;
 
         let session = crate::open(
@@ -1035,7 +1018,7 @@ mod tests {
         let answers = |selector: &str| -> Vec<(String, String)> {
             let replies = session.get(selector).wait().expect("asks");
             let mut got = Vec::new();
-            while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
+            for reply in replies {
                 let sample = reply.result().expect("a sample");
                 got.push((
                     sample.key_expr().as_str().to_owned(),
