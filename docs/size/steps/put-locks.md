@@ -208,3 +208,36 @@ the lease. The bound `docs/size/steps/links-pico.md` section 7 names, `min(wait,
 not the one `blocking_wait_us` computes; that bound is the link lane's.
 
 PL-4 is not built. One face's wait would put off the placing of another's link, and what that costs is not measured.
+
+## 8. What a put may cost for 8 B to win
+
+Main `6a5fb28f9dd` on pc5, 30 runs: 8 B puts go at 0.963 [0.931, 0.984] of the compared stack's rate.
+Measured (d9): both sides put 145 messages in a batch and make one `sendto` for it, and each `recvfrom` of the
+receiver finds one batch. So the receiver is ahead, and the sender sets the rate. Inferred (d9), as a cost a
+batch and a cost a put:
+
+| | a batch's own cost | a put |
+|---|---|---|
+| wz | 46.4 us | 184 ns |
+| the compared stack | 48.2 us | 145 ns |
+
+At equal periods a put of wz costs (48.2 + 145 x 0.145 - 46.4) / 145 = 157.4 ns, 14.4% under its 184. In
+instructions that is a share of the put of the core that was measured, and `6a5fb28f9dd` holds LC-7 up to 7c-5b,
+whose put is 1,494.8 (callgrind, 8 B):
+
+| the 184 ns taken as | break-even | 880 a put gives |
+|---|---|---|
+| 1,494.8, the put of the core measured | 1,279 | 1.11 of the compared stack's rate |
+| 1,599, the put before 7a (`f4deaa53ae1`) | 1,368 | 1.13 |
+
+The first is the one to reach. Both take a put's time to follow its instructions, which 7c-1 did not keep to: 70
+fewer instructions a put, 47 fewer cycles, at an IPC that moved from 2.80 to 2.92. So the rate on pc5 judges, and the
+count says how far there is to go:
+
+| the tip | Ir a put, 8 B | left to 1,279 | left to 880 |
+|---|---|---|---|
+| 7a (`e5e2c50206d`) | 1,513.8 | 235 | 634 |
+| 7c (`0504b7429bf`) | 1,562.8 | 284 | 683 |
+| 7c-1 (`fd2120b752d`) | 1,492.8 | 214 | 613 |
+| 7c-5b (`8b864ce04de`) | 1,494.8 | 216 | 615 |
+| 7c-3/4, 7c-3w, 7c-6 (`lc7c6-1223`) | not measured | | |

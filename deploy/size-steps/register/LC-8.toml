@@ -20,10 +20,12 @@ owner = "link-pick-1221"
 #   0. The split on pc5 with LC-7 landed, and the sleep named by its stack. A wait more than
 #      0.5 us past the compared stack's comes before goal 1.
 #   1. 7c-7 and 7c-8: locked read-modify-writes at most 4.1 a message; pc5 at 1.00 or more, which
-#      asks 3.7% off 6a5fb28f9dd's period.
+#      asks 3.7% off 6a5fb28f9dd's period, about 1,279 Ir a put (docs/size/steps/put-locks.md 8,
+#      whose table keeps what each step leaves to it).
 #   2. pc5 won, its interval above 1: a point near 1.03, 6.5% off that period.
 #   3. pc6 (0.725) at 1 or more: work 12.5 us a batch, a message's cycles at most 306, its stores
-#      at most 193. 7c-7 and 7c-8 take few stores, so this asks steps not designed yet.
+#      at most 193. 7c-7 and 7c-8 take few stores, so this and LC-7's 880 Ir a put
+#      ask steps not designed yet.
 #   Work is judged by cycles, not by a count of locks: 7c-1 moved 69 cycles of store queue stalls a
 #   message onto other locked operations and its cycles fell 9.
 deletes = ["Session::prepared_lock"]
