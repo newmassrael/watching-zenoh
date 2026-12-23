@@ -379,7 +379,6 @@ crates/wz-runtime-tokio/tests/it/files/scouting_autoconnect_loopback.rs	pending	
 crates/wz-runtime-tokio/tests/it/files/session_congestion_close.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_fsm_accepting_path.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_fsm_drive_session.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/session_fsm_driver_loop.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_fsm_inbound_dispatch.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_ingress_acl_e2e.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/static_peer_faces.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
