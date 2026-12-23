@@ -108,10 +108,18 @@ fn an_operation_waits_for_the_send_lock_and_the_session_lock_stays_free() {
 /// A close made on another thread while a read's step holds the session's send lock, as the read
 /// holds it for its KeepAlive where every send ends in its call, waits for the lock before it writes
 /// a link's Close: the close and the read's own writes share that lock, and no Close is written
-/// beside the read's. Once the lock is let go the close ends, the CONTROL that the waiting thread
-/// was the close's. No read task runs: the close would wait for it to stop instead. Turned red by
-/// a close that does not take the send lock before the session's (`Session::close`).
-#[cfg(wz_in_place)]
+/// beside the read's. The test sees the closing thread stand behind the lock (`is_awaited`) and
+/// finds the close not ended; once the lock is let go the close ends, the CONTROL that the waiting
+/// thread was the close's. No read task runs: the close would wait for it to stop instead. Turned
+/// red by a close that does not take the send lock before the session's (`Session::close`): no
+/// thread stands behind the lock, and the wait for one stalls.
+#[cfg(all(
+    wz_in_place,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
 #[test]
 fn a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds() {
     let router = Router::start(CatchAll::None);
@@ -119,12 +127,12 @@ fn a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds() {
     let session = &*engine;
     let closed = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let closing = session.holding_the_send_lock(|| {
+        let closing = session.holding_the_send_lock_awaited(|awaited| {
             let closing = scope.spawn(|| {
                 SessionDrive::close(session);
                 closed.store(true, Ordering::SeqCst);
             });
-            std::thread::sleep(Duration::from_millis(300));
+            super::host_guard::until("the close to wait for the send lock", awaited);
             assert!(
                 !closed.load(Ordering::SeqCst),
                 "the close waits for the send lock a read's step holds"

@@ -17247,6 +17247,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held()
     }
 
+    /// [`Self::holding_the_send_lock`] whose `held` is handed whether a thread may be waiting
+    /// for the hold (`MutexGuard::is_awaited`): what a test waits on to see another thread stand
+    /// behind the lock, with no time read.
+    #[cfg(all(test, feature = "std", wz_send_lock, wz_in_place))]
+    pub(crate) fn holding_the_send_lock_awaited<R>(
+        &self,
+        held: impl FnOnce(&dyn Fn() -> bool) -> R,
+    ) -> R {
+        let send = self.send_held();
+        held(&|| wz_host_sync::in_place::MutexGuard::is_awaited(&send._guard))
+    }
+
     /// Try the session's send lock as a read does (`Self::try_send_for_read`), while this thread
     /// holds it (`held`) or not, letting go of whatever was taken: whether the read took it, and
     /// how many reads' tells the lets go took.
