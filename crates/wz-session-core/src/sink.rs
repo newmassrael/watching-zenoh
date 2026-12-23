@@ -17,7 +17,7 @@
 //!   SCE-Mesh / wz-standalone switchboard generator) supplies a closed
 //!   `enum` whose variants route to codegen'd Worker producers /
 //!   statechart `on_sample` ingress; each variant impls [`SampleSink`]
-//!   with no heap. wz ships only the trait + the AP adapter; the no-heap
+//!   with no heap. wz provides only the trait + the AP adapter; the no-heap
 //!   sink is the consumer's (generated or hand-written) type.
 //!
 //! **Delivery currency = [`SampleRef`], a record of borrows.** Every producer (the owned
