@@ -240,7 +240,7 @@ fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
 /// finds that no other link is up and ends its asker's own leg in one hold of the session, the leg
 /// being its last. The CONTROL is the snapshot's end, which says it was asked. Turned red by a
 /// snapshot that holds the session of its own to find it open before the walk, or that ends its
-/// asker's leg in a hold taken after its last leg (`Session::ask_legs`).
+/// asker's leg in a hold taken after its last leg (`Session::issue_order`).
 #[test]
 fn a_snapshot_of_one_peer_holds_the_session_once_for_its_leg() {
     each_seed(|seed| {
@@ -619,7 +619,7 @@ mod under_a_document {
     /// ten seconds where the document states none, and by its own timeout, which it is told of,
     /// where that comes first or with it. The CONTROLs are a peer that answers, whose Final ends
     /// it at once, and a session opened with no document, whose snapshot waits its whole timeout.
-    /// Turned red by `ask_legs` leaving the session's bound unread, ending a snapshot by it with a
+    /// Turned red by `issue_order` leaving the session's bound unread, ending a snapshot by it with a
     /// timeout told, or taking it where the snapshot's own timeout is no later. The log is warned
     /// of the silent ends alone, each once with the wait that passed; turned red by
     /// `retire_gets_by` warning of none, or of an end its caller is told of.

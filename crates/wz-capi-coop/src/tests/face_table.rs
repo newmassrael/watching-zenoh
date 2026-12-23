@@ -182,7 +182,7 @@ fn a_get_is_asked_of_every_face_and_ends_with_the_last_final() {
 /// face is asked, and its callback is told it was refused once and dropped once, in the call. The
 /// CONTROL is the first get, which takes the table's one row and asks both faces. Turned red by a
 /// leg written before the get's row is taken (`SessionTables::reserve_get` in
-/// `Session::ask_legs`): a stand-in sees a second request.
+/// `Session::issue_order`): a stand-in sees a second request.
 #[test]
 fn a_get_refused_for_want_of_a_row_asks_no_face_and_ends_once() {
     each_seed(|seed| {
@@ -238,7 +238,7 @@ fn a_get_refused_for_want_of_a_row_asks_no_face_and_ends_once() {
 
 /// A get finds the faces it is asked of in one walk of them, however many they are, and asks each
 /// once. The CONTROL is the get's end, each face having answered it. Turned red by a walk made
-/// again for each face after the first (`Session::ask_legs`).
+/// again for each face after the first (`Session::issue_order`).
 #[test]
 fn a_get_of_two_faces_finds_both_in_one_walk() {
     each_seed(|seed| {

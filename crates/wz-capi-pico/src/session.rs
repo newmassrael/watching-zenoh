@@ -5459,10 +5459,11 @@ unsafe fn place_session(
         scouts,
         passed_over,
         dials: (dial_views, dial_list),
-        #[cfg(any(
-            feature = "tls-mbedtls",
-            feature = "transport-link-tls",
-            feature = "transport-link-quic"
+        #[cfg(feature = "tls-mbedtls")]
+        mut tls,
+        #[cfg(all(
+            not(feature = "tls-mbedtls"),
+            any(feature = "transport-link-tls", feature = "transport-link-quic")
         ))]
         tls,
         policy,
@@ -5529,13 +5530,12 @@ unsafe fn place_session(
         .admit_held(&stated.held)
         .map_err(crate::process_pool::OpenRefusal::code)?;
     // A plan makes its links' channel without the material the reading judged: made with it, the
-    // channel starts the TLS library, which takes its memory for the process.
+    // channel starts the TLS library, which takes its memory for the process. Written over where
+    // the reading's lies, which the write lets go of, so the open's frame holds one material.
     #[cfg(feature = "tls-mbedtls")]
-    let tls = if purpose.opens() {
-        tls
-    } else {
-        SessionTls::default()
-    };
+    if !purpose.opens() {
+        tls = SessionTls::default();
+    }
     let key_ids = crate::key_ids::coop_key_ids(
         #[cfg(feature = "key-wire-forms")]
         key_ids,

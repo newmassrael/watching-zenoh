@@ -793,6 +793,130 @@ send's three layers are `_z_transport_tx_send_n_msg` 118, `_z_link_send_wbuf` 65
 `_z_send_n_msg` 53 on the asking side. A kept set of one face costs its read and one turn of the
 walk, which is what that one transport costs.
 
+### 10.2.3 GET-S4: the faces a get reaches, decided where routes change
+
+Each get now calls `Session::faces_reached(core, reach)`. It draws the take's number
+(`Session::next_put`, which marks the set so a link placed after the take is written nothing). Then
+it walks every placed face (`up_wires_on`, `faces.placed()`) and judges each face against the get's
+reach (`filter_scope::Reach`). Every judgement reads a fact about the face that only a change of
+routes moves. None of them reads the get, except to say which kept set it asks for:
+
+| judgement, today per get and per face | where it is read now | the route change that decides it ahead | kept where, and as what | what the get reads |
+|---|---|---|---|---|
+| a face is placed | `faces.placed()`, the walk | a face's place taken or let go (an open, a close) | the face table: the set of placed faces, one bit a place | the set |
+| its link is up | `FaceRec::up_wire`, an atomic read a face | the link established, or closed or lost at its lease | the same set: a place's bit is set when its link comes up, cleared when it goes | the set |
+| its link is in the get's set of links | `Reach::face`: `RowLinks::admits(face_link(row))` | a face placed on a link slot (`PeerTables::face_link`, fixed for the face's life) | the faces of each link slot, written as the face is placed | the up set AND the slots the get's set names; for a set of every link, the up set itself |
+| its peer declared what a querier's filter counts (`write-filter-scope = link`) | `FilterMatch::declared_on(row)`: the face's remote queryables against the filter's key | a peer's queryable declared or undeclared on a key the filter counts; its face closed | the filter's row: the faces whose peers declared a match, which the filter's own answer already reads face by face | the up set AND the row's set |
+| its peer is the node a get is addressed to (`get-to-peer`) | `Reach::reaches_peer`: the face's facts' peer | the face's link came up and its peer announced its zid | the place of each node's face, written at that open, cleared at its close | the one place, or none |
+
+What stays per get: the take's number, the AND of at most three words, and the walk of the set's
+bits, once for each face it holds. The put shares `faces_reached`; a put held by a gate
+(`link-history-gate`) is judged by time, which no route change decides, so a gated put tests its
+gate on each face of its set, out of line as it is now (`reaches_node`), and no second walk
+stands beside the set's.
+
+Deleted: the walk of every placed face and its four judgements at each get and each put;
+`up_wires_on` as a filter over the face table. Measured against the asking side's
+`faces_reached` (71 Ir, 43 of them the walk and its judgements): at most 30.
+
+Step S4a, the faces up. The links' generation (`LinkSupervisor::generation`) already counts every
+change that can move a face's up state: a link put in, brought up or ended, and a face placed or
+let go. The put's verdicts and prepared puts stand on the same count. The session core keeps the set
+of faces whose link is up, marked with the generation it was read at (`handed::FacesUp`, read by
+`FaceWires::faces_up`), in the layer that owns which faces a publish goes to. A take
+under the same generation reads the set and walks no face. The first take after a change reads the
+faces once and keeps the set again, so the walk runs once per route change, not once per get. A
+test build checks the kept set against a fresh read at every take whose generation stands.
+`faces_reached` copies the set, stamped with the take's number (`FaceSlots::stamped`). For a
+reach that takes every face up (`Reach::takes_every_face`: no set, no filter, no node, no gate),
+that copy is the answer. A reach that states one of them judges only the faces in the set, with the
+one judgement every walk of the faces up shares (`FaceWires::reaches_face`). Deleted in S4a: the
+walk of every placed face and its up judgement at each get and each put. The link-slot, filter and
+node judgements stay per up face for a reach that states them, until the steps after S4a keep
+their sets as the table above says. The measured get states none of them.
+
+S4 is complete when a get's op side costs no more than zenoh-pico's in the same run, and when no
+judged image is larger than at its base. S1 measured the op side at 11,255 Ir against 10,553
+(1.07), so S4 and the steps after it owe that gap.
+
+S1's images, judged on its landing against main: nostd -16, pdef +880, api +1,760, ship +1,736, RAM
+0. The growth is S1's doors, read by symbol:
+
+| image | `order_get` deleted | `get_on_session` | `get_on_querier` | `snapshot_on_session` | the rest |
+|---|---|---|---|---|---|
+| api | -2,686 | +1,886 | +2,065 | +534 | -84 |
+| ship | -2,773 | +1,981 | +2,032 | +568 | -80 |
+| pdef | -2,430 | +1,377 | +1,678 | +382 | -144 |
+
+The rest of each row is `open_session_handle` (-66), the exported `z_*get*` entries (-9 to -25
+each), `issue_order` (-33 to +35) and one ask of the advanced subscriber (+43 to +47). The one
+body for every kind became three doors. Each door got its own inlined copy of the part every kind
+shares: the moves of the closure and the token (`Moved::take`, `Moved::adopt`, `Moved::lend`),
+the refusal of a door (`door_refused`) and the call into the engine (`issue`). That copying is the
++1.7K that S4 owes the images. Each shared part becomes one body out of line, so each door keeps
+only the reading of its own kind. The target is the three doors together at most `order_get`'s
+bytes in each image (api 2,686). This is judged with the finished replacement, beside the op side.
+
+Measured by stages (`opcount`, host-peer-admin, tcp, 8 B, the asking side, Ir a get):
+
+| | S1 | S4a | S4b's first form |
+|---|---:|---:|---:|
+| op | 11,258.2 | 11,145.2 | 11,198.4 |
+| entry | 495.0 | 495.0 | 548.0 |
+| register | 1,118.9 | 1,006.9 | 1,006.9 |
+| `faces_reached` | 167.0 | 55.0 | 55.0 |
+
+S4a takes 113, and the register is under zenoh-pico's 1,031.1. `faces_reached` is 25 over its target
+of 30. S4b's first form put the five shared parts out of line for every get and gave 53 back, all in
+the entry: `Moved::take` 40, `Moved::lend` 37, `Moved::adopt` 24 and `write_query` 18. The measured
+get moves no value in, so three of those four made, asked and lent a record of nothing.
+
+Step S4b, its form now: a door keeps a record of what its options move in only where they move
+something in. `Moved::take` tests the options' pointers for null, as zenoh-pico's door does at its
+drops, and the bodies that take a value and lend it (`Moved::taken`, `Moved::lend_held`) are one
+each, out of line, run by a get that carries one. A get that carries none states no value, or its
+querier's encoding over no bytes. The closure is adopted in the door. `write_query` and `issue` are
+one body each, called by the doors that need them: every get completes its query and is issued.
+The entry of this form is not measured yet; it is to stay under S4a's 495.
+
+The images of S4a, S4b and S2 together (HEAD 032a8fc196 against merge base cd00a9bd7d): nostd +16,
+pdef +1,200, api +464, ship +548, RAM 0 in each. By symbol, bytes:
+
+| | pdef | api | ship |
+|---|---:|---:|---:|
+| `faces_reached` (S4a) | +751 | +727 | +723 |
+| the shared bodies `lend_held`, `write_query`, `taken`, `issue` (S4b) | +702 | +781 | +825 |
+| the three doors and `has_bare_flag` (S4b) | -487 | -586 | -559 |
+| `issue_order` with its closure in api and ship (S2) | -128 | -511 | -603 |
+
+S4b misses its image target: its shared bodies cost more than the doors gave back, +215, +195 and
++266. The three doors are about 4,030 bytes in api without the shared bodies, against the 2,686 of
+`order_get`. So S4b stands only if its entry measures under S4a's 495, and the doors' bytes are
+still owed.
+
+### 10.2.4 GET-S2: the issue one body over the order
+
+`Session::issue_order` judges the get, walks its legs and settles them, in one body. `ask_legs` and
+`GetAsked` are deleted: what the get asks, its timeout, its links and what its querier's filter
+counts are read off the door's `GetOrder` where it lies. The ends the issue's holds wrote are handed
+out after what the legs hold is let go of, as they were when the legs were a body of their own.
+`GetSend` holds the order in place of a key and a query's parts of its own. The row is written in
+place: `GetSlot` lends the `PendingGetAsk` its caller wrote and `GetSlot::fill` reads the row's
+columns off it, where the slot carried a copy of three of them.
+
+What section 10.2 lists and this step keeps, and why:
+
+- `GetSend`'s `rid` and `abi`. They are decided under the session's lock and read by each leg's write
+  after it is let go of, where the row cannot be read.
+- `GetSend`'s `shm` and `report`. No order states the buffer, and the report is the issue's own notes
+  over the caller's.
+- `GetBy` and its `Option`. A get refused inside the hold drops its callback once the hold is let go
+  of, so the callback stays outside the hold until the row takes it.
+- `PendingGetAsk` as a type: it is what the reservation judges.
+
+Compiled, `ask_legs` was already inlined into `issue_order`, so this step is not expected to close the
+register's gap by itself. Its images are in 10.2.3, with S4's; its Ir is not measured yet.
+
 ### 10.3 The executor: a wake runs the row its wait found
 
 zenoh-pico, line by line (its runtime's executor and its background executor):
