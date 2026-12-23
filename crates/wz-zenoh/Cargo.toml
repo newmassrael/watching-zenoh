@@ -608,6 +608,10 @@ libc = "0.2"
 [lints]
 workspace = true
 
+# Why wz has a feature upstream does not, one line a feature.
+[package.metadata.wz.basis]
+test-support = "use: The tests of a crate that stands on this API open its sessions in a simulated network and time, so that no test waits on a socket or a clock of the host."
+
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
 # (scripts/lib/each_feature.py).
