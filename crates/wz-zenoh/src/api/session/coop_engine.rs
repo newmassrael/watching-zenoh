@@ -1615,7 +1615,17 @@ mod tests {
     use wz_host_test_support::free_port;
 
     mod access_rules;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod auth;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod compression;
     // These meet in the simulated world, over the program's transport, on its time and turned by
     // its driver.
@@ -1633,6 +1643,11 @@ mod tests {
         feature = "time-base"
     ))]
     mod handshake;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod interceptors;
     #[cfg(all(
         feature = "app-transport",

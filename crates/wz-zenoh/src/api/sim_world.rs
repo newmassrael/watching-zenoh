@@ -49,7 +49,7 @@
 //! session that opened it; a dial of a locator no session listens on is refused at once.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -197,8 +197,10 @@ struct State {
     carried: u64,
     /// Whether the world drops what any session sends, as a network that falls silent does.
     silent: bool,
-    /// Whether a turn of a session the world turns found its run over.
-    stopped: bool,
+    /// The keys of the sessions whose run a turn found over, which the world turns no more.
+    over: BTreeSet<usize>,
+    /// The keys of the sessions whose run may end ([`Node::may_end`]).
+    may_end: BTreeSet<usize>,
 }
 
 impl State {
@@ -249,6 +251,19 @@ impl core::ops::Deref for Node {
         self.session
             .as_ref()
             .expect("a node holds its session until it is dropped")
+    }
+}
+
+impl Node {
+    /// State that this session's run may end, as a client's does whose one dial is refused; the run
+    /// of any other session found over fails the test.
+    pub(crate) fn may_end(&self) {
+        self.world.state().may_end.insert(self.key);
+    }
+
+    /// Whether a turn of this session found its run over.
+    pub(crate) fn is_over(&self) -> bool {
+        self.world.state().over.contains(&self.key)
     }
 }
 
@@ -543,7 +558,14 @@ impl World {
                         turned.lease_in_ms = lease_in_ms;
                     }
                 }
-                DrivenTurn::Stopped => state.stopped = true,
+                DrivenTurn::Stopped => {
+                    state.over.insert(key);
+                    let at = state.turned.iter().position(|turned| turned.key == key);
+                    let ended = at.map(|at| state.turned.remove(at));
+                    // What the driver lets go of asks the world to close its links.
+                    drop(state);
+                    drop(ended);
+                }
             }
         }
     }
@@ -637,14 +659,16 @@ impl World {
 
     /// Turn the world until `what` holds, its time moved on as [`Self::run_until`] moves it;
     /// past [`TURNS`] passes the run stalled. A run of the world found over fails the test here
-    /// too. `done` is read before each pass: one that asks a session something gives it work for
-    /// its next turn, so the world rests only once it holds, and its time moves on only then.
+    /// too, unless its session may end ([`Node::may_end`]). `done` is read before each pass: one
+    /// that asks a session something gives it work for its next turn, so the world rests only once
+    /// it holds, and its time moves on only then.
     pub(crate) fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
         let reached = self.run_until(done);
-        assert!(
-            !self.state().stopped,
-            "a session of the world found its run over"
-        );
+        let ended = {
+            let state = self.state();
+            !state.over.is_subset(&state.may_end)
+        };
+        assert!(!ended, "a session of the world found its run over");
         assert!(
             reached,
             "STALL: {what} after {TURNS} turns ({})",
