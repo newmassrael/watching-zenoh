@@ -628,6 +628,9 @@ a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` in
 file is in the population in every covered crate; and a `cfg` is
 not read, so a source under a `cfg` no lane builds still counts.
 
+What a system-layer module may do on the host it reaches is a second gate's, `host_test_rule_gate`
+(`docs/design/flake-zero.md`, section 5.4): it waits through one guard, and its verdict is no time.
+
 ## 6. Migration order
 
 1. **`tests::step`**: the flake above. The two-thread test stays on the host

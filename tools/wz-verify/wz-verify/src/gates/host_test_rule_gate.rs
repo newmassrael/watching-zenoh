@@ -1327,6 +1327,11 @@ struct Census {
     unread: Vec<String>,
 }
 
+/// Whether a module is a bench's: the clock is what it measures, and no other rule's subject.
+fn bench(module: &str) -> bool {
+    module.contains("/benches/")
+}
+
 /// The sites of `files`, each a path, its text and whether the whole of it is test code.
 fn census(
     files: &[(String, &str, bool)],
@@ -1343,6 +1348,14 @@ fn census(
             Ok(found) => reads.extend(found),
             Err(why) => out.unread.push(why),
         }
+    }
+    for read in reads
+        .iter_mut()
+        .filter(|(m, _)| bench(m))
+        .map(|(_, read)| read)
+    {
+        read.sites.retain(|site| site.rule != CLOCK);
+        read.calls.clear();
     }
     for (module, line) in helper_sites(&reads, crates) {
         out.sites.entry((module, HELPER)).or_default().push(line);
