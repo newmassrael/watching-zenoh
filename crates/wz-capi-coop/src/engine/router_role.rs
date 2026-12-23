@@ -86,10 +86,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
     type Runtime = LinkRuntime<C, SinkOf<L>>;
     type OffloadRefused = std::io::Error;
 
-    // The ceiling of the message the engine's sessions rejoin from fragments, the one their chains
-    // are staged under (none where they grow); a session's own configuration may state less.
-    const REASSEMBLY_CHAIN_CAP: usize = wz_runtime_coop::reassembly_rx::SESSION_CHAIN_CAP;
-
     // A chain of fragments waits for room between its fragments: sent on a thread of its own,
     // so no read of the engine's faces waits behind a slow face, as the tokio engine sends it on
     // a blocking thread. The router keeps one chain at a time for each destination and lane.

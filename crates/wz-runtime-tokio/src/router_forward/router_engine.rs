@@ -29,8 +29,6 @@ impl RouterEngine for PlainLocks {
     type GroupTx = crate::multicast_pipeline::MulticastTxProducer;
     type Runtime = crate::runtime_impl::TokioRuntime;
 
-    const REASSEMBLY_CHAIN_CAP: usize = crate::reassembly::REASSEMBLY_CHAIN_CAP;
-
     /// The process's reader, whose storage holds the default client set (the POSIX client)
     /// unless the application replaced it. The router core's `transport-shm` is turned on by
     /// this crate's alone, so the two agree on whether the engine names one.

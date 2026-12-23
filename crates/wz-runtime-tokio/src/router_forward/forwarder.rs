@@ -300,8 +300,6 @@ entry_points! {
     fn set_mcast_group_link(&self, subject: wz_session_core::link::LinkSubject);
     #[cfg(feature = "pubsub-ts-stack")]
     fn set_interception_source(&self, source: super::InterceptionSource) -> bool;
-    #[cfg(feature = "transport-fragmentation")]
-    fn set_max_reassembly_bytes(&self, bytes: usize);
     #[cfg(feature = "adminspace-router-linkstate")]
     fn linkstate_regions_text(&self) -> Vec<(String, String)>;
     #[cfg(feature = "adminspace-router-linkstate")]

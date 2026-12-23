@@ -8993,11 +8993,10 @@ mod tests {
             .wait()
             .expect("opens")
         });
-        let Engine::Router(router) = &*node.0.engine else {
-            panic!("a peer that listens and does not scout is a node");
-        };
-        // A bound declared on the node, shorter than every put, refuses none of them.
-        router.node.forwarder().set_max_reassembly_bytes(100);
+        assert!(
+            matches!(&*node.0.engine, Engine::Router(_)),
+            "a peer that listens and does not scout is a node"
+        );
         let reader = open(
             Config::from_json5(&format!(
                 r#"{{ id: "a1b2fe41", mode: "peer",
