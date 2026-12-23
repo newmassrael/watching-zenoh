@@ -2401,9 +2401,9 @@ impl OpenPlan {
                             _ => Some(Err(OpenRefusal::GroupInConnect)),
                         }
                     })
-                    .collect::<Result<Vec<String>, OpenRefusal>>()?
+                    .collect::<Result<EndpointTexts, OpenRefusal>>()?
             } else {
-                let dialable: Vec<String> = connect
+                let dialable: EndpointTexts = connect
                     .into_iter()
                     .filter(|endpoint| !names_a_group(endpoint))
                     .collect();
@@ -2515,7 +2515,7 @@ impl OpenPlan {
             role,
             carries: E::CARRIES,
             connect,
-            listen,
+            listen: listen.into(),
             groups,
             dial,
             listen_phase,
