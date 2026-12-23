@@ -239,21 +239,16 @@ impl<const WORDS: usize> FacesUp<WORDS> {
         Self(Cell::new(FaceSlots::none(0)))
     }
 
-    /// The faces up as of the count `generation`: the set kept where it was read at that count,
-    /// else the set `read` writes into an empty set marked with it, kept for the takes after.
-    pub fn at(
-        &self,
-        generation: u64,
-        read: impl FnOnce(&mut FaceSlots<WORDS>),
-    ) -> FaceSlots<WORDS> {
+    /// The set kept, where it was read at the count `generation`; `None` once a change moved the
+    /// count, and the faces are to be read again.
+    pub fn kept(&self, generation: u64) -> Option<FaceSlots<WORDS>> {
         let kept = self.0.get();
-        if kept.as_of() == generation {
-            return kept;
-        }
-        let mut up = FaceSlots::none(generation);
-        read(&mut up);
+        (kept.as_of() == generation).then_some(kept)
+    }
+
+    /// Keep `up`, the faces up as of the count that marks it, for the takes after.
+    pub fn keep(&self, up: FaceSlots<WORDS>) {
         self.0.set(up);
-        up
     }
 }
 
@@ -758,34 +753,30 @@ mod tests {
         assert_eq!(taken.len(), 2);
     }
 
-    /// The faces up are read once for each count of the links' changes: a take under the same
-    /// count reads the kept set and no face, one under a new count reads them again, and the first
-    /// count reads no face up. Turned red by a set read at every take or kept past a change.
+    /// The faces up are kept for the count of the links' changes they were read at: a take under
+    /// that count reads the kept set, one under a new count finds none until the set read at it is
+    /// kept, and the first count holds no face up. Turned red by a set found past a change of the
+    /// count, or by a set kept under another mark than its own.
     #[test]
-    fn the_faces_up_are_read_once_for_each_change_of_the_links() {
+    fn the_faces_up_are_kept_until_the_count_of_the_links_changes_moves() {
         let up = FacesUp::<WORDS>::new();
-        let mut reads = 0;
         assert!(
-            up.at(0, |_| reads += 1).is_empty(),
+            up.kept(0).is_some_and(|set| set.is_empty()),
             "no face is up at the open"
         );
-        let first = up.at(4, |set| {
-            reads += 1;
-            set.insert(3);
-        });
-        let again = up.at(4, |set| {
-            reads += 1;
-            set.insert(9);
-        });
-        assert_eq!(reads, 1);
-        assert!(again == first && again.contains(3) && !again.contains(9));
-        let moved = up.at(5, |set| {
-            reads += 1;
-            set.insert(9);
-        });
-        assert_eq!(reads, 2);
-        assert!(moved.contains(9) && !moved.contains(3));
-        assert_eq!(moved.as_of(), 5);
+        assert!(up.kept(4).is_none());
+        let mut read = FaceSlots::none(4);
+        read.insert(3);
+        up.keep(read);
+        assert!(up.kept(4) == Some(read));
+        assert!(up.kept(0).is_none() && up.kept(5).is_none());
+        let mut moved = FaceSlots::none(5);
+        moved.insert(9);
+        up.keep(moved);
+        assert!(up.kept(4).is_none());
+        assert!(up
+            .kept(5)
+            .is_some_and(|set| set.contains(9) && !set.contains(3)));
     }
 
     /// An arena of `bytes` the test never gives back.

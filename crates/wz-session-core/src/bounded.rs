@@ -2050,25 +2050,36 @@ impl<T, const N: usize> PinnedCalls<T, N> {
         if self.len() != 1 {
             return None;
         }
+        self.first()
+    }
+
+    /// The first call put and not yet taken, left in the room: read while the call is made, so a
+    /// call begun and not yet ended is one the room holds, whatever its maker comes to.
+    pub fn first(&self) -> Option<&T> {
+        if self.taken >= self.put {
+            return None;
+        }
         // SAFETY: the rows from `taken` to `put` were written by `put` and not taken since, as
-        // `Self::take` reads them, and `taken` is one of them, `put` being one past it.
+        // `Self::take` reads them, and `taken` is one of them, being below `put`.
         Some(unsafe { &*self.rows.as_ptr().cast::<T>().add(self.taken) })
     }
 
-    /// Take the first call put and not yet taken, in the order the pin put them. Once every call
-    /// is taken, `None`, and the storage is empty again for the next pin.
+    /// Take the first call put and not yet taken, in the order the pin put them; `None` once every
+    /// call is taken. The one taken last leaves the storage empty again for the next pin.
     pub fn take(&mut self) -> Option<T> {
         if self.taken >= self.put {
-            self.put = 0;
-            self.taken = 0;
             return None;
         }
         let at = self.taken;
         self.taken = at.saturating_add(1);
-        // SAFETY: `at` is below `put`, which is at most the room `put` was checked against, `N`,
+        if self.taken == self.put {
+            self.put = 0;
+            self.taken = 0;
+        }
+        // SAFETY: `at` was below `put`, which is at most the room `put` was checked against, `N`,
         // so the row lies in the storage; the rows from `taken` to `put` were written by `put`
-        // and not taken since, and `taken` is moved past this one, so it is read once and dropped
-        // by nothing else.
+        // and not taken since, and the counts cover this one no more, so it is read once and
+        // dropped by nothing else.
         Some(unsafe { self.rows.as_ptr().cast::<T>().add(at).read() })
     }
 }
@@ -8527,6 +8538,30 @@ mod pinned_calls_tests {
         assert_eq!(taken, [1, 2, 3]);
         assert!(calls.is_empty());
         assert_eq!(calls.room_left(), 3, "the room is whole again");
+    }
+
+    /// The first call is read where it lies until it is taken, and the call taken last leaves the
+    /// room whole for the next pin, no take past it asked. Turned red by a `first` that takes the
+    /// call or reads one taken, or by a `take` that empties its counts only once asked past the
+    /// last call.
+    #[test]
+    fn a_rooms_first_call_stays_until_taken_and_the_last_taken_empties_it() {
+        let mut calls = PinnedCalls::<u32, 2>::new();
+        assert_eq!(calls.first(), None, "an empty room holds no first call");
+        assert_eq!(calls.put(1), Ok(()));
+        assert_eq!(calls.put(2), Ok(()));
+        assert_eq!((calls.first(), calls.len()), (Some(&1), 2));
+        assert_eq!(calls.first(), Some(&1), "read again, it is still there");
+        assert_eq!(calls.take(), Some(1));
+        assert_eq!((calls.first(), calls.room_left()), (Some(&2), 0));
+        assert_eq!(calls.take(), Some(2));
+        assert_eq!(
+            (calls.first(), calls.room_left()),
+            (None, 2),
+            "the room is whole as the last call is taken"
+        );
+        assert_eq!(calls.put(3), Ok(()));
+        assert_eq!(calls.take(), Some(3));
     }
 
     /// The calls still held when the room goes are dropped once each, and a call taken out is
