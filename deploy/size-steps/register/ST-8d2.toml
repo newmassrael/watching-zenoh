@@ -9,7 +9,7 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "stack-paths-1221"
 # s1 is 8 B over the compared library, all of it the open's chain (place_session 3,536 and
 # assemble_unpublished 2,480), so this step's first target is that chain: the input is made by a
-# stage out of line and read where it lies, about -900 B of place_session (the note's table).
+# stage out of line and read where it lies, about -700 B of place_session (the note's table).
 # Read in the api image at 3570ef3312a against cd00a9bd7de: place_group_link's +330 is a second
 # inlined copy of link_params and a memset of the kernel, so link_params is one body two makings
 # call. The estimate is of the code of the images that join a group (pdef, api, ship).
