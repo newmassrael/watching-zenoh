@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+S2's steps S2Q-1b, 1c, 1d, 2a and S2Q-5 land as one branch, with the repair of the debt debt-row-call-left-begun-by-an-unwind-hangs-close. Every Request is lent by the one lend its sink has, a delivery's pin holds a chunk of 8 rows and not the most rows of a kind, and a dial over the program's transport is handed its endpoint's own text. The debt is paid as its own commit: a panic inside a callback ends the call in hand and the calls left in the room, so a close no longer waits for ever.
+'''
+changes = '''
+- wz-session-core: a rejoined, a kept and a group member's Request are read by the sink's one lend of it (S2Q-1b, S2Q-1c, S2Q-1d); the walk's Request arm and lend_kept_request are gone
+- wz-session-core, wz-capi-coop: the pin's room is a chunk of 8 rows, its walk fenced at the last entity id of its first stop, and an aggregate's holders are pinned a room at a time (S2Q-2a)
+- wz-session-core: the address written again as text under a program's dial is gone (S2Q-5)
+- wz-capi-coop: the calls of a room, of a get and of a column's walk are ended by a guard as a panic unwinds; QueryableCall and EntityCall are gone
+'''
+verification = '''
+- cargo test -p wz-capi-coop by name at 3bb1d7749c0, router and advanced form: rc 0, ran 14; clippy of that form: rc 0
+- cargo test -p wz-session-core by name at a6e0b2f1b7f, the same crate as the tip's: rc 0, ran 13; clippy of two forms and of wz-capi-coop's default form: rc 0
+- red proof: with the guards ending nothing, the 3 unwind tests fail on their own assertions; before the aggregate's repair, its counting test fails on its own
+- the static gates: rc 0, but size_register_gate, which refuses the row LC-7 of main, and fact_owner_gate --entities, rc 1
+- the size of nostd against cd00a9bd7de: flash +2328, static RAM +0; pdef, api and ship were not read when this was written; the stack was not read at this tip
+'''
+carry = '''
+S2Q-2b, S2Q-3 and S2Q-4 are left in S2, whose images are judged at its completion. The guards do not cover a panic between a pin and its calls, nor what else an unwind leaves (a query's Final, a router's hold, a history gate). The guard's use in the router's hand of a query has no test of its own.
+'''
