@@ -41,8 +41,14 @@ const EXPECTED: &str = include_str!("admin_bytes.expected");
 /// The queryables a router of every build holds here: its runtime's admin space and the client's.
 const QUERYABLES: usize = 2;
 /// The queryables the router's session adds of its own admin space where the build has it
-/// (`api::admin::init`, under `unstable`): its space and the advanced publisher's beside it.
-const OWN_ADMIN_QUERYABLES: usize = if cfg!(feature = "unstable") { 2 } else { 0 };
+/// (`api::admin::init`, under `unstable`): its space and the advanced publisher's beside it. Both
+/// are the session's alone (`Locality::SessionLocal`), which the tokio engine's tables count and
+/// the cooperative engine's router is not told.
+const OWN_ADMIN_QUERYABLES: usize = if cfg!(all(feature = "unstable", feature = "engine-tokio")) {
+    2
+} else {
+    0
+};
 
 /// The bytes this build's router answers: `EXPECTED` with the shared memory of the client's
 /// session, which both ends negotiate where the build carries `shared-memory`, and the router's
