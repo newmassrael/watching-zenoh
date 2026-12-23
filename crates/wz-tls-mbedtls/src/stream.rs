@@ -30,6 +30,8 @@
 //! [`StreamSocket`]: wz_runtime_coop::stream_link::StreamSocket
 //! [`StreamSocket::peer_credential_zid`]: wz_runtime_coop::stream_link::StreamSocket::peer_credential_zid
 
+#[cfg(all(feature = "host-lock", feature = "alloc"))]
+use alloc::sync::Arc;
 #[cfg(not(feature = "host-lock"))]
 use core::cell::RefCell;
 use core::ffi::CStr;
@@ -173,9 +175,67 @@ impl<T> SessionCell<T> {
 #[cfg(not(feature = "host-lock"))]
 const REENTERED: TlsError = TlsError::State;
 
+/// A value of the library's counted by what uses it: each policy made of it holds it, and each
+/// session that reads it, so it ends with the last of them. A program that keeps a value for its
+/// life lends it (`&'static`) and counts nothing, as every program of one thread does.
+#[cfg(all(feature = "host-lock", feature = "alloc"))]
+pub type Shared<T> = Arc<dyn AsRef<T> + Send + Sync>;
+
+/// How a policy has a value its sessions read: a program's own, lent for its life, or a counted
+/// one.
+enum Hold<T: 'static> {
+    Lent(&'static T),
+    #[cfg(all(feature = "host-lock", feature = "alloc"))]
+    Counted(Shared<T>),
+}
+
+impl<T> Clone for Hold<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Lent(value) => Self::Lent(value),
+            #[cfg(all(feature = "host-lock", feature = "alloc"))]
+            Self::Counted(value) => Self::Counted(Arc::clone(value)),
+        }
+    }
+}
+
+impl<T> Hold<T> {
+    /// A count of the value for a user of its own, where it is counted.
+    #[cfg(all(feature = "host-lock", feature = "alloc"))]
+    fn counted(&self) -> Option<Shared<T>> {
+        match self {
+            Self::Lent(_) => None,
+            Self::Counted(value) => Some(Arc::clone(value)),
+        }
+    }
+
+    /// The value, for a user that keeps it there.
+    ///
+    /// # Safety
+    /// This hold, or a count of its value ([`Self::counted`]), is dropped after the last use of
+    /// what is answered.
+    unsafe fn value(&self) -> &'static T {
+        match self {
+            Self::Lent(value) => value,
+            #[cfg(all(feature = "host-lock", feature = "alloc"))]
+            Self::Counted(value) => {
+                let value: &T = (**value).as_ref();
+                // SAFETY: the value lies in the block the count holds, which stays where it is
+                // and is reached by no exclusive borrow for as long as a hold is there, and the
+                // caller keeps one past the last use.
+                unsafe { &*core::ptr::from_ref(value) }
+            }
+        }
+    }
+}
+
 /// One Mbed TLS session: the channel a [`TlsStream`] runs over.
 pub struct MbedChannel {
     state: SessionCell<Sealing>,
+    /// The count of the identity the session presents, which the session reads until it is freed:
+    /// declared after it, so dropped after it.
+    #[cfg(all(feature = "host-lock", feature = "alloc"))]
+    _presented: Option<Shared<Identity>>,
 }
 
 impl SealedChannel for MbedChannel {
@@ -233,11 +293,13 @@ impl SealedChannel for MbedChannel {
 /// What a chain-verified channel presents and verifies against. A pico `tls/` link is made of
 /// exactly these (`Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_*`, `ENABLE_MTLS`, `VERIFY_NAME_ON_CONNECT`,
 /// the certificate and key of the end).
+///
+/// `I` is how the end's identity is had: lent for the program, or counted (`Shared`).
 #[derive(Clone, Copy)]
-pub struct ChainTrust {
+pub struct ChainTrust<I = &'static Identity> {
     /// The certificate chain and key this end presents: always by a listener, by a dialer only
     /// under mutual TLS.
-    pub identity: Option<&'static Identity>,
+    pub identity: Option<I>,
     /// The roots the peer's chain verifies against: always by a dialer, by a listener only under
     /// mutual TLS.
     pub roots: Option<&'static Trust>,
@@ -253,27 +315,27 @@ pub struct ChainTrust {
 }
 
 /// How a dial or a listener answers "who is the peer".
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Policy {
     Pinned(&'static Identity),
-    Chain(ChainTrust),
+    Chain(ChainTrust<Hold<Identity>>),
     #[cfg(feature = "psk")]
-    Psk(&'static Psk),
+    Psk(Hold<Psk>),
 }
 
 impl Policy {
-    /// A session of `role`, for a dial of the server `name` when it is the client.
-    fn session(
-        &self,
-        role: Role,
-        name: Option<DialName<'_>>,
-    ) -> Result<Session<'static, AnyTransport>, TlsError> {
+    /// The channel of a session of `role`, for a dial of the server `name` when it is the client.
+    fn channel(&self, role: Role, name: Option<DialName<'_>>) -> Result<MbedChannel, TlsError> {
         let host;
-        let answer = match *self {
+        #[cfg(all(feature = "host-lock", feature = "alloc"))]
+        let mut presented = None;
+        let answer = match self {
             Policy::Pinned(identity) => Answer::Zid(identity),
             // No name is sent or checked: no certificate is read.
             #[cfg(feature = "psk")]
-            Policy::Psk(psk) => Answer::Psk(psk),
+            // SAFETY: the session takes the key's bytes as it opens and borrows nothing of them,
+            // and this policy holds the key across that call.
+            Policy::Psk(psk) => Answer::Psk(unsafe { psk.value() }),
             Policy::Chain(chain) => {
                 // A mutual policy missing a half is a configuration error, not a plain TLS end:
                 // silently dropping the client certificate would be a quiet downgrade.
@@ -292,8 +354,15 @@ impl Policy {
                     }
                     _ => None,
                 };
+                let own = chain.identity.as_ref().filter(|_| chain.mutual || !client);
+                #[cfg(all(feature = "host-lock", feature = "alloc"))]
+                {
+                    presented = own.and_then(Hold::counted);
+                }
                 Answer::Chain {
-                    own: chain.identity.filter(|_| chain.mutual || !client),
+                    // SAFETY: a lent identity is the program's for its life, and the channel below
+                    // keeps a count of a counted one past its session.
+                    own: own.map(|own| unsafe { own.value() }),
                     trust: chain.roots.filter(|_| chain.mutual || client),
                     name: match (name, &host) {
                         (_, Some(host)) => Some(ServerName::Host(host.as_c_str())),
@@ -306,7 +375,12 @@ impl Policy {
                 }
             }
         };
-        Session::open_by(role, answer)
+        let session = Session::open_by(role, answer)?;
+        Ok(MbedChannel {
+            state: SessionCell::new(Sealing { session, again: 0 }),
+            #[cfg(all(feature = "host-lock", feature = "alloc"))]
+            _presented: presented,
+        })
     }
 }
 
@@ -346,11 +420,11 @@ impl NameText {
 /// The same value listens (`StreamDial::listen`, which a build without `alloc` or with
 /// `session-slot` does not have, and [`TlsDial::listener`]) once it has an [`AcceptTimer`]
 /// (`A`), an [`AcceptBudget`] unless it was given another.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct TlsDial<D, A = AcceptBudget>(tls::TlsDial<D, MbedPolicy, A>);
 
 /// What makes an Mbed TLS session for a dial or an accept: who the peer must be.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct MbedPolicy {
     policy: Policy,
 }
@@ -362,13 +436,38 @@ impl MbedPolicy {
 
     /// The chain-verified policy of `trust`.
     pub const fn chain(trust: ChainTrust) -> Self {
-        Self::of(Policy::Chain(trust))
+        Self::of(Policy::Chain(ChainTrust {
+            identity: match trust.identity {
+                Some(identity) => Some(Hold::Lent(identity)),
+                None => None,
+            },
+            roots: trust.roots,
+            mutual: trust.mutual,
+            verify_name: trust.verify_name,
+        }))
+    }
+
+    /// [`Self::chain`] of an identity counted by the policy and each of its sessions.
+    #[cfg(all(feature = "host-lock", feature = "alloc"))]
+    pub fn chain_counted(trust: ChainTrust<Shared<Identity>>) -> Self {
+        Self::of(Policy::Chain(ChainTrust {
+            identity: trust.identity.map(Hold::Counted),
+            roots: trust.roots,
+            mutual: trust.mutual,
+            verify_name: trust.verify_name,
+        }))
     }
 
     /// The policy whose ends prove the pre-shared key `psk`.
     #[cfg(feature = "psk")]
     pub const fn psk(psk: &'static Psk) -> Self {
-        Self::of(Policy::Psk(psk))
+        Self::of(Policy::Psk(Hold::Lent(psk)))
+    }
+
+    /// [`Self::psk`] of a key counted by the policy.
+    #[cfg(all(feature = "psk", feature = "host-lock", feature = "alloc"))]
+    pub fn psk_counted(psk: Shared<Psk>) -> Self {
+        Self::of(Policy::Psk(Hold::Counted(psk)))
     }
 }
 
@@ -381,10 +480,7 @@ impl ChannelPolicy for MbedPolicy {
         role: Role,
         name: Option<DialName<'_>>,
     ) -> Result<MbedChannel, Refused<TlsError>> {
-        let session = self.policy.session(role, name).map_err(Refused::Channel)?;
-        Ok(MbedChannel {
-            state: SessionCell::new(Sealing { session, again: 0 }),
-        })
+        self.policy.channel(role, name).map_err(Refused::Channel)
     }
 
     fn pinned(&self) -> bool {
@@ -536,7 +632,7 @@ mod place {
     use super::*;
     use core::ffi::c_int;
     use core::net::{IpAddr, Ipv4Addr};
-    use wz_runtime_coop::erased_socket::{ErasedSocket, OneOf};
+    use wz_runtime_coop::erased_socket::{ErasedSocket, OneOf, OneStream};
     use wz_runtime_coop::session_drive::LinkProto;
     use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket};
 
@@ -600,16 +696,16 @@ mod place {
             core::mem::size_of::<WidestPlatformStream>(),
             core::mem::size_of::<Widest>(),
         );
-        assert!(ErasedSocket::<OneOf<WidestPlatformStream, Widest>>::fits::<
-            Widest,
-        >());
-        assert!(ErasedSocket::<OneOf<HostStream, Host>>::fits::<Host>());
+        assert!(ErasedSocket::<
+            OneOf<OneStream<WidestPlatformStream>, OneStream<Widest>>,
+        >::fits::<Widest>());
+        assert!(ErasedSocket::<OneOf<OneStream<HostStream>, OneStream<Host>>>::fits::<Host>());
         assert!(
-            !ErasedSocket::<WidestPlatformStream>::fits::<Widest>(),
+            !ErasedSocket::<OneStream<WidestPlatformStream>>::fits::<Widest>(),
             "the channel keeps state beside the widest stream"
         );
         assert!(
-            !ErasedSocket::<HostStream>::fits::<Host>(),
+            !ErasedSocket::<OneStream<HostStream>>::fits::<Host>(),
             "the channel keeps state beside this host's stream"
         );
     }
@@ -824,12 +920,9 @@ mod over_memory {
     /// A stream over `end` whose pinned handshake is to be made as `role`, with an identity of
     /// `subject`.
     fn handshaking(end: End, role: Role, subject: &CStr) -> TlsStream<End> {
-        let session = Policy::Pinned(identity(subject))
-            .session(role, None)
+        let channel = Policy::Pinned(identity(subject))
+            .channel(role, None)
             .expect("a session");
-        let channel = MbedChannel {
-            state: SessionCell::new(Sealing { session, again: 0 }),
-        };
         TlsStream::handshaking(end, channel, true)
     }
 

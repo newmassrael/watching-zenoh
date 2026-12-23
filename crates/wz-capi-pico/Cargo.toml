@@ -51,7 +51,8 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 # arm of one thread takes Mbed TLS (`tls-mbedtls`), so each channel is built by one set. `pinning-lock` reaches every feature, so it is in no set: `refused` names it.
 # `os-lwip` is a set of its own, the FreeRTOS image's arm of one context over lwIP: it gives up
 # what the image's set does, the Zephyr image and the arm of many threads, and the scout over one
-# socket (`src/lib.rs`), and builds the library alone (`clippy-targets`) as the image's set does.
+# socket (`src/lib.rs`), and builds the library alone (`clippy-targets`) as the image's set does; its
+# tick rate is its kernel config's (`WZ_FREERTOS_CONFIG`).
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
@@ -2609,12 +2610,27 @@ wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
 
+# The stacks of the other threads a load test reports when its sessions stop moving on a Windows
+# host with no debugger (`src/link_stability_tests/thread_stacks.rs`): the thread list, each
+# thread suspended and its registers read, its frames walked and named from the image's symbols.
+[target.'cfg(windows)'.dev-dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+]
+
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
 # (scripts/lib/each_feature.py).
 
 [[package.metadata.wz.each-feature.needs]]
-one-of = ["os-host", "os-zephyr"]
+one-of = ["os-host", "os-zephyr", "os-lwip"]
 says = "a build needs a system to run its sessions on"
 
 [[package.metadata.wz.each-feature.excludes]]
@@ -2643,3 +2659,7 @@ says = "each provide the tls/ link"
 [[package.metadata.wz.each-feature.refused]]
 features = ["os-zephyr"]
 says = "WZ_TICKS_PER_SEC is not set"
+
+[[package.metadata.wz.each-feature.refused]]
+features = ["os-lwip"]
+says = "WZ_FREERTOS_CONFIG is not set"

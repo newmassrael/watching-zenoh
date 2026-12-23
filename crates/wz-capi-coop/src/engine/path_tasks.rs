@@ -164,7 +164,7 @@ impl PathTask {
     unsafe fn init_at(at: NonNull<Self>, path: u8, path_name: &str, below: Option<&str>) {
         // A path's name holds no NUL (`LinkStatements::state_path`), nor does a name below it.
         let name = match below {
-            Some(below) => CString::new(alloc::format!("{path_name}/{below}")),
+            Some(below) => CString::new([path_name, below].join("/")),
             None => CString::new(path_name),
         }
         .unwrap_or_default();

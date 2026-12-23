@@ -1123,6 +1123,15 @@ impl HeapText {
         }
     }
 
+    /// An empty text with room for `bytes` bytes, or one that has refused where the heap has not
+    /// the room. A text written within its room lies in one block from its first byte to its last,
+    /// where one that grows leaves what it held in each block it grew out of.
+    pub fn with_room(bytes: usize) -> Self {
+        let mut text = alloc::string::String::new();
+        let refused = text.try_reserve_exact(bytes).is_err();
+        Self { text, refused }
+    }
+
     /// The text written, or the refusal of the heap if any write was refused.
     pub fn finish(self) -> Result<alloc::string::String, crate::bounded::CapacityFull<()>> {
         if self.refused {

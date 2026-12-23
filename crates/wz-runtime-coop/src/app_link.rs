@@ -68,7 +68,9 @@ use wz_session_core::text_out::FixedText;
 
 use crate::atomic::{AtomicBool, Ordering};
 use crate::datagram_loss::DatagramLoss;
-use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
+use crate::erased_socket::{
+    ErasedSocket, HoldsSocket, OneDatagram, OneOf, OneStream, PlacedSockets,
+};
 use crate::group_transport::{
     GroupBuffer, GroupHalves, GroupLent, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
     GroupTransport, RxBytes, SplitGroup,
@@ -1620,13 +1622,13 @@ where
             peer,
             reads_sources: on.is_none(),
         };
-        Opening::datagram(socket, Some(peer))
+        Opening::datagram(socket, Some(peer))?
     } else {
         Opening::stream(AppStreamSocket {
             held,
             local: on.unwrap_or(UNNAMED),
             peer,
-        })
+        })?
     };
     place.link(over, rx, tx, into)
 }
@@ -1996,7 +1998,7 @@ impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
 
 /// The socket a group the program joined sends by: what the group's one datagram link is over
 /// ([`SessionLinks::group_link_in`]). It reads nothing, as the group's receive half does.
-struct AppGroupSocket {
+pub struct AppGroupSocket {
     held: Arc<Held>,
     /// Whether the link keeps a datagram the program had no room for, and waits for the room
     /// itself: the socket then holds no send.
@@ -2203,9 +2205,13 @@ impl wz_session_core::app_link_table::KeepsStorage for KeptHold {
     }
 }
 
-/// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
-/// datagram socket ([`OneOf`]), which is all its links hold.
-pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
+/// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream, its
+/// datagram socket and the socket a joined group sends by ([`OneOf`]), which is all its links
+/// hold.
+pub type AppSockets = OneOf<
+    OneStream<AppStreamSocket>,
+    OneOf<OneDatagram<AppDatagramSocket>, OneDatagram<AppGroupSocket>>,
+>;
 
 impl AppLinks {
     /// Links over `transport`, as the session whose bound it carries opens them.
@@ -2250,7 +2256,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
     /// others beside them, so the drivers of all are one body
     /// ([`IpLinks::placed_in`](crate::ip_stack::IpLinks::placed_in) states the same of a host's).
     /// A place that does not hold both sockets of these links is refused at compile time.
-    pub fn placed_in<Q>(self) -> AppLinks<N, Q, E> {
+    pub fn placed_in<Q: PlacedSockets>(self) -> AppLinks<N, Q, E> {
         const {
             assert!(
                 ErasedSocket::<Q>::fits::<AppSockets>(),
@@ -2295,7 +2301,10 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
-    pub unsafe fn make_in(at: NonNull<Self>, transport: SessionTransport, making: AppMaking) {
+    pub unsafe fn make_in(at: NonNull<Self>, transport: SessionTransport, making: AppMaking)
+    where
+        P: PlacedSockets,
+    {
         const {
             assert!(
                 ErasedSocket::<P>::fits::<AppSockets>(),
@@ -2643,7 +2652,7 @@ where
     ) -> Result<(), LinkOpenError> {
         let held = sender.held.ok_or(LinkOpenError::Unsupported)?;
         let tx = self.lent.group_ring(&self.group_rx)?;
-        let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED));
+        let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED))?;
         self.place
             .link(over.of_group(holds), RxRegion::absent(), tx, place)
     }

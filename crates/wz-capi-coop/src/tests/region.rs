@@ -107,10 +107,22 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
         )
         .expect("the host has it");
     let arena = SessionArena::over(tail);
+    // The keys' blocks, apart from the block: what this test counts is the image's reservations.
+    #[derive(Clone, Copy)]
+    #[repr(C, align(16))]
+    struct Granule([u8; 16]);
+    let mut blocks = vec![Granule([0; 16]); config.limits.key_arena_bytes().div_ceil(16)];
     // SAFETY: the state is a zeroed `StateRegion` this test alone reaches, its half's rows the
     // image's after its head; no key or table of the region outlives the block, which the arena
-    // holds until it is dropped below.
-    let _keys = unsafe { Region::place(state.as_ptr(), &config.limits, rows) };
+    // holds until it is dropped below, nor the blocks, which outlive it.
+    let _keys = unsafe {
+        Region::place(
+            state.as_ptr(),
+            &config.limits,
+            rows,
+            core::ptr::NonNull::from(blocks.as_mut_slice()).cast::<u8>(),
+        )
+    };
     assert_eq!(
         OPENED.counts(),
         (1, 0),
@@ -208,7 +220,8 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
 
 /// The rows a session reports of its memory are the parts of the block its open took: they add up to
 /// the bytes the memory was asked for, and what no table, key or plan row states of them, the row of
-/// the state, is the image's head (the keys lie in it) and what aligning the parts leaves; the links
+/// the state, is the image's head (the keys' state lies in it, their blocks in a row of the arena)
+/// and what aligning the parts leaves; the links
 /// of the tables of cells are a row of their own. Turned red by a block reported at anything but its
 /// layout, by a table counted at another stride or another count than the open laid out, which
 /// moves the state's row by the difference, by a plan row the report leaves out, or by the tables'
@@ -276,12 +289,12 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
         links >= wz_session_core::byte_cells::LentByteCells::links_bytes(transmit),
         "{links} bytes of links, the transmit slots' {transmit} among them"
     );
-    let head = bytes_of(c"session state") + keys;
+    let head = bytes_of(c"session state");
     // A part is aligned where it starts, and a table over several columns at each of them.
     let aligned = ARENA_ALIGN * rows.len() * 8;
     assert!(
         (IpEngine::IMAGE_BYTES..IpEngine::IMAGE_BYTES + aligned).contains(&head),
-        "{head} bytes of state and keys beside an image of {}: {rows:?}",
+        "{head} bytes of state beside an image of {}: {rows:?}",
         IpEngine::IMAGE_BYTES
     );
     // CONTROL: the slack told apart from a table counted wrongly is less than one of them.

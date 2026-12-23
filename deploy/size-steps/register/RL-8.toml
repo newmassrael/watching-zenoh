@@ -21,5 +21,15 @@ deletes = [
     "trait GroupPush and its dyn places",
     "trait MemberReplies and its dyn places",
     "the dyn FaceRows places",
+    "the dyn places of KeyexprOut (ComposeHold, BoundedString): an enum",
+    "the dyn places of FaceSets, FaceNodes and OtherSets on the face table",
+    "the dyn places of ClockSources and LinkAdmission on LinkRegistry",
+    "the dyn places of InterestAnswer (LinkAnswer, MemberAnswer): an enum",
+    "the dyn places of SendTo (Answer, OnLease) and ReplyOut (ByValue)",
+    "the dyn places of GroupRowPlace, StepClock, LegsOf and BodyPlace",
+    "the dyn places of ReadySet, HelloRecord, DrawsEntropy and SendClock",
+    "the dyn places of ArenaMemory and LinkQueueMemory: an enum of two",
+    "the dyn places of CrcFields, tls Transport and the e2e doors' Pieces",
+    "the dyn Debug of ReportOut, PieceOut's two and the two log::Log sinks",
 ]
 after = ["RL-1"]
