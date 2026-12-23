@@ -439,13 +439,14 @@ The pages of its session's block a declaration writes beside those the join wrot
 | 4 | 9 | 4 | 6 | 5 |
 | 8 | 10 | 5 | 7 | 6 |
 
-The page is a run of whole rounds, a round being the slots one declaration of each kind takes of
-the session's tables, and the build's plan lays as many rounds as a page holds, two here. So the
-third entity of a kind is the first to write its table's own pages, and the step between two and
-four is all of them at once. The keys' blocks start where the run ends, on the same page.
+At that tip the page was a run of whole rounds, a round being the slots one declaration of each kind takes of
+the session's tables, and the build's plan laid as many rounds as a page holds, two here. So the
+third entity of a kind was the first to write its table's own pages, and the step between two and
+four is all of them at once. The keys' blocks started where the run ended, on the same page. 6.6
+states the form that takes the run's place, and why.
 
-The peers' pools have rounds of their own, a row of each pool a declaration of each kind takes, and
-the plan lays as many as half a page holds with the pools' directory, eight here. They lie between
+The peers' pools had rounds of their own, a row of each pool a declaration of each kind takes, and
+the plan laid as many as half a page holds with the pools' directory, eight here. They lay between
 the faces' rows and the links' first receive buffer. A peer that declares has written that buffer,
 so the page is one the link takes anyway. Two other places were tried and read:
 
@@ -483,6 +484,56 @@ One table in the form (c) leaves a declaration over main, so the tables land tog
 open is left one page over, with two ways to it: the endpoints' texts (2,240 B) and the peers' row
 directory (672 B), of which the open writes little, laid after the face's block, so the row and its
 buffers end a page sooner; and the 743 B of its read task's stack.
+
+### 6.6 The slots beside one another, in place of a run of first rows
+
+The run costs instructions. A slot found has two places it may lie, so every find and every step of
+a walk compares its index with the run's length. Instructions at 5ebcac02bfa over main 4b5e47a8740,
+for the first and the second entity of a session:
+
+| call | first | second |
+|---|---:|---:|
+| a query | +568 | +8 |
+| a declaration | +618 | +1,240 |
+| the open | +314 | +307 |
+| the close | +437 | +484 |
+| a put of 8 B | -8 | +6 |
+
+The form that takes its place has no comparison. Every slot lies at `first + index * step`, in every
+build; `step` is written beside the table's span by the open:
+
+- *Beside one another* (the build whose block is the system's pages): the session's tables, and the
+  four peers' pools, share one step, the sum of their slots rounded to 16, and each starts at its
+  own place in it. The slots lie down from the end, so `step` is below zero. The keys' blocks lie up
+  from where the tables end, and the pools end where the links' receive buffers start.
+- *Apart* (every other build, the static images among them): `step` is the table's own slot, and the
+  bytes and the order are what they were.
+
+A table's columns keep the 12 bytes they have on main: the first slot's offset, the step, and the
+room and the count of slots in 16 bits each, the room at most the 65,535 slots a handle can name.
+
+What it asks for and does not write. The shared step makes every table as long as the longest, so
+the open's one request is larger than main's by 46,400 B at the build's limits, and by up to 4,080 B
+that bring the tables' end to its place in a page. The pools' shared step adds bytes of its own to the
+arena, not summed here yet. They are bytes of the reservation alone: the open writes none of those past
+the arena, even over a memory that is not said zero
+(`the_applications_rows_lie_last_and_the_open_writes_none_of_them`), and the memory report states
+these in a row of their own, `places between tables`. A build with `commit-rows` commits the shared column
+from its end, a chunk at a time and once for all its tables.
+
+Estimates, before any reading of this form; the readings go beside them:
+
+| | main | 5ebcac02bfa | this form, estimated |
+|---|---:|---:|---:|
+| a slot found, instructions | 24 | 25 | 20 |
+| a walk's step | 15 | 18 | 10 |
+| a slot let go of, over main | | +15 | 0 |
+| the first query, over main | | +568 | -270 |
+| the second declaration, over main | | +1,240 | -180 |
+| pages of the block a listener's 1, 2, 4, 8 of each kind write | | 1, 1, 4, 5 | 1, 1, 2, 3 |
+
+The first query may write one page more on one side, where the pools and the receive buffer it
+reads into no longer share the page they shared.
 
 ## 7. The steps
 
