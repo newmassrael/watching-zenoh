@@ -12,7 +12,8 @@ owner = "rl8-3-1223"
 # FaceSets is on the way of each Declare received; its calls become direct.
 # Measured at 2420b5cb13e with every step of the branch: the shared library's written data 5,808
 # to 4,728 B (.data.rel.ro -1,024, .got -56), its .text +704. A put +0 instructions, a receive
-# +2, a get over one link 0, eight gets over two +96, all in memcpy.
+# +2, a get over one link 0, eight gets over two +136
+# by the table of its functions: read_request and lend_request up, the closure of judged gone.
 # Owed before the replacement ends: an open +211 over one link and +164 over two; and a link
 # reopened +6,920, two a call of publish_verdicts_at (2,027 calls) and three of serve_session
 # (1,012 calls), whose cause is not read in the code yet.
