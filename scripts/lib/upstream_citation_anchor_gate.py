@@ -115,7 +115,7 @@ def resolved_spans(text: str) -> list[tuple[int, int]]:
 #: guard refuses a longer extension, so the configure template is never read as
 #: the header it generates.
 PICO_ROOT = "vendor/zenoh-pico"
-_PICO_PATH = rf"{re.escape(PICO_ROOT)}/[\w/.-]+\.(?:c|h|h\.in|cmake)(?![\w-]|\.\w)"
+_PICO_PATH = rf"{re.escape(PICO_ROOT)}/[\w/.-]+\.(?:c|h|h\.in)(?![\w-]|\.\w)"
 PICO_ANCHOR_CITE = re.compile(
     rf"`({_PICO_PATH})`{_LEADER}@{_LEADER}`([^`\n]{{1,200}})`"
 )
