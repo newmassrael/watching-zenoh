@@ -7,13 +7,15 @@
 //! The suite is a set of SCE test profile documents under `conformance/suite/ats/`. Two of them
 //! state nothing a test author decides, so they are written here and held equal to what is
 //! committed. The feature model is one feature per PICS support item. The test suite holds one
-//! module parameter per PICS value item and per PIXIT item, and one execution per purpose of the
-//! parts the suite realises, selected by the purpose's selection and its configuration's. The
+//! module parameter per PICS value item and per PIXIT item, and one execution per purpose the
+//! suite realises, selected by the purpose's selection and its configuration's. Each such purpose
+//! has its test case under `cases/` ([`check_cases`]), which names the configuration whose main
+//! test component carries the purpose out. The
 //! profile's selections are negation-free (SCE ADR 0057: a presence condition is a name, `all`
 //! or `any`), so a selection the suite realises may not use `not`.
 //!
-//! `ats/ats.toml` says which parts of the purposes the suite realises so far and the guard each
-//! test case runs under.
+//! `ats/ats.toml` says which purposes the suite realises so far, whole parts or single purposes,
+//! and the guard each test case runs under.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -28,7 +30,7 @@ use crate::{AnswerKind, PixitKind, Suite};
 
 /// The format name and the one version of `ats/ats.toml` this module reads.
 pub const ATS_FORMAT: &str = "wz-conformance-ats";
-pub const ATS_FORMAT_VERSION: u32 = 1;
+pub const ATS_FORMAT_VERSION: u32 = 2;
 
 /// The committed `conformance/suite/ats/ats.toml`.
 pub const ATS: &str = include_str!("../../../conformance/suite/ats/ats.toml");
@@ -53,9 +55,13 @@ pub const CASES_DIR: &str = "cases";
 pub struct AtsFile {
     pub format: String,
     pub format_version: u32,
-    /// The parts of the purposes the suite realises: every purpose of a part named here has its
-    /// test case, and no purpose of another part has one.
+    /// The parts of the purposes the suite realises whole: every purpose of a part named here has
+    /// its test case.
     pub parts: Vec<String>,
+    /// The purposes the suite realises one by one, by id, each of a part it does not realise
+    /// whole. No purpose that is neither here nor of a part in `parts` has a test case.
+    #[serde(default)]
+    pub purposes: Vec<String>,
     /// The guard of a test case (SCE test profile P11), a duration in whole microseconds.
     pub guard: String,
     /// The guard of a test case that needs another, by purpose id.
@@ -72,6 +78,11 @@ impl AtsFile {
     /// The file as committed.
     pub fn committed() -> Result<AtsFile, String> {
         AtsFile::parse(ATS)
+    }
+
+    /// Whether the suite realises the purpose `id` of the part `part`.
+    pub fn realises(&self, part: &str, id: &str) -> bool {
+        self.parts.iter().any(|p| p == part) || self.purposes.iter().any(|p| p == id)
     }
 }
 
@@ -252,9 +263,9 @@ pub fn feature_model(suite: &Suite) -> String {
     out
 }
 
-/// The test suite document: the feature model, the test case of every purpose of the parts the
-/// suite realises, the module parameters, and an execution of each case, in purpose order,
-/// under its guard and its selection.
+/// The test suite document: the feature model, the test case of every purpose the suite realises,
+/// the module parameters, and an execution of each case, in purpose order, under its guard and
+/// its selection.
 pub fn suite_document(
     suite: &Suite,
     structure: &Structure,
@@ -267,10 +278,10 @@ pub fn suite_document(
     });
     let mut executions = Vec::new();
     for (_, file) in &structure.purposes {
-        if !ats.parts.contains(&file.part) {
-            continue;
-        }
         for purpose in &file.purposes {
+            if !ats.realises(&file.part, &purpose.id) {
+                continue;
+            }
             match selection_of(structure, purpose) {
                 Ok(requires) => executions.push((purpose.id.as_str(), requires)),
                 Err(e) => errors.push(format!("{}: {e}", purpose.id)),
@@ -367,8 +378,8 @@ fn is_guard(text: &str) -> bool {
 }
 
 /// Holds `ats/ats.toml` to its format and to the purposes: a part it names has a purpose file and
-/// is named once; every guard is a duration; a guard of its own names a purpose of a part the
-/// suite realises.
+/// is named once; a purpose it names is one of a part it does not realise whole, and is named
+/// once; every guard is a duration; a guard of its own names a purpose the suite realises.
 pub fn check_ats(structure: &Structure, ats: &AtsFile) -> Vec<String> {
     let mut out = Vec::new();
     let at = "ats/ats.toml";
@@ -400,16 +411,40 @@ pub fn check_ats(structure: &Structure, ats: &AtsFile) -> Vec<String> {
             ats.guard
         ));
     }
+    let mut seen = BTreeSet::new();
+    for id in &ats.purposes {
+        let part = structure
+            .purposes
+            .iter()
+            .find(|(_, f)| f.purposes.iter().any(|p| &p.id == id))
+            .map(|(_, f)| f.part.as_str());
+        match part {
+            None => out.push(format!(
+                "{at}: realises the purpose {id}, which no purpose file states"
+            )),
+            Some(part) if ats.parts.iter().any(|p| p == part) => out.push(format!(
+                "{at}: realises the purpose {id}, whose part {part} it realises whole"
+            )),
+            Some(_) => {}
+        }
+        if !seen.insert(id.as_str()) {
+            out.push(format!("{at}: names the purpose {id} twice"));
+        }
+    }
     let realised: BTreeSet<&str> = structure
         .purposes
         .iter()
-        .filter(|(_, f)| ats.parts.contains(&f.part))
-        .flat_map(|(_, f)| f.purposes.iter().map(|p| p.id.as_str()))
+        .flat_map(|(_, f)| {
+            f.purposes
+                .iter()
+                .filter(move |p| ats.realises(&f.part, &p.id))
+                .map(|p| p.id.as_str())
+        })
         .collect();
     for (id, guard) in &ats.guards {
         if !realised.contains(id.as_str()) {
             out.push(format!(
-                "{at}: a guard for {id}, which is no purpose of a part the suite realises"
+                "{at}: a guard for {id}, which is no purpose the suite realises"
             ));
         }
         if !is_guard(guard) {
@@ -522,6 +557,89 @@ fn scxml_files(dir: &Path, found: &mut Vec<PathBuf>, violations: &mut Vec<String
     }
 }
 
+/// What [`check_cases`] found: how many test case documents it read, and every one that does not
+/// hold.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CaseCheck {
+    pub cases: usize,
+    pub violations: Vec<String>,
+}
+
+/// Holds the test case documents under `dir`'s `cases/` to the purposes the suite realises: each
+/// realised purpose has its document ([`case_path`]), whose root is a `test-case` named by the
+/// purpose ([`case_name`]), and the directory holds no document of another purpose. A violation is
+/// named by the document's path below `dir`.
+pub fn check_cases(dir: &Path, structure: &Structure, ats: &AtsFile) -> CaseCheck {
+    let mut check = CaseCheck::default();
+    let mut expected = BTreeSet::new();
+    for (_, file) in &structure.purposes {
+        for purpose in &file.purposes {
+            if !ats.realises(&file.part, &purpose.id) {
+                continue;
+            }
+            expected.insert(case_name(&purpose.id));
+            let at = case_path(&purpose.id);
+            let text = match std::fs::read_to_string(dir.join(&at)) {
+                Ok(text) => text,
+                Err(e) => {
+                    check.violations.push(format!(
+                        "{at}: the test case of {}, which the suite realises, cannot be read: {e}",
+                        purpose.id
+                    ));
+                    continue;
+                }
+            };
+            check.cases += 1;
+            let document = match roxmltree::Document::parse(&text) {
+                Ok(document) => document,
+                Err(e) => {
+                    check.violations.push(format!("{at}: is not XML: {e}"));
+                    continue;
+                }
+            };
+            let root = document.root_element();
+            let kind = root.attribute((SCE_NAMESPACE, "kind"));
+            if kind != Some("test-case") {
+                check.violations.push(format!(
+                    "{at}: is of kind {}, and a purpose's case is a test-case",
+                    kind.unwrap_or("none")
+                ));
+            }
+            let name = case_name(&purpose.id);
+            if root.attribute("name") != Some(name.as_str()) {
+                check.violations.push(format!(
+                    "{at}: is named {}, and the case of {} is named {name}",
+                    root.attribute("name").unwrap_or("nothing"),
+                    purpose.id
+                ));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let cases = dir.join(CASES_DIR);
+    if cases.is_dir() {
+        scxml_files(&cases, &mut found, &mut check.violations);
+    }
+    found.sort();
+    for path in found {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if !expected.contains(stem) {
+            let at = path
+                .strip_prefix(dir)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            check.violations.push(format!(
+                "{at}: is the case of no purpose the suite realises"
+            ));
+        }
+    }
+    check
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,8 +659,16 @@ mod tests {
 
     const ATS_FIXTURE: &str = r#"
 format = "wz-conformance-ats"
-format_version = 1
+format_version = 2
 parts = ["transport"]
+guard = "60s"
+"#;
+
+    const ONE_PURPOSE: &str = r#"
+format = "wz-conformance-ats"
+format_version = 2
+parts = []
+purposes = ["TP-INIT-1"]
 guard = "60s"
 "#;
 
@@ -735,7 +861,7 @@ guard = "60s"
             &check(&format!(
                 "{ATS_FIXTURE}\n[guards]\n\"TP-PUSH-1\" = \"5s\"\n"
             )),
-            "a guard for TP-PUSH-1, which is no purpose of a part the suite realises",
+            "a guard for TP-PUSH-1, which is no purpose the suite realises",
         );
         refused(
             &check(&format!("{ATS_FIXTURE}\n[guards]\n\"TP-KA-1\" = \"5 s\"\n")),
@@ -744,12 +870,117 @@ guard = "60s"
         refused(
             &check(&edit(
                 ATS_FIXTURE,
-                "format_version = 1",
                 "format_version = 2",
+                "format_version = 1",
             )),
-            "not wz-conformance-ats version 1",
+            "not wz-conformance-ats version 2",
         );
         assert!(check(ATS_FIXTURE).is_empty());
+    }
+
+    #[test]
+    fn a_realised_purpose_gives_its_execution_alone() {
+        let (suite, structure) = committed();
+        let ats = AtsFile::parse(ONE_PURPOSE).unwrap();
+        assert!(check_ats(&structure, &ats).is_empty());
+        let doc = suite_document(&suite, &structure, &ats).unwrap();
+        assert!(doc.contains(
+            r#"<sce:import kind="test-case" src="cases/tp_init_1.scxml" as="TpInit1"/>"#
+        ));
+        assert!(doc.contains(
+            r#"<sce:execute test-case="TpInit1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>"#
+        ));
+        assert_eq!(doc.matches("<sce:execute ").count(), 1);
+        assert!(!doc.contains("TpInit2"), "a purpose not named has no case");
+    }
+
+    #[test]
+    fn a_purpose_named_alone_is_held_to_the_purposes() {
+        let (_, structure) = committed();
+        let check = |text: &str| check_ats(&structure, &AtsFile::parse(text).unwrap());
+        refused(
+            &check(&edit(ONE_PURPOSE, r#"["TP-INIT-1"]"#, r#"["TP-INIT-9"]"#)),
+            "realises the purpose TP-INIT-9, which no purpose file states",
+        );
+        refused(
+            &check(&edit(
+                ONE_PURPOSE,
+                r#"["TP-INIT-1"]"#,
+                r#"["TP-INIT-1", "TP-INIT-1"]"#,
+            )),
+            "names the purpose TP-INIT-1 twice",
+        );
+        refused(
+            &check(&edit(ONE_PURPOSE, "parts = []", r#"parts = ["transport"]"#)),
+            "realises the purpose TP-INIT-1, whose part transport it realises whole",
+        );
+        assert!(check(&format!(
+            "{ONE_PURPOSE}\n[guards]\n\"TP-INIT-1\" = \"5s\"\n"
+        ))
+        .is_empty());
+        refused(
+            &check(&format!(
+                "{ONE_PURPOSE}\n[guards]\n\"TP-INIT-2\" = \"5s\"\n"
+            )),
+            "a guard for TP-INIT-2, which is no purpose the suite realises",
+        );
+    }
+
+    #[test]
+    fn the_committed_cases_are_the_realised_purposes() {
+        let (_, structure) = committed();
+        let ats = AtsFile::committed().unwrap();
+        let check = check_cases(
+            &wz_codegen_build::data_dir("conformance/suite/ats"),
+            &structure,
+            &ats,
+        );
+        assert!(check.violations.is_empty(), "{:#?}", check.violations);
+        assert_eq!(check.cases, SUITE_DOCUMENT.matches("<sce:execute ").count());
+        assert!(check.cases >= 1, "{check:?}");
+    }
+
+    #[test]
+    fn a_missing_misnamed_or_unrealised_case_is_refused() {
+        let (_, structure) = committed();
+        let dir = wz_codegen_build::ScratchDir::new("ats-cases");
+        std::fs::create_dir_all(dir.path().join(CASES_DIR)).unwrap();
+        let case = |file: &str, kind: &str, name: &str| {
+            let text = format!(
+                "<scxml xmlns=\"http://www.w3.org/2005/07/scxml\" \
+                 xmlns:sce=\"http://sce.dev/ext\" version=\"1.0\" \
+                 sce:kind=\"{kind}\" name=\"{name}\"/>"
+            );
+            std::fs::write(dir.path().join(CASES_DIR).join(file), text).unwrap();
+        };
+        case("tp_init_1.scxml", "test-case", "tp_init_one");
+        case("tp_init_3.scxml", "test-component", "tp_init_3");
+        case("tp_ka_1.scxml", "test-case", "tp_ka_1");
+        let ats = AtsFile::parse(&edit(
+            ONE_PURPOSE,
+            r#"["TP-INIT-1"]"#,
+            r#"["TP-INIT-1", "TP-INIT-2", "TP-INIT-3"]"#,
+        ))
+        .unwrap();
+        let check = check_cases(dir.path(), &structure, &ats);
+        assert_eq!(check.cases, 2, "{check:?}");
+        assert_eq!(check.violations.len(), 4, "{:#?}", check.violations);
+        refused(
+            &check.violations,
+            "cases/tp_init_1.scxml: is named tp_init_one, and the case of TP-INIT-1 is named tp_init_1",
+        );
+        refused(
+            &check.violations,
+            "cases/tp_init_2.scxml: the test case of TP-INIT-2, which the suite realises, cannot be read",
+        );
+        refused(
+            &check.violations,
+            "cases/tp_init_3.scxml: is of kind test-component, and a purpose's case is a test-case",
+        );
+        refused(
+            &check.violations,
+            "cases/tp_ka_1.scxml: is the case of no purpose the suite realises",
+        );
     }
 
     #[test]
@@ -765,7 +996,7 @@ guard = "60s"
         assert_eq!(get("T_BATCH_UNICAST").value, "1");
         assert_eq!(get("T_LEASE").ty, "uint64", "no max is no upper bound");
         assert_eq!(get("X_IUT_LEASE").ty, "uint64");
-        assert_eq!(get("X_IUT_LOCATORS").ty, "string[256]");
+        assert_eq!(get("X_IUT_LOCATORS").ty, "string[255]");
         assert_eq!(get("X_IUT_LOCATORS").value, "");
         assert_eq!(get("X_TEST_METHOD").ty, "string[11]");
         assert_eq!(get("X_TEST_METHOD").value, "coordinated");
@@ -790,7 +1021,7 @@ guard = "60s"
         let suite = Suite::parse(
             crate::REQUIREMENT_FILES,
             crate::PICS,
-            &edit(crate::PIXIT, "max_bytes = 256\n", ""),
+            &edit(crate::PIXIT, "max_bytes = 255\n", ""),
         )
         .unwrap();
         refused(

@@ -262,6 +262,22 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_tx_coalesce");
     }
+    // The listening host's tests (`tests::listen_host`) are built where the build listens, gets,
+    // answers gets, puts and runs threads of its own. Stated once here: the bodies those tests
+    // alone read follow it, so none is built in a form that builds no reader of it.
+    println!("cargo:rustc-check-cfg=cfg(wz_host_listen_tests)");
+    if [
+        "CARGO_FEATURE_LISTEN",
+        "CARGO_FEATURE_QUERY",
+        "CARGO_FEATURE_QUERYABLE",
+        "CARGO_FEATURE_THREADS",
+        "CARGO_FEATURE_PUSH",
+    ]
+    .into_iter()
+    .all(set)
+    {
+        println!("cargo:rustc-cfg=wz_host_listen_tests");
+    }
     // A get addressed to one node may fall back to the groups that hold it, and then takes that
     // member's replies and Final alone: the read of a group names the member each record came from
     // where the build joins groups (`group`) and addresses gets (`get-to-peer`).

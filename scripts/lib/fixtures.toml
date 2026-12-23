@@ -333,6 +333,20 @@ inputs = [
 ]
 locate = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-plugin-example", "--where"]
 
+# The conformance suite's upper tester as the static archive its C program links beside the library
+# under test; the recipe builds the package, whose crate types are an rlib and a static library.
+[[fixture]]
+name = "wz-conformance-ut-c"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-conformance-ut-c"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
+products = ["target/fixtures/wz-conformance-ut-c"]
+
 [[fixture]]
 name = "wz-volume-example"
 store = "cargo"
