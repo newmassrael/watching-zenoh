@@ -1104,6 +1104,17 @@ pub(crate) struct MovedAt {
 }
 
 impl MovedAt {
+    /// Whether no part of the query's value is moved in: each of its pointers is null. The token is
+    /// none of them ([`taken_token`]).
+    #[inline(always)]
+    fn holds_no_value(&self) -> bool {
+        #[cfg(feature = "unstable-api")]
+        let unsourced = self.source_info.is_null();
+        #[cfg(not(feature = "unstable-api"))]
+        let unsourced = true;
+        self.payload.is_null() && self.encoding.is_null() && self.attachment.is_null() && unsourced
+    }
+
     /// What NULL options hold: nothing moved in.
     pub(crate) const NONE: Self = Self {
         payload: core::ptr::null_mut(),
@@ -1264,7 +1275,8 @@ const COMPOSED: QueryParts<'static> = QueryParts {
 /// the pending query is dropped and its dropper is the one call
 /// (`vendor/zenoh-pico/src/session/query.c` @ `_Z_INFO("Dropping query because of timeout");`), so
 /// the C callback sees no error.
-#[inline(always)]
+// Out of line: the doors of each kind of get share this one body, as the one door did.
+#[inline(never)]
 fn write_query<'a>(query: &mut QueryAsk<'a>, parameters: &'a [u8]) {
     let parts = &mut query.parts;
     parts.parameters = parameters;
@@ -1346,12 +1358,27 @@ struct Moved {
 }
 
 impl Moved {
-    /// Take what `at` holds.
+    /// Take what `at` holds: `None` where the options move no part of a value in, as zenoh-pico's
+    /// door drops nothing of a null field, so a get that carries no value makes no record of one.
     ///
     /// # Safety
     /// Each pointer of `at` is null or a moved value of its kind this crate produced.
     #[inline(always)]
-    unsafe fn take(at: MovedAt) -> Self {
+    unsafe fn take(at: MovedAt) -> Option<Self> {
+        if at.holds_no_value() {
+            return None;
+        }
+        // SAFETY: the caller's.
+        Some(unsafe { Self::taken(at) })
+    }
+
+    /// What `at` holds of a value, taken.
+    ///
+    /// # Safety
+    /// As [`Self::take`].
+    // Out of line: the doors of each kind of get share this one body, as the one door did.
+    #[inline(never)]
+    unsafe fn taken(at: MovedAt) -> Self {
         // SAFETY: the caller's.
         unsafe {
             Self {
@@ -1373,21 +1400,45 @@ impl Moved {
     /// As [`adopted`].
     #[inline(always)]
     unsafe fn adopt(
-        &self,
+        moved: &Option<Self>,
         callback: *mut z_moved_closure_reply_t,
     ) -> Result<CReplyClosure, ZResult> {
         // SAFETY: the caller's.
         let closure = unsafe { adopted(callback) }?;
-        match (&self.payload, &self.attachment) {
-            (Err(no_room), _) | (_, Err(no_room)) => Err(no_room.code()),
+        match moved {
+            Some(
+                Self {
+                    payload: Err(no_room),
+                    ..
+                }
+                | Self {
+                    attachment: Err(no_room),
+                    ..
+                },
+            ) => Err(no_room.code()),
             _ => Ok(closure),
+        }
+    }
+
+    /// Lend `query` what the get's options moved in, under `fallback` where they moved no encoding
+    /// in (a querier's): of a get that moved nothing in, the fallback alone, over no bytes.
+    #[inline(always)]
+    fn lend<'a>(
+        moved: &'a Option<Self>,
+        query: &mut QueryAsk<'a>,
+        fallback: Option<EncodingRef<'a>>,
+    ) {
+        match moved {
+            Some(moved) => moved.lend_held(query, fallback),
+            None => query.parts.value = fallback.map(|encoding| (encoding, &[][..])),
         }
     }
 
     /// Lend `query` the value under its encoding, or under `fallback` where the get moved none in
     /// (a querier's), the source info and the attachment, where they lie ([`lend_value`]).
-    #[inline(always)]
-    fn lend<'a>(&'a self, query: &mut QueryAsk<'a>, fallback: Option<EncodingRef<'a>>) {
+    // Out of line: the doors of each kind of get share this one body, as the one door did.
+    #[inline(never)]
+    fn lend_held<'a>(&'a self, query: &mut QueryAsk<'a>, fallback: Option<EncodingRef<'a>>) {
         lend_value(
             query,
             &self.payload,
@@ -1536,7 +1587,8 @@ impl OnSession {
 /// (`crate::callbacks::PicoReply::told`), the door telling nothing of it after. The engine drops
 /// the callback once the get is over, within the call for one that reached nobody or was refused:
 /// nothing of the get is read after.
-#[inline(always)]
+// Out of line: the doors of each kind of get share this one body, as the one door did.
+#[inline(never)]
 fn issue(
     engine: &EngineHold,
     order: &wz_capi_port::GetOrder<'_>,
@@ -1625,7 +1677,7 @@ pub(crate) unsafe fn get_on_session(
         None => Ok(()),
     };
     // SAFETY: the caller's.
-    let closure = or_answer!(unsafe { moved.adopt(callback) });
+    let closure = or_answer!(unsafe { Moved::adopt(&moved, callback) });
     or_answer!(options_read);
     or_answer!(door_refused(ext));
     // SAFETY: the caller's.
@@ -1633,7 +1685,7 @@ pub(crate) unsafe fn get_on_session(
     // SAFETY: the caller's: a live loan.
     let wire = unsafe { wire_key_of(&*on.keyexpr, EngineHold::as_ref(asked.engine)) };
     write_query(query, parameters);
-    moved.lend(query, None);
+    Moved::lend(&moved, query, None);
     // An engine that cannot honour a set asks no link and the get answers
     // `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
     query.links = asked.links.set();
@@ -1697,7 +1749,7 @@ pub(crate) unsafe fn get_on_querier(
     // SAFETY: as above: each moved field is null or a moved value of its kind.
     let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
     // SAFETY: the caller's.
-    let closure = or_answer!(unsafe { moved.adopt(callback) });
+    let closure = or_answer!(unsafe { Moved::adopt(&moved, callback) });
     // SAFETY: the caller's: a live loaned querier or null.
     let handle = or_answer!(unsafe { crate::querier::querier_of(querier) });
     let engine = or_answer!(handle.asked());
@@ -1723,7 +1775,7 @@ pub(crate) unsafe fn get_on_querier(
     query.owner = Some(querier.owner());
     // A get's own encoding wins; without one the value is sent with the encoding the querier was
     // declared with.
-    moved.lend(query, querier.asked_encoding(&engine));
+    Moved::lend(&moved, query, querier.asked_encoding(&engine));
     // The links its gets go out on are its filter's row's, which the engine reads by the
     // order's filter: the get itself states none.
     query.links = EntityLinks::ANY.set();
@@ -3081,6 +3133,59 @@ mod tests {
         assert_eq!(sent(&held), Some(Some(own.to_vec())), "its own");
     }
 
+    /// A get whose options move no value in makes no record of one: the session's get states no
+    /// value, and a querier's the encoding its querier declared, over no bytes. One part moved in,
+    /// whichever it is, is taken. Turned red by `holds_no_value` not reading a part, or by
+    /// `Moved::lend` dropping the querier's encoding.
+    #[test]
+    fn a_get_that_moves_no_value_in_keeps_no_record_of_one() {
+        // SAFETY: every pointer is null.
+        let none = unsafe { Moved::take(MovedAt::NONE) };
+        assert!(none.is_none());
+        let mut query = QueryAsk::PLAIN;
+        Moved::lend(&none, &mut query, None);
+        assert_eq!(query.parts, QueryParts::PLAIN, "a get of the session");
+        let declared = wz_session_core::sample::EncodingRef {
+            packed_id: 4 << 1,
+            schema: None,
+        };
+        Moved::lend(&none, &mut query, Some(declared));
+        assert_eq!(query.parts.value, Some((declared, &[][..])), "a querier's");
+
+        // Read for null alone: a dangling pointer is never followed.
+        let bytes = core::ptr::NonNull::<z_moved_bytes_t>::dangling().as_ptr();
+        for at in [
+            MovedAt {
+                payload: bytes,
+                ..MovedAt::NONE
+            },
+            MovedAt {
+                encoding: bytes.cast(),
+                ..MovedAt::NONE
+            },
+            MovedAt {
+                attachment: bytes,
+                ..MovedAt::NONE
+            },
+            #[cfg(feature = "unstable-api")]
+            MovedAt {
+                source_info: bytes.cast_const().cast(),
+                ..MovedAt::NONE
+            },
+        ] {
+            assert!(!at.holds_no_value());
+        }
+        #[cfg(feature = "unstable-api")]
+        assert!(
+            MovedAt {
+                token: bytes.cast(),
+                ..MovedAt::NONE
+            }
+            .holds_no_value(),
+            "CONTROL: a token is no part of a value"
+        );
+    }
+
     /// The parameters a get with `parameters` and `accept_replies` sends, in one piece.
     fn sent(parameters: &[u8], accept_replies: z_reply_keyexpr_t) -> Vec<u8> {
         asked(
@@ -3737,14 +3842,16 @@ mod tests {
             owned
         };
 
-        let moved = |payload: MovedBytes, attachment: MovedBytes| Moved {
-            payload,
-            attachment,
-            encoding: None,
-            source_info: None,
+        let moved = |payload: MovedBytes, attachment: MovedBytes| {
+            Some(Moved {
+                payload,
+                attachment,
+                encoding: None,
+                source_info: None,
+            })
         };
         // SAFETY: a null callback is refused before anything is adopted.
-        let refused = unsafe { moved(Ok(None), Ok(None)).adopt(core::ptr::null_mut()) };
+        let refused = unsafe { Moved::adopt(&None, core::ptr::null_mut()) };
         assert!(matches!(refused, Err(Z_ERR_NULL)));
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
 
@@ -3755,8 +3862,12 @@ mod tests {
             let before = DROPS.load(Ordering::SeqCst);
             let mut owned = closure();
             // SAFETY: `owned` is a valid closure moved into the call.
-            let refused =
-                unsafe { moved(payload, attachment).adopt(z_closure_reply_move(&mut owned)) };
+            let refused = unsafe {
+                Moved::adopt(
+                    &moved(payload, attachment),
+                    z_closure_reply_move(&mut owned),
+                )
+            };
             assert!(matches!(refused, Err(code) if code == crate::bytes::NoRoom.code()));
             assert_eq!(
                 DROPS.load(Ordering::SeqCst),
@@ -3769,7 +3880,7 @@ mod tests {
         let before = DROPS.load(Ordering::SeqCst);
         let mut owned = closure();
         // SAFETY: `owned` is a valid closure moved into the call.
-        let taken = unsafe { moved(Ok(None), Ok(None)).adopt(z_closure_reply_move(&mut owned)) };
+        let taken = unsafe { Moved::adopt(&None, z_closure_reply_move(&mut owned)) };
         let cclosure = taken.unwrap_or_else(|_| panic!("a get with room adopts"));
         assert!(owned.drop.is_none(), "the caller's closure was taken");
         asked(b"p=1", defaults(), |query| {

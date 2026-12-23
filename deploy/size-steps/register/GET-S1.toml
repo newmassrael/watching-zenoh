@@ -10,4 +10,7 @@ owner = "get-1222"
 # Replacement GET, step 1: entry and register (opcount, host-peer-admin, tcp, 8 B), judged with
 # the replacement finished. The door's per-line floor is 219 with the key's E lines (GET-S1b
 # takes them); issue_order loses the copies of 10.2.2's table, about 60 to 80 of its 548.
+measured = ["nostd=-16", "pdef=+880", "api=+1760", "ship=+1736"]
+# Judged on its landing against main, RAM +0. The growth is the three doors' inlined copies of the
+# part every kind shares (get.md 10.2.3), which S4 owes the images.
 deletes = ["pico get::GetFrom and order_get, one body for every kind of get", "the door's QueryAsk beside the order, lent to it by GetOf::Query(&)", "GetSlot::arriving and GetSlot::asked_for, each a move of the slot", "GetRow::arriving and GetRow::asked_for", "session::open_session_handle"]
