@@ -11871,6 +11871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// find it at once. Armed no later than now, beside the
     /// holder of the row's read slot, as a cause on another thread arms it. Out of line: only a
     /// build whose dials name their answers reaches it.
+    #[cfg(any(feature = "listen", feature = "group"))]
     #[cold]
     #[inline(never)]
     fn dial_answered(&self, at: usize) {

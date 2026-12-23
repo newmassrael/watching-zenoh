@@ -355,13 +355,6 @@ where
         }
     }
 
-    fn answered_between_steps(&self) -> bool {
-        match self {
-            Self::Links(dial) => dial.answered_between_steps(),
-            Self::Family(_) => false,
-        }
-    }
-
     // A connection under way reports its end as room, as a TCP socket's does.
     fn answer_wait(&self) -> Option<LinkWait> {
         match self {
