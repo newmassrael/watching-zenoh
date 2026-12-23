@@ -400,20 +400,45 @@ the caller once per implementor:
 | `GroupRowPlace` | `PeerRow` | 40 | thin callee | RL-8b |
 | `LegsOf` | `PumpRows` | 32 | thin callee | RL-8b |
 | `SendClock` | `CoopTime` | 32 | thin callee | RL-8b |
-| `SendTo` | `OnLease`, `Answer` (2) | 192 | read in the step | RL-8c |
-| `FaceSets`, `FaceNodes` | `FaceTable` | 128 | read in the step | RL-8c |
-| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8c |
-| `LinkAdmission` | `LinkRegistry` | 72 | read in the step | RL-8c |
-| `ReadySet` | `EpollSet` | 72 | read in the step | RL-8c |
-| `HelloRecord` | `Marks` | 56 | read in the step | RL-8c |
-| `Transport` (TLS) | `Below` | 40 | read in the step | RL-8c |
-| `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8c |
-| `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8c |
-| `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8c |
-| `OtherSets` | `BesideSets` | 32 | read in the step | RL-8c |
+| `SendTo` | `OnLease`, `Answer` (2) | 192 | thin callee | RL-8d |
+| `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
+| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8d |
+| `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
+| `ReadySet` | `EpollSet` | 72 | the receive lane's step | RL-8d |
+| `HelloRecord` | `Marks` | 56 | `Marks` named | RL-8c |
+| `Transport` (TLS) | `Below` | 40 | read in the step | RL-8d |
+| `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8d |
+| `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8d |
+| `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
+| `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
 
 RL-8b deletes the traits of its rows with their `dyn` places, `LinkReport` apart: it stays the
 interface a caller's report implements, and only its `&dyn` goes.
+
+RL-8c, what each is on the way of:
+
+- `FaceSets` is read by every Declare a peer sends and every get's leg. A build has one table of
+  faces, so naming its type (`ControlParts`, `Peers`) makes the call direct where it went through
+  the table, and copies no walk. `FaceNodes::names` is handed as a function by the one reader
+  that has nodes (`Peers::naming`).
+- `OtherSets` is asked where a matching verdict counts the other faces, of a declaration.
+- `LinkAdmission` is asked by a link's handshake and its end; `HelloRecord` by a scout and an open's
+  lookup. No message of an open session passes either.
+- Two tables beside the traits go with them: a thread's boxed body (`BoxedBody`, 64 B, at a
+  thread's start) and the `Display` of a dropped answer's log line (`Arguments`, 32 B).
+
+Deleted: every `&dyn FaceSets`, `&dyn FaceNodes`, `trait OtherSets` with `BesideSets` and
+`NoOtherSets`, `others_of`, the placed `&dyn LinkAdmission` with `as_link_admission`, every
+`&mut dyn HelloRecord`, `Box<dyn FnOnce() + Send>` of a thread's start.
+
+#### 3.6.3 A door's twin, by its inner function (RL-14)
+
+Read on the shared library at `12b609b2c825` (coordinator's reading): seven exported names are
+called from inside the library, each through its own cell of `.got` (56 B), since a call of an
+exported C name is one the linker does not turn into a direct call. Six are the declares that state a
+set of links, which their upstream twins ask for stating none; the seventh is the publisher's
+matching listener, which its background door asks for. Each body is an inner function that both
+doors enter.
 
 ### 3.7 Generated tables (RL-7)
 

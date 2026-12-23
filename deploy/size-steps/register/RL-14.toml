@@ -1,0 +1,16 @@
+title = "a door's twin entered by its inner function"
+design = "docs/size/steps/reloc-free.md"
+section = "3.6.3"
+status = "branch"
+branch = "rl8c-1224"
+change = "I53f63c5dfcef7de8e1d3da090a557c88cbf55ee4"
+families = ["rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library at 12b609b2c825: seven cells of .got, no byte of .data.rel.ro.
+estimate = [0, 56]
+deletes = [
+    "the call of zext_declare_keyexpr, zext_declare_subscriber, zext_declare_queryable, zext_declare_querier, zext_liveliness_declare_token and zext_liveliness_declare_subscriber by their upstream twins",
+    "the call of z_publisher_declare_matching_listener by its background door",
+]
+after = ["RL-5"]

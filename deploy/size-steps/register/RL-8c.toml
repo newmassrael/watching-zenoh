@@ -1,21 +1,22 @@
-title = "the traits left called with no table"
+title = "the faces, the link's admission and the scout's record read by type"
 design = "docs/size/steps/reloc-free.md"
 section = "3.6.2"
-status = "not-started"
-families = ["payload", "rest"]
+status = "branch"
+branch = "rl8c-1224"
+change = "I6353710cb35427baf7448a3e2b2aa4ca3f0b229b"
+families = ["payload", "links", "rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
-# Read on the shared library of main 8a91d32cad: 15 of the 26 tables of wz's traits, 808 B of
-# .data.rel.ro; the last of the 26, PooledSession's 80 B, is RL-3's.
-estimate = [0, 808]
+# Read on the shared library at 12b609b2c825: FaceSets 96, FaceNodes 32, OtherSets 32,
+# LinkAdmission 72, HelloRecord 56, two thread bodies 64, the log line's Arguments 32 B.
+# FaceSets is on the way of each Declare received; its calls become direct. Instructions unread.
+estimate = [0, 384]
 deletes = [
-    "the dyn places of FaceSets, FaceNodes and OtherSets",
-    "the dyn places of LinkAdmission",
-    "the dyn places of ReadySet",
-    "the dyn places of SendTo",
-    "the dyn places of HelloRecord",
-    "the dyn places of ArenaMemory and LinkQueueMemory",
-    "the dyn places of the TLS stream's Transport",
-    "the dyn places of DrawsEntropy and BodyPlace",
+    "the &dyn FaceSets and &dyn FaceNodes of every reader",
+    "trait OtherSets, BesideSets, NoOtherSets and others_of",
+    "the placed &dyn LinkAdmission and as_link_admission",
+    "every &mut dyn HelloRecord",
+    "the Box<dyn FnOnce() + Send> of a thread's start",
+    "the &dyn Display of a dropped answer's log line",
 ]
-after = ["RL-8b"]
+after = ["RL-8b", "RL-9c"]
