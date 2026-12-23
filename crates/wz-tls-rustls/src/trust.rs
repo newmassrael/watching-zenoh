@@ -13,7 +13,7 @@ use core::time::Duration;
 
 use rustls::crypto::ring::sign::any_supported_type;
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::pem::{PemObject, SectionKind};
+use rustls::pki_types::pem::{Error as PemError, PemObject, SectionKind};
 use rustls::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
     UnixTime,
@@ -45,7 +45,7 @@ pub enum MaterialPart {
 #[derive(Debug)]
 pub enum MaterialCause {
     /// The PEM did not parse, or held no section of the kind read, as the PEM reader states it.
-    Pem(rustls::pki_types::pem::Error),
+    Pem(PemError),
     /// What the PEM held is not usable as asked, as rustls refused it: a key that is not the end
     /// certificate's or of no kind it signs with, or a certificate that is no authority.
     Unusable(rustls::Error),
