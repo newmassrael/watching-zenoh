@@ -2343,6 +2343,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .hand_over(wz_session_core::policy::DeclareQosExt::Stamped)
     }
 
+    /// `AddedFaces::connectors_told` of a session whose router reads its faces: the router holds
+    /// what each peer declared and hears the gossip. `None` for a session with no router. The
+    /// lists are counted as they came in and not by face, so a peer that told two stands in for
+    /// one that told none. Read with nothing of the session held, as the router's tables are taken.
+    #[cfg(feature = "open-plan")]
+    pub(super) fn routed_connectors_told(&self, declares: bool) -> Option<bool> {
+        let role = self.router.get()?;
+        let (up, gossips) = self.live().map(|held| {
+            let up: Vec<_> = held.0.connectors_up().collect();
+            (up, held.0.engine.config.gossip.is_some())
+        })?;
+        let ended = up.iter().all(|&(at, _, ends)| {
+            let id = RouterFaceId(at as u64);
+            !(declares && ends) || role.router.initial_declarations_owed(id) == Some(false)
+        });
+        let lists = !gossips || role.router.ingested() >= up.len();
+        Some(ended && lists && role.router.autoconnects_pending() == 0)
+    }
+
     /// `facts` of the link of the face at place `place`, its declarations read synced as the
     /// router reads the peer's side where it holds the face: the end of the peer's initial
     /// declarations was handed over with the face, and the router reads the link since
