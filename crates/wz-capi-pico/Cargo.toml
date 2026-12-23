@@ -14,7 +14,7 @@
 # subscriber + closure). Follow-up rounds add get/queryable, liveliness,
 # scouting, attachments, and the full binary size-match audit for the
 # publisher/subscriber owned structs (their exact layout is
-# Z_FEATURE-flag dependent; R1 ships this crate's own header, so a program
+# Z_FEATURE-flag dependent; R1 carries this crate's own header, so a program
 # compiled against THIS header is self-consistent).
 #
 # crate-type = ["rlib"]: the `wz` facade (`pub use wz_capi_pico as capi_pico`) and the
@@ -900,7 +900,7 @@ serialize-quota = ["wz-session-core/serialize-quota"]
 # text reader of `wz-app-frame` (its tokenizer, parser and linker). Without it a schema is read
 # only from the `FileDescriptorSet` `protoc` compiled the files into when the program was built
 # (`zext_payload_schema_from_descriptor_set`, `zext_instance_keyer_from_descriptor_set`) and
-# no text reader is linked, so it is off as the reference build is and in the release package; a
+# no text reader is linked, so it is off as the reference build is and in the package; a
 # build that reads the text a person hands over turns it on. wz's own, part of the unstable
 # surface. It adds doors only beside `message-payload` or `instance-key` and turns neither on;
 # like them it selects no `std` and nothing of the engine.
@@ -1034,11 +1034,11 @@ config-policy = [
 # `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
 # the memory is taken is what changes. On in the default build, as zenoh-pico's own, and where
 # the configuration's axis of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`;
-# off in a build without the defaults that does not name it, and in the release profiles.
+# off in a build without the defaults that does not name it, and in the host profiles.
 tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
-# package that ships a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
+# package that has a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
 conformance-digest = []
 # `capability-query`: `zext_capability_present`, whether the library was built with a
 # capability, asked by its stable id (`ZEXT_CAP_*` of `zext/version.h`, `src/capability.rs`).
@@ -1692,8 +1692,8 @@ link-loss-detail = ["link-facts", "wz-capi-port/link-loss-detail", "wz-capi-coop
 # as zenoh-pico's stub does, and the link value keeps nothing beyond zenoh-pico's.
 link-accessors = ["connectivity", "wz-capi-coop?/link-accessors"]
 # `testing-doors`: wz's test hooks, the doors of `zext_testing.h` (`zext_session_hold_transmit`),
-# which exist so a test can force a state of a session. Never on in a release: `wz_config.py
-# --check` refuses it in every release profile, and the package ships no `zext_testing.h`.
+# which exist so a test can force a state of a session. Never on in a package build: `wz_config.py
+# --check` refuses it in every host profile, and the package carries no `zext_testing.h`.
 testing-doors = []
 # `transmit-hold`: the hold of every link's transmit admission that `zext_session_hold_transmit`
 # takes, kept by the calling thread across its calls, for a test that makes another thread's sends
@@ -1728,7 +1728,7 @@ query-request-id = ["unstable-api"]
 # off by default.
 entity-settings = ["unstable-api", "wz-capi-port/entity-change", "wz-capi-coop?/entity-change"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
-# zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer-admin.conf`): on in a
+# zenoh-pico is links none of them (the package's twin, `configs/profiles/host-peer-admin.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.
 # `session-step`: `zext_session_step`, a step of a session the program runs on its own cycle,
 # with an optional report of what it did, which the read task does not need. Either threading arm
@@ -1943,9 +1943,9 @@ transport-link-quic = [
 ]
 # The cooperative library on a host as a library with `std`: its allocator, panic handler and C
 # runtime are `std`'s (`c_library_runtime!` names none), so a link whose code links `std`
-# (`transport-link-quic`) can be built into it. The library a release ships has no `std`
-# (docs/size/win-budget/std-heap.md, S1), so no release profile names this or what needs it
-# (`wz_config.py`, the release libraries' guard): it is a host build's explicit opt-in. The
+# (`transport-link-quic`) can be built into it. The package's library has no `std`
+# (docs/size/win-budget/std-heap.md, S1), so no host profile names this or what needs it
+# (`wz_config.py`, the packaged libraries' guard): it is a host build's explicit opt-in. The
 # runtime crate is told, so it loads no C runtime of an MSVC target beside `std`'s.
 host-std = ["os-host", "wz-cdylib-runtime/host-std"]
 # R311y534 — the `tls/` link, dial AND accept, sealed by rustls as zenoh's own TLS link is. Unlike

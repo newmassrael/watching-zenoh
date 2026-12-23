@@ -108,7 +108,7 @@ table below is the original plan, kept for its migration paths.
 | Raweth transport | Same | Same |
 | `zenoh-c` / `zenoh-pico` API compatibility shim | Wire compat first, API shim is a thin runtime layer on top | Add `runtime/sce_zenoh_api_shim/` crate that calls into synthesized library. Wire parity achieved first, API shim is mechanical follow-up |
 | Shared-memory transport | Advanced; not in zenoh-pico baseline | Phase E. Needs a new `shared-mem-pool` kind variant |
-| Admin space / plugin ecosystem | AP-only runtime services; not in zenoh-pico baseline | Synthesized AP code ships as a Cargo library crate; admin/plugins are applications on top, not SCE-synthesized |
+| Admin space / plugin ecosystem | AP-only runtime services; not in zenoh-pico baseline | Synthesized AP code is built as a Cargo library crate; admin/plugins are applications on top, not SCE-synthesized |
 | Script engines on AP | Not in zenoh-pico baseline; orthogonal | Host-side integration, not SCE synthesis scope |
 
 ### 2.3 Permanent architectural constraints
@@ -1475,10 +1475,10 @@ version constraint) to avoid SSoT drift between codegen and runtime.
 
 ### 12.3 External (user-provided)
 
-The user (downstream consumer of watching-zenoh) provides:
+A build for a target is given, from outside watching-zenoh:
 - MCU: SoC HAL, lwIP configuration, linker script (merging our
   generated fragment), clock/power init
-- AP: nothing (binary ships self-contained)
+- AP: nothing (the binary is self-contained)
 
 ---
 

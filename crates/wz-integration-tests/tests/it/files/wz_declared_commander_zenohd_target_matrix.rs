@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The passive hold of the fixed-memory profile (decision D10 of `docs/session-lifecycle-intent.md`)
-//! as ONE scenario over a matrix of targets (decision D18: a witness runs on what ships). The
+//! as ONE scenario over a matrix of targets (decision D18: a witness runs on the built image). The
 //! scenario is [`passive_hold`]: a node is asked `open passive <peer>`, a stock client that claims the
 //! peer's zid with another key opens a session and is not held, the peer opens its session with its
 //! own key and is held as the peer's one link (the status read says `established`, cause `passive`),
@@ -661,7 +661,7 @@ fn listed_commander() -> Commander {
     Commander::from_pkcs8_pem(&String::from_utf8(converted.stdout).expect("a PEM is text"))
 }
 
-/// THE SEALED SCENARIO (decisions D17, D21 and D25 on the image that ships them). A command sealed
+/// THE SEALED SCENARIO (decisions D17, D21 and D25 on the image that has them). A command sealed
 /// by the key the image lists is challenged for the echo of the image's start and permitted when it
 /// carries it; the same object again is a replay; each answer is sealed by the image's key to the
 /// command it answers, and the replay's does not open as the answer to another counter. An object a

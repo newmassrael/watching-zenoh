@@ -957,7 +957,7 @@ link-tls = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]
 # no value of zenoh's, so that feature carries the name alone.
 tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
 tls-empty-roots-refused = []
-# wz's test hooks, the doors of `zext_testing.h`, never on in a release; a hold of every link's
+# wz's test hooks, the doors of `zext_testing.h`, never on in a host profile; a hold of every link's
 # transmit admission behind one of them, and a session opened with its declarations: doors the
 # cooperative engine of the pico ABI keeps and the model answers unsupported, features here because
 # every capability is one of the core's.

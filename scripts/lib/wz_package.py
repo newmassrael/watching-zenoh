@@ -18,16 +18,16 @@ describe what was built.
                   "argv"}), and run none (scripts/lib/preflight_shapes.py reads them)
 
 `package` (the default) builds the named artifacts for the platform with cargo, copies each into
-`DIR/lib` or `DIR/bin` (a release build with its debug information taken off, `strip_debug`, and a
-shared library its symbol table too; a C library is built by the ship rule, in the release form of
-its platform, its relative relocations packed only where the oldest C library the platform states
+`DIR/lib` or `DIR/bin` (a package build with its debug information taken off, `strip_debug`, and a
+shared library its symbol table too; a C library is built by the packaging rule, in the package form
+of its platform, its relative relocations packed only where the oldest C library the platform states
 loads them and its linker writes them (`library_form`), and held to `shipped_names.py`),
 measures every file from its own bytes (`elf_facts`) and writes `DIR/wz-target-manifest.json`: the
 one file a deployment tool reads. `--verify` is the gate on it: it re-measures every artifact the
 manifest names and compares, so a manifest that no longer says what the files are is a finding.
 
-`--cargo-profile release` (the default) is the build a deployer receives: an artifact of the crates
-workspace is built with its shipping profile (`SHIP_PROFILE`, fat LTO, one codegen unit) and not
+`--cargo-profile release` (the default) is the package build: an artifact of the crates
+workspace is built with its packaging profile (`SHIP_PROFILE`, fat LTO, one codegen unit) and not
 with `release`, that workspace's thin-LTO build of daily work; a node, a package of a workspace of
 its own, with that workspace's `release`. `debug` is the dev profile.
 
@@ -51,7 +51,7 @@ whether or not an artifact needs it today (Layer C1sp runs it where the SDK is).
 ## What it refuses, and why that is an exit and not a warning (T10)
 
 A refusal writes NO manifest and removes the directory it made: a tool that reads a half-described
-artifact would ship it. It refuses a platform it has no statement for (a platform that does not
+artifact would install it. It refuses a platform it has no statement for (a platform that does not
 state `os_provides` and `system_assumed` is unassessed), a missing toolchain variable (named, so
 the caller sees which), a build whose capabilities ask for a facility the platform does not give
 (naming the capability), a NEEDED nobody assumed and nothing bundles (naming the library), a
@@ -75,16 +75,16 @@ operating systems its port exists for (`os`), and a platform outside them is ref
 
 A library is built by its ABI's original configuration, or by a profile: one registered in this tree
 (`--profile ID`, `configs/profiles/ID.conf`) or one kept outside it (`--profile-file PATH`), whose
-repository ships the library. Both are read by `profile_input.py`, as every tool that builds one
+repository packages the library. Both are read by `profile_input.py`, as every tool that builds one
 reads them, which refuses a file that takes a registered profile's name and a pico library no
-deployer may receive, and says how a run on another machine is given the file. The package of a
+package may carry, and says how a run on another machine is given the file. The package of a
 profile file carries the file (`profile/<id>.conf`, the manifest's `inputs`), so the manifest names
 the digest of what it was built from and `--verify` resolves the recorded profile from those bytes
 with no other repository consulted; a registered profile's content is the commit's.
 
 ## A C library laid out by a run
 
-On a GNU/Linux platform the release form lays the C library's code out by a plan of its own build
+On a GNU/Linux platform the package form lays the C library's code out by a plan of its own build
 (docs/design/rss-parity.md section 7.6): its first link, run against wz's cells under the tracer
 (`capi_library_build.own_plan`, `scripts/pico-compare.sh package-plan`, its probe compiled against
 the headers of that build), and the same compilation linked again by that plan (by `cargo rustc`, so
@@ -92,17 +92,17 @@ no dependency is compiled again). The trace runs on the host, so a package for a
 triple is laid out by the plan of the same build for the host, whose functions it places by their
 names. The plan is kept by its key under the target directory, so a second build of the same tree
 links by the plan the first made. A missing tracer, a plan not made, and a link the plan does not
-lay out (`run_text.py same` and `check`) each fail the build: no release is linked in the linker's
-own order in its place.
-`--first-link DIR` ships the first link and copies it to DIR as cargo made it, with the symbols the
-shipped file has not: the link a trace of a deployment's own programs is made on
+lay out (`run_text.py same` and `check`) each fail the build: no package library is linked in the
+linker's own order in its place.
+`--first-link DIR` packages the first link and copies it to DIR as cargo made it, with the symbols
+the packaged file has not: the link a trace of a deployment's own programs is made on
 (`scripts/host-bench/perf_matrix.py lay-out-external` makes the list of such a trace).
-`--run-text LIST` lays that first link out by LIST in the place of the plan and ships the second link
+`--run-text LIST` lays that first link out by LIST in the place of the plan and packages the second link
 where it holds the first link's functions at their sizes and LIST lays it out, the first link
-otherwise: which one shipped, the list's digest and why are written to the JSON file
-`--run-text-record` names, outside the package, and a first link shipped in its place is printed.
+otherwise: which one was packaged, the list's digest and why are written to the JSON file
+`--run-text-record` names, outside the package, and a first link packaged in its place is printed.
 DIR and FILE lie outside the package. `--first-link` and `--run-text` are each refused for an artifact
-that is no C library, and on a platform whose release form lays out no code.
+that is no C library, and on a platform whose package form lays out no code.
 
 ## A capability turned on over the build
 
@@ -120,7 +120,7 @@ would be the one built without the word, and its size would be read as the capab
 
 With `WZ_ARTIFACT_ROOT` set (scripts/lib/artifact-root.sh) a run writes nothing into the checkout,
 which a consumer may mount read-only: every cargo build names its target directory at that
-directory's place under the root (`build_target_dir`), the ship rule's files go there too, the
+directory's place under the root (`build_target_dir`), the packaging rule's files go there too, the
 bytecode of the modules it imports goes under the root, and `--out`, `--first-link` or
 `--run-text-record` inside the checkout is refused before anything is built.
 
@@ -160,14 +160,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 _ROOT_SPELLED = os.environ.get("WZ_ARTIFACT_ROOT", "")
 if sys.pycache_prefix is None and os.path.isabs(_ROOT_SPELLED):
     sys.pycache_prefix = os.path.join(os.path.normpath(_ROOT_SPELLED), ".pycache")
-import build_normalization  # noqa: E402  (the ship rule of a shipped C library)
+import build_normalization  # noqa: E402  (the packaging rule of a packaged C library)
 import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import elf_facts  # noqa: E402
 import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
 import pico_windows_package  # noqa: E402  (zenoh-pico's headers and a build's config.h, one render for both packages)
 import profile_input  # noqa: E402  (the one reading of a profile, registered or kept outside this tree)
 import run_text  # noqa: E402  (the list a C library's code is laid out by, and its checks)
-import shipped_names  # noqa: E402  (the check of what a shipped C library holds)
+import shipped_names  # noqa: E402  (the check of what a packaged C library holds)
 import unwind_debug_frame  # noqa: E402  (the frame descriptions a release-form C library's debug file keeps)
 import wz_config  # noqa: E402
 import wz_node  # noqa: E402
@@ -176,11 +176,11 @@ from artifact_root import artifact, artifact_dir, root_set  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "wz-target-manifest.json"
-# The profile of the crates workspace a package's release build is made with (Cargo.toml: fat
+# The profile of the crates workspace a package's build is made with (Cargo.toml: fat
 # LTO, one codegen unit), and not `release`, that workspace's thin-LTO build of daily work. A node
-# is a package of a workspace of its own, whose `release` is already its shipping build.
+# is a package of a workspace of its own, whose `release` is already its packaging build.
 SHIP_PROFILE = "ship"
-# A release artifact is ONE build with its line tables (`ship_debug_env`), and the package carries
+# A package artifact is ONE build with its line tables (`ship_debug_env`), and the package carries
 # that build with its debug information taken off (`strip_debug`): the code a deployer receives is
 # the code the line tables describe, which the size ledger reads its areas from
 # (scripts/lib/size_ledger_gate.py), with no second build beside it whose code could differ (a build
@@ -472,8 +472,8 @@ def artifact_entry(decl: dict, platform: dict, row: dict, relpath: str, blob: by
     held = instrumentation.marks((section.name for section in elf_facts.sections(blob)),
                                  elf_facts.imported_symbols(blob))
     if held:
-        raise Refusal(f"{row['id']}'s file was built instrumented (it holds {', '.join(held)}), and a package ships what "
-                      "its users run, with no counters or checks of a test build")
+        raise Refusal(f"{row['id']}'s file was built instrumented (it holds {', '.join(held)}), and a package carries what "
+                      "runs, with no counters or checks of a test build")
     stamp = measured["abi_stamp"]
     if stamp["family"] != row["family"]:
         raise Refusal(f"{row['id']}'s stamp says family {stamp['family']!r}, not {row['family']!r}")
@@ -668,7 +668,7 @@ def profile_given(decl: dict, rows: list[dict], named: tuple[str, str] | None
                   ) -> tuple[profile_input.Profile | None, dict | None]:
     """The profile the option and value `named` give (`profile_input.given`) and what it resolves to,
     applied to each of `rows` or refused: a row it builds no library of (`profile_cargo_args`), and a
-    pico library of a profile file that may not ship (`profile_input.refuse_unshippable`). None twice
+    pico library of a profile file that may not be packaged (`profile_input.refuse_unshippable`). None twice
     for a build by no profile."""
     if named is None:
         return None, None
@@ -699,7 +699,7 @@ def artifact_build(decl: dict, row: dict, profile: profile_input.Profile | None,
                    capabilities: list[str] | None = None) -> tuple[list[str], dict[str, str]] | None:
     """The cargo arguments and the environment a library artifact is built with: the
     profile's, or with none its ABI's original defconfig, both from the one resolver
-    (`wz_config.build_of`), so a package ships the limits and policies of the build it names and
+    (`wz_config.build_of`), so a package carries the limits and policies of the build it names and
     not the host defaults of its build constants. `None` for an artifact that is not an ABI's
     library, which is built as its package states."""
     if row["kind"] != "shared-library" or row.get("abi") not in wz_config.ABIS:
@@ -730,7 +730,7 @@ def library_config_h(decl: dict, platform_id: str, features: list[str], env: dic
     """The `zenoh-pico/config.h` of the pico library built with the ABI crate's `features` under the limits
     `env` states (`WZ_LIMIT_<ID>`), for the declared platform `platform_id`: the Windows package's render
     of a build's header (`pico_windows_package.arm_header`, over `wz_config.pico_config_header`), so every
-    package of one build ships one header and a program compiled against it allocates what the library
+    package of one build carries one header and a program compiled against it allocates what the library
     writes."""
     return pico_windows_package.arm_header(decl, features, env, platform_id)
 
@@ -1540,11 +1540,11 @@ DT_RELR_LIBC = {"glibc": "2.36"}
 #: The machine `elf_facts.header_facts` names for the architecture a triple begins with.
 TRIPLE_MACHINE = {"x86_64": "x86_64", "aarch64": "aarch64", "i686": "x86", "i586": "x86"}
 #: A shared library of pointers to its own data: each a relative relocation, which the linker packs
-#: when it honours `-z pack-relative-relocs`. It calls the C library, as every C library wz ships does:
+#: when it honours `-z pack-relative-relocs`. It calls the C library, as every C library wz packages does:
 #: a link `--as-needed` drops a C library nothing calls, and with it the version need the packing adds.
 RELR_PROBE_SOURCE = ("static int v[8];\nint *p[8] = {&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]};\n"
                      "int puts(const char *);\nint probe(void) { return puts(\"\"); }\n")
-#: The directory, under the workspace's target directory, a C library built in the release form is
+#: The directory, under the workspace's target directory, a C library built in the package form is
 #: built in: the form's linker configurations are flags of every crate of its graph, so a build in
 #: the workspace's own directory would take the place of the library the profile alone builds there,
 #: which the lanes read beside the package.
@@ -1614,7 +1614,7 @@ def linker_packs_relocations(linker: tuple[str, ...], flags: tuple[str, ...], ma
 
 
 def packed_relocs_refusal(platform: dict, probe=linker_packs_relocations) -> str:
-    """Why a C library built for `platform` in the release form leaves its relative relocations unpacked
+    """Why a C library built for `platform` in the package form leaves its relative relocations unpacked
     (`capi_library_build.PACKED_RELOCS`, DT_RELR), or an empty text when it packs them. Each is read in
     turn, and the linker only when the rest allow, so a platform that cannot have them runs no probe:
     the form has them on the platform's triple; the platform states the oldest C library its devices run
@@ -1622,7 +1622,7 @@ def packed_relocs_refusal(platform: dict, probe=linker_packs_relocations) -> str
     triple = platform["triple"]
     items = capi_library_build.form_items(triple)
     if capi_library_build.PACKED_RELOCS not in items:
-        return f"the release form packs no relocations on {triple}"
+        return f"the package form packs no relocations on {triple}"
     floor = platform.get("libc_floor")
     if floor is None:
         return f"platform {platform['id']} states no libc_floor, so the oldest loader it runs is not known"
@@ -1639,9 +1639,9 @@ def packed_relocs_refusal(platform: dict, probe=linker_packs_relocations) -> str
 
 
 def library_form(platform: dict, probe=linker_packs_relocations) -> tuple[str, ...]:
-    """The configurations of the release form a package's C library is built in for `platform`, in
+    """The configurations of the package form a package's C library is built in for `platform`, in
     order: the one composition of the form (`capi_library_build.form_items`, which the size gate's
-    release cases and a pinning repository's `--release-form` read), less the packed relocations where
+    cases and a pinning repository's `--release-form` read), less the packed relocations where
     the platform cannot have them (`packed_relocs_refusal`); none for a triple other than a GNU/Linux
     one. Its `capi_library_build.RUN_TEXT` is a plan the link is given (`Layout`), not a file."""
     left_out = set()
@@ -1652,14 +1652,14 @@ def library_form(platform: dict, probe=linker_packs_relocations) -> tuple[str, .
 
 @dataclass(frozen=True)
 class Layout:
-    """How a package lays its C library's code out where its release form lays code out: by the plan of
+    """How a package lays its C library's code out where its package form lays code out: by the plan of
     its own build (the default, `own_plan_of`), the build failing where the plan does not lay the link
-    out; linked without a plan, its file as cargo made it (symbols and all, which the shipped file has
+    out; linked without a plan, its file as cargo made it (symbols and all, which the packaged file has
     not) copied to the directory `first`, the one a trace of a deployment's own programs is made on
     (`scripts/host-bench/perf_matrix.py lay-out-external`); or by `run_text_list`, the list of such a
-    trace, linked again from the first link's compilation and shipped only where it holds that link's
-    functions at their sizes and the list lays it out (`laid_out_refusal`), the first link shipped
-    otherwise, and which one was shipped, and why, written to `record`."""
+    trace, linked again from the first link's compilation and packaged only where it holds that link's
+    functions at their sizes and the list lays it out (`laid_out_refusal`), the first link packaged
+    otherwise, and which one was packaged, and why, written to `record`."""
     first: pathlib.Path | None = None
     run_text_list: pathlib.Path | None = None
     record: pathlib.Path | None = None
@@ -1672,18 +1672,18 @@ class Layout:
 
 def layout_refusal(layout: Layout, platform: dict, rows: list[dict], out: pathlib.Path | None = None) -> str:
     """Why `layout` cannot build the artifacts `rows` for `platform` into `out`, or an empty text: a list of
-    its own lays out a C library alone, on a platform whose release form lays code out by a list, and the link
-    by a list writes what it shipped to a record; that record and a first link's copy lie outside the package,
+    its own lays out a C library alone, on a platform whose package form lays code out by a list, and the link
+    by a list writes what it packaged to a record; that record and a first link's copy lie outside the package,
     which holds the files its manifest names and no other (`verify_dir`)."""
     if not layout.given:
         return ""
-    for what, where in (("the record of what was shipped", layout.record), ("the first link's copy", layout.first)):
+    for what, where in (("the record of what was packaged", layout.record), ("the first link's copy", layout.first)):
         if where is not None and out is not None and where.resolve().is_relative_to(out.resolve()):
             return f"{what}, {where}, must lie outside the package {out}"
     if layout.first is not None and layout.run_text_list is not None:
         return "a first link and a link by a list are two builds; one is asked at a time"
     if (layout.run_text_list is None) != (layout.record is None):
-        return "a link by a list names the record of what it shipped (--run-text with --run-text-record)"
+        return "a link by a list names the record of what it packaged (--run-text with --run-text-record)"
     if not any(row.get("cargo_profile") is not None for row in rows):
         return "a list of its own lays out a C library, and no artifact named is one"
     if capi_library_build.RUN_TEXT not in library_form(platform):
@@ -1692,13 +1692,13 @@ def layout_refusal(layout: Layout, platform: dict, rows: list[dict], out: pathli
 
 
 def lays_out(platform: dict, row: dict) -> bool:
-    """Whether the artifact `row` is a C library whose link `platform`'s release form lays out by a plan."""
+    """Whether the artifact `row` is a C library whose link `platform`'s package form lays out by a plan."""
     return row.get("cargo_profile") is not None and capi_library_build.RUN_TEXT in library_form(platform)
 
 
 def laid_out_refusal(same: int, check: int) -> str:
-    """Why the link by a list does not ship, from the exit of `run_text.same` of the first link and it
-    (`same`) and of `run_text.check` of it and the list (`check`), or an empty text when it ships."""
+    """Why the link by a list is not packaged, from the exit of `run_text.same` of the first link and it
+    (`same`) and of `run_text.check` of it and the list (`check`), or an empty text when it is."""
     if same != 0:
         return "the link by the list is not the first link's compilation (run-text same said how above)"
     if check != 0:
@@ -1725,7 +1725,7 @@ def workspace_target_dir(cwd: pathlib.Path, env: Mapping[str, str] | None = None
 
 def library_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None = None) -> pathlib.Path | None:
     """Where the artifact `row` is built for `platform`: `FORM_TARGET` under the workspace's
-    target directory (`workspace_target_dir`) for a C library built in a release form, `None` (the
+    target directory (`workspace_target_dir`) for a C library built in a package form, `None` (the
     workspace's own) for any other build."""
     if row.get("cargo_profile") is None or not library_form(platform):
         return None
@@ -1734,7 +1734,7 @@ def library_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None 
 
 def build_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None = None) -> pathlib.Path | None:
     """The target directory the build of `row` for `platform` names (`--target-dir`): a C
-    library's release form its own (`library_target_dir`); under an artifact root any other build
+    library's package form its own (`library_target_dir`); under an artifact root any other build
     the workspace's at its place under the root, which cargo, not knowing the root, would put in the
     checkout; else none, the build being cargo's own."""
     formed = library_target_dir(row, platform, env)
@@ -1771,7 +1771,7 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
 
     An artifact that states its own `cargo_profile` (the pico C library, which has no `std` form
     and so does not unwind) is built by that profile and its `cargo_config` whichever profile the
-    package asks for, in the release form of the platform's triple (`library_form`) in a target
+    package asks for, in the package form of the platform's triple (`library_form`) in a target
     directory of its own (`library_target_dir`), and always for the platform's triple named as the
     target: the configuration's code generation flags then reach the library and not the build
     scripts run on the host. Without `laid_out` it is the library's first link; `laid_out`, the arguments
@@ -1790,13 +1790,13 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
     own_profile = row.get("cargo_profile")
     if own_profile is not None:
         argv += ["--profile", own_profile, "--config", str(ROOT / row["cargo_config"])]
-        # The release form's configurations by their files of the tree: cargo runs the linker in the
+        # The package form's configurations by their files of the tree: cargo runs the linker in the
         # workspace's root, from which they name their linker scripts by a relative path.
         for name in library_form(platform):
             if name in capi_library_build.EXTRA_CONFIGS:
                 argv += ["--config", str(ROOT / "crates" / ".cargo" / f"{name}.toml")]
-        # The ship rule's configuration (`build_normalization.ship_remap`), which names the target's
-        # table and so reaches the library's crates alone, the target being named below.
+        # The packaging rule's configuration (`build_normalization.ship_remap`), which names the
+        # target's table and so reaches the library's crates alone, the target being named below.
         if ship_config is not None:
             argv += ["--config", str(ship_config)]
     elif cargo_profile == "release":
@@ -1843,9 +1843,9 @@ def planned_commands(decl: dict, platform_id: str, artifact_ids: list[str], carg
                      capabilities: list[str], layout: Layout = Layout()) -> list[dict]:
     """The cargo commands `package` makes for these arguments, each as {cwd, env, argv} (`cwd`
     from the repository root, `env` what it adds to the caller's), after the refusals it makes
-    before it builds; nothing is built or written. The ship rule's `--config` is left out: it holds
-    path maps alone (`build_normalization.ship_remap`), which move no compile, and its file is one
-    the build writes. A node given as a file is refused: its constants are generated into the
+    before it builds; nothing is built or written. The packaging rule's `--config` is left out: it
+    holds path maps alone (`build_normalization.ship_remap`), which move no compile, and its file is
+    one the build writes. A node given as a file is refused: its constants are generated into the
     build's own directory, which is gone when the build is, and so is a link by a list of its own,
     whose copy of the list is a file the build writes; a first link (`Layout.first`) is printed, and so
     is the first link a plan of the build's own is made of, the compilation its link by the plan keeps."""
@@ -1878,11 +1878,11 @@ def link_by_list(platform: dict, cross: bool, row: dict, cargo_profile: str,
                  first: pathlib.Path, run_text_list: pathlib.Path, fallback: bool = True
                  ) -> tuple[pathlib.Path, list[str], dict[str, list[str]], dict]:
     """The C library `row` linked again by `run_text_list` from the compilation of its first link
-    `first` (`cargo_build` with `laid_out`), and the one of the two that ships, with what says which
+    `first` (`cargo_build` with `laid_out`), and the one of the two packaged, with what says which
     and why: the link by the list where it holds the first link's functions at their sizes and the list
     lays it out (`laid_out_refusal`), else the first link, kept beside the build with its debug
     information so the link by the list does not take its place; without `fallback` (the plan of the
-    build's own) that is a failure and nothing ships. The build's features are its own; the two links
+    build's own) that is a failure and nothing is packaged. The build's features are its own; the two links
     are of one compilation."""
     where = library_target_dir(row, platform)
     if where is None:
@@ -1900,7 +1900,7 @@ def link_by_list(platform: dict, cross: bool, row: dict, cargo_profile: str,
     if why and not fallback:
         raise RuntimeError(f"{row['id']} is not laid out by the plan of its own build {run_text_list}: {why}")
     if why:
-        print(f"  wz-package: {row['id']} ships its first link, not the one by {run_text_list}: {why}", flush=True)
+        print(f"  wz-package: {row['id']} packages its first link, not the one by {run_text_list}: {why}", flush=True)
     said = {"list": str(run_text_list), "list_sha256": hashlib.sha256(run_text_list.read_bytes()).hexdigest(),
             "shipped": "first-link" if why else "laid-out", "why": why}
     return (kept if why else second), features, resolved, said
@@ -2032,13 +2032,13 @@ def strip_debug(built: pathlib.Path, shipped: pathlib.Path, debug: pathlib.Path 
                 objcopy: pathlib.Path, strip_all: bool = False) -> list[str]:
     """Write `built` without its debug information to `shipped`, with `built`'s mode, and its
     debug information alone to `debug` when one is given. With `strip_all` its symbol table goes
-    too (`--strip-all`; the exports, `.dynsym`, stay): a shared library ships no symbol table
-    (owner, 2026-12-01), and the debug file keeps one. Returns the executable sections
+    too (`--strip-all`; the exports, `.dynsym`, stay): a shared library is packaged with no symbol
+    table (owner, 2026-12-01), and the debug file keeps one. Returns the executable sections
     `shipped` does not hold as `built` does (`code_moved`): taking debug sections off moves no
     code, and a caller refuses a file where it did, since the line tables would describe other code
     than the file holds.
 
-    A library linked in the release form carries its unwind tables in a section that is not loaded
+    A library linked in the package form carries its unwind tables in a section that is not loaded
     (`unwind_debug_frame.ROUTED_SECTION`): `shipped` goes without it, and `debug` keeps them as its
     `.debug_frame`, ahead of the descriptions the link wrote there (`keep_frame_descriptions`)."""
     frames = unwind_debug_frame.debug_frame_for(built.read_bytes())
@@ -2057,7 +2057,7 @@ def strip_debug(built: pathlib.Path, shipped: pathlib.Path, debug: pathlib.Path 
 
 def library_ship_rule(platform: dict, cross: bool, row: dict,
                       remap=None) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
-    """The ship rule (`build_normalization.ship_remap`, or `remap` given in its place) of the C
+    """The packaging rule (`build_normalization.ship_remap`, or `remap` given in its place) of the C
     library `row` built for `platform`. The rule is named in the body, not as the default: a
     default is evaluated when this file loads, so every mode of the script would reach the rule and
     what it reads of the environment (`lane_digest`), the ones that build nothing too."""
@@ -2070,7 +2070,7 @@ def shipped_library_findings(platform: dict, row: dict, path: pathlib.Path, root
                              ship: tuple[pathlib.Path, list[tuple[str, str]], dict],
                              locate=None) -> tuple[list[str], list[str]]:
     """What the library at `path` of the package `root`, built by the rule `ship` (`library_ship_rule`),
-    holds that a shipped file must not (`shipped_names.path_findings`), and what of its imports could not
+    holds that a packaged file must not (`shipped_names.path_findings`), and what of its imports could not
     be measured (`shipped_names.judged_imports`)."""
     _, maps, metadata = ship
     blob = path.read_bytes()
@@ -2193,8 +2193,8 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
         shipped: dict[str, dict] = {}
         for row in rows:
             build = builds[row["id"]]
-            # A C library's release build is made by the ship rule and its file held to the check
-            # of what it may hold (docs/design/capi-library-build.md section 3).
+            # A C library's package build is made by the packaging rule and its file held to the
+            # check of what it may hold (docs/design/capi-library-build.md section 3).
             ship = (library_ship_rule(platform, cross, row)
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
             laying = lays_out(platform, row)
@@ -2235,7 +2235,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
                 if moved:
                     raise RuntimeError(f"taking the debug information off {built.name} changed its "
                                        f"executable sections {', '.join(moved)}")
-                # A library of the release form loads no unwind table, and its debug file describes
+                # A library of the package form loads no unwind table, and its debug file describes
                 # its frames instead (`unwind_debug_frame`): the package holds both to that.
                 if (row.get("cargo_profile") is not None
                         and capi_library_build.DISCARD_UNWIND in library_form(platform)):
@@ -2252,7 +2252,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
                 for line in unmeasured:
                     print(f"  wz-package NOT MEASURED: {sub}/{want}: {line}")
                 if found:
-                    raise RuntimeError(f"{sub}/{want} holds what a shipped file must not: " + "; ".join(found))
+                    raise RuntimeError(f"{sub}/{want} holds what a packaged file must not: " + "; ".join(found))
             blob = (out / sub / want).read_bytes()
             entries.append(artifact_entry(decl, platform, row, f"{sub}/{want}", blob, features, resolved,
                                           declarations))
@@ -3422,7 +3422,7 @@ def _selftest_cases() -> int:
     expect("a native build is not, whatever its std row says",
            "-Z" not in cargo_argv(qnx_plat, False, demo_row, "release"))
     shipped = cargo_argv(qnx_plat, False, demo_row, "release")
-    expect("a release build of the crates workspace is made by its shipping profile",
+    expect("a package build of the crates workspace is made by its packaging profile",
            shipped[shipped.index("--profile") + 1] == SHIP_PROFILE and "--release" not in shipped)
     expect("a debug build names no profile",
            not {"--profile", "--release"} & set(cargo_argv(qnx_plat, False, demo_row, "debug")))
@@ -3451,18 +3451,18 @@ def _selftest_cases() -> int:
     nostd = str(ROOT / "crates" / ".cargo" / "capi-nostd.toml")
     form_files = [str(ROOT / "crates" / ".cargo" / f"{name}.toml")
                   for name in (capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS)]
-    expect("the ship rule's configuration is named after the library's own and its form's, before the features",
+    expect("the packaging rule's configuration is named after the library's own and its form's, before the features",
            configs_of(shipped_lib) == [nostd, *form_files, str(pathlib.Path("/t/ship.toml"))]
            and shipped_lib[-2:] == ["--features", "abi/os-host"])
     expect("the pico C library's configuration is a file of the tree",
            (ROOT / pico_row["cargo_config"]).is_file())
-    # On a GNU/Linux platform the library is built in the release form, less the packed relocations, which
+    # On a GNU/Linux platform the library is built in the package form, less the packed relocations, which
     # its glibc may not load, by the form's files of the tree, in a target directory of its own.
     aarch64 = next(p for p in decl["platforms"] if p["id"] == "linux-aarch64-glibc")
     for plat, cross in ((host_plat, False), (aarch64, True)):
         formed = cargo_argv(plat, cross, pico_row, "release", ["--features", "os-host"])
         where = library_target_dir(pico_row, plat)
-        expect(f"the pico C library for {plat['id']} is built in the release form less its packed relocations, "
+        expect(f"the pico C library for {plat['id']} is built in the package form less its packed relocations, "
                "in a target directory of its own",
                library_form(plat) == (capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS,
                                       capi_library_build.RUN_TEXT)
@@ -3520,7 +3520,7 @@ def _selftest_cases() -> int:
     record = pathlib.Path("/t/record.json")
     kept_dir = pathlib.Path("/t/first")
     expect("a layout of its own is refused but for a C library on a platform whose form lays code out by a list, "
-           "one build at a time, and a link by a list with the record of what it shipped",
+           "one build at a time, and a link by a list with the record of what it packaged",
            layout_refusal(Layout(), android, [demo_row]) == ""
            and layout_refusal(Layout(first=kept_dir), host_plat, [pico_row]) == ""
            and layout_refusal(Layout(run_text_list=listed, record=record), aarch64, [pico_row, demo_row]) == ""
@@ -3536,8 +3536,8 @@ def _selftest_cases() -> int:
            and layout_refusal(Layout(first=kept_dir), host_plat, [pico_row], pathlib.Path("/t/pkg")) == ""
            and "outside the package" in layout_refusal(Layout(first=pathlib.Path("/t/pkg/first")), host_plat,
                                                         [pico_row], pathlib.Path("/t/pkg")))
-    expect("the link by a list ships only where it is the first link's compilation and the list lays it out, "
-           "and the first link ships otherwise, with why",
+    expect("the link by a list is packaged only where it is the first link's compilation and the list lays it out, "
+           "and the first link otherwise, with why",
            laid_out_refusal(0, 0) == "" and "compilation" in laid_out_refusal(1, 0)
            and "compilation" in laid_out_refusal(2, 0) and "does not lay" in laid_out_refusal(0, 1)
            and "does not lay" in laid_out_refusal(0, 3))
@@ -3574,10 +3574,10 @@ def _selftest_cases() -> int:
     node_release = cargo_argv(platform, False, node_row, "release", None, {"features": ["declared"]})
     expect("a node's release build is its own workspace's release",
            "--release" in node_release and "--profile" not in node_release)
-    expect("the shipping profile is one Cargo.toml defines",
+    expect("the packaging profile is one Cargo.toml defines",
            re.search(rf"^\[profile\.{re.escape(SHIP_PROFILE)}\]$",
                      (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M) is not None)
-    expect("a release build is given its line tables by the variable of the profile it is built with",
+    expect("a package build is given its line tables by the variable of the profile it is built with",
            ship_debug_env(SHIP_PROFILE) == {"CARGO_PROFILE_SHIP_DEBUG": SHIP_DEBUG}
            and ship_debug_env("capi-nostd") == {"CARGO_PROFILE_CAPI_NOSTD_DEBUG": "line-tables-only"})
     digests = {".text": (0x1000, "aa"), ".init": (0x900, "bb")}
@@ -4028,7 +4028,7 @@ def _selftest_needed_exports(decl: dict, expect) -> None:
     asked = {p["id"]: library_ship_rule(p, True, next(a for a in decl["artifacts"] if a["id"] == "capi-pico"),
                                         lambda *_args, **named: named["std_source"])
              for p in decl["platforms"] if p["os"] in ("linux", "android", "nto")}
-    expect(f"the ship rule names the standard library's source where the build compiles it, and there alone ({asked})",
+    expect(f"the packaging rule names the standard library's source where the build compiles it, and there alone ({asked})",
            asked == {i: by_id[i].get("std") == "build-std" for i in asked} and len(set(asked.values())) == 2)
     expect("the standard library is compiled from its source for the rows that say so, in a cross build alone",
            {p["id"] for p in decl["platforms"] if builds_std(p, True)}
@@ -4057,9 +4057,9 @@ def _selftest_packed_relocs(decl: dict, expect) -> None:
     expect("the board's glibc 2.35 is older than 2.36, and its linker is not probed",
            board.get("libc_floor") == "2.35"
            and "floor 2.35 is older than 2.36" in packed_relocs_refusal(board, probe("")) and asked == [])
-    expect("a row with no release form packs nothing, whatever its floor",
+    expect("a row with no package form packs nothing, whatever its floor",
            packed_relocs_refusal({**android, "libc_floor": "35"}, probe(""))
-           == f"the release form packs no relocations on {android['triple']}" and asked == [])
+           == f"the package form packs no relocations on {android['triple']}" and asked == [])
     expect("a C library no release of which is known to load them leaves them unpacked",
            "no release of nto" in packed_relocs_refusal({**host, "libc": "nto", "libc_floor": "9"}, probe(""))
            and asked == [])

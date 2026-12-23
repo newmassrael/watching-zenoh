@@ -7859,7 +7859,7 @@ pub unsafe extern "C" fn zp_batch_start(zs: *const z_loaned_session_t) -> ZResul
 
 /// Flush every open batch window without closing it (pico `zp_batch_flush`).
 ///
-/// Shipped alongside its two siblings even though no upstream example calls it:
+/// Exported alongside its two siblings even though no upstream example calls it:
 /// an asymmetric family fails to link for the NEXT program rather than this one,
 /// which is the lesson this crate already paid for once with
 /// `z_put_options_default`.
@@ -8603,7 +8603,7 @@ mod build_numbers {
     /// `PICO_MULTICAST_BATCH_BYTES` with nothing stated: a group's Join states zenoh-pico's CMake
     /// default, 2048, or the build's capacity where that is less, so a session joins a group of
     /// zenoh-pico built with its CMake defaults whatever capacity the build has. Turned red by a
-    /// session that opens at the capacity (a release's 8192), whose Join such a group refuses.
+    /// session that opens at the capacity (a host profile's 8192), whose Join such a group refuses.
     #[cfg(feature = "multicast-transport")]
     #[test]
     fn pico_multicast_batch_bytes_with_nothing_stated_opens_at_picos_cmake_default() {
@@ -8619,7 +8619,7 @@ mod build_numbers {
     /// the session's value), and not the build's capacity: zenoh-pico's CMake default with nothing
     /// stated, the capacity once the config states it. Turned red by a group shape sized by the
     /// capacity (`caps::PICO_MULTICAST_BATCH_BYTES`), which in a build whose capacity is past the
-    /// opening (the release's 8192) lays a session out with a buffer its batch never fills.
+    /// opening (a host profile's 8192) lays a session out with a buffer its batch never fills.
     #[cfg(feature = "multicast-transport")]
     #[test]
     fn a_groups_receive_buffer_is_laid_out_at_the_sessions_batch() {

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- the size verdict of one image (`scripts/size-verdict.sh`): its
-flash and its static RAM, read off the sections of the shipped library at a base and at a head,
+flash and its static RAM, read off the sections of the packaged library at a base and at a head,
 with the defined symbols that moved as the attribution of the move.
 
 ## Why sections and not symbols
@@ -31,7 +31,7 @@ Each allocated section of the library is one part, by its flags, type and name (
 The `ship` image is a DLL (scripts/lib/ship_image.py), whose parts follow its sections' flags
 (`pe_part`): what executes is `text`, what is written `data` or, with no initial image, `bss`, and
 every other section the loader keeps is `rodata`, the unwind and import tables among them. A DLL is
-shipped with them, and the release's row of deploy/pico_host_ceiling.json counts them in its text, so
+packaged with them, and the all-doors row of deploy/pico_host_ceiling.json counts them in its text, so
 this image has no `other` and its `text` and `rodata` are that row's text.
 
 FLASH is text + rodata + data.rel.ro + data, and RAM is data + bss. An image grew when its flash or

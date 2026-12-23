@@ -33,7 +33,7 @@ build whose bytes are measured dates itself by its HEAD commit (`build_normaliza
 source_date_epoch`), and a projected source has no commit: the copy is made a repository of one
 commit at `EPOCH`, so what the image holds is a function of the key and of nothing a commit adds.
 Then the tree's own program builds the image as Layer C1cs builds it (`capability_cost_gate.py`) or
-links the release DLL as Layer C1pd links it (`ship_image.py`, by this driver's text), and the
+links the package DLL as Layer C1pd links it (`ship_image.py`, by this driver's text), and the
 lines of its receipt are written to products/size-<image>/receipt: `RSEC`/`PSEC`, `SYM`, `CAP` and
 `FP` (scripts/lib/size_verdict.py, "The receipt"). The verdict adds the two lines that say where
 it was built.
@@ -321,7 +321,7 @@ def form_text(text: str, name: str, key: str) -> str:
 
 
 def ship_profile(driver: Path) -> str:
-    """The registered profile the release's DLL is linked of: `SHIP_FORM`'s, read of `driver`'s
+    """The registered profile the package DLL is linked of: `SHIP_FORM`'s, read of `driver`'s
     images' forms."""
     return form_text((driver / IMAGE_FORMS).read_text(encoding="utf-8"), SHIP_FORM, "profile")
 

@@ -228,7 +228,7 @@ unsafe fn put(world: &World, session: &z_owned_session_t, key: &std::ffi::CStr, 
 }
 
 /// `size` letters kept for as long as the program runs, for a payload that lends their bytes
-/// rather than copies them: one past the receiving ceiling, which no payload block of the release
+/// rather than copies them: one past the receiving ceiling, which no payload block of the package
 /// form holds, as its largest holds the largest message a session delivers.
 fn lent_letters(size: usize) -> &'static std::ffi::CStr {
     let text: Vec<u8> = (0..size).map(|i| b'a' + (i % 26) as u8).collect();
@@ -339,7 +339,7 @@ fn a_put_past_every_ceiling_is_sent_as_pico_sends_it_and_dropped_by_the_receiver
         let (acceptor, dialer, mut subscriber) = pair(&world, &streams, &delivered);
 
         // Twice this door's receiving ceiling (pico's FRAG_MAX_SIZE): a chain only the
-        // receiver's drop can answer for. Its bytes are lent, not copied: the release form keeps
+        // receiver's drop can answer for. Its bytes are lent, not copied: the package form keeps
         // a copied payload in a block of its process pools, the largest of which holds the
         // largest message a session delivers and so no payload past the ceiling. The size of the
         // put is not what this test asks about, the sender's answer past the ceiling is.

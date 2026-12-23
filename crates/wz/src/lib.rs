@@ -187,7 +187,7 @@ mod coop_autoconnect_tests {
 // reused wz-runtime-coop executor). The profile runs that executor inside ONE
 // FreeRTOS task = zenoh-pico's Z_FEATURE_MULTI_THREAD=0 single-thread mode;
 // native multi-task (xTaskCreate per read/lease thread, pico's default) is a
-// deliberate re-openable FUTURE profile, not what this ships.
+// deliberate re-openable FUTURE profile, not what this builds.
 #[cfg(feature = "platform-freertos")]
 pub use wz_runtime_freertos as runtime_freertos;
 
@@ -203,7 +203,7 @@ pub use wz_runtime_freertos as runtime_freertos;
 // (the deploy composes this with `runtime-coop`, which supplies the reused
 // wz-runtime-coop executor). The profile runs that executor inside ONE Zephyr
 // thread = zenoh-pico's Z_FEATURE_MULTI_THREAD=0 single-thread mode; native
-// multi-task is a deliberate re-openable FUTURE profile, not what this ships.
+// multi-task is a deliberate re-openable FUTURE profile, not what this builds.
 // The kernel-symbol link + QEMU mps2/an385 boot is deploy/zephyr-app (Z2,
 // run-ci Layer Qz + the GitHub zephyr-mcu job).
 #[cfg(feature = "platform-zephyr-fixed")]

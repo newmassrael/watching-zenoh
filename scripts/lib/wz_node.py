@@ -2200,7 +2200,7 @@ def held_plan(plan: dict) -> dict:
 
 
 # The frozen ABI baselines of the pico C ABI (scripts/lib/capi_abi_baseline_gate.py), one for
-# each preset and target: the layout of every type the shipped headers declare.
+# each preset and target: the layout of every type the package's headers declare.
 ABI_BASELINES = ROOT / "docs" / "abi" / "capi-pico"
 OWNED_CONFIG_TYPES = ("struct <z_owned_config_t>", "struct z_owned_config_t")
 # The targets of the baselines by a library's header: the machine of a little-endian 64-bit ELF

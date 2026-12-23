@@ -8,7 +8,7 @@ cl reads a source file that does not open with the UTF-8 byte order mark in the 
 host, so a byte outside ASCII in a header a program includes is warning C4819 where that page
 cannot map it, and an error in a build with /WX. A header wz writes is compiled on hosts of any code
 page, so it is written in ASCII, with no mark. The headers of other projects' trees keep their own
-bytes; a package that ships one outside ASCII gives it the mark (`pico_windows_package.cl_read_alike`).
+bytes; a package that holds one outside ASCII gives it the mark (`pico_windows_package.cl_read_alike`).
 
 The headers wz writes are every file the checkout tracks (`git ls-files`) whose name ends in one of
 `SUFFIXES`, but those under a directory of `NOT_OURS`:
@@ -18,7 +18,7 @@ The headers wz writes are every file the checkout tracks (`git ls-files`) whose 
 
 A header a generator writes and the checkout tracks (the revision headers `abi_register` writes) is
 read as it is committed, which holds its generator; one written at build time is held where a
-package ships it (`pico_windows_package.header_encoding_findings`).
+package holds it (`pico_windows_package.header_encoding_findings`).
 
 The filesystems of a Windows host and of a macOS one by default do not tell case apart, so two
 tracked paths that differ in case alone (`deploy/x/A.toml` and `deploy/x/a.toml`), or that lie

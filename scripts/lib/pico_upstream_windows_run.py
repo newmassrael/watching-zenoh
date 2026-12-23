@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-"""R<landing> (no register item) -- zenoh-pico's own programs on the release DLL, and the release's
+"""R<landing> (no register item) -- zenoh-pico's own programs on the all-doors DLL, and its
 Windows size rows, made on a Windows machine bx places the run on (bx.toml
 `[commands.pico-upstream-windows]` and `[commands.pico-upstream-windows-measure]` for the programs,
 `[commands.pico-size-windows]`, `[commands.pico-size-windows-st]` and
 `[commands.pico-size-features-windows]` for the sizes), the split form's package built and tested there
-(`[commands.pico-split-windows]`), the release package built twice there and the two compared
-(`[commands.pico-dll-repro-windows]`), the release library fuzzed there (`[commands.pico-fuzz-windows]`), and
+(`[commands.pico-split-windows]`), the package built twice there and the two compared
+(`[commands.pico-dll-repro-windows]`), the package library fuzzed there (`[commands.pico-fuzz-windows]`), and
 the pico ABI performance matrix of one width measured there (`[commands.pico-perf-windows-x64]`,
 `[commands.pico-perf-windows-x86]`).
 
@@ -27,7 +27,7 @@ the pico ABI performance matrix of one width measured there (`[commands.pico-per
 make on a hosted runner, one width: the pinned CMake and Kconfig interpreter in a venv of the run
 (`OUT/venv`, by the hashes `scripts/requirements-cmake-windows.txt` and
 `scripts/requirements-kconfig.txt` pin), the host held to the pinned MSVC toolset and CMake
-(`pico_windows_package.py --pinned-toolchain`), the release package of the profile
+(`pico_windows_package.py --pinned-toolchain`), the package of the profile
 `host-peer-ext-admin` without `std` (`--build`, in `OUT/package`), its regression test (`--test`),
 and zenoh-pico's programs on it through the stock zenohd of the pin (`pico_upstream_programs.py
 --package --zenohd`), each verdict line also written to `OUT/report/summary.md`.
@@ -48,10 +48,10 @@ The width and the programs come from the caller's environment, since a declared 
 arguments: `WZ_PICO_ARCH` (`x64`, the default, or `x86`) and `WZ_PICO_PROGRAMS`, the arguments of
 `pico_upstream_programs.py` after the package and the router, split as a shell splits words
 (`--only c11/z_sub`); the run names the package and the router itself, so those two are refused there.
-`WZ_PICO_PROFILE_FILE` has a run that builds the release package (`--run`, `--build-into`, `--run-split`) build
+`WZ_PICO_PROFILE_FILE` has a run that builds the package (`--run`, `--build-into`, `--run-split`) build
 it of a profile kept outside this tree in place of `host-peer-ext-admin`: the place
 `python3 scripts/lib/profile_input.py --carry PATH --abi pico` printed, whose file bx sends as the declared input
-`profile-file`, so the package a repository that ships it builds is judged by its regression test here. A run
+`profile-file`, so the package a repository that keeps it builds is judged by its regression test here. A run
 that builds no package of it (a size, a fuzzed library, a play of programs built before) refuses it. What they
 get wrong that needs no library to tell (a scenario of no such name, ports, groups) is refused before anything is
 installed or built (`pico_upstream_programs.py --check-arguments`).
@@ -69,9 +69,9 @@ and no `.git` is told by `WZ_BUILD_SOURCE`, so the caller states it:
 
 and a run told nothing, or of a tree with a change where it reads sizes, is refused before it builds.
 
-`--run-size` reads the release DLL's row of `deploy/pico_host_ceiling.json` of one width, as the
+`--run-size` reads the all-doors DLL's row of `deploy/pico_host_ceiling.json` of one width, as the
 Platform workflow's `package-windows` and `package-windows-single-thread` jobs read it: it builds the
-package of one threading arm a release ships (`--profile`, one of `SIZE_PROFILES`, the multi-threaded
+package of one threading arm a host profile builds (`--profile`, one of `SIZE_PROFILES`, the multi-threaded
 one when not given), plans the same build of zenoh-pico from it (`--size-plan`), builds that with MSVC
 (`scripts/host-bench/windows/size_ceiling.ps1`) and grades the DLL by its row (`--size-judge`): two
 builds, and nothing else. `--run-size-features` makes the multi-threaded arm's reading the same way and
@@ -87,7 +87,7 @@ Windows machine reads it.
 over it, and tests it, as the Platform workflow's `package-windows` job does for that form: no program of
 zenoh-pico is run on it, so it takes no `WZ_PICO_PROGRAMS`.
 
-`--run-repro` builds the release package of `host-peer-ext-admin` of one width twice in OUT, in the one
+`--run-repro` builds the package of `host-peer-ext-admin` of one width twice in OUT, in the one
 target directory of the checkout, its `pico-nostd` (where the package's library is built) emptied before
 each build, and holds the two builds' outputs to each other byte for byte
 (`pico_windows_package.py --compare-builds`): the package's zip and files, the kept symbols and their zip.
@@ -141,10 +141,10 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LIB = ROOT / "scripts" / "lib"
-#: The release profile whose package without `std` the hosted job runs the programs on.
+#: The host profile whose package without `std` the hosted job runs the programs on.
 PROFILE = "host-peer-ext-admin"
 ARCHES = ("x64", "x86")
-#: The profiles whose DLLs `--run-size` reads, each a release's library, the multi-threaded arm's first:
+#: The profiles whose DLLs `--run-size` reads, each a package's library, the multi-threaded arm's first:
 #: `--run-size-features` reads over its reading alone (`pico_windows_package.features_arm_refusal`).
 SIZE_PROFILES = (PROFILE, "host-peer-ext-admin-st")
 #: The arguments the run gives `pico_upstream_programs.py` itself.
@@ -172,7 +172,7 @@ NIGHTLY_PINS = ROOT / "crates" / "wz-fuzz" / "rust-toolchain.toml"
 NIGHTLY_RE = re.compile(r'^channel = "(nightly-[0-9]+-[0-9]+-[0-9]+)"', re.MULTILINE)
 #: What a caller asks a fuzzed run by; bx.toml's `[env] pass` hands both to the machine.
 FUZZ_PROFILE, FUZZ_SECONDS = "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS"
-#: The profile kept outside this tree a run that builds the release package builds it of, in place of
+#: The profile kept outside this tree a run that builds the package builds it of, in place of
 #: `PROFILE`: the place `profile_input.py --carry` printed, whose file bx sends as the input `profile-file`.
 PROFILE_FILE = "WZ_PICO_PROFILE_FILE"
 #: The builds a run of the performance matrix measures as arm W: zenoh-pico's own default build in wz, and the same
@@ -342,7 +342,7 @@ def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tu
 
 def package_profile(env: dict, root: pathlib.Path = ROOT) -> tuple[str, str]:
     """The option of `pico_windows_package.py --build` and its value that name the profile a run that builds
-    the release package builds it of: `PROFILE` where the caller names no file (`PROFILE_FILE`), and
+    the package builds it of: `PROFILE` where the caller names no file (`PROFILE_FILE`), and
     otherwise that file, which is one `profile_input.py --carry` put in this checkout
     (`profile-input/<ID>.conf`, the place bx sends it to) and a profile kept outside this tree
     (`profile_input.given`) of the pico ABI, refused before the build by the header its build would refuse
@@ -395,7 +395,7 @@ def report_into(report: pathlib.Path, env: dict) -> None:
 def size_steps(python: pathlib.Path, built: pathlib.Path, work: pathlib.Path, linker: pathlib.Path,
                features: bool) -> list[list]:
     """The commands that read a size of the package `built` under `work`, each needed by the next: those
-    that make the reading, and the one that grades it, the release DLL's row or, with `features`, the rows
+    that make the reading, and the one that grades it, the all-doors DLL's row or, with `features`, the rows
     of the like-for-like library and of what stands over it."""
     packager = LIB / "pico_windows_package.py"
     plan, reading = work / "plan.json", work / "reading"
@@ -410,7 +410,7 @@ def size_steps(python: pathlib.Path, built: pathlib.Path, work: pathlib.Path, li
 
 def toolchain_linker(sysroot: str, version: str) -> pathlib.Path:
     """The `lld-link` of the Rust toolchain at `sysroot` whose `rustc -vV` says `version`: the linker the
-    release DLL is linked with, so its reference is linked by it as well."""
+    all-doors DLL is linked with, so its reference is linked by it as well."""
     host = re.search(r"^host: (\S+)$", version, re.MULTILINE)
     if host is None:
         raise Refusal("rustc -vV names no host")
@@ -418,7 +418,7 @@ def toolchain_linker(sysroot: str, version: str) -> pathlib.Path:
 
 
 def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
-    """`--run-size` of the release profile `profile`, or with `features` `--run-size-features`."""
+    """`--run-size` of the host profile `profile`, or with `features` `--run-size-features`."""
     arch = arch_of(os.environ)
     no_profile_file(os.environ, "--run-size-features" if features else "--run-size")
     if os.environ.get("WZ_PICO_PROGRAMS"):
@@ -461,7 +461,7 @@ def repro_compare(python: pathlib.Path, first: pathlib.Path, second: pathlib.Pat
 
 
 def run_repro(out: pathlib.Path) -> int:
-    """`--run-repro`: 0 where two builds of the release package in one target directory are the
+    """`--run-repro`: 0 where two builds of the package in one target directory are the
     same bytes."""
     arch = arch_of(os.environ)
     no_profile_file(os.environ, "--run-repro")
@@ -493,11 +493,11 @@ def run_repro(out: pathlib.Path) -> int:
 
 
 def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str, form: str = "single") -> pathlib.Path:
-    """The release package of `arch` in `form`, of the profile its caller names (`package_profile`), built in
+    """The package of `arch` in `form`, of the profile its caller names (`package_profile`), built in
     `out` and passed by its regression test."""
     built = built_package(python, env, out / "package", package_profile(env), arch, form)
     if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
-        raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
+        raise Refusal("the package failed its regression test, so its DLL is not one the package carries")
     return built
 
 
@@ -743,7 +743,7 @@ def not_ignored(places: list[str], rules: str) -> list[str]:
 def selftest() -> int:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import jobs as wz_jobs
-    import pico_windows_package  # (the release's profiles, which only this check reads)
+    import pico_windows_package  # (the host profiles, which only this check reads)
 
     ok = 0
     bad = 0
@@ -886,15 +886,15 @@ def selftest() -> int:
         expect("a tree the packager names no commit of is refused", True)
     sized = [size_steps(pathlib.Path("py"), pathlib.Path("p.zip"), pathlib.Path("w"), pathlib.Path("l.exe"), features)
              for features in (False, True)]
-    expect("the release DLL's row is read without a library built over it, and the table without that row",
+    expect("the all-doors DLL's row is read without a library built over it, and the table without that row",
            [[str(argv[2]) for argv in steps if argv[0] == pathlib.Path("py")] for steps in sized]
            == [["--size-plan", "--size-judge"], ["--size-plan", "--size-features"]], sized)
     declared = bx_commands((ROOT / "bx.toml").read_text(encoding="utf-8"))
     asked = [(name, shlex.split(command["run"])[3:]) for name, command in declared.items()
              if "pico_upstream_windows_run.py --run-size" in command.get("run", "")]
     read = [parsed(words) for _, words in asked]
-    # Red when an arm a release ships has no command that reads its size, or one command reads two things.
-    expect("bx.toml declares one command for each release profile's row and one for the table, each with "
+    # Red when an arm a host profile builds has no command that reads its size, or one command reads two things.
+    expect("bx.toml declares one command for each host profile's row and one for the table, each with "
            "an output of its own it brings the report of back",
            [args.profile for args in read if args.run_size is not None] == list(SIZE_PROFILES)
            and SIZE_PROFILES == pico_windows_package.RELEASE_PROFILES
@@ -1023,9 +1023,9 @@ def selftest() -> int:
            and split.get("artifacts") == f'["{words[4]}/package", "{words[4]}/report"]', split)
     import profile_input
 
-    # Red when a run that builds the release package builds another profile than the first release one
+    # Red when a run that builds the package builds another profile than the first host one
     # where its caller names no file, or builds of a file that is not the one bx sent.
-    expect("a run its caller names no profile file builds the first release profile",
+    expect("a run its caller names no profile file builds the first host profile",
            package_profile({}) == (profile_input.REGISTERED, PROFILE), package_profile({}))
     with tempfile.TemporaryDirectory() as scratch:
         root = pathlib.Path(scratch)
@@ -1084,7 +1084,7 @@ def selftest() -> int:
     building = {name: command for name, command in declared.items()
                 if re.search(r"pico_upstream_windows_run\.py --(build-into|run-split|run) ", command.get("run", ""))
                 and "--built" not in command.get("run", "")}
-    expect("each command that builds the release package takes the profile file bx sends it",
+    expect("each command that builds the package takes the profile file bx sends it",
            set(building) == {"pico-upstream-windows", "pico-upstream-windows-programs", "pico-split-windows"}
            and all(command.get("untracked_inputs") == f'["{profile_input.CARRIED_INPUT}"]'
                    for command in building.values()), {n: c.get("untracked_inputs") for n, c in building.items()})
@@ -1183,7 +1183,7 @@ def selftest() -> int:
 
 
 def parsed(argv: list[str]) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="zenoh-pico's programs on the release DLL on a Windows host (module doc).")
+    ap = argparse.ArgumentParser(description="zenoh-pico's programs on the all-doors DLL on a Windows host (module doc).")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--build-into", type=pathlib.Path, metavar="OUT")
@@ -1195,14 +1195,14 @@ def parsed(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--run-fuzz", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-perf", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
-    ap.add_argument("--profile", choices=SIZE_PROFILES, help="the release profile --run-size reads")
+    ap.add_argument("--profile", choices=SIZE_PROFILES, help="the host profile --run-size reads")
     ap.add_argument("--built", type=pathlib.Path, metavar="DIR", help="where the programs --run plays were built")
     ap.add_argument("--width", choices=ARCHES, help="the width --run-perf measures")
     args = ap.parse_args(argv)
     if args.built is not None and args.run is None:
         ap.error("--built is --run's: every other mode builds what it reads")
     if args.profile is not None and args.run_size is None:
-        ap.error("--profile is --run-size's: every other mode reads the first release profile")
+        ap.error("--profile is --run-size's: every other mode reads the first host profile")
     if (args.width is None) != (args.run_perf is None):
         ap.error("--width is --run-perf's, and --run-perf names the width it measures")
     args.profile = args.profile or PROFILE

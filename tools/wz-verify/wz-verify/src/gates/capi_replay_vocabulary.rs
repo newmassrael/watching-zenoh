@@ -277,7 +277,7 @@ fn problems(corpus: &Corpus, root: &str) -> Result<(Vec<String>, String), String
         }
         problems.push(format!(
             "{ABI_NAME} exports `{name}` and {HEADER_NAME} does not define it. The header is \
-             what a linking product reads, and it is the only one of the two that ships."
+             what a linking program reads, and it is the only one of the two it can see."
         ));
     }
     for name in twins.difference(&defines) {
@@ -463,8 +463,8 @@ mod tests {
                 "Mutation::Drop has no `#define WZ_REPLAY_MUTATION_DROP` in wz_replay.h. A C \
                  consumer will receive that value and its header does not name it.",
                 "lib.rs exports `WZ_REPLAY_MUTATION_DROP` and wz_replay.h does not define it. \
-                 The header is what a linking product reads, and it is the only one of the two \
-                 that ships.",
+                 The header is what a linking program reads, and it is the only one of the two \
+                 it can see.",
             ]
         );
     }

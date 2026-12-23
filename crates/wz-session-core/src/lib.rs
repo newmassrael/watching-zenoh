@@ -35,7 +35,7 @@
 // Decision D2 of docs/session-lifecycle-intent.md: a lifecycle verb is accepted
 // only from a peer whose key a secure channel proved, so a build with no such
 // channel has no peer it could accept one from. It fails here, closed, rather
-// than shipping a destructive verb that every caller is refused.
+// than carrying a destructive verb that every caller is refused.
 #[cfg(all(feature = "session-close-ingress", not(feature = "secure-channel")))]
 compile_error!(
     "wz-session-core: `session-close-ingress` (the session lifecycle verbs) needs \
@@ -78,7 +78,7 @@ compile_error!(
 // `Box` named by code that profile compiles is refused here, by the compiler, and is
 // not left for the image's link to find. A unit test links std (below), so the test build of
 // that profile has the allocator anyway and its tests name `alloc` as every other build's do;
-// the library that profile ships is the build without `test`, which still refuses it (Layer G and
+// the library of that profile is the build without `test`, which still refuses it (Layer G and
 // the no-default-features clippy of this crate build exactly that).
 #[cfg(any(feature = "alloc", test))]
 extern crate alloc;

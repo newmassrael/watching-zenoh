@@ -18,7 +18,7 @@ TWO OPERATORS, BECAUSE A LEG HAS TWO WAYS TO BE WRONG (R311y727, N16).
     capture raises the leg. This asks: does anything notice when the reason
     starts being reported by captures that are FINE?
 
-R311y726 shipped only the first and wrote the gap down: a guard that is too wide
+R311y726 landed only the first and wrote the gap down: a guard that is too wide
 -- `>= 0` where `> 0` was meant, or a counter read off the wrong plane -- keeps
 its push, keeps raising the reason on the fixtures that trip it, and walks
 through a severing sweep untouched. The defect it hides is the worse-reading

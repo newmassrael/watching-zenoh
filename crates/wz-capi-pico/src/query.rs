@@ -1822,7 +1822,7 @@ mod tests {
     /// The cached views must point at THIS marshal's own fields — the address
     /// invariant `bind` exists to establish.
     ///
-    /// Regression gate for the bug an earlier cut shipped: `QueryMarshal::new`
+    /// Regression gate for the bug an earlier cut carried: `QueryMarshal::new`
     /// bound `loaned_payload.handle` to `&self.payload` — the address of the
     /// `Vec` STRUCT — and then returned `Self` BY VALUE, so the handle pointed
     /// into `new`'s dead frame and `z_query_payload` handed C a `Vec`

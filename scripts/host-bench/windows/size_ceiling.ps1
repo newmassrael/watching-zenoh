@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 <#
-The size of the pico C ABI's release DLL against zenoh-pico on Windows (docs/upstream-parity.md D9):
+The size of the pico C ABI's all-doors DLL against zenoh-pico on Windows (docs/upstream-parity.md D9):
 the half of the reading only a Windows host can make, zenoh-pico built with MSVC as the plan says.
 'pico_windows_package.py --size-plan' makes the plan from a package zip, and
 'pico_windows_package.py --size-judge' grades what this leaves. It runs in Windows PowerShell 5.1 and
@@ -30,7 +30,7 @@ plan by hand installs that CMake first on PATH with
 python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt.
 
 -Linker is the lld-link.exe of the Rust toolchain the package was built with (the pin of
-rust-toolchain.toml; under its sysroot, lib\rustlib\<host>\bin\gcc-ld\lld-link.exe). The release DLL
+rust-toolchain.toml; under its sysroot, lib\rustlib\<host>\bin\gcc-ld\lld-link.exe). The all-doors DLL
 is linked by that linker and no library of Visual Studio (crates/.cargo/capi-nostd.toml), so the
 reference is linked by it as well, MSBuild given it for every link (LinkToolExe, LinkToolPath): the
 judge holds both DLLs to one linker. Its version is part of the reading's toolchain.

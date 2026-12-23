@@ -11,6 +11,21 @@ pub(super) fn span(bytes: usize) -> (Vec<u128>, NonNull<u8>) {
     (memory, at)
 }
 
+/// The allocator over the span of `bytes` bytes at `at`, its control at the span's front and its
+/// area the rest, as a holder of one span lays it.
+///
+/// # Safety
+/// As [`Tlsf::new`]'s, for the span.
+pub(super) unsafe fn laid<const SLI: u32, const SHIFT: u32>(
+    at: NonNull<u8>,
+    bytes: usize,
+) -> Option<Tlsf<SLI, SHIFT>> {
+    let control = Tlsf::<SLI, SHIFT>::control_bytes(bytes);
+    let area = bytes.checked_sub(control)?;
+    // SAFETY: the caller's: the area is the span past its control, apart from it.
+    unsafe { Tlsf::new(at, at.add(control), area) }
+}
+
 fn free_blocks<const SLI: u32, const SHIFT: u32>(tlsf: &Tlsf<SLI, SHIFT>) -> Vec<(usize, usize)> {
     let mut blocks = Vec::new();
     tlsf.each_free(|at, bytes| blocks.push((at, bytes)));
@@ -28,7 +43,7 @@ fn offset<const SLI: u32, const SHIFT: u32>(tlsf: &Tlsf<SLI, SHIFT>, place: NonN
 fn a_take_and_its_give_leave_one_free_block() {
     let (_memory, at) = span(4096);
     // SAFETY: the span is the test's, alive to its end.
-    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 4096) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
     let area = tlsf.area_bytes();
     assert_eq!(tlsf.free_bytes(), area);
     let (place, bytes) = tlsf.take(100).expect("a block");
@@ -45,7 +60,7 @@ fn a_take_and_its_give_leave_one_free_block() {
 fn a_give_joins_the_free_block_after_before_and_both() {
     let (_memory, at) = span(4096);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 4096) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
     let area = tlsf.area_bytes();
     let [a, b, c] = [64, 64, 64].map(|bytes| tlsf.take(bytes).expect("a block").0);
     // SAFETY: blocks this allocator handed out, each given once.
@@ -72,7 +87,7 @@ fn a_give_joins_the_free_block_after_before_and_both() {
 fn every_block_is_walked_in_the_order_they_lie() {
     let (_memory, at) = span(1024);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<2, 1>::new(at, 1024) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<2, 1>(at, 1024) }.expect("an allocator");
     let area = tlsf.area_bytes();
     let [a, b, c] = [64, 48, 96].map(|bytes| tlsf.take(bytes).expect("a block").0);
     // SAFETY: a block this allocator handed out.
@@ -101,7 +116,7 @@ fn every_block_is_walked_in_the_order_they_lie() {
 fn gathering_leaves_one_free_block_between_the_blocks_that_stay() {
     let (_memory, at) = span(1024);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<2, 1>::new(at, 1024) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<2, 1>(at, 1024) }.expect("an allocator");
     let area = tlsf.area_bytes();
     let holder = 1 << (usize::BITS - 1);
     let sizes = [64usize, 48, 96, 32, 80, 48, 64];
@@ -162,17 +177,29 @@ fn gathering_leaves_one_free_block_between_the_blocks_that_stay() {
     assert_eq!(free_blocks(&tlsf), [(0, area)]);
 }
 
-/// Turned red by an area or a base that is not where the span's blocks and the span itself start.
+/// The area starts on its first granule and the base is where the control was laid; a control not
+/// aligned to its words is refused. Turned red by an area that is not where the blocks start, or a
+/// base that is not the control's.
 #[test]
-fn the_area_is_where_the_blocks_start_and_the_base_where_the_span_does() {
+fn the_area_starts_on_a_granule_and_the_base_is_the_control() {
     let (_memory, at) = span(1024);
-    // SAFETY: the span past a word is inside the memory.
-    let skewed = unsafe { at.add(8) };
+    // SAFETY: a word and a byte past the span's start are inside it.
+    let (control, unaligned) = unsafe { (at.add(4), at.add(1)) };
+    let bytes = Tlsf::<2, 1>::control_bytes(1024);
+    // SAFETY: the control's bytes and the area after them lie in the test's span, apart.
+    let mut tlsf = unsafe { Tlsf::<2, 1>::new(control, control.add(bytes), 1024 - bytes - 4) }
+        .expect("an allocator");
+    assert_eq!(tlsf.base(), control);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<2, 1>::new(skewed, 1016) }.expect("an allocator");
-    // SAFETY: as above.
-    assert_eq!(tlsf.base(), unsafe { at.add(GRANULE) }, "the next granule");
+    assert_eq!(
+        tlsf.area(),
+        unsafe { at.add(bytes + GRANULE) },
+        "the next granule"
+    );
     assert_eq!(tlsf.take(1).map(|(at, _)| at), Some(tlsf.area()));
+    // SAFETY: as above.
+    let refused = unsafe { Tlsf::<2, 1>::new(unaligned, at.add(512), 512) };
+    assert!(refused.is_none(), "a control not aligned to its words");
 }
 
 /// Turned red by a least block other than 32 bytes or a take of no bytes that takes one.
@@ -180,7 +207,7 @@ fn the_area_is_where_the_blocks_start_and_the_base_where_the_span_does() {
 fn the_least_block_is_32_bytes_and_no_bytes_take_nothing() {
     let (_memory, at) = span(1024);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<2, 0>::new(at, 1024) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<2, 0>(at, 1024) }.expect("an allocator");
     let free = tlsf.free_bytes();
     assert_eq!(tlsf.take(0), None);
     assert_eq!(tlsf.free_bytes(), free);
@@ -194,7 +221,7 @@ fn the_least_block_is_32_bytes_and_no_bytes_take_nothing() {
 fn a_request_the_search_skips_is_taken_from_its_own_list() {
     let (_memory, at) = span(8192);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 8192) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<3, 0>(at, 8192) }.expect("an allocator");
     // 17 granules: class [16, 18), which a search for 17 skips for the class from 18.
     let (lone, _) = tlsf.take(17 * GRANULE).expect("a block");
     let (_guard, _) = tlsf.take(LEAST_BLOCK).expect("a block");
@@ -218,7 +245,7 @@ fn a_request_the_search_skips_is_taken_from_its_own_list() {
 fn a_give_of_no_block_or_of_a_free_one_changes_nothing() {
     let (_memory, at) = span(2048);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 2048) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<3, 0>(at, 2048) }.expect("an allocator");
     let (place, _) = tlsf.take(64).expect("a block");
     let (_other, _) = tlsf.take(64).expect("a block");
     let free = tlsf.free_bytes();
@@ -239,7 +266,7 @@ fn a_give_of_no_block_or_of_a_free_one_changes_nothing() {
 fn the_holders_bits_are_not_the_size() {
     let (_memory, at) = span(2048);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 2048) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<3, 0>(at, 2048) }.expect("an allocator");
     let area = tlsf.area_bytes();
     let (place, bytes) = tlsf.take(48).expect("a block");
     let holder = 0b1011usize << (usize::BITS - HOLDER_BITS);
@@ -261,7 +288,7 @@ fn the_holders_bits_are_not_the_size() {
 fn a_block_taken_holding_bits_carries_only_the_holders_bits() {
     let (_memory, at) = span(2048);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<2, 1>::new(at, 2048) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<2, 1>(at, 2048) }.expect("an allocator");
     let area = tlsf.area_bytes();
     let holder = 0b1001usize << (usize::BITS - HOLDER_BITS);
     let (place, bytes) = tlsf
@@ -283,7 +310,7 @@ fn a_block_taken_holding_bits_carries_only_the_holders_bits() {
 fn a_held_blocks_word_keeps_its_holders_bits_when_its_neighbour_frees() {
     let (_memory, at) = span(2048);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<2, 1>::new(at, 2048) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<2, 1>(at, 2048) }.expect("an allocator");
     let area = tlsf.area_bytes();
     let [a, b] = [64, 64].map(|bytes| tlsf.take(bytes).expect("a block").0);
     let holder = 0b0110usize << (usize::BITS - HOLDER_BITS);
@@ -302,19 +329,128 @@ fn a_held_blocks_word_keeps_its_holders_bits_when_its_neighbour_frees() {
     assert_eq!(free_blocks(&tlsf), [(0, area)]);
 }
 
-/// The control is carved from the span, in whole granules: what the design states for the
-/// default payload memory (`docs/size/steps/payload-arena.md` 3.3). Turned red by a control laid
-/// beside the span or sized otherwise.
+/// The control is sized by the area, in whole granules: what the design states for the default
+/// payload memory (`docs/size/steps/payload-arena.md` 3.3), and an area laid apart from it is
+/// every byte it was handed. Turned red by a control sized otherwise, or an area cut by it.
 #[test]
-fn the_control_is_carved_from_the_span() {
+fn the_control_is_sized_by_the_area_and_lies_apart_from_it() {
     assert_eq!(Tlsf::<3, 0>::control_bytes(137_024), 432);
     assert_eq!(Tlsf::<2, 0>::control_bytes(137_024), 272);
     assert_eq!(Tlsf::<3, 2>::control_bytes(137_024), 368);
     assert_eq!(Tlsf::<3, 0>::control_bytes(1_040), 192);
+    let (_control, control) = span(432);
     let (_memory, at) = span(137_024);
+    // SAFETY: two spans of the test's, apart.
+    let tlsf = unsafe { Tlsf::<3, 0>::new(control, at, 137_024) }.expect("an allocator");
+    assert_eq!(tlsf.area_bytes(), 137_024);
+    assert_eq!(tlsf.free_bytes(), 137_024);
+}
+
+/// Laying the allocator writes its control and nothing of its area, and a take writes the head of
+/// the block it cuts and nothing past it. Turned red by a free block laid over the area when the
+/// allocator is made, or a cut that writes the tail it leaves.
+#[test]
+fn laying_the_allocator_writes_nothing_in_its_area() {
+    const MARK: u8 = 0x5A;
+    let (_memory, at) = span(4096);
+    // SAFETY: the span is the test's, 4,096 bytes of it.
+    unsafe { at.as_ptr().write_bytes(MARK, 4096) };
+    // SAFETY: as above, alive to the test's end.
+    let mut tlsf = unsafe { laid::<2, 1>(at, 4096) }.expect("an allocator");
+    let area = |tlsf: &Tlsf<2, 1>| {
+        // SAFETY: the area lies in the span, which the test reads alone.
+        unsafe { core::slice::from_raw_parts(tlsf.area().as_ptr(), tlsf.area_bytes()) }.to_vec()
+    };
+    assert!(
+        area(&tlsf).iter().all(|&byte| byte == MARK),
+        "no byte of the area"
+    );
+    let (block, bytes) = tlsf.take(100).expect("a block");
+    assert_eq!(offset(&tlsf, block), 0);
+    let written = area(&tlsf);
+    assert!(
+        written[bytes..].iter().all(|&byte| byte == MARK),
+        "nothing past the block"
+    );
+}
+
+/// A block cut from the tail and given back after the free block before it is joined with that
+/// block and both go back to the tail: no free block is left on a list and the tail starts where
+/// they did. Turned red by a give that lays the joined block on a list beside the tail, or that
+/// leaves the block before it out.
+#[test]
+fn a_block_cut_from_the_tail_goes_back_to_it_with_the_free_block_before() {
+    let (_memory, at) = span(4096);
     // SAFETY: as above.
-    let tlsf = unsafe { Tlsf::<3, 0>::new(at, 137_024) }.expect("an allocator");
-    assert_eq!(tlsf.area_bytes(), 137_024 - 432);
+    let mut tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    let [a, b, c] = [64, 96, 64].map(|bytes| tlsf.take(bytes).expect("a block").0);
+    // SAFETY: blocks this allocator handed out, each given once.
+    unsafe {
+        assert!(tlsf.give(b).is_some());
+        assert_eq!(
+            free_blocks(&tlsf),
+            [(64, 96), (224, area - 224)],
+            "b on a list"
+        );
+        assert!(tlsf.give(c).is_some());
+    }
+    assert_eq!(
+        free_blocks(&tlsf),
+        [(64, area - 64)],
+        "b and c back in the tail"
+    );
+    assert_eq!(tlsf.largest_free(), area - 64);
+    // SAFETY: as above.
+    unsafe { assert!(tlsf.give(a).is_some()) };
+    assert_eq!(free_blocks(&tlsf), [(0, area)]);
+    assert_eq!(tlsf.free_bytes(), area);
+}
+
+/// With the tail spent a take is answered from the free lists alone, and refused when no free block
+/// holds it. Turned red by a take that reads past the tail's end, or a refusal while a free block
+/// holds the request.
+#[test]
+fn a_take_past_a_spent_tail_is_answered_by_the_lists() {
+    let (_memory, at) = span(2048);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { laid::<3, 0>(at, 2048) }.expect("an allocator");
+    let (first, _) = tlsf.take(128).expect("a block");
+    let (_guard, _) = tlsf.take(LEAST_BLOCK).expect("a block");
+    let rest = tlsf.free_bytes();
+    let (_rest, bytes) = tlsf.take(rest).expect("the tail, whole");
+    assert_eq!(bytes, rest);
+    assert_eq!(tlsf.free_bytes(), 0);
+    assert_eq!(tlsf.take(1), None, "nothing free");
+    // SAFETY: a block this allocator handed out, given once.
+    assert!(unsafe { tlsf.give(first) }.is_some());
+    assert_eq!(tlsf.take(256), None, "no free block holds it");
+    assert_eq!(tlsf.take(128).map(|(place, _)| place), Some(first));
+}
+
+/// A cut from the tail and a give back to it take as many steps whatever the area's size and the
+/// blocks before the tail: no walk of the tail or of the blocks. Turned red by a take or a give
+/// whose steps grow with the area or with the blocks held.
+#[test]
+fn a_cut_from_the_tail_and_its_give_take_constant_steps() {
+    let steps = |bytes: usize, held: usize| {
+        let (_memory, at) = span(bytes);
+        // SAFETY: as above.
+        let mut tlsf = unsafe { laid::<2, 1>(at, bytes) }.expect("an allocator");
+        for _ in 0..held {
+            tlsf.take(LEAST_BLOCK).expect("a block");
+        }
+        let before = tlsf.steps;
+        let (block, _) = tlsf.take(64).expect("a block");
+        let take = tlsf.steps - before;
+        // SAFETY: a block this allocator handed out, given once.
+        assert!(unsafe { tlsf.give(block) }.is_some());
+        (take, tlsf.steps - before - take)
+    };
+    let small = steps(4096, 0);
+    assert!(small.0 <= 2 && small.1 <= 2, "{small:?}");
+    assert_eq!(steps(4 << 20, 0), small);
+    assert_eq!(steps(4 << 20, 1000), small);
 }
 
 /// Turned red by a tag written for the block that ends the area, which no block after it reads,
@@ -326,7 +462,7 @@ fn the_block_that_ends_the_area_is_written_no_tag() {
     // SAFETY: the span is the test's, 4,096 bytes of it.
     unsafe { at.as_ptr().write_bytes(MARK, 4096) };
     // SAFETY: as above, alive to the test's end.
-    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 4096) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
     let marked = usize::from_ne_bytes([MARK; WORD]);
     let last_word = |tlsf: &Tlsf<3, 0>| {
         // SAFETY: the area's last word, inside the span and aligned, as the area is in granules.
@@ -375,7 +511,7 @@ fn model_check<const SLI: u32, const SHIFT: u32>(seed: u64) {
     const SPAN: usize = 64 * 1024;
     let (_memory, at) = span(SPAN);
     // SAFETY: as above.
-    let mut tlsf = unsafe { Tlsf::<SLI, SHIFT>::new(at, SPAN) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<SLI, SHIFT>(at, SPAN) }.expect("an allocator");
     let area = tlsf.area_bytes();
     let mut held: Vec<(usize, usize, NonNull<u8>)> = Vec::new();
     let mut draw = Draw(seed);

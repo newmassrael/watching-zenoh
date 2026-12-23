@@ -4962,7 +4962,7 @@ pub(crate) unsafe fn timestamp_hint_of(
 /// left it unread for a reason that y559 itself then dissolved: at the time
 /// this crate exported no constructor for a `z_source_info_t`, so no C program
 /// could build one to pass and wiring it would have been untestable surface.
-/// `z_source_info_new` shipped in the same round, so the justification expired
+/// `z_source_info_new` landed in the same round, so the justification expired
 /// with it — a residual is a claim with a date on it.
 ///
 /// A NULL pointer and pico's own null value (`_z_source_info_null` = all-zero,
@@ -5944,7 +5944,7 @@ pub unsafe extern "C" fn z_sample_payload(
 /// than merely nice to have: `z_reply_ok` hands the C side a
 /// `z_loaned_sample_t`, and R3a's `z_query_reply_del` can emit a Del reply, so
 /// without this accessor a C getter could not distinguish a delete reply from a
-/// Put carrying an empty payload. R1 shipped only `z_sample_keyexpr` /
+/// Put carrying an empty payload. R1 exported only `z_sample_keyexpr` /
 /// `z_sample_payload` because a pub/sub-only surface had no Del to observe
 /// (`z_delete` rides pico's `Z_FEATURE_PUBLICATION` gate and is still not
 /// exported), which left a hole the moment the two planes composed.

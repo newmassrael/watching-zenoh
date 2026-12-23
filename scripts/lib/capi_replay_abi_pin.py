@@ -28,7 +28,7 @@ Nothing is parsed out of source text, because a gate that reads the file its
 author just edited is pinning the edit rather than checking it:
 
   * the SYMBOL SET comes from `nm -D --defined-only` over the release cdylib —
-    the thing a consumer links, so a `#[no_mangle]` that LTO removed is absent
+    the thing a program links, so a `#[no_mangle]` that LTO removed is absent
     here too;
   * the REVISION comes from LOADING that cdylib and CALLING
     `wz_replay_abi_version()` through ctypes;

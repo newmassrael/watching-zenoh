@@ -23,7 +23,7 @@ So the link routes every `.eh_frame` input section into `.wz_eh_frame`, an outpu
 not loaded, at address 0, and drops `.eh_frame_hdr` (`wz-capi-pico/link/discard-unwind-tables.ld`):
 the loaded image is the one a discard of the tables gives, byte for byte. The package then moves
 that section into the debug file as `.debug_frame` (`debug_frame_of`), the section a debugger reads
-from a separate debug file (GDB reads no `.eh_frame` there), and the library ships without it.
+from a separate debug file (GDB reads no `.eh_frame` there), and the library is packaged without it.
 
 ## The conversion
 
@@ -48,11 +48,11 @@ the library's module is one is the code's and the triple's, so a library may hol
 
 ## The contract
 
-`contract_findings` holds a shipped library and its debug file to what this buys: the library
+`contract_findings` holds a packaged library and its debug file to what this buys: the library
 carries no `.eh_frame`, `.eh_frame_hdr` or routed section, and the debug file's `.debug_frame` is
 readable and covers every function of wz's own crates its symbol table names. `wz_package.py`
-refuses a release-form C library that breaks it. `--prove-debugger` is the proof that a debugger
-reads what the package writes: a probe library linked in the release form by GNU ld and by the
+refuses a package-form C library that breaks it. `--prove-debugger` is the proof that a debugger
+reads what the package writes: a probe library linked in the package form by GNU ld and by the
 toolchain's lld, packaged by `wz_package.strip_debug`, walked by GDB from a stop to `main` with
 its debug file, and, the control, not without it. It needs a C compiler and GDB, so it runs in a
 lane of its own (scripts/run-ci.sh, `layer_c1uw_unwind_frames_in_the_debug_file`).
@@ -356,13 +356,13 @@ def uncovered(functions: list[tuple[str, int]], described: list[Fde]) -> list[st
 
 
 def contract_findings(shipped: bytes, debug: bytes, wanted=names_own_crate) -> list[str]:
-    """What a library shipped without unwind tables and its debug file break of their contract:
+    """What a library packaged without unwind tables and its debug file break of their contract:
     the library loads no unwind table and carries no routed one, and the debug file describes the
     frames of every function of wz's own crates in a `.debug_frame` a debugger reads."""
     found = []
     for section in elf_facts.sections(shipped):
         if section.name in (".eh_frame", ".eh_frame_hdr", ROUTED_SECTION) and section.size:
-            found.append(f"the shipped library carries {section.name} ({section.size} bytes)")
+            found.append(f"the packaged library carries {section.name} ({section.size} bytes)")
     frame = section_of(debug, DEBUG_FRAME)
     if not frame:
         return found + ["the debug file has no .debug_frame"]
@@ -381,7 +381,7 @@ def contract_findings(shipped: bytes, debug: bytes, wanted=names_own_crate) -> l
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-#: The link script of the release form, the one the library is linked with.
+#: The link script of the package form, the one the library is linked with.
 LINK_SCRIPT = ROOT / "crates" / "wz-capi-pico" / "link" / "discard-unwind-tables.ld"
 #: A library whose frames a debugger can walk only by their descriptions: no frame pointer, and
 #: each function moves the stack pointer by its own amount.
@@ -424,7 +424,7 @@ def _walks_to_main(names: list[str]) -> bool:
 
 
 def prove_debugger() -> int:
-    """Link a probe library in the release form by GNU ld and by the toolchain's lld, package it
+    """Link a probe library in the package form by GNU ld and by the toolchain's lld, package it
     as the C library is packaged (`wz_package.strip_debug`), and hold the result to the contract
     (`contract_findings` on the probe's functions) and to GDB: with the debug file it walks from the
     stop to `main`; without it, the control, it does not. Then the same of what rustc writes
@@ -457,7 +457,7 @@ def prove_debugger() -> int:
             build_id = next((n.desc.hex() for n in elf_facts.notes(shipped.read_bytes())
                              if n.owner == "GNU" and n.kind == 3), None)
             if build_id is None:
-                findings.append("the shipped probe library has no build id")
+                findings.append("the packaged probe library has no build id")
             else:
                 placed = work / "debug" / ".build-id" / build_id[:2] / f"{build_id[2:]}.debug"
                 placed.parent.mkdir(parents=True)
@@ -497,7 +497,7 @@ pub extern "C" fn NAME(from: *const u8, n: usize) -> u8 {
 }
 """
 PROBE_MODULES = (("with_tables", []), ("without_tables", ["-C", "force-unwind-tables=no"]))
-#: The triples the release form links, each compiled for where the toolchain has its `core`.
+#: The triples the package form links, each compiled for where the toolchain has its `core`.
 PROBE_TRIPLES = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
 
 
@@ -511,7 +511,7 @@ def _readelf_frames(path: pathlib.Path) -> tuple[list[int], list[tuple[int, int]
 
 def prove_compiled() -> list[str]:
     """What is wrong with the packaging of a library whose frames rustc describes in both sections:
-    compiled by the toolchain, linked with the release form's script by its lld, stripped as a
+    compiled by the toolchain, linked with the package form's script by its lld, stripped as a
     package's library is (`wz_package.strip_debug`) and read again from its debug file, beside what
     readelf reads there."""
     import wz_package
@@ -703,10 +703,10 @@ def selftest() -> int:
     plain = elf_facts.build_elf([(".text", 1, b"\x90" * 16, None)])
     loaded = elf_facts.build_elf([(".eh_frame", 1, eh, None)])
     routed = elf_facts.build_elf([(ROUTED_SECTION, 1, eh, None)])
-    expect("a shipped library that loads or carries unwind tables breaks the contract",
+    expect("a packaged library that loads or carries unwind tables breaks the contract",
            any(".eh_frame (" in f for f in contract_findings(loaded, plain))
            and any(ROUTED_SECTION in f for f in contract_findings(routed, plain))
-           and not any("shipped" in f for f in contract_findings(plain, plain)))
+           and not any("packaged" in f for f in contract_findings(plain, plain)))
     expect("a debug file without a readable .debug_frame breaks the contract",
            contract_findings(plain, plain) == ["the debug file has no .debug_frame"]
            and "not readable" in contract_findings(plain, elf_facts.build_elf(

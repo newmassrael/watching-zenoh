@@ -4069,7 +4069,7 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
     // WHERE EACH OPTION OF A DESCRIBED SCHEMA IS DEFINED.
     //
     // A consumer that lists the options of a message to separate the general
-    // ones from a customer's own (a nanopb `max_size`, a vendor's tag) had only
+    // ones from an application's own (a nanopb `max_size`, a vendor's tag) had only
     // the name as the file spelled it. Revision 4 adds to every option row
     // `origin`: `{"class","name","package","file"}`, `class` one of `standard`
     // (a name written without parentheses), `extension` (a parenthesised name a

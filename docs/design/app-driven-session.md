@@ -44,7 +44,7 @@ Read on `f5814f3c6f`; the brief's facts were read on an older main and miss most
 | The step reads, keeps the lease, redials and hands out on the caller's thread; a lease that lapses between steps is redialled by the steps | `crates/wz-capi-coop/src/tests/step.rs` `a_lease_that_runs_out_between_steps_is_dialled_again_by_the_steps` and the four tests beside it |
 | The read task is the only thread the engine starts for a session | `crates/wz-capi-coop/src/engine.rs` `CoopEngine::start_reader` (the one `os::spawn` of the engine, called from `SessionDrive::start_read_task`) |
 | A time the program supplies (`zext_time_base_*`, `zext_config_set_time_base`), read at each step | `crates/wz-capi-pico/src/time_base.rs` module doc |
-| The release Windows DLL is the `host-peer-ext` preset on the cooperative engine over the system's own calls, multi-threaded arm | `configs/profiles/host-peer-ext.conf` (`CONFIG_WZ_ENGINE_COOP=y`), `scripts/lib/pico_windows_package.py` (the DLL is the cooperative engine; a tokio profile is refused) |
+| The package's Windows DLL is the `host-peer-ext` preset on the cooperative engine over the system's own calls, multi-threaded arm | `configs/profiles/host-peer-ext.conf` (`CONFIG_WZ_ENGINE_COOP=y`), `scripts/lib/pico_windows_package.py` (the DLL is the cooperative engine; a tokio profile is refused) |
 | A pico ABI test world over the program's transport, stepped from the test's thread | `crates/wz-capi-pico/src/sim_world.rs` |
 
 So the step door, the open option that leaves the read task off, one step body with two drivers,
@@ -65,7 +65,7 @@ and the dues served inside a step already exist. What does not exist:
    the session's keep-alive interval.
 4. **Stale text.** `zext.h` (the periodic run API section, "on Windows, the only engine") and
    `docs/periodic-run-api.md` ("so on Windows a session runs on the tokio engine") say the tokio
-   engine runs on Windows, which the release DLL no longer does.
+   engine runs on Windows, which the package DLL no longer does.
 
 ## 3. The mode, chosen at the open
 

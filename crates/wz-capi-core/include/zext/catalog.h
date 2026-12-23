@@ -50,7 +50,7 @@ typedef uint8_t zext_message_has_t;
  * for the pieces the other functions take, so one library serves every
  * deployment whose catalog it is given. The shape is the catalog's JSON
  * Schema, which a package of a build with the message-catalog capability
- * ships as config/message-catalog.schema.json.
+ * carries as config/message-catalog.schema.json.
  * Part of the unstable surface, and present only in a build with the
  * message-catalog capability; the functions that make a sender, a receiver or
  * supervision rows also need e2e-sender, e2e-receiver or e2e-supervision.
