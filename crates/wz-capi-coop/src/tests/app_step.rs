@@ -332,6 +332,7 @@ struct World {
     subject: Driven,
     peers: Vec<Driven>,
     clock: SetClock,
+    sim: Sim,
 }
 
 impl World {
@@ -347,6 +348,17 @@ impl World {
         owner_waits: bool,
         moves: impl Fn() -> Option<crate::ClockMovesWord>,
     ) -> Self {
+        Self::with_room([peers; 2], limits, policy, owner_waits, moves)
+    }
+
+    /// As [`Self::on_clock`], of a session with room for `room` peers, `peers` of them there.
+    fn with_room(
+        [peers, room]: [usize; 2],
+        limits: SessionLimits,
+        policy: SessionPolicy,
+        owner_waits: bool,
+        moves: impl Fn() -> Option<crate::ClockMovesWord>,
+    ) -> Self {
         let sim = Sim::new(SEED);
         let net = Arc::new(Net::default());
         let subject = Driven::open(
@@ -356,7 +368,7 @@ impl World {
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
-                    max_faces: peers + 1,
+                    max_faces: room + 1,
                     clock_moves: moves(),
                     ..config
                 })
@@ -370,27 +382,34 @@ impl World {
             subject,
             peers: Vec::new(),
             clock: sim.clock(),
+            sim,
         };
-        for peer in 0..peers {
-            world.peers.push(Driven::open(
-                &world.net,
-                &sim,
-                client_config()
-                    .with(|config| CoopConfig {
-                        zid: config_zid(0xc1 + peer as u8),
-                        redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
-                        clock_moves: moves(),
-                        ..config
-                    })
-                    .dial([AT]),
-                SessionPolicy::defaults(),
-                true,
-            ));
-            world.settles("a peer's link to come up", |world| {
-                world.subject.engine.faces_up() == peer + 1
-            });
+        for _ in 0..peers {
+            world.joins(moves());
         }
         world
+    }
+
+    /// One more peer dials the session reported on, whose link comes up.
+    fn joins(&mut self, clock_moves: Option<crate::ClockMovesWord>) {
+        let peer = self.peers.len();
+        self.peers.push(Driven::open(
+            &self.net,
+            &self.sim,
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1 + peer as u8),
+                    redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
+                    clock_moves,
+                    ..config
+                })
+                .dial([AT]),
+            SessionPolicy::defaults(),
+            true,
+        ));
+        self.settles("a peer's link to come up", |world| {
+            world.subject.engine.faces_up() == peer + 1
+        });
     }
 
     /// Whether bytes the program handed the session reported on wait in a link's queue.
@@ -832,6 +851,54 @@ fn a_short_step_finds_what_came_since_the_last() {
             "the steps after sample {sample}"
         );
     }
+}
+
+/// Once a look asked each link, the steps after it ask the one word of the links' marks, those that
+/// hand a sample out among them, until a link comes: the next look names it too, and its samples are
+/// handed out as the others' are. The CONTROLs are the samples, and that a look asked each link before.
+/// Turned red by bits kept past a wait gathered anew (`SessionWaits::MARKED` in `Session::seat_wait`),
+/// by a look that answers by them whatever the rows tell, whose sample from the later link never
+/// comes, and by a look that never leaves them. A build whose stacks keep a timer of their own asks
+/// each link at every look, as no row tells of one that moved.
+#[cfg(not(feature = "quic"))]
+#[test]
+fn a_step_asks_one_word_of_the_links_until_one_comes() {
+    let mut world = World::with_room(
+        [1, 2],
+        client_config().limits,
+        SessionPolicy::defaults(),
+        true,
+        || None,
+    );
+    let heard = world.subscribed();
+    let each = |world: &World| {
+        let takes = &world.subject.engine.takes;
+        takes.links_asked_each.load(Ordering::SeqCst)
+    };
+    let hands_out = |world: &World, peer: usize, sample: u8| {
+        world.peers[peer].put(&[sample]);
+        let _ = world.subject.step();
+        assert_eq!(
+            heard.lock().unwrap().last(),
+            Some(&sample),
+            "sample {sample}"
+        );
+    };
+    let asked = each(&world);
+    assert!(asked > 0, "CONTROL: a look asked each link");
+    for sample in 1..=3 {
+        hands_out(&world, 0, sample);
+        assert_eq!(short(&world.subject, 5), [5, 0], "after sample {sample}");
+    }
+    assert_eq!(each(&world), asked, "no link asked by itself since");
+    world.joins(None);
+    world.settles("the later link's declarations", |_| true);
+    assert!(each(&world) > asked, "a later link is asked by itself");
+    let asked = each(&world);
+    for sample in 4..=7 {
+        hands_out(&world, usize::from(sample) % 2, sample);
+    }
+    assert_eq!(each(&world), asked, "and no more once it was");
 }
 
 /// A step that finds nothing takes no seat, so it neither waits for a read nor turns one away. The

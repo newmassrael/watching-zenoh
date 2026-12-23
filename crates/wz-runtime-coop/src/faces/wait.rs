@@ -589,6 +589,13 @@ impl<W: wz_session_core::runtime_cell::WordCell> QuietKept<W> {
         (due_us != 0).then(|| (due_us, self.marks.load(Ordering::Acquire)))
     }
 
+    /// The bits of the last look kept, which stand past [`Self::clear`]: who holds the seat knows
+    /// whether they are still those of what the session waits on.
+    #[inline(always)]
+    pub fn marks(&self) -> u32 {
+        self.marks.load(Ordering::Relaxed)
+    }
+
     /// Whether a look of the due `due_us` is kept still, asked after everything else was read.
     #[inline(always)]
     pub fn stands(&self, due_us: u64) -> bool {

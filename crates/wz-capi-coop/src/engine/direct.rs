@@ -4156,6 +4156,10 @@ impl SessionWaits {
     /// after its pass answers (`Session::session_turn`).
     #[cfg(feature = "scout-answer")]
     const SCOUTS: Self = Self(1 << 4);
+    /// The bits the last look left (`Session::quiet`) are those of everything the entries in
+    /// `ReaderOwn::room` name, but the session's wake: from the look that asked each of them
+    /// (`Session::ask_each`) until a wait is gathered anew.
+    const MARKED: Self = Self(1 << 5);
 
     /// Whether any of `marks` is set.
     #[inline(always)]
@@ -11240,10 +11244,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a step bounded at nothing finds of the session, asked of its links' stack with no lock
-    /// and no wait gathered: each link's own word of what it holds
-    /// (`LinkWaits::holds`), and each row's dues and facts, as a gather reads them
-    /// (`Self::face_entries`). `ready` is left the rows whose links hold something, and `at` the
+    /// and no wait gathered. `ready` is left the rows whose links hold something, and `at` the
     /// clock the dues were read by, with how long from there nothing is due where nothing was found.
+    ///
+    /// Where the rows still tell what the entries of the last wait were read after, and the bits
+    /// of everything they name were read since (`SessionWaits::MARKED`), the one word of the links'
+    /// marks says it of them all, and a link that holds something is found by its entry. Elsewhere
+    /// each is asked (`Self::ask_each`).
     ///
     /// No input is lost between two steps that find nothing: a link's word stands from the input
     /// until a read leaves the link with none, so what this look came too early for the next one
@@ -11252,8 +11259,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// `StepFinds::Untold` wherever a gathered wait may find what these words do not tell: the
     /// session's entries are to be put anew, a row is lent to another read, a port or a dial's
-    /// answer came, a link waits for a buffer or for room, or the stack keeps no word of an entry.
-    /// The last stands as long as the entry does, so `own` keeps it and the steps after ask no more.
+    /// answer came, a link waits for a buffer or for room, the stack keeps no word of an entry, or
+    /// the rows tell something else than the last wait was gathered after.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     fn step_asks(
@@ -11263,8 +11270,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ready: &mut ReadyRows,
         at: &mut StepRead,
     ) -> StepFinds {
-        use wz_runtime_coop::faces::{row_wait, FaceEntry};
-        use wz_runtime_coop::session_drive::{LinkHolds, LinkWaits, WaitOn};
+        use wz_runtime_coop::session_drive::LinkWaits;
         #[cfg(test)]
         self.takes.links_asked.fetch_add(1, Ordering::Relaxed);
         if !lent.none() || !self.dial_opened.load(Ordering::Relaxed) {
@@ -11276,6 +11282,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Before anything is read: what is moved from here on is the next step's to ask.
         self.stirred.begin_look();
+        // A face the router does not read now is passed over as a lent one is.
+        #[cfg(feature = "router")]
+        let lent = self.gated_rows(lent);
+        // One reading a step: a look after the turn counts from the one the turn was made at, as
+        // the step's report does.
+        if at.now_us == 0 {
+            at.now_us = self.due.now_us();
+        }
+        if !own.waits.any(SessionWaits::MARKED) {
+            return self.ask_each(own, lent, ready, at);
+        }
+        let kept = self.quiet.marks();
+        let marked = self.rooms.waits().marks() & kept;
+        let (mut due_us, mut owed) = (u64::MAX, false);
+        match self.look_rows(lent, &mut due_us, &mut owed) {
+            Some(named) if named.is_told() && named == own.faces => {}
+            _ => return self.ask_each(own, lent, ready, at),
+        }
+        *ready = ReadyRows::none(0);
+        if marked != 0 {
+            let waits = self.rooms.waits();
+            for entry in own.room.iter() {
+                if waits.mark_of(entry.on).is_none_or(|bit| marked & bit == 0) {
+                    continue;
+                }
+                match entry.face_row().filter(|_| entry.input && !entry.room) {
+                    Some(row) => ready.insert(row),
+                    None => return StepFinds::Untold,
+                }
+            }
+            owed = true;
+        }
+        self.step_found(owed, due_us, at, Some(kept))
+    }
+
+    /// `Self::step_asks` of each link by itself (`LinkWaits::holds`), and of each row's dues and
+    /// facts as a gather reads them (`Self::face_entries`), whatever the last wait was gathered after.
+    /// It leaves the looks after it the bits of everything it asked (`SessionWaits::MARKED`) where
+    /// the entries of the last wait name the same. An entry the stack keeps no word of stands as
+    /// long as it does, so `own` keeps that it does and the steps after ask no more.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    fn ask_each(
+        &self,
+        own: &mut ReaderOwn,
+        lent: impl RowsLent,
+        ready: &mut ReadyRows,
+        at: &mut StepRead,
+    ) -> StepFinds {
+        use wz_runtime_coop::faces::{row_wait, FaceEntry, FacesNamed};
+        use wz_runtime_coop::session_drive::{LinkHolds, LinkWaits, WaitOn};
+        #[cfg(test)]
+        self.takes.links_asked_each.fetch_add(1, Ordering::Relaxed);
+        own.waits.set(SessionWaits::MARKED, false);
         let waits = self.rooms.waits();
         // The bits of everything asked, `None` once one is marked in no word.
         let mut marks = Some(0);
@@ -11296,19 +11356,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .set(SessionWaits::UNTOLD, holds == LinkHolds::Untold);
             return StepFinds::Untold;
         }
-        // A face the router does not read now is passed over as a lent one is.
-        #[cfg(feature = "router")]
-        let lent = self.gated_rows(lent);
         *ready = ReadyRows::none(0);
-        at.now_us = self.due.now_us();
         let mut due_us = u64::MAX;
         let mut owed = false;
+        let mut named = if lent.none() {
+            FacesNamed::NO_ROW
+        } else {
+            FacesNamed::UNTOLD
+        };
         for face in self.direct.walked().filter(|face| !lent.holds(face.at())) {
             if !face.words.read.marks.turned() {
+                let row = face.site.facts().at_rest(face.at());
+                named = named.and(row.at, row.told);
                 continue;
             }
-            let established = face.site.facts().read().established;
-            due_us = due_us.min(self.row_waits_until(face, established));
+            // The count before the entry, so a link told anew meanwhile leaves another.
+            let look = face.site.facts().look_row();
+            named = named.and(face.at(), look.told);
+            due_us = due_us.min(self.row_waits_until(face, look.established));
             owed |= Self::look_unwaited(face);
             match row_wait(face, face.at()) {
                 None => {}
@@ -11335,16 +11400,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
+        // A row passed over is another's to turn, whose give-back no word kept here tells, and a
+        // group's sends lower their row's due through a pointer to it alone (`RowWake`).
+        #[cfg(feature = "group")]
+        let marks = marks.filter(|_| !self.joins_groups);
+        let marks = marks.filter(|_| lent.none());
+        let found = self.step_found(owed, due_us, at, marks);
+        if marks.is_some() && matches!(found, StepFinds::Nothing) && named.is_told() {
+            if named != own.faces {
+                // The rows named other links to the last wait: one more gather names these, and the
+                // looks after it ask one word.
+                self.quiet.clear();
+                at.left_us = None;
+                return StepFinds::Untold;
+            }
+            own.waits.set(SessionWaits::MARKED, true);
+        }
+        found
+    }
+
+    /// What a look came to that found something `owed` a turn, or not, and the rows' earliest due
+    /// at `due_us`: where nothing is due yet, `at` is left how long, and the steps after it the look
+    /// (`Self::quiet`), where `marks` are the bits of everything it asked.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn step_found(
+        &self,
+        owed: bool,
+        due_us: u64,
+        at: &mut StepRead,
+        marks: Option<u32>,
+    ) -> StepFinds {
         let left_us = self.due_left_us(due_us, at.now_us);
         if owed || left_us == 0 {
             return StepFinds::Owed;
         }
         at.left_us = Some(left_us);
-        // A row passed over is another's to turn, whose give-back no word kept here tells, and a
-        // group's sends lower their row's due through a pointer to it alone (`RowWake`).
-        #[cfg(feature = "group")]
-        let marks = marks.filter(|_| !self.joins_groups);
-        if let Some(marks) = marks.filter(|_| lent.none()) {
+        if let Some(marks) = marks {
             self.quiet.keep(due_us, marks);
         }
         StepFinds::Nothing
@@ -12292,6 +12384,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *now_us = self.due.now_us();
             *now_us
         };
+        // The entries may be put anew from here on, and name what no look asked.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        own.waits.set(SessionWaits::MARKED, false);
         // The session's entries the last wait put are kept where nothing of them moved since.
         #[cfg(any(feature = "listen", feature = "group"))]
         let beside_kept = own.waits.any(SessionWaits::KEPT);
