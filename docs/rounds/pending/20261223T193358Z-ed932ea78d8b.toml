@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of the seat of a read team and its owners, of the order the session's lock and a face's place are taken in, and of a held place's answer owed to a client ran on host threads against the wall clock. They run in the simulated world now, or, where the order of two threads is the subject, under the model checker, which goes through every schedule of one preemption. A second search covers the read task's form of the give-back that the round of the driver's wake left without a test.
+'''
+changes = '''
+- wz-capi-coop tests/owned_faces.rs: seven tests of the owned faces in the world, in place of eight host tests of tests/listen_host.rs
+- wz-capi-coop tests/face_order.rs: the lock order in the world, one of its tests a model search
+- wz-capi-coop tests/link_interest.rs: a model search of the answer a held place owes, and tests/link_interest_host.rs is gone
+- wz-capi-coop tests/listen.rs: a model search of a face given back while the read task waits
+- wz-capi-coop engine.rs and engine/deliveries.rs: the test hooks that named the seat's thread are gone
+- docs/deterministic-tests: wall-clock-lines.tsv, system-layer.tsv, files.md and counting-tests.md give up the moved rows
+'''
+verification = '''
+- wz-capi-coop, all features, owned_faces, face_order, link_interest, listen_host and the two searches of a give-back by name: 79 passed, 0 failed, 1 ignored, rc 0
+- Clippy with warnings denied, all targets, all features, rc 0
+- The static gates pass, rc 0; the whole test suite was not run
+- No image is measured: outside the tests the engine loses code that only test builds compile
+'''
+carry = '''
+The mutations of the first forms of these tests ran on an earlier commit: a rank mark skipped, a tell left out, a call left to the seat, a face not given and a link's reader that is always the seat each turned their test red. The search of the read task's give-back has not been seen red: the mutation, the give-back without its row made due, waits for the fleet. Two judgements of tests/owned_faces.rs are named in their docs and not shown by a mutation: a row at rest kept by its owner, and a one-reader session's faces, which two places guard. Clippy of the default form was not run on this tip.
+'''
