@@ -214,8 +214,8 @@ impl<'a> SampleBody<'a> {
 }
 
 /// The room a cache admitted a put's sample to ([`CacheIn::check_room`]): the block taken for it
-/// in the cache's memory, which the put fills once it was sent ([`CacheIn::keep`]) or gives back
-/// when it fails after the admission ([`CacheIn::withdraw`]). A cache on the heap takes none.
+/// in the cache's memory, which the put fills before it is sent ([`CacheIn::keep`]) or gives back
+/// when it is refused its time ([`CacheIn::withdraw`]). A cache on the heap takes none.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "an admitted room is kept or withdrawn, or its block stays taken"]
 pub struct CacheRoom(Option<Reserved>);
@@ -481,7 +481,7 @@ impl CacheStore {
         Ok(CacheRoom::unreserved())
     }
 
-    /// Keep a sample a put published, with the stamps it went out with, letting the oldest go
+    /// Keep a sample a put publishes, with the stamps it goes out with, letting the oldest go
     /// when the cache is full.
     ///
     /// The record is made before the heap's lock is taken, and what the heap let go of is dropped

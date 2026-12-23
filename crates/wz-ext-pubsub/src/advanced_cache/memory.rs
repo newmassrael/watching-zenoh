@@ -219,15 +219,15 @@ impl CacheIn {
             .unwrap_or(Err(PublishError::ExceedsCacheRoom))
     }
 
-    /// Give back the room [`Self::check_room`] took for a put that failed after it and keeps
-    /// nothing.
+    /// Give back the room [`Self::check_room`] took for a put refused its time after it, which
+    /// keeps nothing.
     pub fn withdraw(&self, room: CacheRoom) {
         self.memory
             .get()
             .with_table(|table| self.rows.withdraw(table, room));
     }
 
-    /// Keep a sample a put published, with the stamps it went out with, in the room it was
+    /// Keep a sample a put publishes, with the stamps it goes out with, in the room it was
     /// admitted to, letting the cache's own oldest go past its depth.
     pub fn keep(
         &self,
