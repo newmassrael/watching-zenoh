@@ -7119,7 +7119,7 @@ where
     // SAFETY: the row's place holds no session (above), and is this join's alone while the look
     // that makes it holds the place.
     let params = params.write(&state.engine, unsafe {
-        kernel_params(face.session.place())
+        kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
     });
     let (held, actions) = transport.place_actions(
         opened,
@@ -14999,9 +14999,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key = state.engine.link_key()?;
         // SAFETY: the room holds no session (above), and the row's place is this making's alone
         // while the caller holds it.
-        let params = state
-            .engine
-            .link_params(key, unsafe { kernel_params(face.session.place()) });
+        let params = state.engine.link_params(key, unsafe {
+            kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
+        });
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = face.face_id(state).ok_or(TransportRefusal::NoEndpoint)?;
         #[cfg(any(feature = "listen", feature = "group"))]
