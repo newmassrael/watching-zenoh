@@ -16839,17 +16839,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether a get made now asks nobody because the session holds no transport, in a session
-    /// opened with [`OpenUntil::DialBegun`]: such a get is counted ([`Self::take_writes_not_sent`])
-    /// and the caller answers it as zenoh-pico answers a get with no one to ask. A transport is
-    /// what the batch doors ask of the session too (`wz_capi_port::SessionApi::has_transport`): a
-    /// link up, a port that listens or a group joined, so a session that only joins a group takes
-    /// a write once the group is joined, and, for a session that is not a client, a link that came
-    /// up once, so a peer takes a write after its last link is lost. A declaration is not a write:
-    /// the session's tables keep it, and the link that comes up is told it as a link that comes up
-    /// again is, unless a client's link was lost ([`Self::declaration_unlinked`]). `false` in any
-    /// other session. A put with no transport is the engine's to answer,
-    /// whoever drives the session (`Answer::Unlinked`).
+    /// Whether a get made now that asks none of the session's own queryables asks nobody because
+    /// the session holds no transport, in a session opened with [`OpenUntil::DialBegun`]: such a get
+    /// is counted ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a
+    /// get with no one to ask. A transport is what the batch doors ask of the session too
+    /// (`wz_capi_port::SessionApi::has_transport`): a link up, a port that listens or a group
+    /// joined, so a session that only joins a group takes a write once the group is joined, and, for
+    /// a session that is not a client, a link that came up once, so a peer takes a write after its
+    /// last link is lost. A declaration is not a write: the session's tables keep it, and the link
+    /// that comes up is told it as a link that comes up again is, unless a client's link was lost
+    /// ([`Self::declaration_unlinked`]). `false` in any other session. A put with no transport is
+    /// the engine's to answer, whoever drives the session (`Answer::Unlinked`).
     pub fn write_unlinked(&self) -> bool {
         self.live().is_some_and(|core| self.unlinked_under(&core.0))
     }
@@ -20384,10 +20384,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of shared memory `shm` sends each link whose peer reads it the buffer's descriptor. The
     /// session's life is read first: a closed session, or one whose close has begun,
     /// refuses it ([`Declined::Closed`]), and a session held for its program to start has no link
-    /// to ask ([`Declined::NotStarted`]). A query on a session its program drives while no link of
-    /// it is up asks nobody and is counted, read in the hold that takes it
-    /// (`Self::write_unlinked`): it is over at once, its
-    /// callback let go within the call, as zenoh-pico's get with no peer to ask ends
+    /// to ask ([`Declined::NotStarted`]). A query asks the session's own queryables whether or not
+    /// a link of it is up and whoever drives it, as zenoh's get does (`zenoh/src/api/session.rs` @
+    /// `if destination != Locality::Remote {`) and zenoh-pico's
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (ret == _Z_RES_OK && allow_local) {`). One
+    /// that asks none of them, on a session its program drives while no link of it is up, asks
+    /// nobody and is counted, read in the hold that takes it (`Self::write_unlinked`): it is over at
+    /// once, its callback let go within the call, as zenoh-pico's get with no one to ask ends
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`). A snapshot limited
     /// to a set of links is refused by name where the session honours no set, and asked on its set
@@ -20625,9 +20628,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.is_closing() {
                     return Err(Err(Declined::Closed));
                 }
-                // A query on a session its program drives while no link of it is up asks nobody
-                // and is counted, read in this hold (`Self::write_unlinked`).
-                if query.is_some() && self.unlinked_under(core) {
+                // The session's own queryables are not the node a query is addressed to, and are asked
+                // only while its `local-queryable` policy is on, which upstream leaves off.
+                #[cfg(feature = "local-queryable")]
+                let asks_own = self.local_queryables
+                    && !reach.addresses_a_node()
+                    && query.is_some_and(|query| query.allowed_destination.allows_local());
+                #[cfg(not(feature = "local-queryable"))]
+                let asks_own = false;
+                // A query on a session its program drives while no link of it is up, which asks
+                // none of the session's own, asks nobody and is counted, read in this hold
+                // (`Self::write_unlinked`).
+                if query.is_some() && !asks_own && self.unlinked_under(core) {
                     return Err(Ok(0));
                 }
                 // A key the program named by a declaration the session holds back still goes whole
@@ -20717,13 +20729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // under the id of the reserved row, before the callback is handed, and the leg owed
                 // once the row is begun. A session with no such row free refuses the get whole,
                 // nothing kept of it, as zenoh-pico refuses a get its own queryables could not be
-                // handed. The session's own queryables are not the node a query is addressed to, and
-                // are asked only while its `local-queryable` policy is on, which upstream leaves off.
-                #[cfg(feature = "local-queryable")]
-                let asks_own = self.local_queryables
-                    && !reach.addresses_a_node()
-                    && query
-                        .is_some_and(|query| query.allowed_destination.allows_local());
+                // handed.
                 #[cfg(feature = "local-queryable")]
                 if asks_own {
                     own = query::OwnFinalHold::take(&self.plane, rid);
