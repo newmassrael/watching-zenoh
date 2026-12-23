@@ -649,6 +649,45 @@ fn a_link_that_joins_a_face_and_leaves_it_is_told_as_its_link_alone() {
     });
 }
 
+/// A look of a row whose link may leave its face holds the face's send place from before the
+/// session's lock, and reads the rows' joins again under the lock: a reading before the lock that
+/// asks no place, as one made before a join would, is found under the lock, which the look lets go
+/// of to take the place first, once. The joined link then leaves, the face standing, as with no
+/// such reading. The CONTROL is that no look took the lock again while the readings held.
+/// Turned red by a look that takes its places off the reading before the lock alone: the joined
+/// link leaves the face's links with the face's place free, which a debug build stops at.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+#[test]
+fn a_look_that_read_no_join_before_the_lock_takes_the_place_before_it_again() {
+    use std::sync::atomic::Ordering;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        let retakes = || listener.takes.parting_retakes.load(Ordering::SeqCst);
+        assert_eq!(retakes(), 0, "CONTROL, seed {seed:#x}: each reading held");
+        listener.takes.parting_unread.store(true, Ordering::SeqCst);
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        sim.turns_until("each end to lose the joined link", || {
+            listener.joined_links() == 0 && client.joined_links() == 0
+        });
+        sim.turns_to_rest();
+        hold(&listener, &client, (0, 0));
+        assert!(
+            !listener.takes.parting_unread.load(Ordering::SeqCst),
+            "seed {seed:#x}: a look of a row with a joined link read before the lock"
+        );
+        assert_eq!(retakes(), 1, "seed {seed:#x}: the lock taken again once");
+    });
+}
+
 /// A face whose own link is lost while a joined link carries it tells its watchers that link
 /// went, the face standing, and goes with the joined link as that link: the face's departure is
 /// told with the link it last held. Turned red by an own link lost and told to no watcher, and by
