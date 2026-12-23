@@ -1,0 +1,21 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+A get on a set of links took 88 more instructions once step S4c landed: a take that states a set, a filter, a node or a gate had given up the kept set of the faces up and walked every place of the face table. Every take reads the kept set now. One loop walks its faces, or every placed face where a link has changed since the set was kept, judges each where the take states something, and keeps the faces up again. The notes of the get record S4c's images, its instructions by itself, what each build switch adds to a get, and one candidate step. This is a repair of step S4c of the replacement GET, which is not finished and is judged when it is.
+'''
+changes = '''
+- wz-capi-coop engine/direct.rs: faces_reached walks the bits of the kept set for every reach, and judges a stated reach over them; the second reading of the placed faces is left to a set gone stale
+- wz-capi-coop engine.rs: FaceWires::reaches_face is back, as the judge of one face; Takes::faces_up_reads counts the readings of the placed faces in test builds
+- wz-capi-coop build.rs: the cfg wz_walks_reach names the forms whose sends walk wires, and up_wires_on is built there and in the tests
+- wz-capi-coop tests/link_sets.rs: a get on a set of links reads the kept faces and walks no face table
+- docs/size/steps/get.md 10.2.3, 10.9 and 10.10, docs/size/steps/dec.md 8.2 and the row GET-S4c
+'''
+verification = '''
+- named tests of wz-capi-coop with all features at 8973c7d13ee (filter a_get_): 82 passed, 0 failed, 4 ignored, the new test of a get on a set among them
+- clippy with warnings denied, all targets, at 8973c7d13ee: exit 0 for wz-capi-coop in its default form, with all features, in the form that listens with a send place for each face with push and query, and with query alone
+- static gates and the ported gates at 8973c7d13ee: exit 0
+- the images are being measured against the merge base and are not in this round
+- not run: the whole library tests, and the count of a get's instructions
+'''
+carry = '''
+The instructions of this repair are not measured: the target is the 86 a get on a set of links gained, taken back, with the default form unchanged. A correction to the round of step S4c: against main as it stood then the step by itself takes 14 instructions off a get's asking side, 11,117.6 to 11,103.6; the 191 that round names are four steps together, counted against an older tree. A Final under reader-never-waits is written by a walk at the end of the record that brought the query, up to 656 instructions; writing it in place is a candidate with four open points.
+'''

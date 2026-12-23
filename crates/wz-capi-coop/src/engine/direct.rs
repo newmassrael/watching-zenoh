@@ -16394,11 +16394,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Number the take of a publish that holds `core`, and read the places of the faces whose
     /// link is up and that `reach` takes the publish to: the faces the publish's legs go to, read
     /// once under the take that decides it (`Self::put_on_faces`), a set the publish keeps on its
-    /// own stack and its number the set's mark, so no take reads another's. A reach that takes
-    /// every face up (`Reach::takes_every_face`) reads the set the last such take kept
-    /// (`handed::FacesUp`) and no face, until a change of a link moves the generation the set is
-    /// kept at; that take, and one whose reach states a set, a filter, a node or a gate, walks the
-    /// faces, one walk for both.
+    /// own stack and its number the set's mark, so no take reads another's. The faces up are the
+    /// set the last take kept (`handed::FacesUp`) until a change of a link moves the generation it
+    /// is kept at. A reach that takes every face up (`Reach::takes_every_face`) is that set and
+    /// reads no face; one that states a set, a filter, a node or a gate judges the faces the set
+    /// names alone. The one walk below does both: over the kept set's places, or over every place
+    /// of the table where the set is to be read again.
     #[cfg(wz_reached_faces)]
     pub(super) fn faces_reached(
         &self,
@@ -16408,30 +16409,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let take = self.next_put();
         let every = reach.takes_every_face();
         let generation = core.engine.transport.links.generation();
-        if every {
-            if let Some(up) = core.engine.faces_up.kept(generation) {
-                // Every change of a face's link moves the generation: a test build reads the faces
-                // anew at every take, and finds them as the kept set holds them.
-                #[cfg(all(test, feature = "std"))]
-                {
-                    let mut fresh = DroppedOn::none(generation);
-                    for (at, _) in core.up_wires_on(reach) {
-                        fresh.insert(at);
-                    }
-                    assert!(
-                        up == fresh,
-                        "the faces up moved under a generation that stands"
-                    );
+        let kept = core.engine.faces_up.kept(generation);
+        #[cfg(test)]
+        if kept.is_none() {
+            self.takes.faces_up_reads.fetch_add(1, Ordering::Relaxed);
+        }
+        // Every change of a face's link moves the generation: a test build reads the faces anew
+        // at every take, and finds them as the kept set holds them.
+        #[cfg(all(test, feature = "std"))]
+        if let Some(up) = &kept {
+            let mut fresh = DroppedOn::none(generation);
+            for (at, _) in core.up_wires_on(Reach::every()) {
+                fresh.insert(at);
+            }
+            assert!(
+                *up == fresh,
+                "the faces up moved under a generation that stands"
+            );
+        }
+        if let (true, Some(up)) = (every, kept) {
+            return up.stamped(take);
+        }
+        let mut up = DroppedOn::none(generation);
+        let mut reached = DroppedOn::none(take);
+        let places = core.faces.places();
+        let mut from = 0;
+        while let Some(at) = match &kept {
+            Some(kept) => kept.next_from(from),
+            None => (from < places).then_some(from),
+        } {
+            from = at.saturating_add(1);
+            let Some(face) = core.faces.face(at) else {
+                continue;
+            };
+            if kept.is_none() {
+                if FaceRec::up(face).is_none() {
+                    continue;
                 }
-                return up.stamped(take);
+                up.insert(at);
+            }
+            if every || core.reaches_face(&reach, face) {
+                reached.insert(at);
             }
         }
-        let mut reached = DroppedOn::none(take);
-        for (at, _) in core.up_wires_on(reach) {
-            reached.insert(at);
-        }
-        if every {
-            core.engine.faces_up.keep(reached.stamped(generation));
+        if kept.is_none() {
+            core.engine.faces_up.keep(up);
         }
         reached
     }
