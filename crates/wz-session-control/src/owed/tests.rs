@@ -11,7 +11,7 @@ use wz_session_core::caps;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
 use wz_session_core::session_tables::{
-    Absent, DeclaredRow, KeyForm, OwnDeclaration, Present, TableRows, Undone, Unpublished,
+    Absent, DeclaredRow, Going, KeyForm, OwnDeclaration, Present, TableRows, Undone, Unpublished,
 };
 
 /// A callback the tables never call.
@@ -177,12 +177,7 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     let mut told = Link::with_room(8);
     assert_eq!(write(&mut tables, 0, 8, &mut told), WriteEnd::Done);
     assert_eq!(told.written, ["keyexpr", "entity"], "CONTROL");
-    let Some(Undone::Gone(gone)) = tables.undeclare(
-        row,
-        None,
-        wz_session_core::session_tables::Going::Told,
-        false,
-    ) else {
+    let Some(Undone::Gone(gone)) = tables.undeclare(row, None, Going::Told, false) else {
         panic!("declared");
     };
     tables.settle(gone);
@@ -266,10 +261,10 @@ fn a_declaration_written_ahead_waits_for_room_behind_the_retractions() {
         WriteEnd::Done
     );
     let told_first = link.written.len();
-    let Some(Undone::Gone(gone)) = tables.undeclare(first, true) else {
+    let Some(Undone::Gone(gone)) = tables.undeclare(first, None, Going::Told, false) else {
         panic!("declared");
     };
-    tables.settle(first, gone);
+    tables.settle(gone);
     assert_eq!(
         write_first(&mut tables, 0, second, &mut link),
         WriteEnd::Done
@@ -285,10 +280,10 @@ fn a_declaration_that_went_is_written_nothing_ahead() {
     let (mut tables, _) = tables();
     let second = second_subscriber(&mut tables);
     assert!(tables.owes_row(0, LINK, second), "CONTROL: owed");
-    let Some(Undone::Gone(gone)) = tables.undeclare(second, true) else {
+    let Some(Undone::Gone(gone)) = tables.undeclare(second, None, Going::Told, false) else {
         panic!("declared");
     };
-    tables.settle(second, gone);
+    tables.settle(gone);
     let mut link = Link::with_room(8);
     assert_eq!(
         write_first(&mut tables, 0, second, &mut link),
