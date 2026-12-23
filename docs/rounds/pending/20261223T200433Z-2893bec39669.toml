@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The slot node's WebSocket test held a premise the product no longer keeps: that an acceptor's turn runs by itself. Since the acceptor became a step the program takes, the test takes that step, and counts what it allocates, which is nothing.
+'''
+changes = '''
+- the slot node's WebSocket test turns the acceptor itself and counts the allocations of that turn; no product file moved
+'''
+verification = '''
+- at 2893bec3966: 2 ran, 2 passed, and clippy of all targets with warnings denied, exit 0
+- the red was seen at a6595047098, the change it stands beside; the run on main ended out of memory and gave no verdict
+- not run at this tip: the static gates
+'''
+carry = '''
+- The test's red on main itself is read from the code and from the run at a6595047098, not from a run of main that finished.
+'''
