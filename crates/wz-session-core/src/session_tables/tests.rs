@@ -58,7 +58,7 @@ fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetFate)> {
 /// (`GetSlot::fill`), its callback `owner` too.
 fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
     tables
-        .reserve_get(PendingGetAsk {
+        .reserve_get(&PendingGetAsk {
             kind: GetKind::Query,
             accept: ReplyAcceptance::Any,
             mode: ConsolidationMode::None,
@@ -4218,7 +4218,7 @@ fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
         deadline: 100,
         told: DeadlineTold::Reply,
     };
-    let reserved = tables.reserve_get(ask()).unwrap().begun();
+    let reserved = tables.reserve_get(&ask()).unwrap().begun();
     assert_eq!(
         tables
             .pending_get(reserved.request())
@@ -4241,7 +4241,7 @@ fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
 fn a_filled_get_is_the_row_its_request_finds() {
     let mut tables = of_build::<Calls>();
     let slot = tables
-        .reserve_get(PendingGetAsk {
+        .reserve_get(&PendingGetAsk {
             kind: GetKind::Query,
             accept: ReplyAcceptance::Matching("k"),
             mode: ConsolidationMode::Latest,

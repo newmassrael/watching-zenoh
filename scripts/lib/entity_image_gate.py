@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the shipped image, entity by entity: which layers hold each
+"""R<landing> (no register item) -- the packaged image, entity by entity: which layers hold each
 entity's code against the layers zenoh-pico holds it in, what each of the five axes spends, where
 bytes moved from one entity to another, and whether the bodies a structural step says it deleted
 are gone from the image of the code that carries it.
@@ -24,7 +24,7 @@ A structural step names the bodies it deletes and the size register files it, bu
 image to see that the bodies went and that the entity they belonged to is now held in fewer places.
 A step could delete two bodies and grow a third by as much, the bytes moving from one entity to
 another, and an entity could stay spread over the door, the engine, the core and the runtime while
-every step said it was collapsing. This holds the shipped image to zenoh-pico's shape of each
+every step said it was collapsing. This holds the packaged image to zenoh-pico's shape of each
 entity, read off the image, not off the source; who holds an entity's state in the source is
 fact_owner_gate's (the holders of each entity, from the syn graph), not this gate's.
 

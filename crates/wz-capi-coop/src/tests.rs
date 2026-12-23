@@ -2836,6 +2836,7 @@ fn client_config() -> Stated {
             &wz_session_core::limits::SessionLimits::defaults(),
         )
         .expect("the build admits its own value"),
+        listen_shares: Default::default(),
         max_faces:
             crate::arena::admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
                 .expect("the build admits its own value"),
@@ -8113,6 +8114,15 @@ mod listen;
     feature = "push"
 ))]
 mod quiet_read;
+// The listener entries of a session's listen list, each counting its handshakes against its own
+// budget or the session's.
+#[cfg(all(
+    feature = "listen-set",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod listen_entries;
 // What a session does with a message its link's step does not take, read on the wire of its
 // streams.
 #[cfg(all(
@@ -8149,13 +8159,7 @@ mod listen_locators;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.
-#[cfg(all(
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
-))]
-#[cfg(feature = "push")]
+#[cfg(wz_host_listen_tests)]
 mod listen_host;
 // The one place a test whose subject is the host's threads reads the wall clock or sleeps: the
 // guard against a hang its waits share.

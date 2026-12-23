@@ -690,7 +690,7 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 /// asked, nothing is sent to the peer and its callback is dropped in the call, and the row given
 /// back holds the next. A get so refused is told it was refused, not cancelled.
 /// The CONTROL is the first get, whose query a queryable keeps in the one row. Turned red by the
-/// row of a get refused for want of a Final's row told its cancel (`Session::ask_legs`).
+/// row of a get refused for want of a Final's row told its cancel (`Session::issue_order`).
 #[test]
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     each_seed(|seed| {

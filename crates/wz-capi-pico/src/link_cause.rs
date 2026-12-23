@@ -59,6 +59,8 @@ pub const ZEXT_LINK_CAUSE_CLOSED_BY_PEER: zext_link_cause_kind_t = 5;
 /// The session ended the link to tell its peer its declarations again, over the next link: a
 /// change of them the link had no room for was made by a sender that could not wait for it.
 pub const ZEXT_LINK_CAUSE_RESYNC: zext_link_cause_kind_t = 6;
+/// The session ended the link in order: it sent its peer its Close first.
+pub const ZEXT_LINK_CAUSE_CLOSED_HERE: zext_link_cause_kind_t = 7;
 /// Another failure; its number says which.
 pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = 255;
 
@@ -390,6 +392,7 @@ mod tests {
             (ZEXT_LINK_CAUSE_UNREACHABLE, LinkCauseKind::Unreachable),
             (ZEXT_LINK_CAUSE_CLOSED_BY_PEER, LinkCauseKind::ClosedByPeer),
             (ZEXT_LINK_CAUSE_RESYNC, LinkCauseKind::Resync),
+            (ZEXT_LINK_CAUSE_CLOSED_HERE, LinkCauseKind::ClosedHere),
             (ZEXT_LINK_CAUSE_OTHER, LinkCauseKind::Other),
         ] {
             assert_eq!(kind.code(), code);

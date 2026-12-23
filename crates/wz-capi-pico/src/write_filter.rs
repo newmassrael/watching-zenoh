@@ -86,10 +86,9 @@ pub(crate) fn session_mode(handle: &PicoSessionHandle) -> WhatAmI {
 ))]
 #[derive(Clone, Copy)]
 pub(crate) struct PicoSession<'a> {
-    /// The session's handle, which a door's declaration reads.
+    /// The session's handle, which a door's declaration reads, and every part of the view is
+    /// read from.
     pub(crate) handle: &'a PicoSessionHandle,
-    pub(crate) engine: &'a EngineHold,
-    pub(crate) mode: WhatAmI,
 }
 
 #[cfg(any(
@@ -98,14 +97,19 @@ pub(crate) struct PicoSession<'a> {
     all(test, feature = "peer", feature = "link-tcp")
 ))]
 impl<'a> PicoSession<'a> {
-    /// The session behind a borrowed handle: its drive's engine and its role, where the handle
-    /// keeps them.
+    /// The session behind a borrowed handle.
     pub(crate) fn of(handle: &'a PicoSessionHandle) -> Self {
-        Self {
-            handle,
-            engine: crate::session::engine_held(handle),
-            mode: handle.ext.mode,
-        }
+        Self { handle }
+    }
+
+    /// The engine the session's drive holds.
+    pub(crate) fn engine(self) -> &'a EngineHold {
+        crate::session::engine_held(self.handle)
+    }
+
+    /// The session's role.
+    pub(crate) fn mode(self) -> WhatAmI {
+        session_mode(self.handle)
     }
 }
 
@@ -561,15 +565,15 @@ mod tests {
         let held = crate::session::EngineHold::holders(engine_held(handle));
         let view = PicoSession::of(handle);
         assert!(
-            core::ptr::eq(view.engine, engine_held(handle)),
+            core::ptr::eq(view.engine(), engine_held(handle)),
             "the drive's own count, lent"
         );
         assert_eq!(
-            crate::session::EngineHold::holders(view.engine),
+            crate::session::EngineHold::holders(view.engine()),
             held,
             "the view takes no count"
         );
-        assert!(view.mode == session_mode(handle));
+        assert!(view.mode() == session_mode(handle));
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
@@ -624,15 +628,15 @@ mod tests {
         let keyexpr = unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) };
         assert_eq!(keyexpr, "demo/filtered");
         // SAFETY: the loan is the filter's row's, as above.
-        let named = unsafe { crate::keyexpr::declared_of(filter.lend(pico.engine)) }
+        let named = unsafe { crate::keyexpr::declared_of(filter.lend(pico.engine())) }
             .expect("a key of the session's")
-            .wire(EngineHold::as_ref(pico.engine));
+            .wire(EngineHold::as_ref(pico.engine()));
         assert_ne!(
             named.mapping_id, 0,
             "the wire names the key's own declaration"
         );
         assert_eq!(
-            filter.key_loan(pico.engine),
+            filter.key_loan(pico.engine()),
             Some(loan),
             "the loan lies in the filter's row"
         );
@@ -646,18 +650,18 @@ mod tests {
         let facts = unsafe { wz_session_core::session_tables::FilterFacts::beside_loan(loan) };
         assert_ne!(facts.entity(), 0, "the row keeps the entity's id");
         assert!(
-            filter.active(pico.engine),
+            filter.active(pico.engine()),
             "nothing matches on a session with no peer"
         );
         #[cfg(feature = "unstable-api")]
         {
             let next = wz_capi_port::SessionApi::next_entity_id(
-                crate::session::EngineHold::as_ref(pico.engine),
+                crate::session::EngineHold::as_ref(pico.engine()),
             )
             .expect("the session has ids left");
             assert!(next > facts.entity(), "the entity's id was taken first");
         }
-        filter.retract(pico.engine);
+        filter.retract(pico.engine());
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }

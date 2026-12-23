@@ -217,6 +217,10 @@
 # `listen-in-background` joins with its OFF_AXIS row: methods of `LinkSupervisor` in
 # `pub mod faces` (the pace of a port refused after the open).
 "axis_reachable wz-runtime-coop listen-in-background" = ""
+
+# `listen-set` joins with its OFF_AXIS row: methods of `LinkSupervisor` in `pub mod faces` (the
+# hold of the ports of a listener entry whose handshakes are as many as it admits).
+"axis_reachable wz-runtime-coop listen-set" = ""
 "axis_reachable wz-runtime-coop model" = ""
 
 # `multicast-send-hold` joins with its OFF_AXIS row: its sites are in `pub mod stream_link`,
@@ -1238,6 +1242,11 @@
 # feature of the same name, which the zenoh crate's engine turns on.
 "off_axis wz-runtime-coop listen-host-names" = ""
 "off_axis wz-runtime-coop listen-in-background" = ""
+
+# `listen-set` joins: the hold of the ports of a listener entry whose handshakes are as many as it
+# admits (`LinkSupervisor::hold_rows`), a method inside an `impl` of `pub mod faces`, selected by
+# `wz-capi-coop`'s feature of the same name.
+"off_axis wz-runtime-coop listen-set" = ""
 
 # `model` joins: the door a test of the crates over this one widens the span of a link's read
 # of a new source through (`udp_link::hand_new_sources_to_links`, `#[doc(hidden)]`), in a build

@@ -2162,6 +2162,10 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
         self.filter.moving_facts()
     }
 
+    fn regroups(&self) -> bool {
+        !self.filter.reads_zid()
+    }
+
     fn reads_tree(&self) -> bool {
         self.filter.reads_tree()
     }
@@ -2624,7 +2628,7 @@ pub(crate) mod tests_support {
 ///
 /// What the misplacement cost was measured by `analysis_surface_parity.py`. The
 /// built-ins sat in `wz-analyze`, the command line, so the C ABI -- the surface
-/// a product LINKS -- could not decode a payload at all, and the seam it was
+/// a program LINKS -- could not decode a payload at all, and the seam it was
 /// told to reach (`FormatMap`) was public with nothing on that side able to
 /// take one. Moving the decoder beside the map is what R311y851 did for the
 /// census emit, for the same reason and in the same words: one implementation

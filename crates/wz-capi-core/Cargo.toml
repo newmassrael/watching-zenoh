@@ -566,6 +566,10 @@ connect-joins-group = ["wz-session-core/carries-connect-joins-group"]
 # over the host's sockets keep each datagram by the address it was sent to whatever is named, so
 # the feature only carries the capability's name.
 group-shared-port = []
+# A pico session that listens on several local addresses (`wz-capi-pico/listen-set`): this engine
+# binds every endpoint of its listen list as zenoh does whatever is named, so the feature only
+# carries the capability's name.
+listen-set = ["peer", "config-document"]
 # One pico session in several groups (`wz-capi-pico/session-groups`): a door of the pico ABI's
 # config over the groups this engine already holds beside its links, so the feature only carries
 # the capability's name.
@@ -953,7 +957,7 @@ link-tls = ["link-tcp", "tls-material-at-link", "tls-empty-roots-refused"]
 # no value of zenoh's, so that feature carries the name alone.
 tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
 tls-empty-roots-refused = []
-# wz's test hooks, the doors of `zext_testing.h`, never on in a release; a hold of every link's
+# wz's test hooks, the doors of `zext_testing.h`, never on in a host profile; a hold of every link's
 # transmit admission behind one of them, and a session opened with its declarations: doors the
 # cooperative engine of the pico ABI keeps and the model answers unsupported, features here because
 # every capability is one of the core's.

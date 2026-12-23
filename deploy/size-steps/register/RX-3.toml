@@ -1,0 +1,14 @@
+title = "the seat waits on the kernel's set its links are held in once"
+design = "docs/size/steps/rx-path.md"
+section = "4.3"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-1222"
+after = ["RX-2"]
+# Held on step 2's reading (rx-path.md 4.2a): natively the poll left waits for the next batch.
+# Taken only on step 2's reading (rx-path.md section 4.3); judged on the wait's Ir a message and
+# on poll and epoll_ctl a message, and finished only once no caller of poll_on is left on a host
+# that makes a set.
+estimate = [-400, 200]
+deletes = ["poll_on", "WaitSet", "NO_FDS", "PosixWaits::wait_ready front walk", "put_face_entries for held sockets", "wait_bound wake put each wait"]

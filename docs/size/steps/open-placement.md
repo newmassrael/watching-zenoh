@@ -11,8 +11,8 @@ code at origin/main `13619cd1a8`, and **E** where estimated.
 ## 0. The cells
 
 The comparison run of the pico C ABI over the cooperative engine (core `946d475d81`): the core's
-static library of the shipped profile, x86_64 Linux, profile `capi-nostd`, its configuration
-`configs/zenoh-pico_defconfig` with the shipped profile's lines merged (a peer, the program's
+static library of the host profile, x86_64 Linux, profile `capi-nostd`, its configuration
+`configs/zenoh-pico_defconfig` with the host profile's lines merged (a peer, the program's
 transport, a time base, an entropy source, the application's drive). Two sessions in one process,
 the first listening and the second dialling it, each opened by `z_open` over the program's
 transport, its time base and its entropy source, then driven by `zext_session_step` for 8 puts,

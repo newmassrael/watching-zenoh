@@ -1048,7 +1048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Which of the nodes its router is told of the node `engine`'s session states dials: its
     /// gossip's autoconnect, as the tokio engine's node has its forwarder dial them, the role
-    /// matcher deciding (a router's shipped one admits nobody). `None` for a session that states
+    /// matcher deciding (a router's default one admits nobody). `None` for a session that states
     /// no node or does not gossip, and for a client, which gossip introduces to nobody.
     #[cfg(feature = "gossip")]
     fn autoconnect_of(
@@ -2119,6 +2119,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn router_destinations_closed(&self) -> Option<usize> {
         self.router()
             .map(|router| router.egress_destinations_closed())
+    }
+
+    /// How long the router's ticks lie apart, in milliseconds; `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_period_ms(&self) -> Option<u64> {
+        self.router.get().map(|role| role.period_us / 1_000)
     }
 
     /// How many of the session's subscribers the router hosts (`Self::host_in_router`); `None`

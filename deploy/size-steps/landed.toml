@@ -1805,3 +1805,39 @@ change = "Iea5a7f2a58d1eeae445c64bbeb4fb33443baf9b6"
 [[landed]]
 step = "ST-8e1"
 change = "I17d4da4ac2dece2c9feec73553fa95d794c231a9"
+
+[[landed]]
+step = "AO-pools"
+change = "Ifa1a03df2eef9773b31fc1fb1b234faf05303a6d"
+
+[[landed]]
+step = "RX-2"
+change = "I667fb4986ac9f4cd63b171a2b1d257fbe2a06f08"
+
+[[landed]]
+step = "ST-5e"
+change = "Ifb44c17830a14d27840cb060abd34d34d14f6d40"
+
+[[landed]]
+step = "ST-5i"
+change = "I8e6f3aaf75f85153c2225dc88cf1a8678ba2f38a"
+
+[[landed]]
+step = "DRX-1"
+change = "I065105cb65019cbf567f38f98f12981d768a01a4"
+
+[[landed]]
+step = "ST-8d"
+change = "Ifee3af4954b50de083eaa759ebf424230a357bb9"
+
+[[landed]]
+step = "GET-S2"
+change = "I3fa8ef7ff41f7d4429950cca4b2ada7155dba2ee"
+
+[[landed]]
+step = "GET-S4"
+change = "I2493da082b7c2b2a6b4879c922c3a265d8b41cc9"
+
+[[landed]]
+step = "GET-S4b"
+change = "I3922575933066ad2a9bbd7543dbe1ade9a72ab50"

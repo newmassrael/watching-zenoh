@@ -55,7 +55,7 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, AppLinkTable, DatagramFacts, DatagramRead, LinkHandle, LinkInterest,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, HeldTable, LinkHandle, LinkInterest,
     OpenProgress, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{
@@ -1325,7 +1325,7 @@ impl AppWaits {
     /// look for it. Asked in the hold of the transport's `table` that asks every entry of a look.
     fn ready(
         &self,
-        table: &mut AppLinkTable,
+        table: &mut HeldTable<'_>,
         wait: LinkWait,
         waker: Option<&core::task::Waker>,
     ) -> bool {
@@ -1677,7 +1677,7 @@ where
     }
 
     // The program's report that the link is up or refused wakes what waits on the link's room
-    // (`AppLinkTable::poll_writable` keeps the opener's waker while it opens).
+    // (`HeldTable::poll_writable` keeps the opener's waker while it opens).
     fn answer_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.asked.as_ref()?.0.handle))
     }
@@ -2577,7 +2577,7 @@ where
     }
 
     // The table hands each group link the datagrams sent to its group alone where the program
-    // hands each group datagram's destination (`AppLinkTable::received_meta`).
+    // hands each group datagram's destination (`HeldTable::received_meta`).
     fn tells_groups_apart(&self) -> bool {
         self.transport
             .transport

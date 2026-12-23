@@ -127,9 +127,9 @@ pub(crate) fn declare_token(
 ) -> Result<wz_capi_port::EntityRow, ZResult> {
     crate::door::declare_by(
         &TOKEN_FACTS,
-        session.engine,
+        session.engine(),
         session.handle.ext.entity_keys(),
-        Some(session.mode),
+        Some(session.mode()),
         keyexpr,
         existing,
         false,

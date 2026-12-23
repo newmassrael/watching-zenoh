@@ -50,8 +50,8 @@ links = "wz_session_core"
 # key expression table, the domain of a parameter bound at the open, the core atomics), so a build
 # of every feature compiles none of those forms or the tests written for them. Each profile is a
 # set of its own, with every other feature. Both of them have the heap: the fixed set gives up
-# `alloc` and every feature that reaches it, so the library the slot profile ships with no
-# allocator is built by a lane, a `Vec` named outside `alloc` refused by the compiler and not by an
+# `alloc` and every feature that reaches it, so the slot profile's library, with no
+# allocator, is built by a lane, a `Vec` named outside `alloc` refused by the compiler and not by an
 # image's link. It builds the library alone (`clippy-targets`): the tests and the dev-dependencies
 # they are written over name the heap forms.
 [package.metadata.wz-docs]
@@ -80,7 +80,7 @@ feature-sets = [
 
 [features]
 # Batteries-included default (standard Rust opt-out idiom, same shape as
-# `alloc`): the full keyexpr matcher ships by default so any
+# `alloc`): the full keyexpr matcher is on by default so any
 # `cargo test -p wz-session-core --features <subset>` exercises the real
 # matcher. A minimal profile opts OUT via `--no-default-features` (the
 # MCU crates set `default-features = false` and then select only the
@@ -599,7 +599,7 @@ bounded-heapless = ["wz-keyexpr-match/bounded-heapless"]
 # `SessionLinkActions::trace_snapshot` reads them. They are an instrument for the tests and the
 # demonstration runners that assert which actions ran; no session path reads one to decide anything.
 # Without it the session holds no trace and an action takes no lock to count itself, so a library
-# that ships (the C ABI's) carries neither the slot nor a lock and an increment in every action.
+# packaged (the C ABI's) carries neither the slot nor a lock and an increment in every action.
 # Additive; named by the runtimes and the test builds that read the counters.
 action-trace = []
 
@@ -653,8 +653,8 @@ rx-key-plans = []
 # `test-doors` opens doors that only tests go through, for the tests of the crates over this one:
 # `SessionTables::plan_moves_at`, which sets the count of moves the delivery plans are read under,
 # so a test reaches its last value without that many moves; and `TxRegion::park`, which leaves a
-# frame in a link's ring for a later write where the build's rings hold one batch. No build that
-# ships names it.
+# frame in a link's ring for a later write where the build's rings hold one batch. No packaged
+# build names it.
 test-doors = []
 
 # `key-wire-forms` compiles in how each link names its keys (`shared_key_ids`): the values of the
@@ -954,7 +954,7 @@ rx-in-place = ["codec-frame"]
 # The receive in place counts the units it dispatched by the path each took
 # (`unicast_rx::RxPathCounts`): how much of a session's traffic is read in place, and why the rest
 # is not. An instrument of the tests that read it and of a profiling build: the count is a store on
-# the path of every datagram, so no library that ships carries it. It names no other feature, and
+# the path of every datagram, so no packaged library carries it. It names no other feature, and
 # without `rx-in-place` there is nothing to count.
 rx-path-counts = []
 # The in-place receive delivers only what it can lend: a Push or a Response read where its frame lies
@@ -1659,7 +1659,7 @@ declare-queryable = ["codec-declare"]
 # minimal profile opts out via `--no-default-features` (MCU) and the
 # `--no-default-features` build matrix (C1h) + the C1o behaviour lane
 # exercise the stripped path. The foundational keyexpr capabilities
-# (literal / canon / mapping / intersect) ship always-on with no feature
+# (literal / canon / mapping / intersect) are always on with no feature
 # here (intersect is called unconditionally by the always-compiled
 # subscriber/queryable has_matching).
 keyexpr-wildcard-single = ["wz-keyexpr-match/keyexpr-wildcard-single"]
@@ -2167,6 +2167,11 @@ transport-compose = [
 # taken by that machine, under the platform's lock (`wz-platform`). The C ABIs and the engine port's
 # supervisor name it; a build without it holds no process-wide state.
 process-runtime = ["dep:wz-platform"]
+
+# The listener entries of a session's listen list, each a run of its port rows with a budget of
+# handshakes of its own or the session's (`listen_shares`): the C ABIs' `listen-set` names it, and
+# a build without it keeps no share, every port taking from the session's `accept_pending`.
+listen-set = []
 
 # The set of a program's listeners declared on one entity of a C ABI (`listener_set`): any number
 # of them, each removed by the id it was given and called with the set unlocked, under the

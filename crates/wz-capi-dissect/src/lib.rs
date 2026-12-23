@@ -611,7 +611,7 @@ pub unsafe extern "C" fn wz_dissect_record_layout(out: *mut usize, cap: usize) -
 /// `wz-analyze --help` has answered two questions for a while: which pcap link
 /// types this build decodes (`LINK TYPES READ`) and which extension bodies it
 /// OPENS rather than rendering as `value` (`EXT BODIES READ`). The surface a
-/// product LINKS could answer neither, and `analysis_surface_parity.py` was
+/// program LINKS could answer neither, and `analysis_surface_parity.py` was
 /// blind to the gap because a help SECTION is neither a flag nor a symbol —
 /// R311y912 gave that gate the axis that made this countable, and this is the
 /// half it counted as missing.
@@ -7809,8 +7809,8 @@ mod tests {
     /// `PayloadDecoding::STATES` made holdable at all.
     ///
     /// The HEADER and not the rustdoc, and the asymmetry is deliberate: the
-    /// header is what a linking product reads and the only one of the two that
-    /// ships. `include_str!` rather than a path opened at runtime, so the file
+    /// header is what a linking program reads and the only one of the two a
+    /// package carries. `include_str!` rather than a path opened at runtime, so the file
     /// this asserts about is the one compiled into this build.
     ///
     /// # The one exclusion, and why it is not a skip
@@ -8380,7 +8380,7 @@ mod tests {
     /// # What the sibling above deliberately did not cover
     ///
     /// R311y873 gated the HEADER and said why: the header is what a linking
-    /// product reads and the only one of the two that ships. That reasoning is
+    /// program reads and the only one of the two a package carries. That reasoning is
     /// still right and it left a hole the same round's carry named — the prose
     /// in this file lists the states too, and it was one of the TWO lists that
     /// said "one of five" for the whole round a sixth was added. Gating one of
@@ -8468,7 +8468,7 @@ mod tests {
     /// drifted for a whole round without anything failing. That lesson costs
     /// nothing to apply forwards, so this word set arrives already held: a third
     /// verdict added later cannot reach a C consumer without appearing in the
-    /// header a linking product reads.
+    /// header a linking program reads.
     ///
     /// No exclusion here, and that is a claim rather than an omission — both
     /// verdicts are emitted by `push_misbinding` unconditionally, so any word
@@ -16508,7 +16508,7 @@ mod tests {
         // line parsed and named a decoder this build does not carry.
         // R2114 (open-debt item 237) — the message says AVAILABLE rather than
         // "this build has", because the set is no longer this build's alone:
-        // it is what ships plus what the very text being diagnosed described.
+        // it is what the build carries plus what the very text being diagnosed described.
         let unknown = call_declarations_diagnose("demo/**=protobufff");
         assert!(
             unknown.contains("no decoder is named `protobufff`") && unknown.contains("protobuf"),
@@ -22066,15 +22066,10 @@ mod tests {
                 "{name}: {with_verdicts} rows carry a verdict for {} frames; the profile judged nothing",
                 frames.len()
             );
-            // What may still begin the walk is the session grouping moving,
-            // which the field memory holds to equality: per flow, the list
-            // appearing, the far end's Init naming it, and the flow's zenoh
-            // word latching once its first messages are read. Three per flow
-            // with the first call among them, and none of them an end-to-end
-            // reason; each costs the messages after the cursor, which the
-            // bound below holds.
+            // Every flow's session opens before its traffic, so nothing a row
+            // already written read moves: the first call alone begins the walk.
             assert!(
-                work.restarted <= 3 * flows as u64,
+                work.restarted == 1,
                 "{name}: the walk began {} times over {steps} steps: {work:?}",
                 work.restarted
             );

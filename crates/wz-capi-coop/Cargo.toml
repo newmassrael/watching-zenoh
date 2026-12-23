@@ -879,6 +879,12 @@ listen-in-background = [
 # handshake ends, as zenoh-pico's accept task leaves it queued. The feature puts `on` in the
 # policy's domain.
 accept-pending-close = ["listen", "wz-session-core/carries-accept-pending-close"]
+# `listen-set`: a listener entry of a session's listen list may state a budget of handshakes of its
+# own (`ListenShares`), counted against the links taken on its addresses alone, its ports held
+# apart while it is full (the runtime's feature of the same name). An entry that states none shares
+# the session's `accept_pending`, as zenoh's listeners share its manager's. Without it every port
+# takes from the session's.
+listen-set = ["listen", "wz-runtime-coop/listen-set", "wz-session-core/listen-set"]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
 # takes that link's place once its handshake is done where the package's crate answers so, for a
 # session whose policy of the same name is `package`; the held link's session ends with nothing
@@ -1324,7 +1330,7 @@ stream-socket-buffers = [
 # The `quic/` link on a host (`quic`): the host's QUIC connections (`wz-link-quic`, quinn-proto
 # over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
-# library with `std`: an opt-in of a host's build, in no release profile.
+# library with `std`: an opt-in of a host's build, in no host profile.
 quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic", "wz-open-plan?/transport-link-quic"]
 # The close of a `tls/` or `quic/` link when the certificate chain its peer presented expires
 # (zenoh's `transport/link/tls/close_link_on_expiration`): a config that states it gives each such
@@ -1669,7 +1675,7 @@ tx-lend-only = ["wz-session-core/tx-lend-only"]
 # limits lent at the open, a session's storage fixed at its open, the key expressions it keeps and
 # the heap's growing tables refused. A SELECTOR as each of these is, named by the final builds
 # (`wz-capi-pico`'s `os-host` and `os-zephyr`) and by the leg that runs this crate's tests in
-# that form, so the form a test reads and the one the library ships cannot drift apart.
+# that form, so the form a test reads and the one the library is built in cannot drift apart.
 c-library-form = [
     "tx-lend-only",
     "wz-session-core/rx-lent-only",

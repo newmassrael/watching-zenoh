@@ -4,9 +4,9 @@
 """R4831 (debt-capi-surface-not-frozen) -- the pico C ABI held to a committed baseline; Round 4831
 registered the debt this gate answers.
 
-Design: docs/design/capi-abi-baseline.md. What a C program compiled against the shipped headers
+Design: docs/design/capi-abi-baseline.md. What a C program compiled against the package headers
 depends on -- the prototypes of the functions it calls, the layouts of the types it allocates or
-passes, the values it compiles in -- is read from DWARF of a probe object: the shipped headers
+passes, the values it compiles in -- is read from DWARF of a probe object: the package headers
 (zenoh-pico.h through the config.h of the library's arm, zext.h with the zext/ headers it
 includes, and zext_spi.h: EXT_ROOTS) compiled by each target's C compiler with -g. No fact is
 parsed out of header text, because a header's layout is not in its text: it is a compiler's
@@ -44,7 +44,7 @@ reading of the text for one data model.
 ## The population
 
 Public names: functions and types whose name starts with z_, zp_ or zext_, and macros starting
-with Z_, ZP_ or ZEXT_, declared in the shipped include trees, among them the capability macros
+with Z_, ZP_ or ZEXT_, declared in the package include trees, among them the capability macros
 (ZEXT_FEATURE_*) the arm's config.h states, which a program's #if reads as it reads ZEXT_HAS_*.
 A limit's value (ZEXT_LIMIT_*) the arm's config.h states is not among them: it is a number of one
 build, which the build states another of as it likes, and no layout or function follows it.
@@ -82,8 +82,8 @@ generates zext/revision.h and revision_generated.rs from it and then runs --writ
 compiler (scripts/abi-file.sh, docs/design/abi-revision-at-landing.md); a lane runs neither.
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline
 records, and refuses breaks unless the revision has moved too and --reason names why (kept in the
-baseline's changes list); a break of a major a release has shipped is refused too unless
-WZ_CAPI_PICO_ABI_MAJOR has moved past it: section The ABI major. Within a shipped major a break is
+baseline's changes list); a break of a major recorded as released is refused too unless
+WZ_CAPI_PICO_ABI_MAJOR has moved past it: section The ABI major. Within a released major a break is
 refused unless it is an erratum. --check
 refuses a baseline that no longer matches the headers, a baseline whose major or revision is not
 the source's or that holds a key --write does not write, and a committed baseline change that
@@ -134,7 +134,7 @@ baseline, and refuses a difference no record declares; --write writes nothing wh
 
 ## A profile kept outside this tree
 
-The baselines above are of the combinations wz's own lanes build. A repository that ships a library
+The baselines above are of the combinations wz's own lanes build. A repository that builds a library
 of a profile of its own (pico_windows_package.py --build --profile-file) holds that library's surface
 itself, with the same probe: --profile-file PATH names the profile, read and refused as the package
 script reads it, and --baselines DIR the directory of its baselines, <ID>--<target>.json, which is the
@@ -184,13 +184,13 @@ hold, which --write checks and --check checks again in a committed baseline:
      declaration is not in those headers preprocessed with that config.h for that target;
   3. --reason names why.
 The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functions": [...]} with its
-reason, and "types": [...] when types left with the functions. Any other break within a major a
-release has shipped is refused: it moves the major.
+reason, and "types": [...] when types left with the functions. Any other break within a major
+recorded as released is refused: it moves the major.
 
 ## The ABI major (design section 10; rule R0 of docs/design/zext-conventions.md)
 
-No baseline is frozen, ever (owner's ruling, 2026-12-04). Within one ABI major a release has
-shipped the surface only grows, by the additions above, each moving the revision. A break is made
+No baseline is frozen, ever (owner's ruling, 2026-12-04). Within one released ABI major the
+surface only grows, by the additions above, each moving the revision. A break is made
 whenever a better structure is found, and it moves the major: WZ_CAPI_PICO_ABI_MAJOR in
 crates/wz-capi-pico/src/revision_generated.rs, generated from the register, the one number the
 Windows package names the DLL with (<library>-<major>.dll), which this gate reads with the package script's own reader
@@ -200,12 +200,12 @@ back. Each baseline records the major it belongs to ("major"; one written before
 recorded it belongs to the ZEXT_ABI_MAJOR its own macros state), and a break is recorded in its
 changes as {"major": M, "revision": N, "reason": R, "breaks": [...]}.
 
-A major binds a program only once a library of it has shipped. The majors a release has shipped
+A major binds a program only once it is recorded as released. The majors recorded as released
 are recorded in one place, the register's released majors (a pending record with release = true
 records the current one at its landing), generated as WZ_CAPI_PICO_RELEASED_MAJORS beside the major
 in revision_generated.rs, read by the package script's own reader
 (pico_windows_package.released_majors), whose --release refuses a
-package of a major the commit does not record, so the record cannot lag a release. A baseline whose
+package of a major the commit does not record, so the record cannot lag a package. A baseline whose
 major is not recorded there belongs to a major no program can have been built against: a break of
 it moves the revision alone, as an addition does, with --reason, and is recorded under that same
 major. This is no freeze and no exemption: from the commit that records a major as released, its
@@ -218,7 +218,7 @@ change does. The major says which library a program can load, the revision order
 
 ## Header rules (design section 9)
 
---check also holds the shipped headers to four rules, on every arm and target, and fails on each
+--check also holds the package headers to four rules, on every arm and target, and fails on each
 finding, which names the header and line or the type, and the arms and targets it holds on.
 "zext's headers" are zext.h, every zext/ header it includes and zext_spi.h, each as the probe's
 line markers name it:
@@ -229,7 +229,7 @@ line markers name it:
      macro under one is a finding, except a macro that states a capability (ZEXT_FEATURE_*,
      ZEXT_HAS_*);
   4. every error name a comment of zext's headers names (Z_EINVAL, Z_ERR_*, _Z_ERR_*, ZEXT_ERR_*)
-     is an integer constant a shipped header defines, as the compiler reads them for that arm.
+     is an integer constant a package header defines, as the compiler reads them for that arm.
 The layouts are read from the probe's DWARF, the guards from the AST's declarations and the
 headers' #if lines, the defined names by the compiler. A guarded declaration is seen on the arms
 that turn its guard on.
@@ -268,7 +268,7 @@ import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
-# The extension headers a package ships, each included by its own reader after zenoh-pico.h:
+# The extension headers a package holds, each included by its own reader after zenoh-pico.h:
 # zext.h by a program, zext_spi.h by an extension library (rule H3 of
 # docs/design/zext-conventions.md), which zext.h does not include. The population holds both.
 EXT_ROOTS = ("zext.h", "zext_spi.h")
@@ -292,7 +292,7 @@ REQUIRED = bool(os.environ.get("WZ_C0_REQUIRE")) or os.environ.get("WZ_KCONFIG_R
 # CodeView for a COFF object and the probe reads DWARF. The object format is the container only.
 # Each target names the Rust triple of the library a program on it links: the declared platform the
 # arm's header is rendered for is found from it as the package script finds its own
-# (`platform_of`), so the header the gate reads is the header the build ships.
+# (`platform_of`), so the header the gate reads is the header the package holds.
 TARGETS = {
     "x86_64-linux-gnu": {"flags": ["-target", "x86_64-linux-gnu"], "platform": "ZENOH_LINUX",
                          "triple": "x86_64-unknown-linux-gnu"},
@@ -304,21 +304,21 @@ TARGETS = {
                        # MSVC, the compiler the Windows package is for, reads __asm__ as an
                        # identifier, and zenoh-pico's platform/windows.h defines a function of that
                        # name; clang reads it as a keyword, as the MinGW headers use it. So the
-                       # system headers the shipped ones include are read first, as they are, and
-                       # the shipped ones after, with the name renamed: as MSVC reads them.
+                       # system headers the package ones include are read first, as they are, and
+                       # the package ones after, with the name renamed: as MSVC reads them.
                        "head": "".join(f"#include <{h}>\n" for h in (
                            "winsock2.h", "windows.h", "ws2tcpip.h", "assert.h", "limits.h",
                            "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h",
                            "sys/timeb.h", "time.h")) + "#define __asm__ wz_abi_msvc_identifier_asm\n"},
 }
-# The 32-bit Windows package (`pico_windows_package.ARCHES` x86) is shipped too, so its layout is
+# The 32-bit Windows package (`pico_windows_package.ARCHES` x86) is built too, so its layout is
 # held with the 64-bit one: ILP32, the i686 MSVC layout, read the same way.
 TARGETS["x86-windows"] = dict(TARGETS["x86_64-windows"],
                               flags=["-target", "x86-windows-gnu", "-Xclang", "-triple",
                                      "-Xclang", "i686-w64-windows-gnu-elf"],
                               triple="i686-pc-windows-msvc")
 
-# The enums that may gain a value without breaking a program: every enum the shipped headers
+# The enums that may gain a value without breaking a program: every enum the package headers
 # declare. Each is a domain of the zenoh protocol or of zenoh-pico's API, which upstream has
 # extended across releases (congestion control gained BLOCK_FIRST), and the drop-in follows
 # upstream. A program therefore treats a value it does not know as unknown, as every extensible C
@@ -416,7 +416,7 @@ def arm_of(decl: dict, build: dict) -> dict:
 
 def arm_builds(decl: dict) -> Iterator[tuple[str, dict]]:
     """Each pico-ABI arm by its name, with the build the package script resolves it to: the presets
-    it ships and each registered profile of the pico ABI."""
+    it builds and each registered profile of the pico ABI."""
     import pico_windows_package as pk
     import wz_config
 
@@ -599,7 +599,7 @@ def in_shipped(path: str, dirs: list[str]) -> bool:
 
 def shipped_file(name: str, work: pathlib.Path, dirs: list[str]) -> str | None:
     """The real path of the file a compiler location names ('name', relative to 'work' or
-    absolute) when it is a file of the shipped trees; None otherwise. The compiler also names
+    absolute) when it is a file of the package trees; None otherwise. The compiler also names
     places that are no file (<built-in>, <command line>, <scratch space>): joined to a directory
     they look like paths inside it, so only a file that exists is one a header declares in."""
     if not name:
@@ -670,7 +670,7 @@ def ast_objects(lines: Iterable[str], prefixes: tuple[str, ...]) -> Iterator[dic
 
 def declared_at(obj: dict) -> tuple[str, int]:
     """The file and line a dumped declaration is written at: where its name is expanded. Its first
-    token can come from a macro another file defines (stdbool.h's bool, a shipped macro that writes
+    token can come from a macro another file defines (stdbool.h's bool, a package macro that writes
     declarations), and a name a macro pastes is spelled in the compiler's scratch space, so neither
     the start of its range nor the spelling of its name says which header declares it; the
     expansion of its name does. The dump starts each object afresh and writes a file and a line only
@@ -686,7 +686,7 @@ def declared_at(obj: dict) -> tuple[str, int]:
 def ast_declarations(cmd: list[str], work: pathlib.Path, dirs: list[str],
                      prefixes: tuple[str, ...]) -> list[tuple[str, str, str, int]]:
     """(kind, name, file, line) of each declaration of a name with one of 'prefixes' that the JSON
-    AST dump 'cmd' (cc1_ast_dump) writes in the shipped include trees, read as the compiler streams
+    AST dump 'cmd' (cc1_ast_dump) writes in the package include trees, read as the compiler streams
     it; the kind as C names it (function, typedef, struct, union, enum, variable)."""
     found = []
     err_path = work / "ast_dump.err"
@@ -712,10 +712,10 @@ def ast_declarations(cmd: list[str], work: pathlib.Path, dirs: list[str],
 def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, dirs: list[str],
                  prefixes: tuple[str, ...], macro_prefixes: tuple[str, ...]):
     """Public declarations (names with one of 'prefixes') and object-like macros (one of
-    'macro_prefixes') the shipped headers make. The declarations are the compiler's own reading (its
+    'macro_prefixes') the package headers make. The declarations are the compiler's own reading (its
     AST: every declaration of the translation unit, with where it is written), so a typedef of a
     function type or a macro of a call is never taken for a function; the macros come from
-    'cc -E -dD', each attributed to the file its line marker names, and so do the shipped headers
+    'cc -E -dD', each attributed to the file its line marker names, and so do the package headers
     the translation unit includes."""
     decls = list(dict.fromkeys(
         decl for name_filter in ast_filters(prefixes)
@@ -1120,7 +1120,7 @@ def probe_in(work: pathlib.Path, target_flags: list[str], flags: list[str], dirs
              macro_prefixes: tuple[str, ...] = MACRO_PREFIXES) -> dict:
     """The facts of probe_head.c in 'work', names with one of 'prefixes' and macros with one of
     'macro_prefixes', with the findings of the header rules under RULES: those hold the headers of
-    'ext_dirs' (every shipped tree when None)."""
+    'ext_dirs' (every package tree when None)."""
     decls, macros, included = declarations(target_flags, flags, work, dirs, prefixes,
                                            macro_prefixes)
     functions = {name for kind, name, _, _ in decls if kind == "function"}
@@ -1297,7 +1297,7 @@ def guard_proof(headers: dict[str, str], names: list[str], preprocess) -> dict[s
 
 
 def ext_headers() -> dict[str, str]:
-    """The text of each extension header a package ships, by its path under EXT_INCLUDE: zext.h
+    """The text of each extension header a package holds, by its path under EXT_INCLUDE: zext.h
     and the zext/ headers it includes (drop_in_header_gate.ext_headers), then the other roots of
     EXT_ROOTS."""
     paths = [*dig.ext_headers(EXT_INCLUDE / EXT_ROOTS[0]), *(EXT_INCLUDE / root for root in EXT_ROOTS[1:])]
@@ -1317,9 +1317,9 @@ def write_tree(root: pathlib.Path, files: dict[str, str]) -> None:
 
 
 def guard_prover(arm_header: str, target: str, why_not: str | None):
-    """The guard proof of the shipped extension headers for one arm and target: the arm's config.h
+    """The guard proof of the package extension headers for one arm and target: the arm's config.h
     and the target's platform, as the probe reads them, with the marked copies of zext.h and of the
-    zext/ headers ahead of the shipped ones on the include path, so each include among them
+    zext/ headers ahead of the package ones on the include path, so each include among them
     resolves to a marked copy. Without the pinned compiler it raises Unjudged."""
     def prove(names: list[str]) -> dict[str, str | None]:
         if why_not:
@@ -1423,7 +1423,7 @@ def guard_findings(decls: list[tuple[str, str, str, int]], code: dict[str, list[
 
 def error_findings(notes: dict[str, list[str]], undefined) -> list[str]:
     """Each error name a comment of the headers of 'notes' (path: its lines' comment text) names
-    that 'undefined' (undefined_constants) finds no shipped header defines: a door's documented
+    that 'undefined' (undefined_constants) finds no package header defines: a door's documented
     code is one a program can compare with, by that name."""
     places: dict[str, list[tuple[str, int]]] = {}
     for path, lines in sorted(notes.items()):
@@ -1433,7 +1433,7 @@ def error_findings(notes: dict[str, list[str]], undefined) -> list[str]:
     found = []
     for name in sorted(undefined(set(places))):
         path, n = places[name][0]
-        found.append(f"error name: {shown(path)}:{n}: a comment names {name}, which no shipped "
+        found.append(f"error name: {shown(path)}:{n}: a comment names {name}, which no package "
                      f"header defines as an integer constant ({len(places[name])} mention(s))")
     return found
 
@@ -2022,7 +2022,7 @@ def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str
                 recorded: dict | None = None) -> tuple[dict, list[str]]:
     """The baseline --write makes from 'facts' (a probe's) at the source's ABI major 'major' and
     revision 'rev', and the refusals that keep it from writing (section The ABI major). 'released'
-    is the majors a release has shipped: a break of one of them moves the major, a break of any
+    is the majors recorded as released: a break of one of them moves the major, a break of any
     other the revision alone. 'prove' reads the guards of removed functions for an erratum
     (guard_prover). 'stamp' is the default build's stamp the baseline records, 'recorded' the one
     'old' records (recorded_stamp): a change between them is an addition or a break as a change of
@@ -2055,8 +2055,8 @@ def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str
     elif breaks:
         erratum, held, why_not = erratum_of(breaks, reason, prove)
         if not erratum:
-            refusals.append(f"{len(breaks)} break(s) within ABI major {was}, which a release has "
-                            f"shipped, not an erratum ({why_not}): a break moves "
+            refusals.append(f"{len(breaks)} break(s) within ABI major {was}, which is recorded "
+                            f"as released, not an erratum ({why_not}): a break moves "
                             f"WZ_CAPI_PICO_ABI_MAJOR; first: {breaks[0]}")
     changes = list(old.get("changes", []))
     if old.get("version") != FORMAT_VERSION:
@@ -2699,7 +2699,7 @@ def kept_directory_refusal(directory: pathlib.Path) -> str | None:
     if done.returncode == 0:
         return None
     return (f"{directory} is a directory of this checkout that git does not ignore: the baselines of a profile "
-            "kept outside this tree are kept with it, by the repository that ships its library")
+            "kept outside this tree are kept with it, by the repository that builds its library")
 
 
 def kept_targets(on: set[str], asked: tuple[str, ...], held: Callable = held_on) -> list[str]:
@@ -2848,7 +2848,7 @@ typedef enum z_closed_e { Z_CLOSED_A = 0 } z_closed_e;
 int z_take(const z_sized_t *in, z_plain_t out);
 """
 SELFTEST_HEADER = SELFTEST_INCLUDES + SELFTEST_DECLS
-# Prototypes whose qualifiers C writes after a star, as the shipped headers declare two of them,
+# Prototypes whose qualifiers C writes after a star, as the package headers declare two of them,
 # and an anonymous struct named by its typedef alone.
 SELFTEST_SPELLING = SELFTEST_INCLUDES + """const char *z_time_now_as_str(char *const buf, unsigned long buflen);
 int zext_config_key_ids(void *config, const uint16_t *ids, const char *const *keys, size_t count);
@@ -2860,10 +2860,10 @@ typedef struct z_array_t { uint8_t id[16]; uint8_t grid[2][3]; } z_array_t;
 int z_array_take(z_array_t in);
 #define ZEXT_ALL_ONES UINT64_MAX
 """
-# Declarations a shipped header makes whose first token a macro of another file writes: stdbool.h's
-# bool, and a shipped macro that pastes the declared name. Through SELFTEST_OUTSIDE, outside.h in
-# an include directory outside the shipped tree: a declaration its macro writes in the shipped
-# header, which is the shipped header's, and one outside.h makes itself, which is not.
+# Declarations a package header makes whose first token a macro of another file writes: stdbool.h's
+# bool, and a package macro that pastes the declared name. Through SELFTEST_OUTSIDE, outside.h in
+# an include directory outside the package tree: a declaration its macro writes in the package
+# header, which is the package header's, and one outside.h makes itself, which is not.
 SELFTEST_BOOL = SELFTEST_INCLUDES + """#include <stdbool.h>
 #include "outside.h"
 #define Z_DECLARE_CHECK(name) bool z_internal_##name##_check(const int32_t *obj);
@@ -2920,7 +2920,7 @@ int z_gated(z_held_t a);
 """
 
 
-# The header rules on one shipped header, its capability on: a struct_size narrower than size_t or
+# The header rules on one package header, its capability on: a struct_size narrower than size_t or
 # not first; implicit padding between members, at the end, between bit-fields and inside an
 # anonymous member of zext_ structs, beside zext_ layouts with none and a padded struct of another
 # prefix; a type and a constant under the capability's guard, beside a function, a capability
@@ -3006,7 +3006,7 @@ def selftest_dies(struct_name: str | None) -> dict[int, dict]:
     return {1: struct, 2: typedef}
 
 
-# The fixture's declarations as the shipped headers declare theirs for C++.
+# The fixture's declarations as the package headers declare theirs for C++.
 SELFTEST_LINKED = (SELFTEST_INCLUDES + '#ifdef __cplusplus\nextern "C" {\n#endif\n' + SELFTEST_DECLS
                    + "#ifdef __cplusplus\n}\n#endif\n")
 
@@ -3014,7 +3014,7 @@ SELFTEST_LINKED = (SELFTEST_INCLUDES + '#ifdef __cplusplus\nextern "C" {\n#endif
 def selftest_facts(header: str, outside: str | None = None,
                    included: dict[str, str] | None = None) -> dict:
     """The facts of a fixture header; 'outside', when given, is outside.h in an include directory
-    the probe does not hold as shipped, and 'included' the shipped headers it includes, by their
+    the probe does not hold as packaged, and 'included' the package headers it includes, by their
     path beside it."""
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other:
         work = pathlib.Path(tmp)
@@ -3331,10 +3331,10 @@ def selftest_profile_arms(expect) -> None:
                                    platform_of(decl, "x86_64-linux-gnu"))
                for name, build in builds.items()}
     by_triple = {spec["triple"]: target for target, spec in TARGETS.items()}
-    expect("every arch the package script ships is a target the gate holds, by its triple",
+    expect("every arch the package script builds is a target the gate holds, by its triple",
            all(triple in by_triple for triple, _ in pk.ARCHES.values()))
     # Red if the gate renders an arm's header for another platform than the package's of that arch.
-    expect("the gate's header of an arm on a package's target is the header that package ships",
+    expect("the gate's header of an arm on a package's target is the header that package holds",
            all(pk.arm_header(decl, build["features"], build["env"], platform_of(decl, by_triple[triple]))
                == pk.package_header(decl, build["features"], build["env"], arch)
                for build in builds.values() for arch, (triple, _) in pk.ARCHES.items()
@@ -3371,7 +3371,7 @@ def selftest_profile_arms(expect) -> None:
             rendered = {found[1]: f"= {found[2]}" if found[2] else VALUELESS for found in re.finditer(
                 r"^[ \t]*#[ \t]*define[ \t]+((?:ZEXT|Z)_FEATURE_\w+)[ \t]*([01]?)[ \t]*$",
                 pk.arm_header(decl, build["features"], build["env"], platform), re.MULTILINE)}
-            # Red if --macros reads a macro otherwise than the header a package ships states it.
+            # Red if --macros reads a macro otherwise than the header a package holds states it.
             expect(f"--macros states each macro of {name} on {target} as the arm's header does",
                    {m: v for m, v in stated.items() if v is not None and (m in rendered or m in VALUELESS_MACROS)}
                    == {m: v for m, v in rendered.items() if m in stated}
@@ -3445,10 +3445,10 @@ def selftest_kept(expect) -> None:
            not whys and tuple(first) == DOC_KEYS and first["changes"] == []
            and not grown_whys and grown["functions"] == {"z_a": "int z_a(void)", "zext_b": "int zext_b(void)"}
            and grown["changes"] == [] and grown["revision"] == 7)
-    taken, taken_whys = judge_kept(grown, facts("z_a"), 2, 7, "the door left the product")
+    taken, taken_whys = judge_kept(grown, facts("z_a"), 2, 7, "the door left the build")
     expect("a break of a kept baseline needs its keeper's reason and is recorded with the core it was read at",
            len(judge_kept(grown, facts("z_a"), 2, 7, None)[1]) == 1 and not taken_whys
-           and taken["changes"] == [{"major": 2, "revision": 7, "reason": "the door left the product",
+           and taken["changes"] == [{"major": 2, "revision": 7, "reason": "the door left the build",
                                      "breaks": ["function zext_b removed",
                                                 "macro ZEXT_FEATURE_DOOR: = 1 -> = 0"]}])
     expect("an older core than a kept baseline records needs the reason too, and a newer one none",
@@ -3517,7 +3517,7 @@ def selftest_kept_door(expect) -> None:
                f"without a reason ({off}, {unsaid})",
                off[0] == 1 and off[1].count(f"break: macro {macro}: = 1 -> = 0") == 2 and unsaid[0] == 1
                and bytes_before == {name: (kept / name).read_bytes() for name in files})
-        said, again = asked("--write", *windows, "--reason", "the door left the product"), asked("--check", *windows)
+        said, again = asked("--write", *windows, "--reason", "the door left the build"), asked("--check", *windows)
         expect(f"with the reason both are written and hold ({said}, {again})", said[0] == 0 == again[0])
         profile.write_text(head + line, encoding="utf-8")
         on = asked("--check", *windows)
@@ -3532,7 +3532,7 @@ def selftest_kept_door(expect) -> None:
 
 def cmd_selftest() -> int:
     failures = []
-    # The fixtures' major 1 has shipped, so a break of it moves the major or is an erratum.
+    # The fixtures' major 1 is released, so a break of it moves the major or is an erratum.
     shipped = (1,)
 
     def expect(label: str, ok: bool) -> None:
@@ -3576,7 +3576,7 @@ def cmd_selftest() -> int:
            attr_value("(udata) -1") == attr_value("(udata) 18446744073709551615")
            == "18446744073709551615"
            and attr_value("(sdata) -1") == "-1" and attr_value("(udata) 7") == "7")
-    expect("a header in a directory under a shipped include directory is shipped, a sibling tree not",
+    expect("a header in a directory under a package include directory is packaged, a sibling tree not",
            in_shipped("/w/include/zext/errors.h", ["/w/include"])
            and not in_shipped("/w/include2/zext.h", ["/w/include"]))
     with tempfile.TemporaryDirectory() as tmp:
@@ -3844,7 +3844,7 @@ def cmd_selftest() -> int:
             f"ZEXT_GUARDED_LIMIT stands under {guard}",
         "an error name a comment names and no header defines":
             f"error name: probe_head.c:{line_of['/* zext_ruled']}: a comment names "
-            "ZEXT_ERR_RULED_ABSENT, which no shipped header defines as an integer constant "
+            "ZEXT_ERR_RULED_ABSENT, which no package header defines as an integer constant "
             "(1 mention(s))",
     }
     for what, line in expected.items():
@@ -3858,7 +3858,7 @@ def cmd_selftest() -> int:
         (work / "shipped.h").write_text("", encoding="utf-8")
         (pathlib.Path(other) / "outside.h").write_text("", encoding="utf-8")
         tree = [str(work.resolve())]
-        expect("a compiler's place that is no file is no shipped header, though it joins as one",
+        expect("a compiler's place that is no file is no package header, though it joins as one",
                all(shipped_file(place, work, tree) is None
                    for place in ("<built-in>", "<command line>", "<scratch space>", ""))
                and shipped_file("shipped.h", work, tree) == str((work / "shipped.h").resolve())
@@ -3876,7 +3876,7 @@ def cmd_selftest() -> int:
                "padding: struct <zext_sub_t>: 3 byte(s) at offset 1 before b",
                f"feature guard: {sub_name}:6: typedef zext_sub_t stands under {sub_guard}",
                f"feature guard: {sub_name}:6: struct zext_sub_t stands under {sub_guard}",
-               f"error name: {sub_name}:4: a comment names ZEXT_ERR_SUB_ABSENT, which no shipped header "
+               f"error name: {sub_name}:4: a comment names ZEXT_ERR_SUB_ABSENT, which no package header "
                "defines as an integer constant (1 mention(s))"})
     expect("a type key is public by the name inside its keyword and brackets",
            public_type("struct <z_held_t>") and public_type("zext_t") and public_type("enum zp_e")
@@ -3887,11 +3887,11 @@ def cmd_selftest() -> int:
     declared = selftest_facts(SELFTEST_BOOL, SELFTEST_OUTSIDE)["functions"]
     expect("a function whose return type is stdbool.h's bool is read",
            declared.get("z_flag") == "_Bool z_flag(int32_t)")
-    expect("a function a shipped macro declares under a pasted name is read",
+    expect("a function a package macro declares under a pasted name is read",
            declared.get("z_internal_thing_check") == "_Bool z_internal_thing_check(const int32_t *)")
-    expect("a function an outside macro declares in a shipped header is the shipped header's",
+    expect("a function an outside macro declares in a package header is the package header's",
            declared.get("z_made_here") == "int z_made_here(void)")
-    expect("a function an outside header declares is not the shipped headers'",
+    expect("a function an outside header declares is not the package headers'",
            "z_outside" not in declared and declared.get("z_plain") == "int z_plain(void)")
     first = selftest_facts(SELFTEST_HEADER)
     expect("the function was read", first["functions"].get("z_take")
@@ -3977,21 +3977,21 @@ def cmd_selftest() -> int:
            and moved["changes"] == [{"major": 2, "revision": 2, "reason": "fixture",
                                      "breaks": plain_breaks}])
     unshipped, why = judge_write(base, plain_facts, 1, 2, "fixture", released=())
-    expect("a break within a major no release has shipped moves the revision alone, recorded under it",
+    expect("a break within a major not yet released moves the revision alone, recorded under it",
            not why and unshipped["major"] == 1 and current(unshipped) == current(plain_facts)
            and unshipped["changes"] == [{"major": 1, "revision": 2, "reason": "fixture",
                                          "breaks": plain_breaks}])
-    expect("a break within a major no release has shipped still moves the revision and states why",
+    expect("a break within a major not yet released still moves the revision and states why",
            bool(judge_write(base, plain_facts, 1, 1, "fixture", released=())[1])
            and bool(judge_write(base, plain_facts, 1, 2, None, released=())[1]))
-    expect("a break within a shipped major is refused unless the major moves, whatever else ships",
+    expect("a break in a released major is refused unless it moves, whatever else is released",
            bool(judge_write(base, plain_facts, 1, 2, "fixture", released=(1, 2))[1])
            and not judge_write(base, plain_facts, 2, 2, "fixture", released=(1,))[1])
     added_facts = selftest_facts(added)
-    expect("an addition within a shipped major moves the revision alone",
+    expect("an addition within a released major moves the revision alone",
            not judge_write(base, added_facts, 1, 2, None, released=(1,))[1]
            and bool(judge_write(base, added_facts, 1, 1, None, released=(1,))[1]))
-    expect("a committed break within a major no release has shipped is judged by that record",
+    expect("a committed break within a major not yet released is judged by that record",
            judge_history(base, unshipped, released=()) == []
            and judge_history(base, unshipped, released=shipped) != []
            and judge_history(base, dict(unshipped, changes=[]), released=()) != [])

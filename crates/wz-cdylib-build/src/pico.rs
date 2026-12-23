@@ -54,26 +54,26 @@ pub const PICO_REVISION_SOURCE: &str = concat!(
 );
 
 /// The build input that names the core library the additional library (`wz-capi-pico-ext`) imports
-/// from, by its library name: the package that ships the two gives it the core's name, so the
+/// from, by its library name: the package that carries the two gives it the core's name, so the
 /// additional library of a renamed core imports that core. A build that names none imports from
 /// [`PICO_DEFAULT_CORE`].
 pub const PICO_CORE_NAME_ENV: &str = "WZ_CAPI_PICO_CORE_NAME";
 
 /// The build input that names the additional library itself, for the SONAME of an ELF target: the
-/// package that ships it under another name than its cdylib target's copies the file to
+/// package that carries it under another name than its cdylib target's copies the file to
 /// `lib<name>.so`, and a program records the name the SONAME gives. A build that names none takes
 /// the target's.
 pub const PICO_EXT_NAME_ENV: &str = "WZ_CAPI_PICO_EXT_NAME";
 
 /// The build input that gives the library's copyright line, which the DLL's version resource
-/// states as its `LegalCopyright` (`LibraryVersion::copyright`): the package that ships the library
+/// states as its `LegalCopyright` (`LibraryVersion::copyright`): the library's package
 /// gives its maker's. A build that gives none, or an empty one, states none: the core names no
 /// holder of its own.
 pub const PICO_COPYRIGHT_ENV: &str = "WZ_CAPI_PICO_COPYRIGHT";
 
 /// The build input that gives the product version, `major.minor.patch`, the library's DLL is named
-/// and versioned by ([`LibraryVersion::product`]): the package that ships the library gives the
-/// version of its own product, and names the file it links and ships by the same rule. A build that
+/// and versioned by ([`LibraryVersion::product`]): the package that carries the library gives
+/// its own version, and names the file it links and packages by the same rule. A build that
 /// gives none, or an empty one, names and versions the DLL by the ABI.
 pub const PICO_PRODUCT_VERSION_ENV: &str = "WZ_CAPI_PICO_PRODUCT_VERSION";
 
@@ -158,7 +158,7 @@ pub fn pico_core_imports(core: &str) -> Option<String> {
 /// writes for the core [`PICO_CORE_NAME_ENV`] names, [`PICO_DEFAULT_CORE`] when it names none.
 /// On an MSVC target linked by the toolchain's own linker it emits the link without the SDK the
 /// core's library has ([`crate::emit_link_without_sdk`] of [`PICO_NAMED_SYSTEM_LIBRARIES`]): the
-/// additional library is without `std` in the builds that ship, its graph names the same system
+/// additional library is without `std` in the package builds, its graph names the same system
 /// libraries by `#[link]`, and it defines the C runtime the compiler's code calls for itself.
 /// Returns that core's name, which a build for a target other than Windows links by.
 ///

@@ -3341,7 +3341,7 @@ def clippy_calls(where: str, configs: list[tuple[str, str, list[str]]], zephyr: 
 #: (`DEFAULT_LABEL` in tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs), which Layer C1bf
 #: clippies and no set of `doc_feature_sets` is.
 C1BF_DEFAULT_LABEL = "default"
-#: The label it gives a shipped library's build alone (`LIBRARY_LABEL` there), which is C1bf's too.
+#: The label it gives a packaged library's build alone (`LIBRARY_LABEL` there), which is C1bf's too.
 C1BF_LIBRARY_LABEL = "library"
 #: The prefix of the label it gives a shape a manifest declares a consumer builds its package in
 #: (`CONSUMER_PREFIX` there), which C1bf builds and links, and no clippy is.

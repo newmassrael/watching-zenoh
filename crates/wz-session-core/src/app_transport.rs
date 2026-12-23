@@ -48,8 +48,9 @@ use wz_platform::sync::Lock;
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::ReadyWord;
 use crate::app_link_table::{
-    AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
-    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, Retired, SendGate, SendStep,
+    AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, HeldTable,
+    InboundRefusal, Lender, LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend,
+    Retired, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
 use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, RunKeep};
@@ -59,7 +60,6 @@ use crate::limits::SessionLimits;
 // The links of a session share the transport, and the count of its holds needs atomic pointers.
 #[cfg(target_has_atomic = "ptr")]
 use crate::program_storage::StorageHold;
-use core::ptr::NonNull;
 
 /// The program's side of a transport: what the session calls. Each call is made with no lock of
 /// the transport held, from a thread of the session's: the drive thread alone while the transport
@@ -383,10 +383,10 @@ pub struct AppTransport {
     /// counts its binders ([`AppLinkTable::bind_drive`]), read with none, as each step looks at
     /// it and a reader acts on what it read once a hold would have been let go of anyway.
     drive: AtomicUsize,
-    /// The word every link of the table is marked in ([`AppLinkTable::mark_in`]), read with no hold
-    /// of the table. It lies beside the table and not in it: a hold reaches the table as its one
-    /// reach of every byte of it, so a word in it read with no hold would be read through a reach
-    /// the next hold ended. It is written in a hold of the table alone.
+    /// The word every link of the table is marked in, read with no hold of the table. It lies
+    /// beside the table and not in it: a hold reaches the table as its one reach of every byte of
+    /// it, so a word in it read with no hold would be read through a reach the next hold ended. It
+    /// is written in a hold of the table alone, which is lent it ([`HeldTable`]).
     ready: ReadyWord,
 }
 
@@ -506,7 +506,7 @@ impl AppTransport {
     /// The group datagrams handed with a destination no open group link kept, dropped since the
     /// last take ([`AppLinkTable::take_datagrams_for_no_link`]).
     pub fn take_datagrams_for_no_link(&self) -> u32 {
-        self.with(AppLinkTable::take_datagrams_for_no_link)
+        self.with(|table| table.take_datagrams_for_no_link())
     }
 
     /// Whether the calling thread may call the program now: any thread for a transport that is
@@ -545,13 +545,8 @@ impl AppTransport {
 
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
-    pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        let ready = NonNull::from(&self.ready);
-        self.table.with(|table| {
-            // Where the transport is now, which the waits' looks read from.
-            table.mark_in(ready);
-            f(table)
-        })
+    pub fn with<R>(&self, f: impl FnOnce(&mut HeldTable<'_>) -> R) -> R {
+        self.table.with(|table| f(&mut table.held(&self.ready)))
     }
 
     /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
@@ -579,7 +574,7 @@ impl AppTransport {
     /// Run `f` on the table with the lock held and do what it left due ([`Self::perform`]), the
     /// first of it taken in the same hold: a program's call that leaves one wake, or none, holds
     /// the lock once.
-    fn held_then_performed<T>(&self, f: impl FnOnce(&mut AppLinkTable) -> (T, Effects)) -> T {
+    fn held_then_performed<T>(&self, f: impl FnOnce(&mut HeldTable<'_>) -> (T, Effects)) -> T {
         let mut retired = None;
         let mut word = 0;
         let (value, first) = self.with(|table| {
@@ -656,7 +651,7 @@ impl AppTransport {
     }
 
     /// Whether what `interest` asks of `link` is there now, under the table's lock alone and never
-    /// the session's: [`AppLinkTable::wait_link`], whose waker is woken by the call of the program's
+    /// the session's: [`HeldTable::wait_link`], whose waker is woken by the call of the program's
     /// that brings it, outside the lock ([`Self::perform`]). A stale `link` answers `true` at once.
     pub fn wait_link(&self, link: LinkHandle, interest: LinkInterest, waker: &Waker) -> bool {
         self.with(|table| table.wait_link(link, interest, Some(waker)))
@@ -714,7 +709,7 @@ impl AppTransport {
     }
 
     /// [`Self::received`] with what the program hands with the datagram: a group datagram with a
-    /// destination goes to the group links that keep it ([`AppLinkTable::received_meta`]).
+    /// destination goes to the group links that keep it ([`HeldTable::received_meta`]).
     pub fn received_meta(
         &self,
         link: LinkHandle,
@@ -730,7 +725,7 @@ impl AppTransport {
     }
 
     /// The program says `link` failed for `cause`: stated and closed in one step under the
-    /// table's lock ([`AppLinkTable::fail`]), so no reach of the session finds the link ended
+    /// table's lock ([`HeldTable::fail`]), so no reach of the session finds the link ended
     /// before its cause is there.
     pub fn failed(
         &self,
@@ -754,8 +749,8 @@ impl AppTransport {
     }
 
     /// Reserve a link of `kind` for `locator`, which queues at most `queue` bytes in each
-    /// direction ([`AppLinkTable::reserve`]), and ask the program to open it, the lock let go
-    /// while it does: the link's handle, whose standing [`AppLinkTable::poll_open`] reads. On a
+    /// direction ([`HeldTable::reserve`]), and ask the program to open it, the lock let go
+    /// while it does: the link's handle, whose standing [`HeldTable::poll_open`] reads. On a
     /// thread that may not call the program the open is not asked and the link is refused, and so
     /// is one for a locator past its kind's bound ([`AppLinkKind::longest_locator`]), whichever
     /// engine names it: a port then holds every locator it is handed in a row of
@@ -766,7 +761,7 @@ impl AppTransport {
     }
 
     /// [`Self::begin_open`], in a row of `lender`'s for a link of a session that lent the table
-    /// some ([`AppLinkTable::reserve_open_lent`]): `None`, with the program not asked, when every
+    /// some ([`HeldTable::reserve_open_lent`]): `None`, with the program not asked, when every
     /// one of them holds a link.
     fn open_in(
         &self,
@@ -806,7 +801,7 @@ fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefus
 /// the transport and the count of its holds, on a 64-bit target, the largest. One size on every
 /// target: the storage of a 32-bit one is the 64-bit one's, so a program's storage is one size
 /// whichever target its library is built for.
-pub const TRANSPORT_STORAGE_BYTES: usize = 208;
+pub const TRANSPORT_STORAGE_BYTES: usize = 200;
 
 /// Where a transport lies ([`StorageHold::place`]): storage of the program's, which the transport
 /// and the count of its holds lie in until the last hold goes; the program's drop then says it is
@@ -1398,8 +1393,9 @@ mod tests {
             .expect("a row of the heap");
         let word = core::ptr::addr_of!(transport.ready) as usize;
         let (table, bytes) = transport.with(|table| {
+            let table: &AppLinkTable = table;
             (
-                table as *mut AppLinkTable as usize,
+                core::ptr::from_ref(table) as usize,
                 core::mem::size_of::<AppLinkTable>(),
             )
         });

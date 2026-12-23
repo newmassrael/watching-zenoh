@@ -901,7 +901,7 @@ impl FlowContext {
     /// header, and it could not say which direction had switched — the two
     /// questions whose wrong answers were that defect. Its inputs stay on the
     /// field document (`negotiated`, `compression`, `phase`), so no reader lost
-    /// a fact; `accessor_reach_census.py` found it asked by no shipped surface.
+    /// a fact; `accessor_reach_census.py` found it asked by no packaged surface.
     ///
     /// # Without the handshake
     ///

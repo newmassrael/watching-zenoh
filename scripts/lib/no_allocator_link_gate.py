@@ -90,7 +90,7 @@ Two images are gated beside the probes. `mcu-link-noalloc-probe` (the link tier
 on `static-link-storage`, a socket out of a static pool, no session crate) is
 the positive control. `mcu-session-acceptor-fixed` (S9e) is the first image of the
 SESSION tier on the per-session slot profile that links with no allocator, on
-ARMv7-M and ARMv6-M. The other shipped images are `pending`, and the report is the
+ARMv7-M and ARMv6-M. The other images are `pending`, and the report is the
 worklist for the steps that remove their allocations.
 
 A gated image that also has a heap profile (the `heap` feature of a deploy crate)

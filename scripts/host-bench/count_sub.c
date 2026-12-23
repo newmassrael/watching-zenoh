@@ -43,7 +43,7 @@
 // ` in_window=<n>`, what it received between the two. With -a - it reads START from its standard input once it
 // is ready (and on a group once it heard the publisher); the end line is the one after it.
 //
-// Against a library of one thread (Z_FEATURE_MULTI_THREAD 0, the form a deployment of one task ships) no
+// Against a library of one thread (Z_FEATURE_MULTI_THREAD 0, the form a build of one task takes) no
 // task reads for the program, so the subscriber spins its session until its end itself, with no sleep
 // between spins, as upstream's single-threaded examples drive theirs; a sleep would cap the rate it reads.
 #include <stdatomic.h>

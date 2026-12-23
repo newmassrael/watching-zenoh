@@ -2,20 +2,20 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R4610 (no register item) -- what the verification lanes measure: the crates of the cooperative
-engine, each in the feature sets the shipped builds give it.
+engine, each in the feature sets the two builds give it.
 
 ## Why a set is read and not written
 
 A coverage figure, a sanitizer's silence and the interpreter's are claims about one build, and
-the builds this tree ships are two: the pico C library (the package's profile, resolved by the
+the builds this tree makes are two: the pico C library (the package's profile, resolved by the
 pinned Kconfig interpreter: `wz_config.py --resolve-features pico configs/profiles/host-peer-ext-admin.conf`)
 and the MCU kit images (`deploy/zephyr-*/rust`). A feature list typed here would drift from both the
-day either moved, and the lanes would go on measuring a build nobody ships. So a unit names where
+day either moved, and the lanes would go on measuring a build nobody makes. So a unit names where
 its set comes from, and the set is resolved when the lane runs:
 
   * `library`: the C library's own crate takes the profile's whole build as it resolves
     (`wz_config.py --resolve-build`): its cargo arguments, and the limits and policies its build is
-    run with, as the release library is built; a crate under it takes the features cargo enables for
+    run with, as the package library is built; a crate under it takes the features cargo enables for
     it in that build (`cargo tree -e normal` over the library's arguments, read with
     `--format '{p}|{f}'`);
   * `kit:<image>`: the features cargo enables for the crate in a kit image's build, for the image's
@@ -91,7 +91,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LANES = ("coverage", "tsan", "asan", "miri")
 
 # The C library: the package's profile, its crate, and the engine the profile must resolve to
-# (the package ships the cooperative engine; a profile that resolves to another is refused rather
+# (the package carries the cooperative engine; a profile that resolves to another is refused rather
 # than measured).
 LIBRARY_PROFILE = "configs/profiles/host-peer-ext-admin.conf"
 LIBRARY_CRATE = "wz-capi-pico"
@@ -149,7 +149,7 @@ ROW_HOLDS = ("slot_map::tests::two_rows_of_one_walk_",
 PART_SEP = "."
 SANITIZER_LEGS = ("programs", "upstream")
 
-# zenoh-pico's own tests the sanitizer lanes run against the C library built as the release is, under
+# zenoh-pico's own tests the sanitizer lanes run against the C library built as the package is, under
 # the lane's sanitizer (scripts/lib/pico_upstream_programs.py --sanitizer): its API tests, its client
 # test and its other test programs of public calls, each beside zenoh-pico's own build of its peers.
 # The example sets, which the lanes without a sanitizer play (docs/pico-windows-proof.md L22,
@@ -269,14 +269,14 @@ UNITS: tuple[Unit, ...] = (
 )
 
 # What a lane sets for its own builds and a resolution must not see: the feature sets are read with
-# the workspace's own toolchain and flags, as the shipped builds resolve them. A sanitizer's flags
+# the workspace's own toolchain and flags, as the two builds resolve them. A sanitizer's flags
 # reaching `cargo tree` make it probe the target with them, which the workspace's stable compiler
 # refuses; a nightly named for the lane would resolve with another cargo than the build's.
 LANE_ENV = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTDOCFLAGS", "RUSTUP_TOOLCHAIN",
             "LLVM_PROFILE_FILE", "MIRIFLAGS", "MIRI_SYSROOT")
 
 # The C programs of the pico C ABI the sanitizer lanes build against the library and run: the
-# examples of the release package, as the Platform workflow's `capi-examples` job runs them.
+# examples of the package, as the Platform workflow's `capi-examples` job runs them.
 PROGRAMS: tuple[tuple[str, str], ...] = (
     ("crates/wz-capi-pico/examples/c/profiles.c", "example of pub/sub and query under profiles"),
     ("crates/wz-capi-pico/examples/c/transports.c", "example of tcp, udp and a group"),

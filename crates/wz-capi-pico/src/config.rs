@@ -57,7 +57,7 @@ pub const Z_CONFIG_SESSION_ZID_KEY: u8 = 0x49;
 /// pico `Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY` (config.h.in:168) — the private-key PEM
 /// FILE PATH a cert-bearing listener presents. R311y406: value mirrors zenoh-pico's
 /// native key. The name is zenoh's tls-block key, which zenoh reuses for quic;
-/// wz-capi-pico wires it into the QUIC acceptor (it ships `transport-link-quic`, not a
+/// wz-capi-pico wires it into the QUIC acceptor (it carries `transport-link-quic`, not a
 /// tls acceptor), so today it keys a `quic/` listen.
 pub const Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY: u8 = 0x4D;
 /// pico `Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY` (config.h.in:170) — the cert-chain PEM
@@ -230,16 +230,21 @@ mod entries {
     /// copied there. An insert takes its value as a `&str` and writes only past every value held,
     /// an empty table holds no row and a copy writes what its source holds, so a value is read back
     /// as the text it was written as, with no second check of its bytes.
+    ///
+    /// Laid in the order of its fields (`repr(C)`), the two counts first, the rows after them and
+    /// the text last: what a config's first values write lies together at its front, so a config
+    /// taken from a fresh slot holds the pages its values reach and no page of its far end.
+    #[repr(C)]
     pub(crate) struct ConfigEntries {
+        held: usize,
+        end: usize,
         /// The rows held, the first `held` of the rows, in the order their values were inserted
         /// last: a replaced key's row last, and each value pushed in the order it was pushed.
         rows: [MaybeUninit<Row>; caps::CONFIG_ENTRIES],
-        held: usize,
         /// The values' places, from the start up to `end`. A cell, as the C side holds a value
         /// it was lent across inserts of other keys: a pointer taken of shared bytes outside a
         /// cell is one the next insert's `&mut self` leaves no longer valid.
         text: UnsafeCell<[MaybeUninit<u8>; caps::CONFIG_TEXT_BYTES]>,
-        end: usize,
     }
 
     // SAFETY: the text is written only through `&mut self`, so a config shared between threads
@@ -375,6 +380,17 @@ mod entries {
                 left: self.held_rows().len(),
                 found: false,
             }
+        }
+
+        /// The values held under `key` alone, in [`Self::walk`]'s order: no value of another
+        /// key of its bucket is read as one of them, as none is an address of the listen list.
+        #[cfg(feature = "listen-set")]
+        pub(super) fn own_values(&self, key: u8) -> impl Iterator<Item = &str> + Clone + '_ {
+            self.held_rows()
+                .iter()
+                .rev()
+                .filter(move |row| row.key == key)
+                .filter_map(|row| self.row_value(row))
         }
 
         /// The value of `key` as the C string [`super::zp_config_get`] lends.
@@ -697,6 +713,15 @@ mod entries {
         }
     }
 
+    /// A value the program hands whole: the listen key's, which takes the place of every listen
+    /// value a document wrote (`ConfigState::insert`).
+    #[cfg(feature = "listen-set")]
+    impl ValueText for str {
+        fn write_text(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+            out.write_str(self)
+        }
+    }
+
     /// The length of the bytes a value writes, whether they are those its key holds, and a
     /// refusal of a NUL.
     #[cfg(feature = "config-document")]
@@ -749,6 +774,21 @@ mod entries {
         use super::*;
         use crate::prelude::*;
         use crate::result::Z_OK;
+
+        /// The counts lie first, the rows after them and the text last, so the bytes a config's
+        /// first values write lie at its front. Turned red by a field order the compiler chooses,
+        /// or by the text laid before the rows.
+        #[test]
+        fn the_counts_and_the_rows_lie_before_the_text() {
+            use core::mem::{offset_of, size_of};
+            assert_eq!(offset_of!(ConfigEntries, held), 0);
+            assert!(offset_of!(ConfigEntries, end) < offset_of!(ConfigEntries, rows));
+            assert!(offset_of!(ConfigEntries, rows) < offset_of!(ConfigEntries, text));
+            let past_text = offset_of!(ConfigEntries, text) + caps::CONFIG_TEXT_BYTES;
+            assert!(
+                size_of::<ConfigEntries>() - past_text < core::mem::align_of::<ConfigEntries>()
+            );
+        }
 
         /// A place for a table whose every byte is `fill`, which no write of the table's leaves.
         fn place_filled(fill: u8) -> Box<MaybeUninit<ConfigEntries>> {
@@ -914,12 +954,25 @@ impl<'a> KeyValues<'a> {
     pub(crate) fn is_empty(self) -> bool {
         self.first().is_none()
     }
+
+    /// The values held under the key alone, in [`Self::iter`]'s order: the list of a key whose
+    /// values are a list of its own, the listen list of a build with `listen-set`, which reads
+    /// no value of another key of the bucket as one of its addresses.
+    #[cfg(feature = "listen-set")]
+    pub(crate) fn own(self) -> impl Iterator<Item = &'a str> + Clone + 'a {
+        self.entries.own_values(self.key)
+    }
 }
 
 /// The payload behind a `z_owned_config_t` handle.
+///
+/// Laid in the order of its fields (`repr(C)`), its table of keys last: a config's statements
+/// and the counts, rows and text its values begin at lie together at its front
+/// ([`ConfigEntries`]), so a config the process pools hand out holds one page of its slot where
+/// its values are few.
 #[derive(Clone, Default)]
+#[repr(C)]
 pub(crate) struct ConfigState {
-    pub(crate) entries: ConfigEntries,
     /// What wz's own doors state about the session's policies, which no numbered key carries
     /// (`zext_config_set_policy`, `zext_config_set_profile`, `zext_config_apply_document`); nothing in a
     /// build without `config-policy`.
@@ -969,6 +1022,11 @@ pub(crate) struct ConfigState {
     /// in (`zext_config_set_session_region`), in place of the build's memory.
     #[cfg(feature = "object-pool-region")]
     pub(crate) region: Option<crate::session_region::SessionRegion>,
+    /// The share of each listen address the config holds, in their order: the budget of
+    /// handshakes of its listener entry, or the session's (`zext/listen-entries`).
+    #[cfg(feature = "listen-set")]
+    pub(crate) listen_shares: wz_session_core::listen_shares::ListenShares,
+    pub(crate) entries: ConfigEntries,
 }
 
 impl ConfigState {
@@ -1006,6 +1064,16 @@ impl ConfigState {
                 return code;
             }
         }
+        // A document's listen addresses and their entries give way together to the one value,
+        // as zenoh-pico's insert replaces the key's value.
+        #[cfg(feature = "listen-set")]
+        if key == Z_CONFIG_LISTEN_KEY {
+            let code = self.entries.insert_each(core::iter::once((key, value)));
+            if code == Z_OK {
+                self.listen_shares = Default::default();
+            }
+            return code;
+        }
         if key == Z_CONFIG_CONNECT_KEY {
             self.entries.push(key, value)
         } else {
@@ -1032,8 +1100,14 @@ impl ConfigState {
         {
             return crate::result::Z_ERR_CONFIG_INVALID_VALUE;
         }
+        // The listen key holds each address of a session that listens on several
+        // (`listen-set`).
+        let several = |key: u8| {
+            key == Z_CONFIG_CONNECT_KEY
+                || (cfg!(feature = "listen-set") && key == Z_CONFIG_LISTEN_KEY)
+        };
         let twice = values.clone().enumerate().any(|(at, (key, _))| {
-            key != Z_CONFIG_CONNECT_KEY && values.clone().take(at).any(|(before, _)| before == key)
+            !several(key) && values.clone().take(at).any(|(before, _)| before == key)
         });
         if twice {
             return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
@@ -1079,6 +1153,8 @@ impl ConfigState {
             addr_of_mut!((*at).peer_slots).write(&[]);
             #[cfg(feature = "object-pool-region")]
             addr_of_mut!((*at).region).write(None);
+            #[cfg(feature = "listen-set")]
+            addr_of_mut!((*at).listen_shares).write(Default::default());
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -1108,6 +1184,8 @@ impl ConfigState {
             peer_slots,
             #[cfg(feature = "object-pool-region")]
             region,
+            #[cfg(feature = "listen-set")]
+            listen_shares,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
@@ -1133,6 +1211,8 @@ impl ConfigState {
         addr_of_mut!((*at).peer_slots).write(*peer_slots);
         #[cfg(feature = "object-pool-region")]
         addr_of_mut!((*at).region).write(*region);
+        #[cfg(feature = "listen-set")]
+        addr_of_mut!((*at).listen_shares).write(*listen_shares);
     }
 }
 
@@ -1292,6 +1372,15 @@ mod tests {
     use crate::result::Z_ERR_CONFIG_FAILED_INSERT;
     use alloc::ffi::CString;
     use wz_session_core::caps;
+
+    /// A config's table of keys lies last in it, its statements before it. Turned red by a field
+    /// order the compiler chooses, or by a field declared after the table.
+    #[test]
+    fn the_table_of_keys_lies_last_in_a_config() {
+        use core::mem::{align_of, offset_of, size_of};
+        let past_table = offset_of!(ConfigState, entries) + size_of::<ConfigEntries>();
+        assert!(size_of::<ConfigState>() - past_table < align_of::<ConfigState>());
+    }
 
     /// A config the C doors made, dropped through them.
     struct Config(z_owned_config_t);

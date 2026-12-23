@@ -8,7 +8,7 @@ families = ["links"]
 cases = []
 owner = "one-owner"
 # crates/wz-runtime-posix/src/windows/posted.rs:147, BUCKETS: 256 chains of 8 B, all zero bits,
-# 2,048 B of static RAM in the release DLL whether a session opens or not (size-verdict receipt
+# 2,048 B of static RAM in the all-doors DLL whether a session opens or not (size-verdict receipt
 # ship.r3.fd76f40057a735d7 of tree d414dd9ae0, core 081f9042d0). No case of the ledger builds the
 # Windows port, so it names none; its measure is the ship image's RAM. Meets the link lane.
 # One step: the process keeps RUNS, one word; a session's run is the look's place (note 5.1).

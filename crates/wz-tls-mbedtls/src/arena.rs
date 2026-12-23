@@ -11,12 +11,12 @@ use core::ffi::c_void;
 use core::mem::{align_of, size_of};
 use core::ptr::{self, NonNull};
 
-use wz_heap::tlsf::{Tlsf, GRANULE};
+use wz_heap::tlsf::GRANULE;
+use wz_session_core::cache_arena::{table_over, CacheTable};
 
-/// The allocator, with the parameters of the process pools' payload arena (`wz-capi-pico`'s
-/// `PayloadArena`) and of the advanced cache's table (`wz_session_core::cache_arena::CacheTable`),
-/// so that an image linking them carries one body of it.
-type Blocks = Tlsf<2, 1>;
+/// The allocator of the advanced cache's table, of the process pools' payload arena's parameters
+/// (`wz-capi-pico`'s `PayloadArena`), so that an image linking them carries one body of it.
+type Blocks = CacheTable;
 
 /// What the C side reads of the head, its `struct wz_tls_arena`: the two functions and the
 /// counts. The bytes counted are those Mbed TLS asked for; a block's head and rounding are the
@@ -38,8 +38,9 @@ pub(crate) struct Head {
     blocks: Blocks,
 }
 
-/// Lay the head at the start of `arena` and the allocator over the bytes after it: `None` where
-/// they hold no block.
+/// Lay the head at the start of `arena` and the allocator over the bytes after it, its control on
+/// their first granule as the cache's table lays it (`table_over`): `None` where they hold no
+/// control and block.
 pub(crate) fn lay(arena: &'static mut [u8]) -> Option<NonNull<Head>> {
     let start = arena.as_mut_ptr();
     let skip = start.align_offset(align_of::<Head>());
@@ -49,7 +50,7 @@ pub(crate) fn lay(arena: &'static mut [u8]) -> Option<NonNull<Head>> {
     let span = NonNull::new(unsafe { start.add(after) })?;
     // SAFETY: the span is the arena's, which lives for the program and which nothing else reaches
     // once it is handed here (the slice is consumed).
-    let blocks = unsafe { Blocks::new(span, rest) }?;
+    let blocks = unsafe { table_over(span, rest) }?;
     // SAFETY: `skip` bytes lie in the arena, before the span.
     let head = unsafe { start.add(skip) }.cast::<Head>();
     // SAFETY: the head's bytes lie in the arena before the span, aligned for it, and no one's.

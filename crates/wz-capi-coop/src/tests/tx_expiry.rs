@@ -59,7 +59,7 @@ fn blocking() -> PublishOptions<'static> {
         .with_congestion_control(CongestionControl::Block)
 }
 
-/// pico's queue profile, as the release library opens its sessions, with
+/// pico's queue profile, as the package library opens its sessions, with
 /// `tx-expiry-keeps-session` on, the whole wait [`CLOSE_WAIT_US`] and the no-progress window
 /// `no_progress_us`. A lane holds one batch, as a link of the arena does whatever its queue says, so
 /// [`PUT_AT_MOST`] puts fill a link with lanes of its own (`link-pipeline`) too.
@@ -960,5 +960,90 @@ fn a_put_to_a_set_ends_at_the_first_wait_spent() {
         for peer in [&gone, &reading] {
             assert!(!received_by(peer).contains(&payload), "a node was sent it");
         }
+    });
+}
+
+/// A client's declarations made while its one link takes nothing are answered as its blocking puts
+/// are: none answered as made is lost, and where the session keeps nothing of what its peer was
+/// told (`wz_told_at_once`) the first its link has no room for within the whole wait is refused
+/// whole and its session kept, as zenoh-pico's client takes back a subscription its transport
+/// refused and answers the failed send (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`) and ends
+/// no link for it. Once the link takes bytes again the peer is told every declaration answered as
+/// made and the one made after, and never a refused one. Where a refusal excludes its link
+/// (`declaration-refusal-excludes`) the client's one face leaves the view, which ends its session
+/// by that feature's meaning. Turned red by a declaration answered as made that its link never
+/// carries, a refused one that ends its link or its session, or one its link sends after all.
+#[cfg(not(feature = "declaration-refusal-excludes"))]
+#[test]
+fn a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        // Each declaration its own write, so the link owes the first and has no room for the next.
+        let client = publisher(
+            &sim,
+            TxQueueConf {
+                batching: false,
+                ..keeping(None)
+            },
+        );
+        sim.rest(&client);
+        let declare = |key: &str| {
+            client
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            |_: &wz_session_core::sink::SampleRef<'_>| {},
+                        ),
+                    ),
+                )
+                .map(drop)
+        };
+        let before = peer.seen(|seen| seen.subscribers.len());
+        sim.withhold_room(STAND_IN_AT);
+        let mut made = 0;
+        let mut refused = None;
+        for n in 0..PUT_AT_MOST {
+            match declare(&format!("demo/expiry/stalled/{n}")) {
+                Ok(()) => made += 1,
+                Err(refusal) => {
+                    refused = Some(refusal);
+                    break;
+                }
+            }
+        }
+        #[cfg(wz_told_at_once)]
+        assert!(
+            refused.is_some(),
+            "CONTROL: a declaration of {PUT_AT_MOST} found the link without room"
+        );
+        assert!(
+            !SessionDrive::is_closed(&*client),
+            "the stall ({refused:?} after {made} made) ended the session"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&client);
+        assert!(
+            !wz_capi_port::PeerLists::peer_identities(&*client).is_empty(),
+            "the stall ({refused:?} after {made} made) ended the client's link"
+        );
+        let after = declare("demo/expiry/after");
+        sim.rest(&client);
+        assert_eq!(
+            after,
+            Ok(()),
+            "CONTROL: a declaration on a link with room is made"
+        );
+        assert_eq!(
+            peer.seen(|seen| seen.subscribers.len()) - before,
+            made + 1,
+            "the peer is told the {made} declaration(s) answered as made in the stall and the one \
+             after, and not {refused:?}"
+        );
     });
 }

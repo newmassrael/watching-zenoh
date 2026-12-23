@@ -23,7 +23,7 @@
 //! - **MCU / `alloc` off** — the consumer (a hand-written app, or the
 //!   SCE-Mesh / wz-standalone switchboard generator) supplies closed
 //!   `enum`s whose variants route to codegen'd statechart ingress; each
-//!   impls [`DeclSink`] / [`UndeclSink`] with no heap. wz ships only the
+//!   impls [`DeclSink`] / [`UndeclSink`] with no heap. wz provides only the
 //!   traits + the AP adapters; the no-heap sinks are the consumer's
 //!   (generated or hand-written) types.
 //!

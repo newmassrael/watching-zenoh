@@ -421,7 +421,7 @@ mod tests {
                 &long[..row.saturating_sub(1)]
             )
         );
-        // A refusal is text of the shipped library, which names no name of the core.
+        // A refusal is text of the packaged library, which names no name of the core.
         assert!(!Refusal::TextTooLong.to_string().contains("WZ"));
         let taken = EndpointRefusal::new(
             EndpointAt::Listen(2),

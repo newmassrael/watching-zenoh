@@ -1,0 +1,10 @@
+title = "the sending thread's kernel calls a message, against the reference's and zenoh-pico's"
+design = "docs/size/steps/tx-sys.md"
+section = "10"
+status = "withdrawn"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-1222"
+estimate = [-200, 100]
+deletes = []
+reason = "the sending thread's kernel calls do not lose: level where the receiver keeps up, 13 sends a thousand messages against the reference's 3,947 where it lags (tx-sys.md section 8); the one step read off it removed 0.1 to 0.2 calls a thousand messages and deleted no body (section 9); the loss is user cycles, the LC lane's"

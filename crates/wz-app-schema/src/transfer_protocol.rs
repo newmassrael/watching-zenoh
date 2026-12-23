@@ -67,7 +67,9 @@
 //!   words of [`OfferResult`]: `accepted` takes the transfer, and is required with an answer;
 //!   `busy` asks to be asked again; `not_held` answers the end of a transfer whose message the
 //!   receiver does not hold whole; the others refuse it, each for its own cause, and a receiver
-//!   says none the protocol does not name. Of the `reasons`, the words of [`AbortReason`] are
+//!   says none the protocol does not name. Each names a value of its own, but `not_held` may
+//!   name the value of any other but `accepted`: it answers an end, which no other but
+//!   `accepted` does, so the message it is in says which. Of the `reasons`, the words of [`AbortReason`] are
 //!   those an endpoint gives a transfer up for: `broken` a message that cannot become whole, or
 //!   that the program will not take, and `lease` one that was silent, or that the program said
 //!   nothing of, for longer than it may.
@@ -778,10 +780,22 @@ fn read_results(body: &Members<'_>, results: &mut Results) -> Result<(), Refused
                  \"unsupported\", \"invalid_size\", \"invalid_parameter\" or \"not_held\"",
             ));
         };
-        let called = |value| result_called(results, value);
+        let called = |value| result_holding(results, result, value);
         results[result as usize] = Some(read_value(&here, value, &called)?);
     }
     Ok(())
+}
+
+/// What the result of `results` that holds `value` is called, when `result` may not hold it too:
+/// `not_held` shares a value with any result but `accepted`, and no other result shares one.
+fn result_holding(results: &Results, result: OfferResult, value: u64) -> Option<&'static str> {
+    let shares = |other: OfferResult| {
+        let pair = [result, other];
+        pair.contains(&OfferResult::NotHeld) && !pair.contains(&OfferResult::Accepted)
+    };
+    let mut held = OfferResult::ALL.into_iter().zip(results);
+    let (other, _) = held.find(|(other, held)| **held == Some(value) && !shares(*other))?;
+    Some(other.word())
 }
 
 fn read_target(body: &Members<'_>, rows: &Rows) -> Result<Option<String>, Refused> {
