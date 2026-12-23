@@ -8715,7 +8715,8 @@ impl Dissection {
     /// question every memory kept between calls asks, before it takes a message.
     /// `marks` is where it stopped and `was` the session grouping it read the
     /// messages under, `now` the grouping as it is; `moving` and `regroups` say
-    /// what it read of them ([`node::SessionGrouping::goes_on_as`]), and `trims`
+    /// what it read of them ([`node::SessionGrouping::goes_on_as`]; the places of
+    /// the lists it took a message of are asked here, where the marks are), and `trims`
     /// what a front trim is to it: under [`TrimPolicy::Continue`] the second
     /// condition of [`Self::capture_order_since`] is lifted.
     ///
@@ -8737,6 +8738,15 @@ impl Dissection {
             let continues = list_continuations(&current, Some(&marks.lists))?;
             list_moves::ListMoves::of(&continues, marks.lists.len())
         };
+        // A list nothing was taken of has no row judged by its place, and the
+        // empty lists at the end of the enumeration move with every new flow.
+        let judged_places_stand = || {
+            let mut had = marks.lists.iter().enumerate();
+            had.all(|(at, mark)| mark.produced == 0 || lists.list(at) == at)
+        };
+        if moving.place && !judged_places_stand() {
+            return None;
+        }
         let moves = was.goes_on_as(now, lists, moving, regroups, |list| {
             self.walked_only_transport(list, marks)
         })?;

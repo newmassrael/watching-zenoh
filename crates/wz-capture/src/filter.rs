@@ -902,7 +902,7 @@ impl InterfaceNames {
 pub(crate) struct MovingFacts {
     /// A `zenoh` term.
     pub(crate) word: bool,
-    /// A `flow` or a `row` term.
+    /// A `flow` term no document's numbers were read for.
     pub(crate) place: bool,
 }
 
@@ -1661,10 +1661,8 @@ enum CensusFact {
     Zids,
     /// The flow's word for whether its bytes are zenoh.
     Word,
-    /// The place of a row's list among the lists. A `flow` or a `row` term is
-    /// read against the documents' numbering before it judges a row, and then
-    /// names lists by their places: when the lists move, the same reading is
-    /// of other rows.
+    /// The place of a row's list among the lists, which is what a `flow` term
+    /// compares where no document's numbers were read for it.
     Place,
 }
 
@@ -1680,9 +1678,7 @@ impl Term {
         match self {
             Self::Zid { .. } | Self::Zids { .. } | Self::Session { .. } => CensusFact::Zids,
             Self::Zenoh { .. } => CensusFact::Word,
-            Self::Flow { .. } | Self::FlowIn(_) | Self::Row { .. } | Self::RowIn { .. } => {
-                CensusFact::Place
-            }
+            Self::Flow { .. } => CensusFact::Place,
             // The record's own bytes, its key through its session's
             // declarations, and its exchange: read off network messages, and a
             // list that carried one is never given a session without the fold
@@ -1718,6 +1714,15 @@ impl Term {
             // The interface a packet was read off, named before the packet.
             | Self::Iface { .. }
             | Self::IfaceIn { .. }
+            // Read against the documents' numbering, which makes another selector
+            // of it when what it picks moved. A reading that is the same picks
+            // the same lists though others moved: the lists it named keep their
+            // order and are among the ones it names now, so as many of them at
+            // the same places are the same ones, each where it stood.
+            | Self::FlowIn(_)
+            | Self::RowIn { .. }
+            // Undecided of every row until it is read.
+            | Self::Row { .. }
             // Bound to a `zid` term before a selector judges anything.
             | Self::Node { .. } => CensusFact::Settled,
         }

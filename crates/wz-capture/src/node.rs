@@ -1827,10 +1827,10 @@ impl SessionGrouping {
             .resolved_against(&self.named)
     }
 
-    /// Whether the facts a fold that reads `moving` judged by are the same under
-    /// `later`: each list `self` held a word of has it still, wherever `lists`
-    /// says it stands now; and, for a fold that reads the places of the rows,
-    /// every list stands where it stood.
+    /// Whether the facts of the grouping a fold that reads `moving` judged by are
+    /// the same under `later`: each list `self` held a word of has it still,
+    /// wherever `lists` says it stands now. The place of a list is not the
+    /// grouping's (`crate::Dissection::goes_on_since` asks it).
     ///
     /// The interfaces are not among them: a packet's interface is fixed when
     /// the packet is read, and the description that names it comes before the
@@ -1848,7 +1848,7 @@ impl SessionGrouping {
                 .enumerate()
                 .all(|(list, word)| later.words.get(lists.list(list)) == Some(word))
         };
-        (!moving.word || words_hold()) && (!moving.place || lists.lists_stand())
+        !moving.word || words_hold()
     }
 
     /// Whether the lists `self` attributed have under `later` the owners and the

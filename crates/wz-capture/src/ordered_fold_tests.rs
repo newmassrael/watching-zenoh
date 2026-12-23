@@ -386,6 +386,26 @@ fn a_late_handshake_on_an_earlier_list_renumbers_without_folding_again() {
     );
 }
 
+/// A `flow` term no document's numbers were read for compares the place of a
+/// list, so the planes begin again when a flow comes to stand in front of one
+/// they judged by it, and go on when it comes behind.
+#[test]
+fn a_flow_term_that_compares_places_begins_again_when_a_list_moves() {
+    let mut g = Growing::new(Dissection::new(), "flow == 0");
+    let put = |key| push(sender_space(0, Some(key)), &[1u8; 12]);
+    g.udp(true, 40000, 7447, &put("demo/a"));
+    g.ask("one datagram flow");
+    g.udp(true, 41000, 7447, &put("demo/b"));
+    let (before, after) = g.ask("another behind it");
+    assert_eq!(delta(before, after).restarts, 0);
+    let picked = census_json_where(&g.d, &g.filter);
+    g.raw(&tcp_packet_on(2222, 0, &framed_keepalive()));
+    let (before, after) = g.ask("a stream flow in front of both");
+    assert_eq!(delta(before, after).restarts, PLANES);
+    assert!(picked.contains("demo/a"), "{picked}");
+    assert!(!census_json_where(&g.d, &g.filter).contains("demo/a"));
+}
+
 /// A new flow of either kind is gone on across: a DATAGRAM flow lands after the
 /// others, and a STREAM flow in front of every datagram list, whose places move
 /// and whose messages the planes have already.

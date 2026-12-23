@@ -963,9 +963,9 @@ fn a_reconnection_in_front_of_a_scouting_flow_begins_nothing_again() {
     assert_eq!(g.kept.work().fold.restarts, 1, "{:?}", g.kept.work());
 }
 
-/// A TERM READ INTO PLACES BEGINS AGAIN WHERE A PLACE IT PICKED MOVED, though the
-/// places it picks now are written like the ones it picked before: the first row
-/// of the documents is the first of the first list, whichever flow that is.
+/// A TERM READ AGAINST THE DOCUMENTS' NUMBERS BEGINS AGAIN WHERE WHAT IT PICKS
+/// MOVED: the first row of the documents is the first of the first list,
+/// whichever flow that is. One that picks nothing in front or behind goes on.
 #[test]
 fn a_row_term_that_picks_the_same_place_of_another_flow_begins_again() {
     let mut g = Growing::new(Dissection::new(), "row == 0");
@@ -978,6 +978,14 @@ fn a_row_term_that_picks_the_same_place_of_another_flow_begins_again() {
     let (doc, work) = g.ask("a connection in front of it");
     assert_eq!(work.fold.restarts, 1, "{work:?}");
     assert_eq!(doc.matches("\"was\":\"yes\"").count(), 1, "{doc}");
+
+    let mut g = Growing::new(Dissection::new(), "flow == 99");
+    let mut wire = Reconnecting::default();
+    Beside::Session.begin(&mut g);
+    g.ask("the session");
+    wire.send(&mut g, 0, *from_low, message);
+    let (_, work) = g.ask("a connection in front of it");
+    assert_eq!((work.fold.restarts, work.whole), (0, 0), "{work:?}");
 }
 
 /// A SESSION GIVEN TO A LIST THAT CARRIED A RECORD ALREADY begins the planes

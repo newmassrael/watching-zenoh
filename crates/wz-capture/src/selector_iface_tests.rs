@@ -269,13 +269,18 @@ fn an_iface_term_reads_no_moving_fact() {
             place: false
         }
     );
-    // A `flow` and a `row` term name lists by their places once they are read.
+    // A `flow` term compares the place of a list until a document's numbers are
+    // read for it, and a reading of it, or of a `row` term, is another selector
+    // when what it picks moved.
     let places = MovingFacts {
         word: false,
         place: true,
     };
-    assert_eq!(moving("flow == 3"), places);
-    assert_eq!(moving("row == 3 and link == udp"), places);
+    let flow = Filter::parse("flow == 3 and link == udp").expect("compiles");
+    assert_eq!(flow.moving_facts(), places);
+    let read = flow.numbered_by(4, &|list| Some(list as u64));
+    assert_eq!(read.moving_facts(), MovingFacts::default());
+    assert_eq!(moving("row == 3"), MovingFacts::default());
     assert_eq!(moving("link == udp"), MovingFacts::default());
     assert!(Filter::parse("iface == eth0")
         .expect("compiles")
