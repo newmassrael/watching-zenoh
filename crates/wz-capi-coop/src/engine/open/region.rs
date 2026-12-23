@@ -416,7 +416,7 @@ pub(in crate::engine) fn lend_session<
             plan.session().pools_at(),
             keys,
             plan.peers().pools,
-            crate::arena::FIRST_POOL_ROUNDS,
+            plan.session().first_peer_rows(),
         );
         registry::Sets::laid(
             &laid,

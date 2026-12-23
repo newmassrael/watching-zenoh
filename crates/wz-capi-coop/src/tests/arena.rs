@@ -4912,6 +4912,21 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             "the directory is written"
         );
         assert!(pools.is_body() && rows.offset() < pools.offset());
+        #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+        {
+            let (first, rounds) = session.first_peer_rows();
+            assert!(rounds > 0, "CONTROL: half a page holds a round");
+            let (rows, bytes) = session.face_rows_at();
+            assert!(first.is_body());
+            assert_eq!(first.offset(), rows.offset() + bytes);
+            assert!(
+                matches!(
+                    body[faces + 1..],
+                    [ArenaPart::FirstPeerRows, ArenaPart::LinkReceiveBuffers, ..]
+                ),
+                "the peers' first rows lie between the faces' and the links' first buffer"
+            );
+        }
     }
 }
 

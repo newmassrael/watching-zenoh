@@ -81,9 +81,7 @@ use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of, MaybeUninit};
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
-use crate::bounded::{
-    Arena, BoundedVec, CapacityFull, FirstSlots, LendRefused, SeqsGrow, ARENA_ALIGN,
-};
+use crate::bounded::{Arena, BoundedVec, CapacityFull, FirstSlots, LendRefused, SeqsGrow};
 #[cfg(feature = "alloc")]
 use crate::bounded::{SeqBacking, SeqGrow};
 use crate::slot_map::{ChainCounts, ChainSlots};
@@ -139,7 +137,7 @@ impl RowShape {
     const fn layout_of<Row>(keyed: bool, dropped: bool) -> usize {
         // The alignment, at most an arena's, lies in the bits below the bytes and above the two.
         const ALIGN_SHIFT: u32 = 2;
-        const BYTES_SHIFT: u32 = ALIGN_SHIFT + ARENA_ALIGN.ilog2() + 1;
+        const BYTES_SHIFT: u32 = ALIGN_SHIFT + crate::bounded::ARENA_ALIGN.ilog2() + 1;
         assert!(
             size_of::<Row>() <= usize::MAX >> BYTES_SHIFT,
             "a row longer than its layout's word names"
@@ -2123,7 +2121,7 @@ impl SlotSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bounded::Static;
+    use crate::bounded::{Static, ARENA_ALIGN};
     use std::rc::Rc;
     use std::vec::Vec;
 
