@@ -1,0 +1,23 @@
+title = "a link's record written in its row from where it is made"
+design = "docs/size/steps/open-in-place.md"
+section = "4.2"
+status = "branch"
+branch = "st-8e2"
+change = "I69cbcac996d8d8c188e46299e6b164df2c1d61b6"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# place_link_session made the parts of a link's record (PumpFields, 96 B in nostd) and the stage of
+# its receive (136 B) as two values of its frame for place_record_with_router, out of line, which
+# copied them into the row. The record is written from where its parts are made, the deadlines read
+# off the config then and not kept across the making, and one function makes the link's session. A
+# link's statement (LinkSettings, 176 B in the compared form) takes its endpoint's config in place:
+# there were two of it. Read in nostd's machine code after ST-8e3, whose two values these are the
+# last of the 316 B counted for the rest of ST-8e.
+estimate = [-140, 0]
+deletes = [
+    "place_record_with_router",
+    "WireBuilt and build_wire's hand-over of it",
+    "LinkSettings::with_endpoint_config's second value of the statement",
+]
+after = ["ST-8e3"]
