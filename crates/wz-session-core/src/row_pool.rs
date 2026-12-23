@@ -157,6 +157,16 @@ impl RowShape {
         }
         ChainSlots::bytes(rows, self.slot_bytes)
     }
+
+    /// The bytes of [`Self::pool_bytes`] past the head: the rows and their metadata, which a pool
+    /// whose head its owner lends takes of its arena ([`ChainSlots::lent_at`]).
+    #[cfg(feature = "peer-row-pools")]
+    const fn row_bytes(&self, rows: usize) -> Option<usize> {
+        if rows > MAX_POOL_ROWS {
+            return None;
+        }
+        ChainSlots::column_bytes(rows, self.slot_bytes)
+    }
 }
 
 /// Drop the item the row at `row` holds, where its kind's items need it.
@@ -869,6 +879,12 @@ impl<K: RowKind> RowSpace<K> {
     /// [`MAX_POOL_ROWS`] or the address space.
     pub const fn pool_bytes(rows: usize) -> Option<usize> {
         K::SHAPE.pool_bytes(rows)
+    }
+
+    /// The bytes of [`Self::pool_bytes`] past the pool's head. `None` as there.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) const fn row_bytes(rows: usize) -> Option<usize> {
+        K::SHAPE.row_bytes(rows)
     }
 
     /// How many rows there are: the pool's, or none.

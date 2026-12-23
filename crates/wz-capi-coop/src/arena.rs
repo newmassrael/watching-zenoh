@@ -503,10 +503,10 @@ impl ArenaPart {
 
     /// Whether the part lies in the arena's body, past its head: what an open does not write, a
     /// table's links and entries, the spans a row of them reaches past its entries' end, the rows
-    /// of the session's gossip and the program's queues, which lie at the arena's end. Every other
-    /// part lies in the head, which the open writes: the records, the small rows, the peers' pools,
-    /// whose first row it writes, and the faces' rows, laid out last of the head, so the row of
-    /// the first face lies where the body starts.
+    /// of the peers' pools and of the session's gossip and the program's queues, which lie at the
+    /// arena's end. The body starts with what the open does write of it, the ABI's places and then
+    /// the first face's row, so those lie where the head ends. Every other part lies in the head,
+    /// which the open writes: the records, the small rows and the peers' directory.
     pub(crate) const fn in_body(self) -> bool {
         match self {
             Self::LinkReceiveBuffers
@@ -527,7 +527,11 @@ impl ArenaPart {
             | Self::LinkCells
             | Self::AbiPlaces(_)
             | Self::LinkAdmissionRows
-            | Self::FaceClaims => true,
+            | Self::FaceClaims
+            | Self::FaceRows
+            | Self::PeerAliasPool
+            | Self::PeerDeclarationPools
+            | Self::PeerInterestPool => true,
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => true,
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -1503,7 +1507,7 @@ impl FacePeers {
     }
 
     /// [`Self::sets`] of `tables` faces' tables, the first the dial role's face's when `dial`.
-    const fn sets_of(tables: usize, dial: bool) -> usize {
+    pub(crate) const fn sets_of(tables: usize, dial: bool) -> usize {
         let sets = if dial {
             tables
         } else {
@@ -2251,8 +2255,11 @@ pub struct SessionRows {
     /// Where it laid the gossip's rows out: its nodes', its faces', then the span it owes in.
     #[cfg(all(wz_gossip_rows, not(wz_on_use)))]
     gossip_at: At,
+    /// Where it laid the directory of the peers' pools out, their heads after it.
+    #[cfg(wz_face_spans)]
+    directory_at: At,
     /// Where it laid the peers' pools out and the bytes of their rows, which their lend lends
-    /// several spans of (`lend_peer_pools`).
+    /// several spans of (`lay_peer_pools`).
     #[cfg(wz_face_spans)]
     pools_at: (At, usize),
     /// Where it laid the face table's places out and their bytes ([`ArenaPlan::lay_face_rows`]).
@@ -2282,6 +2289,8 @@ impl SessionRows {
         #[cfg(all(wz_gossip_rows, not(wz_on_use)))]
         gossip_at: At::START,
         #[cfg(wz_face_spans)]
+        directory_at: At::START,
+        #[cfg(wz_face_spans)]
         pools_at: (At::START, 0),
         #[cfg(wz_face_spans)]
         face_rows_at: (At::START, 0),
@@ -2299,6 +2308,12 @@ impl SessionRows {
     #[cfg(all(wz_gossip_rows, not(wz_on_use)))]
     pub(crate) const fn gossip_at(&self) -> At {
         self.gossip_at
+    }
+
+    /// Where the plan laid the directory of the peers' pools out.
+    #[cfg(wz_face_spans)]
+    pub(crate) const fn directory_at(&self) -> At {
+        self.directory_at
     }
 
     /// Where the plan laid the peers' pools out, and the bytes of their rows.
@@ -3015,12 +3030,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 let interests = self.sized(pools.interest_bytes());
                 self.put(ArenaPart::PeerInterestPool, 1, interests);
             }
-            // `lend_peer_pools` lends one span past the three, the directory the session's key
-            // arena names them by: a plan without it leaves the arena a span short of the open's
-            // last place.
-            let directory = self.sized(pools.directory_bytes());
-            self.put(ArenaPart::PeerRowDirectory, 1, directory);
             self.session.pools_at = (at, self.laid_since(at));
+            // The directory the session's key arena names them by, and their heads: all the open
+            // writes of the pools, in the head, apart from their rows.
+            let directory = self.sized(pools.directory_bytes());
+            self.session.directory_at = self.put(ArenaPart::PeerRowDirectory, 1, directory);
         }
         #[cfg(feature = "queryable")]
         self.lent_asked(held_queries_limit(limits));
@@ -3534,11 +3548,12 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// column and the engine's record of the face, whose bytes the engine names, so the open lays
     /// the places out with its holds. Where faces come and go the open lends the places as one
     /// run, a set holding no row of its own beside its place. Laid out once, at the open, the plan
-    /// not settled.
+    /// not settled, for the `sets` of the shape's faces ([`FacePeers::sets_of`]), before the rows
+    /// the limits size: the open writes the first face's row, so it lies ahead of theirs.
     #[cfg(wz_face_spans)]
-    pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
+    pub(crate) const fn lay_face_rows(&mut self, sets: usize, bytes: usize) {
         let place_bytes = self.sized(Arena::span(bytes));
-        let at = self.put(ArenaPart::FaceRows, self.session.face_sets, place_bytes);
+        let at = self.put(ArenaPart::FaceRows, sets, place_bytes);
         self.session.face_rows_at = (at, self.laid_since(at));
     }
 
@@ -4938,7 +4953,7 @@ impl PlanShape {
     /// in its handshake among them, and one for each group it joins up to [`GROUP_FACES`]. A
     /// group past them is refused at its join (`OpenError::NoTask`), as a build without `group`
     /// refuses any by name, so neither is counted. `None` past the address space.
-    const fn faces(&self) -> Option<usize> {
+    pub(crate) const fn faces(&self) -> Option<usize> {
         let groups = group_rows(self.groups);
         match (self.dial_role() as usize).checked_add(faces_beside(self.max_faces, self.groups)) {
             Some(faces) => faces.checked_add(groups),

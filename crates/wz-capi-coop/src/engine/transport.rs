@@ -55,7 +55,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The bytes of the head of the session's image: its count, its state (the region, which
     /// holds this engine's record of each face beside the face's row, or the session's own state
     /// where the tables take their memory on use) and the place the engine lies in. Where the build
-    /// fixes the session's shape, the rows of its application's half follow it, ahead of the arena
+    /// fixes the session's shape, the arena follows it, ahead of the rows of its application's half
     /// (`crate::image::take_with_arena`). Read by the host's tests alone (`crate::tests`), which
     /// are built with `std`.
     #[cfg(all(test, feature = "std"))]

@@ -5,27 +5,32 @@
 //! its open takes: one reservation, the region zeroed in the image and the arena after it, given back
 //! once when every holder is let go; a memory with none to give takes nothing.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use wz_session_core::bounded::Arena;
 
 use super::client_config;
+use super::sim::{IpEngine, Sim, SESSION_HOST};
 use crate::arena::{
-    AllocatorMemory, ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, SessionArena,
+    AllocatorMemory, ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, HeldPlaces, OpenStorage,
+    PlanFrom, SessionArena, ShapeRegion,
 };
 use crate::image::{ImageHead, Taken};
 use crate::region::StateRegion;
+use crate::EngineHold;
 
 /// A region of an engine that keeps no record of a face beside the face's row: what a test of the
 /// reservation alone opens, whose shape no engine's record changes.
 type Region = StateRegion<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>;
 
 /// The allocator, counting its reservations and what it is given back, and keeping the bytes it
-/// was last asked for.
+/// was last asked for and where it gave them.
 struct Counted {
     reserves: AtomicUsize,
     releases: AtomicUsize,
     last: AtomicUsize,
+    at: AtomicPtr<u8>,
 }
 
 impl Counted {
@@ -34,6 +39,7 @@ impl Counted {
             reserves: AtomicUsize::new(0),
             releases: AtomicUsize::new(0),
             last: AtomicUsize::new(0),
+            at: AtomicPtr::new(core::ptr::null_mut()),
         }
     }
 
@@ -50,7 +56,9 @@ impl ArenaMemory for Counted {
     fn reserve(&self, layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
         self.reserves.fetch_add(1, Ordering::SeqCst);
         self.last.store(layout.size(), Ordering::SeqCst);
-        AllocatorMemory.reserve(layout)
+        let base = AllocatorMemory.reserve(layout)?;
+        self.at.store(base.as_ptr(), Ordering::SeqCst);
+        Some(base)
     }
 
     unsafe fn release(&self, base: core::ptr::NonNull<u8>, layout: core::alloc::Layout) {
@@ -71,6 +79,30 @@ impl ArenaMemory for NoMemory {
     unsafe fn release(&self, _base: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {
         unreachable!("a memory that gave nothing is given nothing back");
     }
+}
+
+/// A session of `sim`'s config opened in a block of `memory`, laid out by a region of its shape.
+fn opened_in(sim: &Sim, memory: &'static dyn ArenaMemory) -> EngineHold<IpEngine> {
+    let region: &'static ShapeRegion = Box::leak(Box::new(
+        IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
+            .expect("the engine's places lay out"),
+    ));
+    IpEngine::open_made_in(
+        sim.ip_links(SESSION_HOST),
+        sim.clock(),
+        sim.entropy(),
+        sim.config(),
+        wz_session_core::policy::SessionPolicy::defaults(),
+        crate::OpenKeyIds::none(),
+        OpenStorage {
+            memory,
+            plan: PlanFrom::Regions {
+                regions: region,
+                at: 0,
+            },
+        },
+    )
+    .expect("the session opens in its region")
 }
 
 /// The region a client of `config`'s own shape and limits lays out.
@@ -113,7 +145,7 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     struct Granule([u8; 16]);
     let mut blocks = vec![Granule([0; 16]); config.limits.key_arena_bytes().div_ceil(16)];
     // SAFETY: the state is a zeroed `StateRegion` this test alone reaches, its half's rows the
-    // image's after its head; no key or table of the region outlives the block, which the arena
+    // image's, after its arena; no key or table of the region outlives the block, which the arena
     // holds until it is dropped below, nor the blocks, which outlive it.
     let _keys = unsafe {
         Region::place(
@@ -167,41 +199,20 @@ fn a_state_its_memory_refuses_is_refused_by_the_bytes_of_its_whole_block() {
 }
 
 /// An open of a session whose shape the build fixes reserves one block, and its size is the span of
-/// its image (the region and the engine's place), the span of its application half's rows after
-/// it, which the build sizes, and the arena the open's plan lays out after them: none asks anything
-/// apart, and the arena holds nothing the image does. Turned red by an open that reserves the
-/// region, the engine, the rows or a table apart from the block, by a plan that counts the rows
+/// its image (the region and the engine's place), the arena the open's plan lays out after it
+/// and the span of its application half's rows, which the build sizes, after that: none asks
+/// anything apart, and the arena holds nothing the image does. Turned red by an open that reserves
+/// the region, the engine, the rows or a table apart from the block, by a plan that counts the rows
 /// again, or a block sized by anything but the three.
 #[test]
 fn an_open_reserves_one_block_of_its_region_and_its_plan() {
-    use super::sim::{IpEngine, Sim, SESSION_HOST};
     use super::CatchAll;
-    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom, ShapeRegion};
     use wz_session_core::bounded::ARENA_ALIGN;
 
     static BLOCK: Counted = Counted::new();
     let sim = Sim::new(0x5eed_9e61);
     let _router = sim.stand_in(CatchAll::None);
-    let region: &'static ShapeRegion = Box::leak(Box::new(
-        IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
-            .expect("the engine's places lay out"),
-    ));
-    let engine = IpEngine::open_made_in(
-        sim.ip_links(SESSION_HOST),
-        sim.clock(),
-        sim.entropy(),
-        sim.config(),
-        wz_session_core::policy::SessionPolicy::defaults(),
-        crate::OpenKeyIds::none(),
-        OpenStorage {
-            memory: &BLOCK,
-            plan: PlanFrom::Regions {
-                regions: region,
-                at: 0,
-            },
-        },
-    )
-    .expect("the session opens in its region");
+    let engine = opened_in(&sim, &BLOCK);
     assert_eq!(
         BLOCK.counts(),
         (1, 0),
@@ -218,6 +229,53 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     );
 }
 
+/// The application's rows lie at the end of the block, past every row of the arena, and the open
+/// writes none of them, so what it writes lies together ahead of them; a declaration then writes a
+/// row there. Turned red by an open that lends the application's half its rows anywhere else, that
+/// writes among them, or that zeroes them.
+#[test]
+fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
+    use super::CatchAll;
+
+    const MARK: u8 = 0x5a;
+
+    /// The allocator, its blocks written over with [`MARK`] and not said zero.
+    struct Marked(Counted);
+
+    impl ArenaMemory for Marked {
+        fn reserve(&self, layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
+            let base = self.0.reserve(layout)?;
+            // SAFETY: the allocator gave `layout.size()` bytes at `base` to this call alone.
+            unsafe { base.as_ptr().write_bytes(MARK, layout.size()) };
+            Some(base)
+        }
+
+        unsafe fn release(&self, base: core::ptr::NonNull<u8>, layout: core::alloc::Layout) {
+            // SAFETY: the caller's contract, handed on.
+            unsafe { self.0.release(base, layout) }
+        }
+    }
+
+    static BLOCK: Marked = Marked(Counted::new());
+    let sim = Sim::new(0x5eed_9e63);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = opened_in(&sim, &BLOCK);
+    let bytes = crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>();
+    let ahead = BLOCK.0.last.load(Ordering::SeqCst) - bytes;
+    let written = || {
+        let rows = BLOCK.0.at.load(Ordering::SeqCst).wrapping_add(ahead);
+        // SAFETY: the rows lie in the block the engine holds, written whole as it was reserved,
+        // and this test's thread, the one that steps the engine, writes none of it meanwhile.
+        let rows = unsafe { core::slice::from_raw_parts(rows, bytes) };
+        rows.iter().filter(|byte| **byte != MARK).count()
+    };
+    assert_eq!(written(), 0, "the open wrote among the application's rows");
+    let dropped = Arc::new(AtomicUsize::new(0));
+    super::entity_tables::declare_subscriber(&engine, "demo/a", &dropped)
+        .expect("a free row for the subscriber");
+    assert!(written() > 0, "the declaration's row lies there");
+}
+
 /// The rows a session reports of its memory are the parts of the block its open took: they add up to
 /// the bytes the memory was asked for, and what no table, key or plan row states of them, the row of
 /// the state, is the image's head (the keys' state lies in it, their blocks in a row of the arena)
@@ -229,9 +287,7 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
 #[cfg(feature = "memory-rows")]
 #[test]
 fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
-    use super::sim::{IpEngine, Sim, SESSION_HOST};
     use super::CatchAll;
-    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom, ShapeRegion};
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::caps;
     use wz_session_core::session_memory::{MemoryRow, MemoryTotal};
@@ -239,26 +295,7 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
     static BLOCK: Counted = Counted::new();
     let sim = Sim::new(0x5eed_9e62);
     let _router = sim.stand_in(CatchAll::None);
-    let region: &'static ShapeRegion = Box::leak(Box::new(
-        IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
-            .expect("the engine's places lay out"),
-    ));
-    let engine = IpEngine::open_made_in(
-        sim.ip_links(SESSION_HOST),
-        sim.clock(),
-        sim.entropy(),
-        sim.config(),
-        wz_session_core::policy::SessionPolicy::defaults(),
-        crate::OpenKeyIds::none(),
-        OpenStorage {
-            memory: &BLOCK,
-            plan: PlanFrom::Regions {
-                regions: region,
-                at: 0,
-            },
-        },
-    )
-    .expect("the session opens in its region");
+    let engine = opened_in(&sim, &BLOCK);
     let mut total = MemoryTotal::NONE;
     let mut rows: Vec<MemoryRow> = Vec::new();
     engine.memory_rows(&mut |row| {

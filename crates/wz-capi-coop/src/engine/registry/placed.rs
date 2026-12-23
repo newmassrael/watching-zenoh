@@ -4,7 +4,7 @@
 //! The application's half of a session whose shape the build fixes, laid out as a field of the
 //! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half and the
 //! rows of the faces' sets. The application's half is lent its rows, the bytes the session's
-//! image lays out after its head from the half's own description ([`app_row_bytes`]), by the
+//! image lays out after its arena from the half's own description ([`app_row_bytes`]), by the
 //! writes that description folds to, and handed the region's key arena at the open
 //! (`RegistryRegion::open`), and held to the session's limits as it is bound
 //! (`RegistryRegion::bind`); a face's set is written over its place and handed the
@@ -51,7 +51,7 @@ const fn app_lines<Abi: EngineCallbacks>() -> RegionLines<APP_LINE_ROOM> {
 const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
 /// The bytes of the rows the application's half of callback set `Abi` lays out, from its own
-/// description ([`app_lines`]): what the session's image lays out for them after its head
+/// description ([`app_lines`]): what the session's image lays out for them after its arena
 /// (`crate::image::take_with_arena`), so each set's rows are its own size. A constant of the set's
 /// types, folded by the build, so it is the image's static layout and not a row of the arena's
 /// plan, which holds only what the open's config sizes: a call at run time would build and walk
@@ -90,7 +90,7 @@ pub(crate) const fn app_table<Abi: EngineCallbacks>(
 }
 
 /// The application's half of a session of the build's shape, a field of the session's region. The
-/// half's rows lie in the session's image after its head (`RegistryRegion::open`); a face's place
+/// half's rows lie in the session's image, after its arena (`RegistryRegion::open`); a face's place
 /// lies in its face's row (`super::FacePlaceStore`), so the region keeps none.
 pub(crate) struct RegistryRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     app: MaybeUninit<AppHold<Abi>>,
@@ -725,18 +725,18 @@ mod tests {
     }
 
     /// The columns of the application's rows of callback set `PortCallbacks`, each by the count
-    /// that sizes it, its room and its row's bytes, where it starts after the head of the
-    /// session's image and the pages it spans: what names the pages a process wrote of those rows
-    /// (`docs/size/steps/listener-face-at-open.md`, section 8). Read with `--ignored --nocapture`
-    /// under the features and the limits of the build to read; it asserts only that the columns
-    /// sum to the rows' bytes.
+    /// that sizes it, its room and its row's bytes, where it starts in the block of a
+    /// session of an arena of no bytes and the pages it spans: what names the pages a process
+    /// wrote of those rows (`docs/size/steps/listener-face-at-open.md`, section 8). Read with
+    /// `--ignored --nocapture` under the features and the limits of the build to read; it asserts
+    /// only that the columns sum to the rows' bytes.
     #[test]
     #[ignore = "a measurement: prints where each column of the application's rows lies, by page"]
     fn print_where_each_column_of_the_application_rows_lies() {
         use wz_session_core::bounded::{Arena, Shape};
 
         const PAGE: usize = 4096;
-        let [_, rows_at, ..] = crate::engine::image_layout::block_parts(0);
+        let [_, _, rows_at, ..] = crate::engine::image_layout::block_parts(0);
         let mut at = 0_usize;
         for (index, line) in app_lines::<wz_capi_port::PortCallbacks>()
             .seq_lines()

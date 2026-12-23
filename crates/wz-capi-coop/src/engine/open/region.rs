@@ -24,7 +24,7 @@ fn lend_links(links: &mut impl CoopLinks, records: crate::arena::LinkSource) {
 }
 
 /// The layout of the block an open takes for its session's image with an arena of `reserved` bytes
-/// after its rows, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function of
+/// before its rows, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function of
 /// the engine's types and the region's bytes, so a build that lays its images out when it is
 /// compiled sizes each block by the very layout the open asks for.
 pub(in crate::engine) const fn image_block_layout<
@@ -147,10 +147,10 @@ pub(in crate::engine) fn lend_session<
     let late = rows_kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM;
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
-    // the rows its application's half's description sizes after it and the arena of what the open
-    // sizes at run time after them. The state's owner, the engine's claim and the arena each hold a
-    // count of the block, so a refusal below gives it back once its last holder of them lets go,
-    // whichever order they go in.
+    // the arena of what the open sizes at run time after it and the rows its application's half's
+    // description sizes last, as the open writes none of them. The state's owner, the engine's
+    // claim and the arena each hold a count of the block, so a refusal below gives it back once its
+    // last holder of them lets go, whichever order they go in.
     let (
         Taken {
             state,
@@ -309,7 +309,7 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
-    // the image's, after its head, of the bytes its description lays out, which stand as long; the
+    // the image's, after its arena, of the bytes its description lays out, which stand as long; the
     // keys' blocks are the span the plan laid out for them (`ArenaPlan::lay_keys`), of the
     // arena the image holds, which stands as long.
     let keys = unsafe {
@@ -395,11 +395,10 @@ pub(in crate::engine) fn lend_session<
     // a face first takes the place.
     #[cfg(wz_face_spans)]
     let sets = {
-        let (pools_at, pools_bytes) = plan.session().pools_at();
         wz_session_core::peer_tables::lay_peer_pools(
             &laid,
-            pools_at,
-            pools_bytes,
+            plan.session().directory_at(),
+            plan.session().pools_at(),
             keys,
             plan.peers().pools,
         );
@@ -607,8 +606,8 @@ mod tests {
     #[test]
     fn a_faces_table_past_its_planned_span_is_refused_before_the_take() {
         let mut plan = ArenaPlan::vacant();
-        plan.lay_face_rows(64);
         let sets = plan.peers().sets();
+        plan.lay_face_rows(sets, 64);
         assert!(sets > 0, "CONTROL: the plan counts a set");
         assert_eq!(plan.session().face_rows_at().1, 64 * sets);
         assert_eq!(admit_face_rows(&plan, 64), Ok(()));

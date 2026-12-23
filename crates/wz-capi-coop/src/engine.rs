@@ -10986,13 +10986,12 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
 /// engine holds `holds`: the records of the transport's tables, the faces' rooms, the span of its
 /// runtime and the ABI's places first,
 /// each sized by the engine's types alone, so where they lie is a constant of the engine
-/// (`Session::RUNTIME_AT`) and no word of the plan; then the rows the limits size
-/// ([`ArenaPlan::lay_out`]), the cells `holds.cells` sizes for each link and the places of the
-/// session's planes: the one plan an open reserves by. Laid
-/// out where the plan lies, which `lend_session` reads in its own frame: a plan handed back by
-/// value would be moved again, twice, by the open that reads it. A `const fn`, so a region laid
-/// out when the build is compiled holds these rows too (`ShapeRegion`), and an open by it lays out
-/// none of them.
+/// (`Session::RUNTIME_AT`) and no word of the plan; then the faces' rows and the rows the limits
+/// size ([`ArenaPlan::lay_out`]), the cells `holds.cells` sizes for each link and the places of the
+/// session's planes: the one plan an open reserves by. Laid out where the plan lies, which
+/// `lend_session` reads in its own frame: a plan handed back by value would be moved again, twice,
+/// by the open that reads it. A `const fn`, so a region laid out when the build is compiled holds
+/// these rows too (`ShapeRegion`), and an open by it lays out none of them.
 pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan: &mut ArenaPlan<ROWS>,
     holds: &OpenHolds,
@@ -11019,6 +11018,16 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
         &kinds,
     ) {
         return Err(refused);
+    }
+    // The faces' rows are the body's first past the ABI's places: the open writes the first face's
+    // row, which then lies beside the head's written rows.
+    #[cfg(wz_face_spans)]
+    {
+        let Some(faces) = shape.faces() else {
+            return Err(ArenaRefused::TooLarge);
+        };
+        let sets = crate::arena::FacePeers::sets_of(faces, shape.dial_role());
+        plan.lay_face_rows(sets, holds.face_row);
     }
     // The entity rows were judged by `abi_rows` above, which refused the open on them first.
     #[cfg(not(wz_on_use))]
@@ -11052,10 +11061,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_port_rows(holds.port_rows);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links_wake);
-    // The faces' rows are the head's last: the open writes the first face's row, which then lies
-    // where the body starts, beside the head's other written rows.
-    #[cfg(wz_face_spans)]
-    plan.lay_face_rows(holds.face_row);
     // The blocks of the session's keys, in the body past every row the open writes: the open writes
     // their space's state in the session's region and none of them.
     #[cfg(not(wz_on_use))]

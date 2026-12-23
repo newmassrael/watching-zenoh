@@ -186,12 +186,12 @@ fn print_where_each_row_of_a_sessions_block_lies() {
     for (role, config) in [("dial", dial), ("listen", listen)] {
         let plan = host_plan(&config).expect("the limits lay an arena out");
         let reserved = plan.reserved_bytes().expect("within the address space");
-        let [head, rows_at, arena_at, block] = crate::engine::image_layout::block_parts(reserved);
+        let [head, arena_at, rows_at, block] = crate::engine::image_layout::block_parts(reserved);
         std::println!(
-            "block {role}: {block} B, {} pages; head {head} B; application rows at {rows_at}, \
-             {} B; arena at {arena_at}, {reserved} B",
+            "block {role}: {block} B, {} pages; head {head} B; arena at {arena_at}, {reserved} B; \
+             application rows at {rows_at}, {} B",
             block.div_ceil(PAGE),
-            arena_at - rows_at,
+            block - rows_at,
         );
         let mut at = arena_at;
         for row in plan.rows() {

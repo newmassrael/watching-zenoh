@@ -5021,9 +5021,8 @@ mod preset_region_tests {
     }
 
     /// The block each shape of session the build opens takes, by part: the engine's bytes, the
-    /// head and the application's rows ahead of the arena, and the arena's tables and the places
-    /// the engine and this ABI keep beside them; each part by where it starts in the block and the
-    /// page it starts on. What names the pages a process wrote of a session's block
+    /// image's head with the application's rows, and the arena's tables and the places the engine
+    /// and this ABI keep beside them. What names the pages a process wrote of a session's block
     /// (`docs/size/steps/listener-face-at-open.md`, section 8). Run with `cargo test -p
     /// wz-capi-pico --lib the_block_of_each_shape_by_part_measured -- --ignored --nocapture` under
     /// the features and limits of the build to read.
@@ -5054,14 +5053,11 @@ mod preset_region_tests {
                 .expect("the shape's tables lay out")
                 .reserved_bytes()
                 .expect("the tables' bytes");
-            let arena_at = block - reserved;
             std::println!(
                 "block-part: {shape:?}: block {block} B, {} pages; head and application rows \
-                 {arena_at} B, pages 0-{}; arena {reserved} B from page {}, its tables {tables} B \
-                 and its places {} B",
+                 {} B; arena {reserved} B, its tables {tables} B and its places {} B",
                 block.div_ceil(PAGE),
-                arena_at.saturating_sub(1) / PAGE,
-                arena_at / PAGE,
+                block - reserved,
                 reserved - tables,
             );
         }

@@ -290,8 +290,8 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let _router = sim.stand_in(CatchAll::None);
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         let bytes = plan.reserved_bytes().expect("within the address space");
-        // A session of the region's form asks for its image, its application half's rows and its
-        // arena as one block, each after the one before on a span's alignment, the rows sized by
+        // A session of the region's form asks for its image, its arena and its application half's
+        // rows as one block, each after the one before on a span's alignment, the rows sized by
         // the build and none of them by the plan; one whose tables take their memory on use
         // reserves no arena, and the one block it asks the memory for is its image.
         #[cfg(wz_on_use)]
@@ -3478,7 +3478,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(all(feature = "listen", not(wz_on_use)))]
     plan.lay_port_rows(64);
     #[cfg(wz_face_spans)]
-    plan.lay_face_rows(64);
+    plan.lay_face_rows(plan.face_sets(), 64);
     // Links over a program's transport, which keep their queues in a table of the arena.
     // Their one wake, a place of the arena too.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -4861,6 +4861,45 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));
+}
+
+/// What an open writes of the session's rows lies apart from what it does not: the directory of the
+/// peers' pools and their heads in the arena's head, and in the body the ABI's places, then the
+/// faces' rows, ahead of the pools' rows and the keys' blocks. Turned red by a plan that lays the
+/// pools' rows out in the head, or the first face's row past rows the limits size.
+#[cfg(wz_face_spans)]
+#[test]
+fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
+    use crate::arena::ArenaPart;
+    let plan = sim_plan(&client_config()).expect("lays an arena out");
+    let body: Vec<ArenaPart> = plan
+        .rows()
+        .map(|row| row.name)
+        .filter(|name| name.in_body())
+        .collect();
+    let faces = body
+        .iter()
+        .position(|name| matches!(name, ArenaPart::FaceRows))
+        .expect("CONTROL: the plan lays the faces' rows out");
+    assert!(
+        body[..faces]
+            .iter()
+            .all(|name| matches!(name, ArenaPart::AbiPlaces(_))),
+        "only the ABI's places lie ahead of the faces' rows"
+    );
+    let session = plan.session();
+    let (rows, _) = session.face_rows_at();
+    assert!(rows.is_body() && session.keys_at().is_body());
+    assert!(rows.offset() < session.keys_at().offset());
+    if wz_session_core::peer_tables::SHARES_ROWS {
+        let (pools, bytes) = session.pools_at();
+        assert!(bytes > 0, "CONTROL: the plan lays the pools' rows out");
+        assert!(
+            !session.directory_at().is_body(),
+            "the directory is written"
+        );
+        assert!(pools.is_body() && rows.offset() < pools.offset());
+    }
 }
 
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every

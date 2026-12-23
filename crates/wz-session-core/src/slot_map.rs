@@ -728,8 +728,9 @@ impl ChainSlots {
         }
     }
 
-    /// The bytes of the column of metadata of `rows` rows and of the rows after it.
-    const fn column_bytes(rows: usize, stride: usize) -> Option<usize> {
+    /// The bytes of the column of metadata of `rows` rows and of the rows after it: what a table
+    /// takes of its arena beside its head ([`Self::lent_at`]).
+    pub(crate) const fn column_bytes(rows: usize, stride: usize) -> Option<usize> {
         let laid = match rows.checked_mul(stride) {
             Some(laid) => match Arena::span(laid) {
                 Some(laid) => laid,
