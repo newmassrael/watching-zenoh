@@ -1767,6 +1767,14 @@ pub(crate) fn beside_a_retry_pause() {
     }
 }
 
+/// Let the other threads of a search run while the calling one waits, as a host does with a thread
+/// blocked in its wait. Without it a wait spends its bound step after step with every other thread
+/// ready, and each of those steps is one more place for the search to change threads.
+fn give_way_in_a_wait() {
+    #[cfg(all(feature = "threads", feature = "model"))]
+    wz_host_sync::yield_now();
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -1882,6 +1890,7 @@ impl LinkWaits for SimWaits {
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
+                give_way_in_a_wait();
                 let state = self.net.state();
                 if state.has_room(on) || state.shut_end(on) {
                     return true;
@@ -2064,6 +2073,7 @@ impl SimWaits {
             // spends its bound as one finding none does (`LinkWaits::wait_room`).
             if timeout_us > 0 {
                 run_beside_withheld_room();
+                give_way_in_a_wait();
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_us != u64::MAX {
