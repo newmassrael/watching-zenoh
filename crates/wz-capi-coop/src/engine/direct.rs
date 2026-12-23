@@ -8003,6 +8003,14 @@ enum FaceStep {
     Given,
 }
 
+/// What the step of a row came to (`Session::row_step`).
+enum RowStepped {
+    /// The turn is made: what it came to.
+    Turned(FaceStep),
+    /// The row's life is owed a look, which the turn makes next.
+    OwesLook,
+}
+
 /// What a read's steps of its links came to, the most any step came to, which the read returns
 /// (`Session::read_took`): empty where the engine's threads read, as no program's read asks it.
 #[derive(Clone, Copy)]
@@ -13231,7 +13239,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's bookkeeping before the turn (`Self::pass_books`). `None` once the session closed.
     ///
     /// A group's row is turned by its own turn (`Self::group_turn`).
-    #[inline(never)]
+    ///
+    /// Where the engine's threads read, the step is the body out of line (`Self::row_step`) and the
+    /// look is made once it returned, so what a step reads by is not held under the calls a look
+    /// makes, the deepest of a read.
+    #[cfg_attr(feature = "threads", inline(always))]
+    #[cfg_attr(not(feature = "threads"), inline(never))]
     fn row_turn(
         &self,
         face: &DirectFace<L, C, Abi>,
@@ -13239,9 +13252,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         walk: &mut RowWalk,
         pass: &QuietPass<'_>,
     ) -> Option<FaceStep> {
+        Some(match self.row_step(face, slot, walk, pass)? {
+            RowStepped::Turned(step) => step,
+            RowStepped::OwesLook => FaceStep::Looked(self.look(face, slot)?),
+        })
+    }
+
+    /// The step of the row `face` in its turn (`Self::row_turn`), and whether the turn owes its life
+    /// a look.
+    #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(not(feature = "threads"), inline(always))]
+    fn row_step(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        slot: &mut RowRead<L, C, Abi>,
+        walk: &mut RowWalk,
+        pass: &QuietPass<'_>,
+    ) -> Option<RowStepped> {
         #[cfg(feature = "group")]
         if face.words.read.marks.kind() == RowKind::Group {
-            return self.group_turn(face, slot, walk, pass.now_us);
+            return self
+                .group_turn(face, slot, walk, pass.now_us)
+                .map(RowStepped::Turned);
         }
         // Judged once for the turn: whether the step is owed, and whether it serves what came.
         let due = self.step_due(face, pass);
@@ -13271,11 +13303,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.takes.face_turns.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            return Some(FaceStep::Looked(self.look(face, slot)?));
+            return Some(RowStepped::OwesLook);
         }
         #[cfg(test)]
         self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
-        Some(FaceStep::Quiet)
+        Some(RowStepped::Turned(FaceStep::Quiet))
     }
 
     /// The entry a thread of the read team holds the group's row `face` by, read under its slot
