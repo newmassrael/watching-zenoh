@@ -1143,12 +1143,13 @@ impl Pools {
         // SAFETY: the caller's: the control's bytes start the plan's bytes from `base`.
         let table = unsafe { base.add(control) };
         // SAFETY: the caller's: the plan's bytes from `base` are the pools' alone, and zero where
-        // `zeroed` says so; the table's lie past the control's, on a slot's alignment.
+        // `zeroed` says so; the table's lie past the control's, on a slot's alignment; every plan's
+        // table is made of [`LAID`] ([`table_of`]).
         let laid = unsafe {
             if zeroed {
-                self.table.lay(table, &plan.table)
+                self.table.lay(table, &plan.table, &LAID)
             } else {
-                self.table.lay_dirty(table, &plan.table)
+                self.table.lay_dirty(table, &plan.table, &LAID)
             }
         };
         debug_assert!(laid, "the pools' memory is aligned to a slot");
