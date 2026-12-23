@@ -44,6 +44,7 @@ use wz_corpus::{Corpus, Tracer};
 
 use super::deterministic_test_layer_gate as layer;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::unmodeled_locks;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -82,9 +83,10 @@ const LOG: &str = "log";
 const PORT: &str = "port";
 const FREE_PORT: &str = "free-port";
 const ORDER: &str = "order";
+const UNMODELED: &str = "unmodeled";
 
 /// The rules a site breaks, each with what is owed.
-pub const RULES: [(&str, &str); 9] = [
+pub const RULES: [(&str, &str); 10] = [
     (
         VERDICT,
         "a deadline is the verdict: an assertion or a branch on the wall clock, or the answer of a \
@@ -109,6 +111,10 @@ pub const RULES: [(&str, &str); 9] = [
     (
         ORDER,
         "the order the host gave two threads is read as the answer",
+    ),
+    (
+        UNMODELED,
+        "a lock of `std::sync` is taken where the model checker searches and does not see it",
     ),
 ];
 
@@ -163,9 +169,9 @@ struct Read {
 }
 
 /// The path a `use` binds each name to, a file's scopes read as one.
-type Aliases = HashMap<String, Vec<String>>;
+pub(crate) type Aliases = HashMap<String, Vec<String>>;
 
-fn aliases_of(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Aliases) {
+pub(crate) fn aliases_of(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Aliases) {
     match tree {
         syn::UseTree::Path(p) => {
             prefix.push(p.ident.to_string());
@@ -1074,27 +1080,28 @@ fn tries(expr: &syn::Expr) -> bool {
     matches!(expr, syn::Expr::MethodCall(call) if call.method == "try_recv")
 }
 
+/// Whether a `cfg` names `test`, and not as `not(test)`.
+pub(crate) fn names_test(tokens: TokenStream, not: bool) -> bool {
+    let mut negated = false;
+    for token in tokens {
+        match token {
+            TokenTree::Ident(ident) if ident == "test" && !not => return true,
+            TokenTree::Ident(ident) => negated = ident == "not",
+            TokenTree::Group(group) => {
+                if names_test(group.stream(), not || negated) {
+                    return true;
+                }
+                negated = false;
+            }
+            _ => negated = false,
+        }
+    }
+    false
+}
+
 /// Whether the `cfg`s of a module compile it into a test build alone, one a test binary holds: the
 /// layer gate's reading of an inline test module.
 fn test_mod(attrs: &[syn::Attribute]) -> bool {
-    fn says(tokens: TokenStream, not: bool) -> bool {
-        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-        let mut negated = false;
-        for token in &tokens {
-            match token {
-                TokenTree::Ident(ident) if ident == "test" && !not => return true,
-                TokenTree::Ident(ident) => negated = ident == "not",
-                TokenTree::Group(group) => {
-                    if says(group.stream(), not || negated) {
-                        return true;
-                    }
-                    negated = false;
-                }
-                _ => negated = false,
-            }
-        }
-        false
-    }
     let interpreted = attrs.iter().any(|attr| match &attr.meta {
         syn::Meta::List(list) if list.path.is_ident("cfg") => {
             let words: String = list
@@ -1109,7 +1116,9 @@ fn test_mod(attrs: &[syn::Attribute]) -> bool {
     });
     !interpreted
         && attrs.iter().any(|attr| match &attr.meta {
-            syn::Meta::List(list) if list.path.is_ident("cfg") => says(list.tokens.clone(), false),
+            syn::Meta::List(list) if list.path.is_ident("cfg") => {
+                names_test(list.tokens.clone(), false)
+            }
             _ => false,
         })
 }
@@ -1336,9 +1345,19 @@ fn helper_sites(reads: &BTreeMap<String, Read>, crates: &[String]) -> Vec<(Strin
 /// The sites of each module, by rule, with the lines of each.
 type Sites = BTreeMap<(String, &'static str), Vec<usize>>;
 
-/// The test modules of each file read, with the text they were read from and what each may reach:
-/// a file two trees hold alike is parsed once.
-type Known<'t> = HashMap<String, (&'t str, bool, Vec<(String, Reach, Read)>)>;
+/// What is known of each file read: one two trees hold alike is parsed once.
+type Known<'t> = HashMap<String, Kept<'t>>;
+
+/// The reading of a file, with what it was read from.
+struct Kept<'t> {
+    text: &'t str,
+    whole: bool,
+    modelled: bool,
+    /// Its test modules, each with what it may reach.
+    modules: Vec<(String, Reach, Read)>,
+    /// The lines of its sites of [`UNMODELED`].
+    locks: Vec<usize>,
+}
 
 /// What a reading of the tree gives.
 #[derive(Default)]
@@ -1353,10 +1372,12 @@ fn bench(module: &str) -> bool {
     module.contains("/benches/")
 }
 
-/// The sites of `files`, each a path, its text and whether the whole of it is test code.
+/// The sites of `files`, each a path, its text and whether the whole of it is test code. `modelled`
+/// are the crates the model checker can be built into.
 fn census<'t>(
     files: &[(String, &'t str, bool)],
     crates: &[String],
+    modelled: &BTreeSet<String>,
     reach: impl Fn(&str) -> Reach,
     known: &mut Known<'t>,
 ) -> Census {
@@ -1366,23 +1387,40 @@ fn census<'t>(
         if path == GUARD.0 {
             continue;
         }
-        let held = known.get(path).filter(|(was, kind, modules)| {
-            let same = modules.iter().all(|(module, had, _)| reach(module) == *had);
-            was == text && kind == whole && same
+        let modelled = modelled.contains(&layer::owner(path, crates));
+        let held = known.get(path).filter(|kept| {
+            let same = kept.modules.iter().all(|(m, had, _)| reach(m) == *had);
+            kept.text == *text && kept.whole == *whole && kept.modelled == modelled && same
         });
-        if let Some((_, _, modules)) = held {
-            reads.extend(modules.iter().map(|(m, _, read)| (m.clone(), read.clone())));
-            continue;
-        }
-        match read_file(path, text, *whole, &reach) {
-            Ok(found) => {
-                let kept = found
-                    .iter()
-                    .map(|(m, read)| (m.clone(), reach(m), read.clone()));
-                known.insert(path.clone(), (*text, *whole, kept.collect()));
-                reads.extend(found);
+        if held.is_none() {
+            match read_file(path, text, *whole, &reach) {
+                Ok(found) => {
+                    let modules = found.into_iter().map(|(m, read)| {
+                        let reached = reach(&m);
+                        (m, reached, read)
+                    });
+                    let kept = Kept {
+                        text: *text,
+                        whole: *whole,
+                        modelled,
+                        modules: modules.collect(),
+                        locks: unmodeled_locks::sites(text, *whole, modelled),
+                    };
+                    known.insert(path.clone(), kept);
+                }
+                Err(why) => {
+                    out.unread.push(why);
+                    continue;
+                }
             }
-            Err(why) => out.unread.push(why),
+        }
+        let kept = &known[path];
+        for (module, _, read) in &kept.modules {
+            reads.insert(module.clone(), read.clone());
+        }
+        if !kept.locks.is_empty() {
+            let key = (path.clone(), UNMODELED);
+            out.sites.insert(key, kept.locks.clone());
         }
     }
     for read in reads
@@ -1433,6 +1471,27 @@ fn census_of<'t>(
             }
         }
     }
+    let mut modelled = BTreeSet::new();
+    for krate in &tracked.crates {
+        let manifest = corpus
+            .text(&format!("{krate}/Cargo.toml"))
+            .map_err(|e| format!("{krate}: {e}"))?;
+        if manifest.is_some_and(unmodeled_locks::builds_checker) {
+            modelled.insert(krate.clone());
+        }
+    }
+    // The hooks of a test in a product file, where a searched test runs through them.
+    for krate in &modelled {
+        for path in corpus.under(&format!("{krate}/src")) {
+            if !path.ends_with(".rs") || paths.contains_key(&path) {
+                continue;
+            }
+            let text = corpus.text(&path).map_err(|e| format!("{path}: {e}"))?;
+            if text.is_some_and(|text| text.contains("sync::")) {
+                paths.insert(path, false);
+            }
+        }
+    }
     let mut files = Vec::new();
     for (path, whole) in paths {
         let text = corpus
@@ -1452,7 +1511,7 @@ fn census_of<'t>(
             hosted: true,
         },
     };
-    let mut found = census(&files, &tracked.crates, reach, known);
+    let mut found = census(&files, &tracked.crates, &modelled, reach, known);
     // Every module of the layer gate is read here, or its sites would go unsaid.
     for module in tracked.files.keys() {
         // A support crate is read whole, its test modules in it.
@@ -1806,7 +1865,7 @@ impl Gate for HostTestRule {
 }
 
 /// The selftest's sources: what each line's sites are is in its comment, none where it has none.
-const FIXTURE: [(&str, &str); 7] = [
+const FIXTURE: [(&str, &str); 9] = [
     (
         "crates/a/tests/waits.rs",
         r#"use std::io::{BufRead, BufReader, Read};
@@ -2016,6 +2075,39 @@ fn t(node: &Node, own: &Own) {
 "#,
     ),
     (
+        "crates/a/tests/searched.rs",
+        r#"use std::sync::{mpsc, Arc, Mutex as Held};
+use wz_host_sync::model::check;
+#[cfg(not(feature = "model"))]
+mod host { use std::sync::RwLock; fn l() { let _ = RwLock::new(0); } }
+mod inner { use super::Held; fn l() { let _ = Held::new(0); } } // unmodeled
+mod own { use wz_host_sync::Mutex; fn l() { let _ = Mutex::new(0); } }
+fn t() {
+    check(|| ());
+    let _ = Arc::new(Held::new(0)); // unmodeled
+    let _ = mpsc::channel::<u8>(); // unmodeled
+    { use std::sync::Barrier; let _ = Barrier::new(2); } // unmodeled
+    let _ = Barrier::new(2);
+}
+"#,
+    ),
+    (
+        "crates/m/src/engine.rs",
+        r#"use std::sync::Mutex;
+struct Session {
+    #[cfg(test)]
+    hook: Mutex<BTreeMap<u8, u8>>, // unmodeled
+    other: Mutex<u8>,
+}
+#[cfg(test)]
+type After = std::sync::Mutex<u8>; // unmodeled
+#[cfg(all(test, not(feature = "model")))]
+type Off = std::sync::Mutex<u8>;
+#[cfg(test)]
+mod tests { use super::*; fn t() { let _ = Mutex::new(0); } }
+"#,
+    ),
+    (
         "crates/wz-shared-test-support/src/lib.rs",
         "pub fn nap_for(ms: u64) { std::thread::sleep(D) } // sleep\n",
     ),
@@ -2028,18 +2120,23 @@ fn t(node: &Node, own: &Own) {
 fn fixture_census(files: &[(&str, &str)]) -> Census {
     let crates = [
         "crates/a".to_string(),
+        "crates/m".to_string(),
         "crates/wz-host-test-support".to_string(),
         "crates/wz-shared-test-support".to_string(),
     ];
     let files: Vec<(String, &str, bool)> = files
         .iter()
-        .map(|(path, text)| (path.to_string(), *text, *path != "crates/a/src/lib.rs"))
+        .map(|(path, text)| {
+            let product = ["crates/a/src/lib.rs", "crates/m/src/engine.rs"].contains(path);
+            (path.to_string(), *text, !product)
+        })
         .collect();
+    let modelled = BTreeSet::from(["crates/m".to_string()]);
     let reach = |_: &str| Reach {
         threads: true,
         hosted: true,
     };
-    census(&files, &crates, reach, &mut Known::new())
+    census(&files, &crates, &modelled, reach, &mut Known::new())
 }
 
 /// What the fixture's comments say its sites are: a file, a line and a rule, each as often as it is.
