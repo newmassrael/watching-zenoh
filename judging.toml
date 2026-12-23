@@ -1,5 +1,10 @@
 value = "28cedd45878d22e7e21c02b0bff9cb2c4e88db9e"
-at = 1798016352
+at = 1798017648
+
+[[prefixes]]
+items = [3430]
+verdict = "derive-failed"
+said = "the derive actions abi-file file-round: abi-file failed (exit 1)"
 
 [[prefixes]]
 items = [3430, 3432]
