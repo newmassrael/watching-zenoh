@@ -24,7 +24,7 @@ use core::net::{IpAddr, SocketAddr};
 
 use wz_platform::tls_material::{SessionTls, TlsPsk, TlsRole};
 use wz_runtime_coop::dtls_link::{DtlsLinks, DtlsOpen};
-use wz_runtime_coop::erased_socket::OneOf;
+use wz_runtime_coop::erased_socket::{OneDatagram, OneOf};
 use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::stream_link::DialPeer;
@@ -48,13 +48,35 @@ pub type HostPort<U, C> = DtlsPort<U, C, PORT_SESSIONS, Box<PortMemory<U, C, POR
 /// What a `dtls/` link of these holds in the place of the links it wraps: a dial's sealed socket,
 /// or a port's peer's share of the port's socket.
 pub type DtlsSockets<U, C> = OneOf<
-    DtlsSocket<U, C>,
-    LinkSocket<
+    OneDatagram<DtlsSocket<U, C>>,
+    OneDatagram<
+        LinkSocket<
+            HostPort<U, C>,
+            <crate::LinkCount as CountKind>::Shared,
+            <crate::LinkCount as CountKind>::Ports,
+        >,
+    >,
+>;
+
+/// The sockets a `dtls/` link over the host's datagram sockets `U` holds in the place of the links
+/// it wraps ([`DtlsSockets`]): a dial's sealed socket and a port's peer's share of the port's
+/// socket.
+pub fn held<U, C>() -> [crate::held_sockets::Held; 2]
+where
+    U: DatagramSocket + 'static,
+    C: ClockSource + 'static,
+{
+    use crate::held_sockets::{Flow, Held};
+    type PortShare<U, C> = LinkSocket<
         HostPort<U, C>,
         <crate::LinkCount as CountKind>::Shared,
         <crate::LinkCount as CountKind>::Ports,
-    >,
->;
+    >;
+    [
+        Held::of::<DtlsSocket<U, C>>("a dtls/ dial's sealed socket", Flow::Datagram),
+        Held::of::<PortShare<U, C>>("a dtls/ port's peer's socket", Flow::Datagram),
+    ]
+}
 
 /// The links `S` with `dtls/` links over the host's datagram sockets `U` beside them, counted as
 /// the engine's sessions count the parts of a link ([`with_dtls`]).

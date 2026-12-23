@@ -1,0 +1,17 @@
+title = "the state machines' runtime's events sent as wz's records"
+design = "docs/size/steps/reloc-free.md"
+section = "7.8"
+status = "not-started"
+families = ["rest", "doors"]
+cases = ["*"]
+owner = "one-owner"
+# Step of RL. SCE event seam, asked 2026-12-23: SCE's 39 log calls become events of its own
+# provider through a no_std sink trait of SCE's. wz implements that sink and sends each record as
+# one zext_log_record_t with provider set to SCE's; one formatter reads both catalogs and the
+# names of the machines' states and events. Walks once the SCE pin has moved to the seam.
+estimate = [400, 1200]
+deletes = [
+    "the state machines' runtime's log calls through the log facade",
+    "the log crate in the package library and the pico DLL",
+]
+after = ["RL-12"]

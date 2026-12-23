@@ -488,7 +488,8 @@ mod tests {
         let endpoint = reth.raweth().expect("a raw Ethernet group").clone();
         let budget = usize::from(endpoint.frame_budget());
         let socket = RawEthSocket::new(Arc::new(NamedDevice), endpoint).expect("the heap has room");
-        let link = StreamFlow::<OneDatagram<RawEthSocket<NamedDevice>>>::initiator(socket, GROUP);
+        let link = StreamFlow::<OneDatagram<RawEthSocket<NamedDevice>>>::initiator(socket, GROUP)
+            .expect("the place holds the socket's type");
         assert_eq!(link.link_mtu(), 1514 - 20);
         assert!(link.link_mtu() <= budget);
         assert_eq!(DatagramLink::UDP.mtu, UDP_LINK_MTU, "CONTROL");

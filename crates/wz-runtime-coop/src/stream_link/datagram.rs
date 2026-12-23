@@ -27,11 +27,12 @@ use wz_session_core::link::{
     DEFAULT_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{Asked, Behind, FlowKind, StreamFlow};
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{
-    Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
+    AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{LinkProto, OnUnit, PostedRead};
@@ -120,13 +121,18 @@ impl DatagramPeer {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<P: PlacedSockets> StreamFlow<P> {
-    /// An acceptor's link: no peer until the first `InitSyn` it takes names one.
-    pub fn acceptor<S: DatagramSocket + 'static>(socket: S) -> Self {
+    /// An acceptor's link: no peer until the first `InitSyn` it takes names one. Each link of this
+    /// block is one the build cannot open ([`LinkOpenError::Unsupported`]) where the place holds
+    /// no datagram socket of the socket's type.
+    pub fn acceptor<S: DatagramSocket + 'static>(socket: S) -> Result<Self, LinkOpenError> {
         Self::acceptor_with_capacity(socket, crate::udp_link::UDP_RX_CAPACITY)
     }
 
     /// An initiator's link: replies and first sends go to `peer`.
-    pub fn initiator<S: DatagramSocket + 'static>(socket: S, peer: SocketAddr) -> Self {
+    pub fn initiator<S: DatagramSocket + 'static>(
+        socket: S,
+        peer: SocketAddr,
+    ) -> Result<Self, LinkOpenError> {
         Self::initiator_with_capacity(socket, peer, crate::udp_link::UDP_RX_CAPACITY)
     }
 
@@ -136,7 +142,7 @@ impl<P: PlacedSockets> StreamFlow<P> {
         socket: S,
         rx_capacity: usize,
         tx: TxRegion,
-    ) -> Self {
+    ) -> Result<Self, LinkOpenError> {
         Self::acceptor_in(socket, RxRegion::own(alloc::vec![0u8; rx_capacity]), tx)
     }
 
@@ -147,7 +153,7 @@ impl<P: PlacedSockets> StreamFlow<P> {
         peer: SocketAddr,
         rx_capacity: usize,
         tx: TxRegion,
-    ) -> Self {
+    ) -> Result<Self, LinkOpenError> {
         Self::initiator_in(
             socket,
             peer,
@@ -164,7 +170,7 @@ impl<P: PlacedSockets> StreamFlow<P> {
     pub fn acceptor_with_capacity<S: DatagramSocket + 'static>(
         socket: S,
         rx_capacity: usize,
-    ) -> Self {
+    ) -> Result<Self, LinkOpenError> {
         Self::acceptor_in(
             socket,
             RxRegion::own(alloc::vec![0u8; rx_capacity]),
@@ -177,7 +183,7 @@ impl<P: PlacedSockets> StreamFlow<P> {
         socket: S,
         peer: SocketAddr,
         rx_capacity: usize,
-    ) -> Self {
+    ) -> Result<Self, LinkOpenError> {
         Self::initiator_in(
             socket,
             peer,
@@ -194,7 +200,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         socket: S,
         rx_buf: RxRegion<C>,
         tx: TxRegion<C>,
-    ) -> Self
+    ) -> Result<Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
@@ -208,7 +214,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         peer: SocketAddr,
         rx_buf: RxRegion<C>,
         tx: TxRegion<C>,
-    ) -> Self
+    ) -> Result<Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
@@ -216,20 +222,21 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// [`Self::initiator_in`] when `peer` is known, [`Self::acceptor_in`] when it is not: what a
-    /// stack that opens both from one body asks.
+    /// stack that opens both from one body asks. A link the build cannot open
+    /// ([`LinkOpenError::Unsupported`]) where the place holds no datagram socket of its type.
     pub(crate) fn with_peer<S: DatagramSocket + 'static>(
         socket: S,
         peer: Option<SocketAddr>,
         rx_buf: RxRegion<C>,
         tx: TxRegion<C>,
-    ) -> Self
+    ) -> Result<Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
         let mut place = MaybeUninit::uninit();
-        Self::with_peer_in(&mut place, socket, peer, rx_buf, tx);
+        Self::with_peer_in(&mut place, socket, peer, rx_buf, tx)?;
         // SAFETY: `with_peer_in` wrote every field of the link in `place`.
-        unsafe { place.assume_init() }
+        Ok(unsafe { place.assume_init() })
     }
 
     /// [`Self::with_peer`] written field by field in `place`, where the link stays: a stack that
@@ -242,14 +249,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         peer: Option<SocketAddr>,
         rx_buf: RxRegion<C>,
         tx: TxRegion<C>,
-    ) -> &mut Self
+    ) -> Result<&mut Self, LinkOpenError>
     where
         C: HoldsSocket<S>,
     {
-        S::kept_by(socket, move |socket| {
-            Self::kind_in(place, ErasedSocket::datagram(socket), rx_buf, 0, tx, |at| {
-                at.write(FlowKind::datagram(DatagramPeer::new(peer)))
-            })
+        let socket =
+            S::kept_by(socket, ErasedSocket::datagram).ok_or(LinkOpenError::Unsupported)?;
+        Ok(Self::erased_datagram_in(place, socket, peer, rx_buf, tx))
+    }
+
+    /// [`Self::with_peer_in`] over a datagram socket already held as a link holds its socket: a
+    /// stack that places the link only once the socket is held writes it with this.
+    pub(crate) fn erased_datagram_in(
+        place: &mut MaybeUninit<Self>,
+        socket: ErasedSocket<P, C, AnySide>,
+        peer: Option<SocketAddr>,
+        rx_buf: RxRegion<C>,
+        tx: TxRegion<C>,
+    ) -> &mut Self {
+        Self::kind_in(place, socket, rx_buf, 0, tx, |at| {
+            at.write(FlowKind::datagram(DatagramPeer::new(peer)))
         })
     }
 

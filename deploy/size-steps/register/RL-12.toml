@@ -1,0 +1,24 @@
+title = "the library's log as events, its sentences outside the image"
+design = "docs/size/steps/reloc-free.md"
+section = "7.8"
+status = "not-started"
+families = ["rest", "doors"]
+cases = ["*"]
+owner = "one-owner"
+# Step of RL. The owner's ruling of 2026-12-23 (7.8): a record is an event number, its level, its
+# typed arguments and the build id; the catalog of events is generated from the record sites and
+# ships beside the library; zext_log_format makes the sentence outside it. The zenoh-c preset
+# links the same formatter and catalog and hands its callback the sentence, as its contract asks.
+# Read on the package library at fc4d44604c: about 2,000 B of sentences and Display texts. A
+# break of the pico ABI, its record filed with the code. It changes the 115 record sites of wz;
+# the state machines' runtime's 39 wait on SCE event seam, asked 2026-12-23, and stay on today's
+# path until it lands. Complete when those 39 are events too and the log crate and its sentences
+# are out of the two images.
+estimate = [1800, 2200]
+deletes = [
+    "every diagnostic sentence in the package library and the pico DLL",
+    "the formatting of a record where it is written, and the ring's text",
+    "zext_log_record_t's module, message and truncated",
+    "the log facade's Arguments at the record sites",
+]
+after = ["RL-10"]

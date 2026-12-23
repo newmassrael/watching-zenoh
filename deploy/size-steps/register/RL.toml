@@ -1,15 +1,48 @@
 title = "the packaged C library with no pointer in its constants: values, offsets and matches"
 design = "docs/size/steps/reloc-free.md"
 section = "2"
-status = "not-started"
+status = "folded"
+into = ["RL-1", "RL-2", "RL-3", "RL-4", "RL-5", "RL-6", "RL-7", "RL-8", "RL-9", "RL-10", "RL-11", "RL-12", "RL-12a", "RL-12b", "RL-13"]
 families = ["payload", "links", "text", "residue", "rest"]
 cases = ["*"]
-owner = "reloc-free-1219"
-# Read on the shared C library by section (note 1): .data.rel.ro 14,080 B and .rela.dyn 21,456 B at
-# 946d475d81, wz's own share to zenoh-pico's ~150 B and ~50 entries; static RAM 1,552 + 200 B of
-# process statics to one word each (RL-6). The estimate is the static images' .rodata the tables
-# lose, which hold no relocation there. Judged at the finished replacement (note 5).
+owner = "one-owner"
+# Target 1: .data.rel.ro under zenoh-pico's 1,168 B. Read on the MT twin x86_64 library of the
+# RL-3 step 1 tip (65db704116; RL-1, RL-2, RL-4 step 1, RL-8 steps 1-2, RL-9 in it): 8,864 B,
+# 10,336 at its base 1c3666a103, -1,472. Every item by symbol and relocation, owned by the step
+# that deletes its body (vtables by the step that takes off their dyn):
+#   RL-8, 39 vtables of 24 traits by type or enum         2,120
+#   RL-4, PROFILES 416 and 86 &str/slice refs 1,376       1,792
+#   RL-5, 24 *_DEFAULTS 960, 22 entity descriptors 528,
+#         row_pool's drop_value and drop_as 48            1,536
+#   RL-9, 6 borrowed closures' tables 288, a call_once 32   320
+#   RL-6 step 1, EngineHold as PooledSession (landed)        80
+#   RL-7, write_walked's closure and ErasedSink              72
+#   RL-3 step 2, the scout port's 7 call addresses           56
+#   with the tables they belong to: drop-less vtables'
+#     size and align words 696, pointers into tables 248     944
+#   read at its step's tip: NO_CELLS 24, one vtable 40       64
+#   kept in a pico-form DLL                                 976
+#   out of the pico-form DLL: mbedtls' OID tables 616,
+#     its ciphersuites 48, its pk infos 160; the package
+#     layer's own 80                                         904
+# Kept, each for a reason: core::fmt takes &mut dyn Write and dyn Display, one table a type (544);
+# core::task needs a RawWakerVTable (32); std's thread spawn takes a boxed closure (64); the
+# compiler's panic Locations (336). In the pico form (8,864 - 904 = 7,960 B) the steps take
+# 6,920 with their words and pointers, leaving the 976 kept and 64 to read: 1,040 B, under 1,168.
+# Second target, zenoh-pico's structure: the process's static state is one word, all else in
+# the place the first open builds. So the RW pages within one page and .bss under zenoh-pico's
+# of the same form. The package library's .bss on main is 1,848 B; its second RW LOAD runs
+# 632 B into a next page, one RW page more. Its largest: owners::PROCESS 1,064 and
+# instruments::PROCESS 200. RL-6 step 4 (the pool built by the first open, the owners with it)
+# turns both into the one word: -1,256 B, past the 632 B over (estimate, measured at its tip).
+# The owner pool is linked where cfg wz_owners holds (the MT twin, the host builds), not in the
+# DLL: its steps 2-4 move its static RAM and its allocations after the open, no table.
+# Complete (7): on the package library, read by the package's recipe, .rodata at most the
+# reference library's (13,796 B at fc4d44604c, against 34,543) and .data.rel.ro at most its
+# (1,216 B, against 7,200), each item over it gone or standing with its reason in 7.4.
+# RL-10 takes the policy and limit tables, 9,788 B of the .rodata over it; RL-11 to RL-13 the
+# rest no step owned (7.5, 7.6), SCE's request the generated share (7.7).
 estimate = [3000, 12000]
-# OwnerPool::PROCESS is RL-6's row now, taken by a live lane while this one has no worktree.
-deletes = ["SocketOps", "StreamTable::OPS", "DatagramTable::OPS", "Dropper", "DropOf::DROPPER"]
+# The socket's kept drop (Dropper, DropOf) is RL-3's, OwnerPool::PROCESS RL-6's.
+deletes = ["SocketOps", "StreamTable::OPS", "DatagramTable::OPS"]
 after = ["RL-1"]

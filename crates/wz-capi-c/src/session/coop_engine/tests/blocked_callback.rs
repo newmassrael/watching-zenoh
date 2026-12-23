@@ -42,10 +42,15 @@
 //! gone while the test above passes having judged nothing. So the runs go one at a time, and the
 //! pool is named wider than the threads one run blocks, as a peer in a process of its own has a
 //! receive runtime its listener's callbacks cannot hold.
+//!
+//! The width of that pool is fixed by the first start of a read in the process (`wz-capi-coop`'s
+//! `OwnerPool::lay`), as upstream's receive runtime reads its count once, so each test runs in a
+//! process of its own (`wz_host_test_support::child_test`) and names the width before its
+//! listener opens: a test beside it in one process could have laid the pool narrower first.
 
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
@@ -74,9 +79,15 @@ const BLOCK: Duration = Duration::from_secs(13);
 /// each of which one dialer's sample blocks; a read of one thread is blocked by the first.
 const READERS: usize = 2;
 
-/// The runs of this file, one at a time: each holds [`READERS`] threads of the process's read for
-/// [`BLOCK`], and its dialers' reads need a thread the other run's callbacks do not hold.
-static ONE_RUN: Mutex<()> = Mutex::new(());
+/// The variable that makes a run of this binary the child of one of the tests below, and which
+/// runs it makes: [`CONTROL`] alone, or [`JUDGED`] after it.
+const CHILD: &str = "WZ_BLOCKED_CALLBACK_RUN";
+const CONTROL: &str = "control";
+const JUDGED: &str = "judged";
+
+/// What a child prints once its runs passed, which its parent reads: a child that ran no test
+/// prints nothing.
+const PASSED: &str = "blocked-callback runs passed";
 
 /// The width a run names the process's pool: one owner past the threads it blocks.
 #[cfg(feature = "concurrent-reads")]
@@ -118,8 +129,9 @@ fn the_build_refuses_a_runs_width() {
 /// Where the faces go to the process's pool of owners, name it [`WIDTH`] wide, if it is not
 /// already: the owner left takes the dialers' faces off the blocked ones (`wz-capi-coop`'s
 /// `src/engine/owners.rs`), as it would any face whose read slot is free. A pool no count names
-/// is two wide, and the run then blocks all of it. Asked once the listener is open, as the pool
-/// reads the process's runtime variable at the first open, and before any face is given to it.
+/// is two wide, and the run then blocks all of it. Asked before the listener opens: the first start
+/// of a read lays the pool as wide as it is named then, and a width past the places laid is
+/// refused.
 fn leave_the_dialers_an_owner() {
     #[cfg(feature = "concurrent-reads")]
     if wz_capi_coop::read_team_width() <= READERS {
@@ -326,13 +338,10 @@ struct Run {
 /// A listener whose keep-alives go where `lease` says, dialled by [`READERS`] dialers, each
 /// thread of its read blocked for [`BLOCK`] by the first sample it takes.
 fn run(lease: Option<LeaseBesideRead>) -> Run {
-    let _one_run = ONE_RUN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    leave_the_dialers_an_owner();
     let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
     let blocked: &'static Blocked = Box::leak(Box::default());
     let mut listening = listener(&endpoint, lease);
-    leave_the_dialers_an_owner();
     let mut subscriber = subscribe_blocking(&listening, blocked);
     let begin = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
@@ -408,19 +417,76 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
 
 /// How many dialers lose their link to the same listener with its keep-alives left to its read,
 /// zenoh-pico's contract, while every thread that reads its faces is blocked: what a dialer of
-/// this harness does with a listener that fell silent. One run for both tests.
+/// this harness does with a listener that fell silent.
 fn dialers_lost_to_silence() -> usize {
-    static CONTROL: OnceLock<usize> = OnceLock::new();
-    *CONTROL.get_or_init(|| {
-        eprintln!("blocked_callback: the build holds the owners a run names; judging the lease");
-        let run = run(None);
+    eprintln!("blocked_callback: the build holds the owners a run names; judging the lease");
+    let run = run(None);
+    assert!(
+        run.blocked >= LEASE + Duration::from_secs(2),
+        "the callback blocked {:?}, too short for a lease to run out",
+        run.blocked
+    );
+    run.ended_while_blocked
+}
+
+/// The runs of the test that named `runs`, in this process, which no other test started a read
+/// in: the control, and where `runs` is [`JUDGED`] the judged run after it.
+fn child_runs(runs: &str) {
+    #[cfg(feature = "concurrent-reads")]
+    if !RUNS {
+        the_build_refuses_a_runs_width();
+        std::println!("{PASSED}");
+        return;
+    }
+    assert_eq!(
+        dialers_lost_to_silence(),
+        READERS,
+        "CONTROL: a dialer kept its link to a listener that fell silent, so one kept to a \
+         listener that did not says nothing"
+    );
+    if runs == JUDGED {
+        let run = run(Some(LeaseBesideRead));
         assert!(
             run.blocked >= LEASE + Duration::from_secs(2),
             "the callback blocked {:?}, too short for a lease to run out",
             run.blocked
         );
-        run.ended_while_blocked
-    })
+        assert_eq!(
+            run.ended_while_blocked, 0,
+            "a dialer lost its link while the callbacks blocked"
+        );
+    }
+    std::println!("{PASSED}");
+}
+
+/// The child of the tests below: the runs its variable names (`child_runs`), and nothing in a run
+/// of the binary that set none.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the test opens a session on the host's network, a free port and its \
+              sockets, which the interpreter does not have"
+)]
+fn blocked_callback_child() {
+    if let Some(runs) = std::env::var_os(CHILD) {
+        child_runs(&runs.to_string_lossy());
+    }
+}
+
+/// Run `runs` in a child run of this binary, a process of its own, and read that it passed.
+fn in_a_process_of_its_own(runs: &str) {
+    let ran = wz_host_test_support::child_test(
+        "session::coop_engine::tests::blocked_callback::blocked_callback_child",
+    )
+    .env(CHILD, runs)
+    .output()
+    .expect("the child run starts");
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && said.contains(PASSED),
+        "the child's {runs} runs passed: {said}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
 }
 
 /// zenoh-c's session: its keep-alives go beside its read, so every dialer keeps its link through
@@ -431,31 +497,11 @@ fn dialers_lost_to_silence() -> usize {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "the test opens a session on the host's network, a free port and its \
-              sockets, which the interpreter does not have"
+    ignore = "the test runs this binary again as a child process, which the interpreter \
+              cannot start"
 )]
 fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() {
-    #[cfg(feature = "concurrent-reads")]
-    if !RUNS {
-        the_build_refuses_a_runs_width();
-        return;
-    }
-    assert_eq!(
-        dialers_lost_to_silence(),
-        READERS,
-        "CONTROL: a dialer kept its link to a listener that fell silent, so one kept to a \
-         listener that did not says nothing"
-    );
-    let run = run(Some(LeaseBesideRead));
-    assert!(
-        run.blocked >= LEASE + Duration::from_secs(2),
-        "the callback blocked {:?}, too short for a lease to run out",
-        run.blocked
-    );
-    assert_eq!(
-        run.ended_while_blocked, 0,
-        "a dialer lost its link while the callbacks blocked"
-    );
+    in_a_process_of_its_own(JUDGED);
 }
 
 /// The control: the same listener with its keep-alives left to its read, zenoh-pico's contract,
@@ -466,18 +512,9 @@ fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() 
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "the test opens a session on the host's network, a free port and its \
-              sockets, which the interpreter does not have"
+    ignore = "the test runs this binary again as a child process, which the interpreter \
+              cannot start"
 )]
 fn a_callback_that_blocks_past_the_lease_silences_a_session_whose_read_keeps_it() {
-    #[cfg(feature = "concurrent-reads")]
-    if !RUNS {
-        the_build_refuses_a_runs_width();
-        return;
-    }
-    assert_eq!(
-        dialers_lost_to_silence(),
-        READERS,
-        "a dialer kept its link to a listener whose read was blocked"
-    );
+    in_a_process_of_its_own(CONTROL);
 }

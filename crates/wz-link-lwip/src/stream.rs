@@ -725,7 +725,9 @@ mod tests {
             .dial(SocketAddr::from(([127, 0, 0, 1], 47_303)))
             .expect("dial");
         let driver: LinkBody<OneStream<LwipTcpStream<&'static LwipLink, RX>>> =
-            StreamFlow::with_buffers(stream, 2_048, TxRegion::heap(2, 2_048)).into();
+            StreamFlow::with_buffers(stream, 2_048, TxRegion::heap(2, 2_048))
+                .expect("the place holds the socket's type")
+                .into();
 
         let batch = [7u8; 300];
         assert!(matches!(
@@ -865,7 +867,9 @@ mod tests {
         let _accepted = accepted.expect("the connection that arrived");
 
         let client: LinkBody<OneStream<LwipTcpStream<&'static LwipLink, RX>>> =
-            StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(4, 2_048)).into();
+            StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(4, 2_048))
+                .expect("the place holds the socket's type")
+                .into();
         let batch = [5u8; 1_000];
         let mut owed_and_standing = false;
         let mut refused = None;
@@ -1029,9 +1033,13 @@ mod tests {
 
         type Stream = LwipTcpStream<&'static LwipLink, RX>;
         let client: LinkBody<OneStream<Stream>> =
-            StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(2, 2_048)).into();
+            StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(2, 2_048))
+                .expect("the place holds the socket's type")
+                .into();
         let server: LinkBody<OneStream<Stream>> =
-            StreamFlow::with_buffers(accepted, 2_048, TxRegion::heap(2, 2_048)).into();
+            StreamFlow::with_buffers(accepted, 2_048, TxRegion::heap(2, 2_048))
+                .expect("the place holds the socket's type")
+                .into();
 
         fn carry(
             from: &impl BoxedLinkDriver,

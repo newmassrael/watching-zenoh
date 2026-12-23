@@ -1120,7 +1120,7 @@ mod tests {
             assert!(named.is_some(), "CONTROL: an opened stream names its descriptor");
             let tx: TxRegion = TxRegion::heap(2, 2048);
             let link: LinkBody<wz_runtime_coop::erased_socket::OneStream<PosixTcpSocket>> =
-                link_over(near, RxRegion::own(std::vec![0u8; 4096]), tx).into();
+                link_over(near, RxRegion::own(std::vec![0u8; 4096]), tx).expect("the place holds the socket's type").into();
             let link = link.waited_by_owner();
             assert_eq!(link.input_wait(), named);
         }
@@ -1364,7 +1364,7 @@ mod tests {
 
             let (near, mut far) = pair();
             let link: LinkBody<wz_runtime_coop::erased_socket::OneStream<PosixTcpSocket>> =
-                StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048)).into();
+                StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048)).expect("the place holds the socket's type").into();
             let link = link.waited_by_owner();
             let on = link.input_wait().expect("the owner's wait");
             let waits = crate::net::PosixWaits;
@@ -1456,7 +1456,7 @@ mod tests {
             set_buffer(near.fd, libc::SO_SNDBUF, 1 << 20);
             let fd = near.fd;
             let link: LinkBody<wz_runtime_coop::erased_socket::OneStream<PosixTcpSocket>> =
-                StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048)).into();
+                StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048)).expect("the place holds the socket's type").into();
             link.shape_tx_queue(TxQueueShape {
                 sizes: [TxQueueShape::DEFAULT_SIZE; wz_session_core::qos::Priority::NUM],
                 qos: false,

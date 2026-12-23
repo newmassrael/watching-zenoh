@@ -83,8 +83,10 @@ use wz_session_core::policy::POLICIES;
 use wz_session_core::policy_document::Overrides;
 #[cfg(test)]
 use wz_session_core::policy_document::Resolved;
+#[cfg(all(test, feature = "config-policy"))]
+use wz_session_core::policy_document::Stated;
 #[cfg(feature = "config-policy")]
-use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Statement};
+use wz_session_core::policy_document::{self, PlacedLayers, PolicySet, Profile, Statement};
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
 #[cfg(feature = "config-document")]
@@ -211,24 +213,26 @@ impl PolicyStatements {
         policy: &mut SessionPolicy,
         limits: &mut SessionLimits,
     ) -> Result<(), ZResult> {
-        // A build with the document door resolves every config as a document, one that states
-        // nothing included, which resolves as `resolve_profile_into` does: one resolution in the
-        // build.
+        // The doors found every name when they took it, so the open resolves by places alone and,
+        // answering a code, links none of the ids. Without a document only the profile a door
+        // names states limits, and only where the build declares a profile with limits.
         #[cfg(feature = "config-document")]
-        {
-            let overrides = Overrides {
-                profile: self.profile,
-                statements: Stated::Set(&self.api),
-                ..Overrides::default()
-            };
-            self.document.resolve_into(overrides, policy, limits)
-        }
-        // Without a document only the profile a door names states limits, and only where the build
-        // declares a profile with limits: elsewhere the policies alone are written, and the build
-        // links none of the limits' resolution.
+        let (profile, document) = (
+            self.profile.or(self.document.profile),
+            Some(self.document.sets()),
+        );
         #[cfg(not(feature = "config-document"))]
-        policy_document::resolve_profile_into(self.profile, Stated::Set(&self.api), policy, limits)
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
+        let (profile, document) = (self.profile, None);
+        let layers = PlacedLayers {
+            profile,
+            document,
+            api: Some(&self.api),
+        };
+        policy_document::resolve_placed_into(layers, policy, limits)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        #[cfg(feature = "config-document")]
+        self.document.check_key_ids(limits)?;
+        Ok(())
     }
 
     /// `base` with the layers over it, and the limits the document states over the limits a session
@@ -958,7 +962,8 @@ impl DocumentRows {
         !stated
     }
 
-    /// The layers the rows state, as a resolution reads a document's.
+    /// The layers the rows state, as a resolution by ids reads a document's.
+    #[cfg(test)]
     fn layers(&self) -> DocumentLayers<'_, 'static> {
         DocumentLayers {
             profile: self.profile,
@@ -967,26 +972,25 @@ impl DocumentRows {
         }
     }
 
-    /// The document's layers and `overrides` over them written over `policy` and `limits`, the
-    /// snapshots of a session's ([`policy_document::resolve_layers_into`]), and the key ids it
-    /// states counted against the limits that writes, or `Z_ERR_CONFIG_INVALID_VALUE`; on a
-    /// refusal what was written is no resolution, and the caller drops it.
-    fn resolve_into(
-        &self,
-        overrides: Overrides<'_, 'static>,
-        policy: &mut SessionPolicy,
-        limits: &mut SessionLimits,
-    ) -> Result<(), ZResult> {
-        policy_document::resolve_layers_into(self.layers(), overrides, policy, limits, None)
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+    /// The statements and the limits the rows state, by the build's tables, as the open's
+    /// resolution by places reads them.
+    fn sets(&self) -> (&PolicySet, &LimitSet) {
+        (&self.statements, &self.limits)
+    }
+
+    /// The key ids the document states counted against `limits`, a session's as its open resolved
+    /// them, or `Z_ERR_CONFIG_INVALID_VALUE`.
+    fn check_key_ids(&self, limits: &SessionLimits) -> Result<(), ZResult> {
         #[cfg(feature = "shared-key-ids")]
         self.key_ids
             .check_limits(limits)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = limits;
         Ok(())
     }
 
-    /// [`Self::resolve_into`] over `base` with where each value came from
+    /// The open's resolution of the rows over `base` with where each value came from
     /// ([`policy_document::resolve_layers_under`]), which the tests read.
     #[cfg(test)]
     fn resolve_under(
@@ -1973,7 +1977,7 @@ mod tests {
         assert_eq!(opened(&mut unknown).1, opening);
 
         for profile in wz_session_core::policy::PROFILES.iter() {
-            let row = profile.limits();
+            let row: Vec<_> = profile.limits().collect();
             if row.is_empty() {
                 continue;
             }

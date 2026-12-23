@@ -7789,6 +7789,9 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// The close's hand-over of the rows to a reader that stands up between its mark and its release.
+#[cfg(all(feature = "connectivity", feature = "listen", feature = "threads"))]
+mod close_mark;
 mod node_dial;
 #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
 mod walk_lookup;
