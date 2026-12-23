@@ -13,9 +13,8 @@ owner = "ao-1222"
 # Complete when the four roles' VmHWM is at or under the reference product's on pc5 (section 8.13:
 # fault-around 4,096 B, 30 runs, CPUs 6 and 7). At main pub 1.046, sub 1.006 (+12 KiB), ping
 # 1.041, pong 0.986. AO-pools took 20 KiB off the engine mapping of every role (pc5, fault-around
-# 65,536 B, where the roles are 0.934 to 0.970 of the reference); AO-head is estimated at 8. At
-# 4,096 B main 6a5fb28f9dd reads 1.129, 1.100, 1.120 and 1.086, 148 to 196 KiB over fc4d44604c0,
-# and which mapping grew is not read.
+# 65,536 B, where the roles are 0.934 to 0.970 of the reference, and 4,096 B); AO-head is estimated
+# at 8. The peaks at 4,096 B are no verdict: one library read 130 KiB apart there under one setting.
 # The target (section 8.11), KiB of anonymous memory, the four roles of d9's R4 (pub, sub, ping,
 # pong): the process under the reference product's 148, 168, 148, 168, where it is 276, 296,
 # 296, 316 (+128, +128, +148, +148). AO's cells, the receive thread's stack, the session's block

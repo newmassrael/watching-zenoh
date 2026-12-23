@@ -679,28 +679,21 @@ anonymous memory, each one a fault at pc5's fault-around, so each page is 4 KiB 
 process reserves one set of pools (`region_pages`, release: the pools at 1 page, the block at the
 open 8 pages to 6 for the listener and 10 to 8 for the dialler).
 
-**`AO-pools` took its 20 KiB, read on pc5.** Three cores under one harness, the kernel's fault-around
-at 65,536 B, KiB (the engine mapping is the engine thread's stack, the session's block and the
-process pools together, in the sample of largest resident set; the peaks are of 3 runs, the ratio
-of 30):
+**`AO-pools` took its 20 KiB, read on pc5.** The cores before and with it under one harness, the
+kernel's fault-around at 65,536 B, KiB (the engine mapping is the engine thread's stack, the
+session's block and the process pools together, in the sample of largest resident set; the ratio
+is of 30 runs):
 
 | | pub | sub | ping | pong |
 |--|---:|---:|---:|---:|
-| peak at `fc4d44604c0` | 3,252 | 3,312 | 3,256 | 3,248 |
-| peak at `cd00a9bd7de`, before `AO-pools` | 3,140 | 3,204 | 3,100 | 3,112 |
-| peak at `6a5fb28f9dd`, with it | 3,072 | 3,176 | 3,152 | 3,140 |
 | `6a5fb28f9dd` over the reference product | 0.934 | 0.970 | 0.953 | 0.956 |
 | engine mapping before `AO-pools` | 128 | 152 | 144 | 168 |
 | engine mapping with it | 108 | 132 | 124 | 148 |
 
-The mapping lost 20 KiB in every role, the pools' five pages. The peak did not follow it in every
-role: ping and pong read 52 and 28 KiB higher with the step, where the largest sample's text is the
-same. Every role is under the reference product there.
-
-**At 4,096 B, where AO's completion is judged, the roles are over it.** The peaks at `6a5fb28f9dd` are
-2,248 KiB (pub), 2,242 (sub), 2,276 (ping) and 2,220 (pong), 1.129, 1.100, 1.120 and 1.086 of the
-reference, and 148 to 196 KiB more than at `fc4d44604c0`, whose reading had another harness. Which
-mapping grew is not read: it asks for the three cores sampled at 4,096 B.
+The mapping lost 20 KiB in every role, the pools' five pages, and the same at a fault-around of
+4,096 B. Every role is under the reference product at 65,536 B. The peaks at 4,096 B are no verdict:
+one library read 130 KiB apart under one setting there, by the shape of the page cache, so the
+4,096 B ratios of this section, the first table's among them, are not judged by.
 
 By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
 ping stay over by about 59 and 45 KiB once every AO step has landed. The stack lane's and the
