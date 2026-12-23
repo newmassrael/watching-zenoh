@@ -638,6 +638,7 @@ pub unsafe extern "C" fn zext_declare_subscriber(
     unsafe {
         crate::door::declare_on(
             &crate::pubsub::SUBSCRIBER,
+            crate::pubsub::SUBSCRIBER_MOVES,
             zs,
             subscriber.cast(),
             keyexpr,
@@ -669,6 +670,7 @@ pub unsafe extern "C" fn zext_declare_queryable(
     unsafe {
         crate::door::declare_on(
             &crate::query::QUERYABLE,
+            crate::query::QUERYABLE_MOVES,
             zs,
             queryable.cast(),
             keyexpr,
@@ -699,6 +701,7 @@ pub unsafe extern "C" fn zext_liveliness_declare_token(
     unsafe {
         crate::door::declare_on(
             &crate::liveliness::TOKEN,
+            crate::liveliness::TOKEN_MOVES,
             zs,
             token.cast(),
             keyexpr,
@@ -731,6 +734,7 @@ pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
     unsafe {
         crate::door::declare_on(
             &crate::liveliness::LIVELINESS_SUBSCRIBER,
+            crate::liveliness::LIVELINESS_SUBSCRIBER_MOVES,
             zs,
             subscriber.cast(),
             keyexpr,
@@ -761,6 +765,7 @@ pub unsafe extern "C" fn zext_declare_querier(
     unsafe {
         crate::door::declare_on(
             &crate::querier::QUERIER,
+            crate::querier::QUERIER_MOVES,
             zs,
             querier.cast(),
             keyexpr,

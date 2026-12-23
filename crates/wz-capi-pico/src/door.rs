@@ -71,136 +71,67 @@ impl Retraction {
     }
 }
 
-/// The kinds whose row keeps the moved closure, or nothing for a token, each with an order of its
-/// own ([`Self::order`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ListenerKind {
-    /// A subscriber.
-    Subscriber,
-    /// A queryable.
-    #[cfg(feature = "queryable")]
-    Queryable,
-    /// A history cache's queryable.
-    #[cfg(all(feature = "queryable", feature = "replay-cache"))]
-    HistoryQueryable,
-    /// A liveliness subscriber.
-    #[cfg(feature = "liveliness")]
-    LivelinessSubscriber,
-    /// A token.
-    #[cfg(feature = "liveliness")]
-    Token,
-    /// A kind no session reaches, whose order a door never asks.
-    #[cfg(test)]
-    Unreached,
-}
+/// A listener's order of the engine, the one move typed by the kind: the moved closure adopted (null
+/// for a kind that takes none), the options read where they lie (null for pico's defaults), the
+/// session's engine, and for a background door the hold its session's close waits on, which the
+/// order's callback lets go of after the closure; or the refusal of a locality option the enum does
+/// not name (`crate::locality::FieldRefusal`), the closure let go of and nothing declared.
+///
+/// Its callback is a valid moved closure of the kind, null for a token, and its options are null or
+/// valid options of the kind.
+pub(crate) type OrderOf = unsafe fn(
+    *mut c_void,
+    *const c_void,
+    &EngineHold,
+    Option<LetGo>,
+) -> Result<Order, crate::locality::FieldRefusal>;
 
-impl ListenerKind {
-    /// The kind's order of the engine, the one move typed by the kind: the moved closure adopted
-    /// (null for a kind that takes none), the options read where they lie (null for pico's
-    /// defaults), the session's engine, and for a background door the hold its session's close
-    /// waits on, which the order's callback lets go of after the closure; or the refusal of a
-    /// locality option the enum does not name (`crate::locality::FieldRefusal`), the closure let
-    /// go of and nothing declared.
-    ///
-    /// # Safety
-    /// `callback` is a valid moved closure of the kind, null for a token; `options` is null or
-    /// valid options of the kind.
-    // Out of line where there are kinds to choose from: the orders' frames are none of the
-    // declaration's, which goes on into the engine once an order is made.
-    #[cfg_attr(any(feature = "queryable", feature = "liveliness"), inline(never))]
-    unsafe fn order(
-        self,
-        callback: *mut c_void,
-        options: *const c_void,
-        engine: &EngineHold,
-        then: Option<LetGo>,
-    ) -> Result<Order, crate::locality::FieldRefusal> {
-        // SAFETY: the caller's, for the kind of each arm.
-        unsafe {
-            match self {
-                Self::Subscriber => {
-                    crate::pubsub::subscriber_order(callback, options, engine, then)
-                }
-                #[cfg(feature = "queryable")]
-                Self::Queryable => crate::query::queryable_order(callback, options, engine, then),
-                #[cfg(all(feature = "queryable", feature = "replay-cache"))]
-                Self::HistoryQueryable => {
-                    crate::query::history_queryable_order(callback, options, engine, then)
-                }
-                #[cfg(feature = "liveliness")]
-                Self::LivelinessSubscriber => {
-                    crate::liveliness::liveliness_subscriber_order(callback, options, engine, then)
-                }
-                #[cfg(feature = "liveliness")]
-                Self::Token => crate::liveliness::token_order(callback, options, engine, then),
-                #[cfg(test)]
-                Self::Unreached => unreachable!("a refused session asks the kind for no order"),
-            }
-        }
-    }
-}
+/// A filter's ask of the engine, the one move typed by the kind: the options read where they lie
+/// (null for pico's defaults), the encoding taken from them, the session's handle and the one node
+/// its door admitted (`None` for every node), or the code of what the session does not admit, nothing
+/// declared.
+///
+/// Its options are null or valid options of the kind.
+pub(crate) type FilterOf = for<'k> unsafe fn(
+    *const c_void,
+    Option<EncodingRef<'k>>,
+    &PicoSessionHandle,
+    Option<SessionZid>,
+) -> Result<RowAsk<'k, 'static>, ZResult>;
 
-/// The kinds whose row keeps what every write or get of the entity is sent with, each with an ask
-/// of its own ([`Self::ask`]). Their handle keeps the loan of its key ([`FilterHandle`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FilterKind {
-    /// A publisher.
-    Publisher,
-    /// A querier.
-    #[cfg(feature = "query")]
-    Querier,
-}
+/// The declaration of a kind that writes its own handle: the session and the key the door was
+/// handed, the closure it moved in (null for a kind that takes none), the options read where they
+/// lie (null for pico's defaults), the block it writes the handle into (null for a background door),
+/// which it leaves as it found it when it refuses, and what its door stated beside the options
+/// ([`Stated`]), admitted, or the code an admission answered, which the kind refuses with once it
+/// has let go of what the options moved in.
+///
+/// Its arguments are those of [`declare`], for a closure, options and a block of the kind.
+#[cfg(any(feature = "connectivity", test))]
+pub(crate) type DeclareInto = unsafe fn(
+    *const z_loaned_session_t,
+    *const z_loaned_keyexpr_t,
+    *mut c_void,
+    *const c_void,
+    *mut c_void,
+    Stated,
+) -> Result<(), ZResult>;
 
-impl FilterKind {
-    /// Where the kind's options hold their moved encoding, which the door takes before anything
-    /// else.
-    const fn encoding_at(self) -> usize {
-        use crate::option_fields::field_at;
-        match self {
-            Self::Publisher => {
-                field_at!(crate::pubsub::z_publisher_options_t, encoding: *mut c_void)
-            }
-            #[cfg(feature = "query")]
-            Self::Querier => {
-                field_at!(crate::querier::z_querier_options_t, encoding: *mut c_void)
-            }
-        }
-    }
-
-    /// The kind's ask of the engine, the one move typed by the kind: the options read where they
-    /// lie (null for pico's defaults), the encoding taken from them, the session's handle and the
-    /// one node its door admitted (`None` for every node), or the code of what the session does
-    /// not admit, nothing declared.
-    ///
-    /// # Safety
-    /// `options` is null or valid options of the kind.
-    // Out of line as [`ListenerKind::order`] is.
-    #[cfg_attr(feature = "query", inline(never))]
-    unsafe fn ask<'k>(
-        self,
-        options: *const c_void,
-        encoding: Option<EncodingRef<'k>>,
-        handle: &PicoSessionHandle,
-        node: Option<SessionZid>,
-    ) -> Result<RowAsk<'k, 'static>, ZResult> {
-        // SAFETY: the caller's, for the kind of each arm.
-        unsafe {
-            match self {
-                Self::Publisher => crate::pubsub::publisher_asks(options, encoding, handle, node),
-                #[cfg(feature = "query")]
-                Self::Querier => crate::querier::querier_asks(options, encoding, handle, node),
-            }
-        }
-    }
-}
-
-/// What a kind's row keeps past its key, as its door reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AskOf {
-    /// The moved closure, or nothing for a token.
-    Listener(ListenerKind),
-    /// What every write or get of the entity is sent with.
-    Filter(FilterKind),
+/// What a kind does of its own when it is declared, handed by its door beside the door's row.
+///
+/// A row that held the function would hold an address, which the loader of a shared library writes;
+/// a match over the kinds would name every kind's function in the one body every door shares, and a
+/// program that declares one kind would link them all. A door names its own kind's alone.
+#[derive(Clone, Copy)]
+pub(crate) enum Moves {
+    /// The order of a kind whose row keeps the moved closure, or nothing for a token.
+    Listener(OrderOf),
+    /// The ask of a kind whose row keeps what every write or get of the entity is sent with. Its
+    /// handle keeps the loan of its key ([`FilterHandle`]).
+    Filter(FilterOf),
+    /// The declaration of a kind that writes its own handle.
+    #[cfg(any(feature = "connectivity", test))]
+    Written(DeclareInto),
 }
 
 /// What a kind whose handle is its row of the session's tables differs by: every such kind is
@@ -218,8 +149,9 @@ pub(crate) struct EntityFacts {
     pub(crate) lends_key: bool,
     /// The door a refusal is answered at.
     pub(crate) door: Door,
-    /// What its row keeps past its key.
-    pub(crate) ask: AskOf,
+    /// Where a filter's options hold their moved encoding ([`encoding_place`]), which the door takes
+    /// before anything else; `None` for a listener or a token.
+    pub(crate) encoding_at: Option<u16>,
 }
 
 impl EntityFacts {
@@ -265,66 +197,6 @@ impl EntityFacts {
     }
 }
 
-/// The kinds that write their own handle, each with a declaration of its own ([`Self::declare`]).
-#[cfg(any(feature = "connectivity", test))]
-#[derive(Clone, Copy)]
-pub(crate) enum WrittenKind {
-    /// A transport listener.
-    #[cfg(feature = "connectivity")]
-    Transport,
-    /// A link listener.
-    #[cfg(feature = "connectivity")]
-    Link,
-    /// A link listener lent wz's link event.
-    #[cfg(all(feature = "connectivity", feature = "link-event-cause"))]
-    LinkWithCause,
-    /// A kind of a test.
-    #[cfg(test)]
-    Test(DeclareInto),
-}
-
-#[cfg(any(feature = "connectivity", test))]
-impl WrittenKind {
-    /// The kind's declaration: the session and the key the door was handed, the closure it moved
-    /// in (null for a kind that takes none), the options read where they lie (null for pico's
-    /// defaults), the block it writes the handle into (null for a background door), which it
-    /// leaves as it found it when it refuses, and what its door stated beside the options
-    /// ([`Stated`]), admitted, or the code an admission answered, which the kind refuses with once
-    /// it has let go of what the options moved in.
-    ///
-    /// # Safety
-    /// As [`declare`]'s, for a closure, options and a block of the kind.
-    unsafe fn declare(
-        self,
-        zs: *const z_loaned_session_t,
-        keyexpr: *const z_loaned_keyexpr_t,
-        callback: *mut c_void,
-        options: *const c_void,
-        out: *mut c_void,
-        stated: Stated,
-    ) -> Result<(), ZResult> {
-        // SAFETY: the caller's, for the kind of each arm.
-        unsafe {
-            match self {
-                #[cfg(feature = "connectivity")]
-                Self::Transport => crate::connectivity::declare_transport_listener_row(
-                    zs, keyexpr, callback, options, out, stated,
-                ),
-                #[cfg(feature = "connectivity")]
-                Self::Link => crate::connectivity::declare_link_listener_row(
-                    zs, keyexpr, callback, options, out, stated,
-                ),
-                #[cfg(all(feature = "connectivity", feature = "link-event-cause"))]
-                Self::LinkWithCause => crate::connectivity::declare_zext_link_listener_row(
-                    zs, keyexpr, callback, options, out, stated,
-                ),
-                #[cfg(test)]
-                Self::Test(kind) => kind(zs, keyexpr, callback, options, out, stated),
-            }
-        }
-    }
-}
-
 /// How a kind's declaration hands the door what its owned block holds.
 #[derive(Clone, Copy)]
 pub(crate) enum Declare {
@@ -335,7 +207,7 @@ pub(crate) enum Declare {
     /// A background door hands its kind no block, and the kind keeps what it declared until its
     /// session's end.
     #[cfg(any(feature = "connectivity", test))]
-    Written(WrittenKind),
+    Written,
     /// An entity whose handle is its row, declared from its facts; the handle, its session's
     /// engine and its row ([`EntityHandle`]), is written whole as the
     /// block, and none for a background door, whose row keeps the closure and lets it go itself.
@@ -381,17 +253,6 @@ impl Stated {
     }
 }
 
-/// The declaration of a test's kind ([`WrittenKind::declare`]).
-#[cfg(test)]
-pub(crate) type DeclareInto = unsafe fn(
-    *const z_loaned_session_t,
-    *const z_loaned_keyexpr_t,
-    *mut c_void,
-    *const c_void,
-    *mut c_void,
-    Stated,
-) -> Result<(), ZResult>;
-
 /// One door that declares an entity: its row of the one body [`declare`].
 pub(crate) struct DeclareRow {
     /// Whether the door moves a closure in, which it refuses when null.
@@ -405,8 +266,7 @@ pub(crate) struct DeclareRow {
     pub(crate) background: bool,
 }
 
-// A row holds no address, so a shared library's loader writes none. A test's kind does.
-#[cfg(not(test))]
+// A row holds no address, so a shared library's loader writes none.
 const _: () = assert!(align_of::<DeclareRow>() < align_of::<*const c_void>());
 
 /// The body of every door that declares an entity. An owned door with a null out-parameter, and a
@@ -434,6 +294,7 @@ const _: () = assert!(align_of::<DeclareRow>() < align_of::<*const c_void>());
 )]
 pub(crate) unsafe fn declare(
     row: &DeclareRow,
+    moves: Moves,
     zs: *const z_loaned_session_t,
     out: *mut c_void,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -455,7 +316,18 @@ pub(crate) unsafe fn declare(
     )))]
     let body = declare_with;
     // SAFETY: the caller's.
-    unsafe { body(row, zs, out, keyexpr, callback, options, Stated::NONE) }
+    unsafe {
+        body(
+            row,
+            moves,
+            zs,
+            out,
+            keyexpr,
+            callback,
+            options,
+            Stated::NONE,
+        )
+    }
 }
 
 /// [`declare`] of a door that states a set of links, the entity limited to the set its options'
@@ -469,8 +341,10 @@ pub(crate) unsafe fn declare(
 // Out of line: each door on a set would build the statement it hands the body.
 #[cfg(feature = "switch-doors")]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn declare_on(
     row: &DeclareRow,
+    moves: Moves,
     zs: *const z_loaned_session_t,
     out: *mut c_void,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -479,7 +353,18 @@ pub(crate) unsafe fn declare_on(
     links: DoorLinks,
 ) -> ZResult {
     // SAFETY: the caller's.
-    unsafe { declare_stated(row, zs, out, keyexpr, callback, options, Stated::on(links)) }
+    unsafe {
+        declare_stated(
+            row,
+            moves,
+            zs,
+            out,
+            keyexpr,
+            callback,
+            options,
+            Stated::on(links),
+        )
+    }
 }
 
 /// [`declare`] of a door that states something beside its upstream options (`stated`): the row's
@@ -496,8 +381,10 @@ pub(crate) unsafe fn declare_on(
     feature = "switch-doors"
 ))]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn declare_stated(
     row: &DeclareRow,
+    moves: Moves,
     zs: *const z_loaned_session_t,
     out: *mut c_void,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -506,7 +393,7 @@ pub(crate) unsafe fn declare_stated(
     stated: Stated,
 ) -> ZResult {
     // SAFETY: the caller's.
-    unsafe { declare_with(row, zs, out, keyexpr, callback, options, stated) }
+    unsafe { declare_with(row, moves, zs, out, keyexpr, callback, options, stated) }
 }
 
 /// [`declare`]'s body with what the door stated (nothing from an upstream door), as
@@ -515,8 +402,10 @@ pub(crate) unsafe fn declare_stated(
 /// # Safety
 /// As [`declare`]'s.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn declare_with(
     row: &DeclareRow,
+    moves: Moves,
     zs: *const z_loaned_session_t,
     out: *mut c_void,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -536,11 +425,13 @@ unsafe fn declare_with(
     }
     match &row.declare {
         #[cfg(any(feature = "connectivity", test))]
-        Declare::Written(kind) => {
+        Declare::Written => {
+            let Moves::Written(kind) = moves else {
+                return Z_ERR_GENERIC;
+            };
             // SAFETY: the caller's, which the row's kind relies on: `out` is a writable block of
             // the kind's, or null for a background door.
-            if let Err(code) = unsafe { kind.declare(zs, keyexpr, callback, options, out, stated) }
-            {
+            if let Err(code) = unsafe { kind(zs, keyexpr, callback, options, out, stated) } {
                 return code;
             }
         }
@@ -550,6 +441,7 @@ unsafe fn declare_with(
             let declared = unsafe {
                 declare_entity(
                     facts,
+                    moves,
                     zs,
                     keyexpr,
                     callback,
@@ -599,6 +491,7 @@ unsafe fn moved_encoding(options: *const c_void, at: usize) -> Option<OwnedEncod
 #[allow(clippy::too_many_arguments)]
 unsafe fn declare_entity(
     facts: &EntityFacts,
+    moves: Moves,
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut c_void,
@@ -607,11 +500,11 @@ unsafe fn declare_entity(
     background: bool,
     stated: Stated,
 ) -> Result<(), ZResult> {
-    let (encoding, on_closed) = match facts.ask {
-        AskOf::Listener(_) => (None, crate::session::OnClosed::Refuse),
-        // SAFETY: the caller's: a filter's options hold their moved encoding where its kind says.
-        AskOf::Filter(kind) => (
-            unsafe { moved_encoding(options, kind.encoding_at()) },
+    let (encoding, on_closed) = match facts.encoding_at {
+        None => (None, crate::session::OnClosed::Refuse),
+        // SAFETY: the caller's: a filter's options hold their moved encoding where its facts say.
+        Some(at) => (
+            unsafe { moved_encoding(options, usize::from(at)) },
             crate::session::OnClosed::Declare,
         ),
     };
@@ -651,6 +544,7 @@ unsafe fn declare_entity(
     unsafe {
         declare_read(
             facts,
+            moves,
             handle,
             key,
             crate::keyexpr::declared_of(keyexpr),
@@ -681,6 +575,7 @@ unsafe fn declare_entity(
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn declare_read(
     facts: &EntityFacts,
+    moves: Moves,
     handle: &PicoSessionHandle,
     key: &str,
     existing: Option<&DeclaredKeyexpr>,
@@ -696,15 +591,17 @@ pub(crate) unsafe fn declare_read(
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
     let mut order;
-    let ask = match facts.ask {
-        AskOf::Listener(kind) => {
+    let ask = match moves {
+        Moves::Listener(order_of) => {
             let then = background.then(|| EngineHold::into_let_go(engine.clone()));
             // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
-            order = Some(unsafe { kind.order(callback, options, engine, then) }?);
+            order = Some(unsafe { order_of(callback, options, engine, then) }?);
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's, for the facts' kind.
-        AskOf::Filter(kind) => unsafe { kind.ask(options, encoding, handle, node) }?,
+        Moves::Filter(asks) => unsafe { asks(options, encoding, handle, node) }?,
+        #[cfg(any(feature = "connectivity", test))]
+        Moves::Written(_) => return Err(Z_ERR_GENERIC),
     };
     let keys = handle.ext.entity_keys();
     let declared = declare_by(
@@ -721,8 +618,8 @@ pub(crate) unsafe fn declare_read(
     if background {
         return Ok(());
     }
-    match facts.ask {
-        AskOf::Listener(_) => {
+    match moves {
+        Moves::Listener(_) => {
             let handle = if facts.lends_key {
                 EntityHandle::declared(engine, declared.0)
             } else {
@@ -732,7 +629,10 @@ pub(crate) unsafe fn declare_read(
             // (`TypeFacts::of_entity` holds every entity kind's block to it).
             unsafe { out.cast::<EntityHandle>().write(handle) };
         }
-        AskOf::Filter(_) => {
+        // Refused above, before anything was declared.
+        #[cfg(any(feature = "connectivity", test))]
+        Moves::Written(_) => {}
+        Moves::Filter(_) => {
             let filter = WriteFilter::declared(engine, declared);
             #[cfg(feature = "publisher-metadata")]
             if let Err(code) =
@@ -793,6 +693,12 @@ pub(crate) fn declare_by(
     engine
         .declare_row(keyexpr, stated, links, ask)
         .map_err(|refused| crate::refusal::declare_refusal_code(refused, facts.door))
+}
+
+/// The place `at` of an options struct's moved encoding, as a kind's facts state it.
+pub(crate) const fn encoding_place(at: usize) -> Option<u16> {
+    assert!(at <= u16::MAX as usize, "an option's place fits a row");
+    Some(at as u16)
 }
 
 /// The bytes of an owned block of type `T`, as a row states them.
@@ -860,7 +766,7 @@ mod tests {
     const OWNED: DeclareRow = DeclareRow {
         takes_closure: true,
         out_bytes: out_bytes::<[usize; 3]>(),
-        declare: Declare::Written(WrittenKind::Test(owning_kind)),
+        declare: Declare::Written,
         background: false,
     };
 
@@ -892,7 +798,7 @@ mod tests {
     const WRITTEN: DeclareRow = DeclareRow {
         takes_closure: false,
         out_bytes: out_bytes::<[usize; 2]>(),
-        declare: Declare::Written(WrittenKind::Test(writing_kind)),
+        declare: Declare::Written,
         background: false,
     };
 
@@ -907,6 +813,7 @@ mod tests {
         let rc = unsafe {
             declare(
                 &WRITTEN,
+                Moves::Written(writing_kind),
                 SESSION,
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
@@ -926,6 +833,7 @@ mod tests {
                 let rc = unsafe {
                     declare_on(
                         row,
+                        Moves::Written(writing_kind),
                         SESSION,
                         out.as_mut_ptr().cast(),
                         core::ptr::null(),
@@ -971,6 +879,7 @@ mod tests {
             let rc = unsafe {
                 declare_stated(
                     &WRITTEN,
+                    Moves::Written(writing_kind),
                     SESSION,
                     out.as_mut_ptr().cast(),
                     core::ptr::null(),
@@ -986,6 +895,7 @@ mod tests {
         let rc = unsafe {
             declare(
                 &WRITTEN,
+                Moves::Written(writing_kind),
                 SESSION,
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
@@ -1002,6 +912,7 @@ mod tests {
             let rc = unsafe {
                 declare_on(
                     &WRITTEN,
+                    Moves::Written(writing_kind),
                     SESSION,
                     out.as_mut_ptr().cast(),
                     core::ptr::null(),
@@ -1039,6 +950,7 @@ mod tests {
             (
                 declare(
                     &OWNED,
+                    Moves::Written(owning_kind),
                     SESSION,
                     core::ptr::null_mut(),
                     core::ptr::null(),
@@ -1047,6 +959,7 @@ mod tests {
                 ),
                 declare(
                     &OWNED,
+                    Moves::Written(owning_kind),
                     SESSION,
                     out.as_mut_ptr().cast(),
                     core::ptr::null(),
@@ -1074,6 +987,7 @@ mod tests {
         let rc = unsafe {
             declare(
                 &OWNED,
+                Moves::Written(owning_kind),
                 SESSION,
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
@@ -1094,6 +1008,7 @@ mod tests {
         let rc = unsafe {
             declare(
                 &OWNED,
+                Moves::Written(owning_kind),
                 core::ptr::null(),
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
@@ -1117,7 +1032,7 @@ mod tests {
         let row = DeclareRow {
             takes_closure: false,
             out_bytes: out_bytes::<[usize; 4]>(),
-            declare: Declare::Written(WrittenKind::Test(owning_kind)),
+            declare: Declare::Written,
             background: true,
         };
         let asked = ASKED.get();
@@ -1125,6 +1040,7 @@ mod tests {
         let rc = unsafe {
             declare(
                 &row,
+                Moves::Written(owning_kind),
                 SESSION,
                 core::ptr::null_mut(),
                 core::ptr::null(),
@@ -1143,8 +1059,18 @@ mod tests {
         retraction: Retraction::ByRole,
         lends_key: true,
         door: Door::Entity,
-        ask: AskOf::Listener(ListenerKind::Unreached),
+        encoding_at: None,
     };
+
+    /// The order of a kind no session of these tests reaches.
+    unsafe fn unreached_order(
+        _callback: *mut c_void,
+        _options: *const c_void,
+        _engine: &EngineHold,
+        _then: Option<LetGo>,
+    ) -> Result<Order, crate::locality::FieldRefusal> {
+        unreachable!("a refused session asks the kind for no order")
+    }
 
     unsafe extern "C" fn count_drop(_context: *mut c_void) {
         CLOSURE_DROPS.set(CLOSURE_DROPS.get() + 1);
@@ -1188,6 +1114,7 @@ mod tests {
             let rc = unsafe {
                 declare(
                     row,
+                    Moves::Listener(unreached_order),
                     core::ptr::null(),
                     out_ptr,
                     core::ptr::null(),
@@ -1294,49 +1221,50 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// Each kind asks the engine by its own order or ask, and a filter's options hold their moved
-    /// encoding where the kind says. Turned red by facts that name another kind's order, or by an
-    /// offset read of another kind's options.
+    /// A filter's facts name where its options hold their moved encoding, and a listener's name no
+    /// place. Turned red by facts that name another kind's options, or a listener that takes one.
     #[test]
-    fn each_kind_names_its_own_order_and_its_options_encoding() {
+    fn a_filters_facts_name_where_its_options_hold_the_encoding() {
         use crate::pubsub::{z_publisher_options_t, PUBLISHER_FACTS, SUBSCRIBER_FACTS};
         assert_eq!(
-            SUBSCRIBER_FACTS.ask,
-            AskOf::Listener(ListenerKind::Subscriber)
+            PUBLISHER_FACTS.encoding_at.map(usize::from),
+            Some(core::mem::offset_of!(z_publisher_options_t, encoding))
         );
-        assert_eq!(PUBLISHER_FACTS.ask, AskOf::Filter(FilterKind::Publisher));
-        assert_eq!(
-            FilterKind::Publisher.encoding_at(),
-            core::mem::offset_of!(z_publisher_options_t, encoding)
-        );
+        assert_eq!(SUBSCRIBER_FACTS.encoding_at, None);
         #[cfg(feature = "query")]
-        {
-            use crate::querier::{z_querier_options_t, QUERIER_FACTS};
-            assert_eq!(QUERIER_FACTS.ask, AskOf::Filter(FilterKind::Querier));
-            assert_eq!(
-                FilterKind::Querier.encoding_at(),
-                core::mem::offset_of!(z_querier_options_t, encoding)
-            );
-        }
+        assert_eq!(
+            crate::querier::QUERIER_FACTS.encoding_at.map(usize::from),
+            Some(core::mem::offset_of!(
+                crate::querier::z_querier_options_t,
+                encoding
+            ))
+        );
         #[cfg(feature = "queryable")]
-        assert_eq!(
-            crate::query::QUERYABLE_FACTS.ask,
-            AskOf::Listener(ListenerKind::Queryable)
-        );
-        #[cfg(all(feature = "queryable", feature = "replay-cache"))]
-        assert_eq!(
-            crate::query::HISTORY_QUERYABLE_FACTS.ask,
-            AskOf::Listener(ListenerKind::HistoryQueryable)
-        );
+        assert_eq!(crate::query::QUERYABLE_FACTS.encoding_at, None);
         #[cfg(feature = "liveliness")]
-        {
-            use crate::liveliness::{LIVELINESS_SUBSCRIBER_FACTS, TOKEN_FACTS};
-            assert_eq!(
-                LIVELINESS_SUBSCRIBER_FACTS.ask,
-                AskOf::Listener(ListenerKind::LivelinessSubscriber)
-            );
-            assert_eq!(TOKEN_FACTS.ask, AskOf::Listener(ListenerKind::Token));
-        }
+        assert_eq!(crate::liveliness::TOKEN_FACTS.encoding_at, None);
+    }
+
+    /// A door whose row says its kind writes its own handle, handed the move of a kind that does
+    /// not, is refused with its block left null and nothing asked. Turned red by a body that asks
+    /// what it was handed.
+    #[test]
+    fn a_door_handed_another_forms_move_is_refused() {
+        let mut out = [0xAAusize; 4];
+        // SAFETY: a live block of this frame; no kind is asked.
+        let rc = unsafe {
+            declare(
+                &OWNED,
+                Moves::Listener(unreached_order),
+                SESSION,
+                out.as_mut_ptr().cast(),
+                core::ptr::null(),
+                core::ptr::without_provenance_mut::<c_void>(0x20),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(rc, Z_ERR_GENERIC);
+        assert_eq!(out, [0, 0, 0, 0xAA]);
     }
 
     /// Each door of a kind whose handle is its row names its own kind's facts, and each kind reads

@@ -2396,6 +2396,7 @@ pub unsafe extern "C" fn zext_declare_publisher(
         unsafe {
             crate::door::declare_stated(
                 &crate::pubsub::PUBLISHER,
+                crate::pubsub::PUBLISHER_MOVES,
                 zs,
                 publisher.cast(),
                 keyexpr,

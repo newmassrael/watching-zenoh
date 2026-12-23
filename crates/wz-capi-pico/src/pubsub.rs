@@ -5545,6 +5545,7 @@ pub unsafe extern "C" fn z_declare_publisher(
 ) -> ZResult {
     crate::door::declare(
         &PUBLISHER,
+        PUBLISHER_MOVES,
         zs,
         publisher.cast(),
         keyexpr,
@@ -5570,8 +5571,13 @@ pub(crate) const PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::Entity
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: crate::refusal::Door::WriteFilter,
-    ask: crate::door::AskOf::Filter(crate::door::FilterKind::Publisher),
+    encoding_at: crate::door::encoding_place(
+        field_at!(z_publisher_options_t, encoding: *mut c_void),
+    ),
 };
+
+/// A publisher's ask, handed by its doors beside their row.
+pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filter(publisher_asks);
 
 /// What a publisher's options ask of its session: the levels it sends every write with, remote
 /// alone for one addressed to `node` (`Z_EINVAL` where its destination admits no peer), its
@@ -5652,6 +5658,7 @@ pub(crate) unsafe fn declare_publisher_part(
     unsafe {
         crate::door::declare_read(
             &PUBLISHER_FACTS,
+            PUBLISHER_MOVES,
             session.handle,
             keyexpr,
             None,
@@ -5778,6 +5785,7 @@ pub unsafe extern "C" fn z_declare_subscriber(
     {
         crate::door::declare(
             &SUBSCRIBER,
+            SUBSCRIBER_MOVES,
             zs,
             subscriber.cast(),
             keyexpr,
@@ -5810,6 +5818,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_SUBSCRIBER,
+        SUBSCRIBER_MOVES,
         zs,
         core::ptr::null_mut(),
         keyexpr,
@@ -5884,8 +5893,12 @@ pub(crate) const SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::Entit
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
-    ask: crate::door::AskOf::Listener(crate::door::ListenerKind::Subscriber),
+    encoding_at: None,
 };
+
+/// A subscriber's order, handed by its doors beside their rows.
+pub(crate) const SUBSCRIBER_MOVES: crate::door::Moves =
+    crate::door::Moves::Listener(subscriber_order);
 
 // A build without the queryable and the liveliness planes orders a subscriber alone: the engine
 // names no callback of another kind, so this library links neither the refusal of another kind nor

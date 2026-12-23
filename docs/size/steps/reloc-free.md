@@ -282,15 +282,16 @@ Read on the shared library of main `f296cfbac0f`: 18 records of the pico doors (
 
 - **The doors.** A door's row (`SUBSCRIBER`, `QUERYABLE`, `TOKEN`, the listeners) held the address of
   its kind's `*_FACTS`, which held the address of the kind's order function. The row holds the facts
-  themselves, plain values, and the kind is an enum (`ListenerKind`, `FilterKind`, `WrittenKind`) whose match
-  calls the kind's function. A build matches the kinds its features have.
+  themselves, plain values, and the door hands its kind's function beside the row (`Moves`): an
+  address the code makes, in no table. A match over the kinds in the one body every door shares
+  would name every kind's function there, and a program linked with the static library, which
+  declares one kind, would keep them all.
 - **The pools.** A kind's `RowShape` held the address of its drop. The drop is `RowKind::DROP`,
   handed by the typed table to the three operations that drop rows; the shape is plain values, and
   still says in its layout word whether the item is dropped.
 - **The option defaults** (`*_DEFAULTS`) are in no table of that library: their one writer takes a
   row's fields by value there. They are left as they are.
-- **Deleted.** The types `OrderOf` and `FilterOf`, the two function fields of `AskOf`, the reference in
-  `Declare::Entity`, the function in `Declare::Written`, `RowShape::drop` and `row_pool::drop_item`.
+- **Deleted.** `AskOf` with its two function fields, the reference in `Declare::Entity`, the function in `Declare::Written`, `RowShape::drop` and `row_pool::drop_item`.
 
 ### 3.6 Many-method traits (RL-8)
 

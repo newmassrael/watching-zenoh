@@ -373,6 +373,7 @@ pub unsafe extern "C" fn z_declare_querier(
     {
         crate::door::declare(
             &QUERIER,
+            QUERIER_MOVES,
             zs,
             querier.cast(),
             keyexpr,
@@ -400,8 +401,13 @@ pub(crate) const QUERIER_FACTS: crate::door::EntityFacts = crate::door::EntityFa
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: crate::refusal::Door::WriteFilter,
-    ask: crate::door::AskOf::Filter(crate::door::FilterKind::Querier),
+    encoding_at: crate::door::encoding_place(
+        crate::option_fields::field_at!(z_querier_options_t, encoding: *mut c_void),
+    ),
 };
+
+/// A querier's ask, handed by its doors beside their row.
+pub(crate) const QUERIER_MOVES: crate::door::Moves = crate::door::Moves::Filter(querier_asks);
 
 /// What a querier's options ask of its session: the shape its gets ask with and its encoding
 /// (`Z_EINVAL` for a packed id the word cannot hold), on a write filter that counts queryables, the

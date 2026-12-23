@@ -108,8 +108,11 @@ pub(crate) const TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFact
     retraction: crate::door::Retraction::NamingKey,
     lends_key: false,
     door: Door::Token,
-    ask: crate::door::AskOf::Listener(crate::door::ListenerKind::Token),
+    encoding_at: None,
 };
+
+/// A token's order, handed by its doors beside their row.
+pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(token_order);
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
 /// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
@@ -207,6 +210,7 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
     {
         crate::door::declare(
             &TOKEN,
+            TOKEN_MOVES,
             zs,
             token.cast(),
             keyexpr,
@@ -335,6 +339,7 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     {
         crate::door::declare(
             &LIVELINESS_SUBSCRIBER,
+            LIVELINESS_SUBSCRIBER_MOVES,
             zs,
             sub.cast(),
             keyexpr,
@@ -400,8 +405,12 @@ pub(crate) const LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: Door::Entity,
-    ask: crate::door::AskOf::Listener(crate::door::ListenerKind::LivelinessSubscriber),
+    encoding_at: None,
 };
+
+/// A liveliness subscriber's order, handed by its doors beside their rows.
+pub(crate) const LIVELINESS_SUBSCRIBER_MOVES: crate::door::Moves =
+    crate::door::Moves::Listener(liveliness_subscriber_order);
 
 /// Declare a liveliness subscriber of `engine` on `keyexpr` as its door does
 /// ([`LIVELINESS_SUBSCRIBER_FACTS`]), its row holding `closure`, with `session`, the hold a
@@ -627,6 +636,7 @@ pub unsafe extern "C" fn z_liveliness_declare_background_subscriber(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_LIVELINESS_SUBSCRIBER,
+        LIVELINESS_SUBSCRIBER_MOVES,
         zs,
         core::ptr::null_mut(),
         keyexpr,
