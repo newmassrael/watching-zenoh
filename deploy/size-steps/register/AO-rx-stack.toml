@@ -21,6 +21,10 @@ owner = "ao-1222"
 # (WireBuilt, 224 B) build_wire hands back by value and place_wire copies into PlacedWire; both
 # written in the row's place where they are made. The wait's walk is at 2 pages already and is not
 # this step's.
+# Read again at a8cac6893a1 (section 8.14): five chains reach the third page, by 1,624 (a link's
+# placing and a Declare taken), 1,000 (a life's look), 568 (the declaration watches told) and 152 B
+# (a control record). This step's two deletes are 360 B of the first chain alone, so the step as
+# written takes no page; it takes one once the other four are under as well.
 estimate = [-64, 64]
 deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire"]
 after = ["AO"]
