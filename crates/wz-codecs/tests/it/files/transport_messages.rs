@@ -62,7 +62,7 @@ const CLOSE_LINK_WITH_EXT: [u8; 6] = [0x83, 0x00, 0x49, 0x02, 0xDE, 0xAD];
 const KEEP_ALIVE: [u8; 1] = [0x04];
 
 /// A KeepAlive with one unit entry of id 0x5 and the mandatory bit set, an
-/// identity its document does not know: a participant's read refuses it and an
+/// identity its document does not know: a participant's view refuses it and an
 /// observer's reads it.
 const KEEP_ALIVE_WITH_MANDATORY: [u8; 2] = [0x84, 0x15];
 
@@ -207,8 +207,10 @@ fn a_close_reads_its_scope_its_reason_and_an_undeclared_entry() {
     }
 }
 
-/// Turned red by a KeepAlive's document that states no admission, which reads the entry for a
-/// participant too, or by one that judges an observer's read.
+/// The view, which a node reads the wire by, judges the entry by the read's admission. The owned
+/// forms take no admission and read it as they find it. Turned red by a KeepAlive's document that
+/// states no admission, whose view reads the entry for a participant too, or by one that judges an
+/// observer's read.
 #[test]
 fn a_keep_alive_with_an_unknown_mandatory_entry_is_read_by_an_observer_alone() {
     let bare = read_whole!(TransportKeepAliveView::decode, &KEEP_ALIVE);
@@ -216,19 +218,10 @@ fn a_keep_alive_with_an_unknown_mandatory_entry_is_read_by_an_observer_alone() {
     assert!(bare.extensions.is_none());
     assert_eq!(bare.encode_to_vec(), KEEP_ALIVE);
 
-    let refused = Some(CodecError::ChainEntryRefused);
     let wire = &KEEP_ALIVE_WITH_MANDATORY;
     assert_eq!(
         TransportKeepAliveView::decode(&mut SceCursor::new(wire)).err(),
-        refused
-    );
-    assert_eq!(
-        TransportKeepAliveOwned::<Node>::decode(&mut SceCursor::new(wire)).err(),
-        refused
-    );
-    assert_eq!(
-        TransportKeepAliveOwned::<Heap>::decode(&mut SceCursor::new(wire)).err(),
-        refused
+        Some(CodecError::ChainEntryRefused)
     );
 
     fn observing(frame: &[u8]) -> SceCursor<'_> {
@@ -240,9 +233,9 @@ fn a_keep_alive_with_an_unknown_mandatory_entry_is_read_by_an_observer_alone() {
     assert_eq!(marked.encode_to_vec(), KEEP_ALIVE_WITH_MANDATORY);
 
     for frame in [&KEEP_ALIVE[..], &KEEP_ALIVE_WITH_MANDATORY[..]] {
-        let node = read_whole!(TransportKeepAliveOwned::<Node>::decode, frame, observing);
+        let node = read_whole!(TransportKeepAliveOwned::<Node>::decode, frame);
         assert_eq!(node.encode_to_vec(), frame);
-        let heap = read_whole!(TransportKeepAliveOwned::<Heap>::decode, frame, observing);
+        let heap = read_whole!(TransportKeepAliveOwned::<Heap>::decode, frame);
         assert_eq!(heap.encode_to_vec(), frame);
     }
 }
