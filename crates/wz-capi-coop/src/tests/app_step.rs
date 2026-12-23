@@ -834,6 +834,28 @@ fn a_short_step_finds_what_came_since_the_last() {
     }
 }
 
+/// A step that finds nothing takes no seat, so it neither waits for a read nor turns one away. The
+/// CONTROL is the step that hands a sample out, which sits. Turned red by a step that sits before it
+/// asks whether the last look stands (`Session::step_at`).
+#[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
+#[test]
+fn a_short_step_takes_no_seat() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let _heard = world.subscribed();
+    let _ = world.subject.step();
+    let engine = &world.subject.engine;
+    let sits = engine.sits_in_the_seat();
+    assert_eq!(
+        short(&world.subject, 5),
+        [5, 0],
+        "CONTROL: they find nothing"
+    );
+    assert_eq!(engine.sits_in_the_seat(), sits, "no sit in five steps");
+    world.peers[0].put(b"one");
+    let _ = world.subject.step();
+    assert_eq!(engine.sits_in_the_seat(), sits + 1, "CONTROL: the sample's");
+}
+
 /// A due a send wrote anew on its link's row, with nothing of the session held, is read by the next
 /// step, which asks everything once, and the steps after it end by that look. Turned red by a step
 /// that reads no due of the rows (`Session::stands_quiet`).

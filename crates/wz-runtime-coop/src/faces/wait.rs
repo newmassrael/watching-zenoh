@@ -542,6 +542,60 @@ impl Default for Stirred {
     }
 }
 
+/// What a look that asked everything a step asks and found nothing leaves for the steps after it:
+/// the earliest due it read and the bits of what the session waits on in its links' marks. A step
+/// reads it with no seat taken, so what only the seat's reader moves is not in it: that reader
+/// clears it first.
+///
+/// A step takes the due and the bits ([`Self::kept`]), reads what was moved since, then asks whether
+/// the look still stands ([`Self::stands`]). A reader clears it ([`Self::clear`]) before it clears
+/// [`Stirred`] or moves anything of the rows, so a step that read any of that reader's writes finds
+/// the look gone, or finds the one that reader left, which read what the step did not. Every access is
+/// ordered for that: the word a step reads between the two reads of the due is acquired.
+#[cfg(any(feature = "listen", feature = "group"))]
+pub struct QuietKept<W> {
+    /// The earliest due, 0 for no look kept.
+    due_us: W,
+    marks: crate::atomic::AtomicU32,
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl<W: wz_session_core::runtime_cell::WordCell> QuietKept<W> {
+    /// No look kept: the next step asks.
+    pub fn none() -> Self {
+        Self {
+            due_us: W::new(0),
+            marks: crate::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// Let the look go, before anything it read is moved by the one who holds the seat.
+    #[inline(always)]
+    pub fn clear(&self) {
+        self.due_us.store(0, Ordering::Release);
+    }
+
+    /// Keep what a look that found nothing read, with none kept since that look began.
+    #[inline(always)]
+    pub fn keep(&self, due_us: u64, marks: u32) {
+        self.marks.store(marks, Ordering::Release);
+        self.due_us.store(due_us, Ordering::Release);
+    }
+
+    /// The due and the bits of the look kept, `None` where there is none.
+    #[inline(always)]
+    pub fn kept(&self) -> Option<(u64, u32)> {
+        let due_us = self.due_us.load(Ordering::Acquire);
+        (due_us != 0).then(|| (due_us, self.marks.load(Ordering::Acquire)))
+    }
+
+    /// Whether a look of the due `due_us` is kept still, asked after everything else was read.
+    #[inline(always)]
+    pub fn stands(&self, due_us: u64) -> bool {
+        self.due_us.load(Ordering::Acquire) == due_us
+    }
+}
+
 /// The bound of a read's wait over `rows`, the session's half put after the faces'
 /// (`LinkSupervisor::put_session_waits`): `most_us` microseconds, at most a look where `look`;
 /// bounded at nothing, a look of no time where the rows name something to look at, so what it

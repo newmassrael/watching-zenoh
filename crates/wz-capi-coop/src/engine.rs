@@ -3126,6 +3126,10 @@ pub struct Session<
     /// (`Session::stands_quiet`).
     #[cfg(any(feature = "listen", feature = "group"))]
     stirred: wz_runtime_coop::faces::Stirred,
+    /// What the last look that found nothing to do left for the steps after it
+    /// (`Session::stands_quiet`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    quiet: wz_runtime_coop::faces::QuietKept<crate::atomic::portable::AtomicU64>,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
     /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
     #[cfg(wz_leaders)]
@@ -16250,6 +16254,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).waits_moved).write(AtomicBool::new(false));
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at).stirred).write(wz_runtime_coop::faces::Stirred::new());
+            #[cfg(any(feature = "listen", feature = "group"))]
+            addr_of_mut!((*at).quiet).write(wz_runtime_coop::faces::QuietKept::none());
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
@@ -16443,6 +16449,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     waits_moved: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     stirred: _,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                    quiet: _,
                 #[cfg(wz_leaders)]
                     claim_room: _,
                 #[cfg(wz_owners)]
@@ -24967,6 +24975,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         if Session::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
+        }
+        // Before the seat and a walk of the rows: most steps of a program find nothing.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if most_ms == 0 && self.stands_quiet(at) {
+            return Ok(());
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();

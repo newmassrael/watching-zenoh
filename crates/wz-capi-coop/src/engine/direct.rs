@@ -4108,9 +4108,6 @@ pub(crate) struct ReaderOwn {
     /// What the last wait left the reader to know of the session's entries.
     #[cfg(any(feature = "listen", feature = "group"))]
     waits: SessionWaits,
-    /// What the last look that found nothing to do left for the steps after it.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    quiet: QuietLook,
     /// The block of the heap the buffer's rows lie in, where the tables take their memory on use.
     #[cfg(wz_on_use)]
     _rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
@@ -4127,28 +4124,6 @@ pub(crate) struct ReaderOwn {
     /// and asked by the session's turn after its pass (`Session::accept_links`).
     #[cfg(feature = "listen")]
     ports: PortsFound,
-}
-
-/// What a look that asked everything a step asks and found nothing (`Session::step_asks`) leaves for
-/// the steps after it, which end where none of it moved (`Session::stands_quiet`). What only a read in
-/// the seat moves is not in it: a read that turns a row or gathers a wait leaves none.
-#[cfg(any(feature = "listen", feature = "group"))]
-#[derive(Clone, Copy)]
-struct QuietLook {
-    /// The earliest due of the rows as the look read them, on the session's clock in microseconds, 0
-    /// for no look kept.
-    due_us: u64,
-    /// The bits of everything the session waits on in its links' marks (`LinkWaits::marks`).
-    marks: u32,
-}
-
-#[cfg(any(feature = "listen", feature = "group"))]
-impl QuietLook {
-    /// No look kept: the next step asks.
-    const NONE: Self = Self {
-        due_us: 0,
-        marks: 0,
-    };
 }
 
 /// What the reader knows of its session's waits from one wait to the next, a bit each.
@@ -4220,8 +4195,6 @@ impl ReaderOwn {
             faces: wz_runtime_coop::faces::FacesNamed::UNTOLD,
             #[cfg(any(feature = "listen", feature = "group"))]
             waits: SessionWaits::ANEW,
-            #[cfg(any(feature = "listen", feature = "group"))]
-            quiet: QuietLook::NONE,
             #[cfg(wz_on_use)]
             _rows: rows,
             #[cfg(wz_leaders)]
@@ -9330,10 +9303,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(any(feature = "listen", feature = "group"))]
         let asks = most_us == 0 && tells_what_is_held(self.rooms.waits());
-        #[cfg(any(feature = "listen", feature = "group"))]
-        if asks && self.stands_quiet(seat.quiet, at) {
-            return Ok(Took::NONE);
-        }
         let read = self.pump(
             &mut seat,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -9351,30 +9320,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether nothing is there for a step bounded at nothing, known with no walk of what the rows
-    /// hold: the last look found nothing and left `quiet`, and since then no link of the session's
-    /// was marked, no due of a row was moved, no send left a due or a write owed on a row, and
-    /// nothing came due. `at` is then left the clock and how long from there nothing is due, as
-    /// the look leaves them.
+    /// hold and no seat taken: the last look found nothing and left what it read (`Self::quiet`), and
+    /// since then no link of the session's was marked, no due of a row was moved, no send left a due or
+    /// a write owed on a row, and nothing came due. `at` is then left the clock and how long from there
+    /// nothing is due, as the look leaves them.
     ///
-    /// A send writes its row's due word and what it owes with nothing of the session held, so
-    /// those are read off each row; every other writer beside the seat holds the session's lock,
-    /// which leaves the session's due (`SessionDue`), or says what it moved (`Self::stirred`).
+    /// It moves nothing and clears nothing, so what it does not read stands for the next step. A
+    /// send writes its row's due word and what it owes with nothing of the session held, so those
+    /// are read off each row; every other writer beside the seat holds the session's lock,
+    /// which leaves the session's due (`SessionDue`), or says what it moved (`Self::stirred`). A
+    /// read that sits meanwhile clears what was left before it moves anything, and it is read once
+    /// more after all the rest (`QuietKept::stands`). A read from a callback reads nothing, and
+    /// is told apart by its own way (`Self::read_seated`); reads that lead and follow each other
+    /// step rows with nobody in the seat.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    fn stands_quiet(&self, quiet: QuietLook, at: &mut StepRead) -> bool {
+    pub(super) fn stands_quiet(&self, at: &mut StepRead) -> bool {
         use wz_runtime_coop::session_drive::LinkWaits;
+        if !tells_what_is_held(self.rooms.waits()) {
+            return false;
+        }
+        #[cfg(wz_leaders)]
+        if !self.sole_reader {
+            return false;
+        }
         #[cfg(test)]
         if self.takes.hooks_a_wait() {
             return false;
         }
-        if quiet.due_us == 0
-            || self.rooms.waits().marks() & quiet.marks != 0
+        let Some((kept_us, marks)) = self.quiet.kept() else {
+            return false;
+        };
+        if self.rooms.waits().marks() & marks != 0
             || self.stirred.is_stirred()
             || self.closed.load(Ordering::Acquire)
+            || self.deliveries.delivers_here()
         {
             return false;
         }
-        let mut due_us = quiet.due_us.min(self.session_due_us());
+        let mut due_us = kept_us.min(self.session_due_us());
         for face in self.direct.walked() {
             if !face.words.read.marks.turned() {
                 continue;
@@ -9390,7 +9374,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             due_us = due_us.min(face.word_due_us(self.epoch_us));
         }
         let now_us = self.due.now_us();
-        if due_us <= now_us {
+        if due_us <= now_us || !self.quiet.stands(kept_us) {
             return false;
         }
         #[cfg(test)]
@@ -11053,8 +11037,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.walk_at.store(0, Ordering::Relaxed);
         // What the last look left is this read's to move.
         #[cfg(any(feature = "listen", feature = "group"))]
-        {
-            own.quiet = QuietLook::NONE;
+        if tells_what_is_held(self.rooms.waits()) {
+            self.quiet.clear();
         }
         // A step that waits for nothing asks its links' stack first, and gathers a wait only for
         // what that could not tell.
@@ -11360,7 +11344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let marks = marks.filter(|_| !self.joins_groups);
         if let Some(marks) = marks.filter(|_| lent.none()) {
-            own.quiet = QuietLook { due_us, marks };
+            self.quiet.keep(due_us, marks);
         }
         StepFinds::Nothing
     }
