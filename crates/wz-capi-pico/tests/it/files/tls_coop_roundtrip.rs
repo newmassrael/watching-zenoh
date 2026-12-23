@@ -397,7 +397,7 @@ fn a_path_that_names_an_empty_file_or_none_refuses_the_open() {
 /// roots with Mbed TLS, which makes nothing of them and fails the link
 /// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
 /// `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`). The session refuses such
-/// roots (`tls-empty-roots-refused`, on in zenoh-pico's own reading and in the release library's
+/// roots (`tls-empty-roots-refused`, on in zenoh-pico's own reading and in the all-doors library's
 /// build), and an Mbed TLS dial, which trusts only the roots a config names, refuses them whatever
 /// the policy. The roots are the inline key's, which decodes to a bundle with no certificate in
 /// it; an empty file is refused before, as unreadable material (the test above). The CONTROL: the

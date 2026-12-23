@@ -824,7 +824,7 @@ pub struct z_get_options_t {
     /// `z_moved_encoding_t*` — the query's value encoding. Honoured (R311y562);
     /// it was carried opaque with the stated reason "no exported `z_encoding_*`
     /// to build one with", which stopped being true when the encoding family
-    /// shipped.
+    /// landed.
     pub encoding: *mut crate::encoding::z_moved_encoding_t,
     pub consolidation: z_query_consolidation_t,
     pub congestion_control: crate::qos::z_congestion_control_t,
@@ -2786,7 +2786,7 @@ mod tests {
     ///
     /// The reason BOTH ABIs need their own copy rather than sharing one: pico's
     /// `z_congestion_control_t` is INVERTED against zenoh-c's — BLOCK is **1**
-    /// here and **0** there. R311y545 shipped pico's values into the zenoh-c
+    /// here and **0** there. R311y545 put pico's values into the zenoh-c
     /// crate for exactly this reason and the defect survived because no reader
     /// existed. Now that both are read, each mapping is pinned against its own
     /// upstream's constant, and the arm below deliberately picks the value that

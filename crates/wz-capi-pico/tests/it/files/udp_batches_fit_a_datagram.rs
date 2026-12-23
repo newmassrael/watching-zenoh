@@ -16,7 +16,7 @@
 //! length check with nothing batched).
 //!
 //! A build that states zenoh-pico's host batch size (`WZ_LIMIT_PICO_UNICAST_BATCH_BYTES=65535`,
-//! the release library's) is where a batch sized to the negotiated batch alone failed: a full
+//! the all-doors library's) is where a batch sized to the negotiated batch alone failed: a full
 //! batch of these samples is longer than the 65,507 bytes an IPv4 socket sends, the refused send
 //! ended the link's writer, and the burst went nowhere. Under the build's default of 2,048 the
 //! same sessions sent datagrams near 2,048 bytes, which the length check refuses.
