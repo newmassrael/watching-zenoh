@@ -1,7 +1,0 @@
-summary = '''
-A link's cause can be ZEXT_LINK_CAUSE_CLOSED_HERE (7): the session ended the link in order, having
-sent its peer its Close first, so the link's end that followed is told as this side's, not as
-ZEXT_LINK_CAUSE_CLOSED_BY_PEER. A program reads a kind its header does not name as
-ZEXT_LINK_CAUSE_OTHER.
-'''
-change = "addition"

@@ -1,8 +1,0 @@
-summary = '''
-A message a program judges may be rejected for a reason of the protocol's own:
-zext_transfer_endpoint_reject takes the value its sender is told, where zext_transfer_endpoint_judge
-takes a zext_transfer_abort_reason_t whose value the protocol's description names. The message fails
-ZEXT_TRANSFER_FAILURE_REJECTED; a value the abort's reason does not hold answers Z_EINVAL and leaves
-the message to be judged.
-'''
-change = "addition"
