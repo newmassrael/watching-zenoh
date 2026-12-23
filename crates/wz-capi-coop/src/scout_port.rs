@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The one stepped scout every host of a window drives: the sockets it asks by, through a table of
-//! their calls ([`LookupPort`]) over a place laid out for them, and the windows it runs over them
-//! (`Scouting`), each step reading what the sockets hold and the clock it is handed.
+//! The one stepped scout every host of a window drives: the sockets it asks by, through the one
+//! function of their calls ([`LookupPort`]) over a place laid out for them, and the windows it
+//! runs over them (`Scouting`), each step reading what the sockets hold and the clock it is handed.
 //!
 //! A dial walk's lookup (`crate::look_up`) steps it at each turn of the session's read, which
 //! waits; `z_scout` runs it to the end of its budget on the caller's thread (`scout_once`), the
@@ -13,6 +13,7 @@
 //! one driver is the stepped one, since a lookup that blocked the read for its budget would stall
 //! every other face's turn.
 
+#[cfg(feature = "lookup-walk")]
 use core::alloc::Layout;
 #[cfg(feature = "scout-datagram")]
 use core::mem::MaybeUninit;
@@ -69,146 +70,120 @@ pub trait LookupSockets: Sized + Send + 'static {
     fn wait(&mut self, ms: u32);
 }
 
-/// A port's read of the datagrams waiting at its place (`LookupSockets::drain`).
-type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut Taker<'_>);
-
-/// The calls of one type of [`LookupSockets`], over the place laid out for them: each a forward to
-/// the type's own, so the driver that reads them is one body for every platform's sockets. An ABI
-/// names its table as a `static`, which the places of its sessions name: two tables are the same
-/// where they are the same `static`.
-pub struct LookupPort {
-    layout: Layout,
-    /// The place of a lookup over these sockets, and where in it what a look keeps lies
-    /// (`look_up::place_of`).
+/// A call of a port's sockets at their place (`port_call`).
+enum PortCall<'c, 't> {
+    /// The layout of the place of a lookup over the sockets (`look_up::place_of`). Reads no place.
     #[cfg(feature = "lookup-walk")]
-    pub(crate) look: (Layout, usize),
-    init: unsafe fn(NonNull<u8>),
-    open: unsafe fn(NonNull<u8>, &ScoutAsk, &AskSockets<'_>) -> bool,
-    send: unsafe fn(NonNull<u8>, &[u8]) -> bool,
-    drain: Drain,
-    gone: unsafe fn(NonNull<u8>) -> bool,
+    Look(&'c mut Layout),
+    /// Write no sockets at the place, which holds no value to drop.
+    Init,
+    Open(&'c ScoutAsk, &'c AskSockets<'c>),
+    Send(&'c [u8]),
+    Drain(&'c mut [u8], &'c mut Taker<'t>),
+    Gone,
     #[cfg(feature = "scout-datagram")]
-    wait: unsafe fn(NonNull<u8>, u32),
-    close: unsafe fn(NonNull<u8>),
+    Wait(u32),
+    Close,
 }
+
+/// The calls of one type of [`LookupSockets`], over the place laid out for them, as the one
+/// function that makes each: the driver that reads them is one body for every platform's sockets,
+/// and an image holds no table of them, whose addresses a loader would relocate.
+#[derive(Clone, Copy)]
+pub struct LookupPort(unsafe fn(NonNull<u8>, PortCall<'_, '_>) -> bool);
 
 impl LookupPort {
-    /// The table of `T`'s calls.
+    /// The calls of `T`.
     pub const fn of<T: LookupSockets>() -> Self {
-        Self {
-            layout: Layout::new::<Option<T>>(),
-            #[cfg(feature = "lookup-walk")]
-            look: crate::look_up::place_of(Layout::new::<Option<T>>()),
-            init: init::<T>,
-            open: open::<T>,
-            send: send::<T>,
-            drain: drain::<T>,
-            gone: gone::<T>,
-            #[cfg(feature = "scout-datagram")]
-            wait: wait::<T>,
-            close: close::<T>,
+        Self(port_call::<T>)
+    }
+
+    /// The layout of the place of a lookup over the sockets.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) fn look(self) -> Layout {
+        let mut look = Layout::new::<()>();
+        // SAFETY: the call reads no place.
+        unsafe { (self.0)(NonNull::dangling(), PortCall::Look(&mut look)) };
+        look
+    }
+
+    /// Whether the calls are the ones `other` makes.
+    #[cfg(all(test, feature = "lookup-walk", feature = "open-plan"))]
+    pub(crate) fn is(self, other: Self) -> bool {
+        core::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+/// The sockets of a port of `T` at `place`.
+///
+/// # Safety
+/// `place` is a place of `Option<T>`'s layout that [`PortCall::Init`] wrote, reached by nothing
+/// else for the borrow.
+unsafe fn sockets_at<'a, T>(place: NonNull<u8>) -> &'a mut Option<T> {
+    // SAFETY: the caller's contract.
+    unsafe { place.cast::<Option<T>>().as_mut() }
+}
+
+/// The call `call` of the sockets of a port of `T` at `place`: what a send and an open came to,
+/// whether no socket is left for [`PortCall::Gone`], and `true` for a call that answers nothing.
+///
+/// # Safety
+/// As [`sockets_at`]; for [`PortCall::Init`], a place valid for writes that holds no value to
+/// drop; for a call that reads no place, any.
+// Out of line, so a type's calls are one function, whose address names them.
+#[inline(never)]
+unsafe fn port_call<T: LookupSockets>(place: NonNull<u8>, call: PortCall<'_, '_>) -> bool {
+    match call {
+        #[cfg(feature = "lookup-walk")]
+        PortCall::Look(look) => {
+            *look = const { crate::look_up::place_of(Layout::new::<Option<T>>()) };
+            true
+        }
+        PortCall::Init => {
+            // SAFETY: the caller's contract for this call.
+            unsafe { place.cast::<Option<T>>().write(None) };
+            true
+        }
+        PortCall::Open(ask, sockets) => {
+            // SAFETY: the caller's contract.
+            let held = unsafe { sockets_at::<T>(place) };
+            *held = T::open(ask, sockets);
+            held.is_some()
+        }
+        // SAFETY: the caller's contract.
+        PortCall::Send(scout) => unsafe { sockets_at::<T>(place) }
+            .as_mut()
+            .is_some_and(|held| held.send(scout)),
+        PortCall::Drain(buffer, taker) => {
+            // SAFETY: the caller's contract.
+            if let Some(held) = unsafe { sockets_at::<T>(place) } {
+                held.drain(buffer, taker);
+            }
+            true
+        }
+        // SAFETY: the caller's contract.
+        PortCall::Gone => unsafe { sockets_at::<T>(place) }
+            .as_ref()
+            .is_none_or(T::gone),
+        #[cfg(feature = "scout-datagram")]
+        PortCall::Wait(ms) => {
+            // SAFETY: the caller's contract.
+            if let Some(held) = unsafe { sockets_at::<T>(place) } {
+                held.wait(ms);
+            }
+            true
+        }
+        PortCall::Close => {
+            // SAFETY: the caller's contract.
+            *unsafe { sockets_at::<T>(place) } = None;
+            true
         }
     }
-
-    /// The layout of the place the sockets are held in.
-    pub const fn layout(&self) -> Layout {
-        self.layout
-    }
-}
-
-impl PartialEq for LookupPort {
-    fn eq(&self, other: &Self) -> bool {
-        core::ptr::eq(self, other)
-    }
-}
-
-impl Eq for LookupPort {}
-
-impl core::fmt::Debug for LookupPort {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("LookupPort")
-            .field("layout", &self.layout)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The place of the sockets of a port of `T`, as each forward reads it.
-///
-/// # Safety
-/// `place` is a place of the port's layout that `init::<T>` wrote, reached by nothing else for
-/// the borrow.
-unsafe fn sockets<'a, T>(place: NonNull<u8>) -> &'a mut Option<T> {
-    // SAFETY: the caller's contract.
-    unsafe { &mut *place.cast::<Option<T>>().as_ptr() }
-}
-
-/// Write no sockets at `place`.
-///
-/// # Safety
-/// `place` is valid for writes of `Option<T>` and aligned for it, and holds no value to drop.
-unsafe fn init<T>(place: NonNull<u8>) {
-    // SAFETY: the caller's contract.
-    unsafe { place.cast::<Option<T>>().as_ptr().write(None) }
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn open<T: LookupSockets>(
-    place: NonNull<u8>,
-    ask: &ScoutAsk,
-    sockets_asked: &AskSockets<'_>,
-) -> bool {
-    // SAFETY: the caller's contract.
-    let held = unsafe { sockets::<T>(place) };
-    *held = T::open(ask, sockets_asked);
-    held.is_some()
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn send<T: LookupSockets>(place: NonNull<u8>, scout: &[u8]) -> bool {
-    // SAFETY: the caller's contract.
-    unsafe { sockets::<T>(place) }
-        .as_mut()
-        .is_some_and(|held| held.send(scout))
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn drain<T: LookupSockets>(place: NonNull<u8>, buffer: &mut [u8], taker: &mut Taker<'_>) {
-    // SAFETY: the caller's contract.
-    if let Some(held) = unsafe { sockets::<T>(place) }.as_mut() {
-        held.drain(buffer, taker);
-    }
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn gone<T: LookupSockets>(place: NonNull<u8>) -> bool {
-    // SAFETY: the caller's contract.
-    unsafe { sockets::<T>(place) }.as_ref().is_none_or(T::gone)
-}
-
-/// # Safety
-/// As [`sockets`].
-#[cfg(feature = "scout-datagram")]
-unsafe fn wait<T: LookupSockets>(place: NonNull<u8>, ms: u32) {
-    // SAFETY: the caller's contract.
-    if let Some(held) = unsafe { sockets::<T>(place) }.as_mut() {
-        held.wait(ms);
-    }
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn close<T>(place: NonNull<u8>) {
-    // SAFETY: the caller's contract.
-    *unsafe { sockets::<T>(place) } = None;
 }
 
 /// The sockets of a port in the place laid out for them, let go of when it is dropped.
 pub(crate) struct PortPlace {
-    port: &'static LookupPort,
+    port: LookupPort,
     place: NonNull<u8>,
 }
 
@@ -218,53 +193,49 @@ impl PortPlace {
     /// # Safety
     /// The place is of the port's layout, valid for reads and writes for as long as the value is,
     /// holds no value to drop, and is reached by nothing else.
-    pub(crate) unsafe fn over(port: &'static LookupPort, place: NonNull<u8>) -> Self {
+    pub(crate) unsafe fn over(port: LookupPort, place: NonNull<u8>) -> Self {
         // SAFETY: the caller's contract.
-        unsafe { (port.init)(place) };
+        unsafe { (port.0)(place, PortCall::Init) };
         Self { port, place }
     }
 
-    /// The place of what a look keeps beside the sockets ([`LookupPort`]'s `look`).
-    ///
-    /// # Safety
-    /// The place is one of a lookup over the port, `look`'s layout.
+    /// Where the sockets lie, by the pointer the value was made over.
     #[cfg(feature = "lookup-walk")]
-    pub(crate) unsafe fn beside(&self) -> NonNull<u8> {
-        // SAFETY: the caller's contract.
-        unsafe { self.place.add(self.port.look.1) }
+    pub(crate) fn at(&self) -> NonNull<u8> {
+        self.place
+    }
+
+    /// The call `call` of the sockets.
+    fn call(&self, call: PortCall<'_, '_>) -> bool {
+        // SAFETY: `over` wrote the place for the port's sockets, which only this value reaches.
+        unsafe { (self.port.0)(self.place, call) }
     }
 
     /// Open the sockets of a scout of `ask`, as `sockets` states: whether one opened.
     fn open(&self, ask: &ScoutAsk, sockets: &AskSockets<'_>) -> bool {
-        // SAFETY: `new` wrote the place for the port's sockets, which only this value reaches.
-        unsafe { (self.port.open)(self.place, ask, sockets) }
+        self.call(PortCall::Open(ask, sockets))
     }
 
     fn send(&self, scout: &[u8]) -> bool {
-        // SAFETY: as in `open`.
-        unsafe { (self.port.send)(self.place, scout) }
+        self.call(PortCall::Send(scout))
     }
 
     fn drain(&self, buffer: &mut [u8], taker: &mut Taker<'_>) {
-        // SAFETY: as in `open`.
-        unsafe { (self.port.drain)(self.place, buffer, taker) }
+        self.call(PortCall::Drain(buffer, taker));
     }
 
     fn gone(&self) -> bool {
-        // SAFETY: as in `open`.
-        unsafe { (self.port.gone)(self.place) }
+        self.call(PortCall::Gone)
     }
 
     #[cfg(feature = "scout-datagram")]
     fn wait(&self, ms: u32) {
-        // SAFETY: as in `open`.
-        unsafe { (self.port.wait)(self.place, ms) }
+        self.call(PortCall::Wait(ms));
     }
 
     /// Let the sockets go.
     pub(crate) fn close(&self) {
-        // SAFETY: as in `open`.
-        unsafe { (self.port.close)(self.place) }
+        self.call(PortCall::Close);
     }
 }
 
@@ -491,11 +462,10 @@ pub(crate) fn scout_once<T: LookupSockets>(
     sockets: &AskSockets<'_>,
     table: &mut HelloTable<'_>,
 ) {
-    let port: &'static LookupPort = const { &LookupPort::of::<T>() };
     let mut place = MaybeUninit::<Option<T>>::uninit();
     // SAFETY: the place is this frame's, laid out as the port's sockets are, holds no value, and
     // outlives the port's place, which alone reaches it.
-    let at = unsafe { PortPlace::over(port, NonNull::from(&mut place).cast()) };
+    let at = unsafe { PortPlace::over(LookupPort::of::<T>(), NonNull::from(&mut place).cast()) };
     run_on(&at, clock, ask, sockets, table);
 }
 

@@ -235,7 +235,9 @@ pub(super) fn plan_into<
     let holds = crate::Session::<L, C>::open_holds();
     #[cfg(feature = "lookup-walk")]
     let holds = crate::engine::OpenHolds {
-        lookup: config.look_ask().map(|ask| ask.port.layout()),
+        lookup: config
+            .look_ask()
+            .map(|ask| crate::look_up::lookup_place(ask.port)),
         ..holds
     };
     crate::engine::lay_out_open(plan, &holds, config.shape(), &config.limits)

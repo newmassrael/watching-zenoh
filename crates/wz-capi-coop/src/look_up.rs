@@ -20,8 +20,8 @@
 //! use of while the walk looks, so a session reserves nothing for its looks; where the tables take
 //! their memory on use it is the lookup's from the open on. Which sockets is the
 //! ABI's: a socket for each interface on a host (`scout::LookMembers`), one datagram socket where
-//! the platform walks no interface (`scout_datagram::LookSocket`), each made into the one table of
-//! calls the engine reads ([`LookupPort`]).
+//! the platform walks no interface (`scout_datagram::LookSocket`), each called by the one
+//! function the engine reads ([`LookupPort`]).
 
 use core::alloc::Layout;
 use core::ptr::NonNull;
@@ -50,7 +50,7 @@ pub use crate::scout_port::{LookupPort, LookupSockets};
 pub struct LookAsk {
     /// The sockets the look asks by, of the ABI's platform, whose place the ABI's held places lay
     /// out (`HeldPlaces::with_lookup` of [`lookup_place`]).
-    pub port: &'static LookupPort,
+    pub port: LookupPort,
     /// The Scout each window asks, its roles and its group, and the budget of a look:
     /// `scouting/timeout`.
     pub scout: ScoutAsk,
@@ -113,24 +113,35 @@ struct LookState {
 // A look's place is given back with no drop of what it keeps beside its sockets.
 const _: () = assert!(!core::mem::needs_drop::<LookState>());
 
-/// The layout of the place a lookup over `port` holds: its sockets first, where each of the
-/// port's forwards reads them, then what a look keeps beside them (`LookState`). What a session
-/// that may look its node up has room for (`HeldPlaces::with_lookup`), so neither the session's
-/// state nor the frame of the open that makes the lookup holds those bytes.
-pub const fn lookup_place(port: &LookupPort) -> Layout {
-    port.look.0
+/// The layout of the place a lookup over `port` holds: what a look keeps (`LookState`), then its
+/// sockets, which the port's calls read there. What a session that may look its node up has room
+/// for (`HeldPlaces::with_lookup`), so neither the session's state nor the frame of the open that
+/// makes the lookup holds those bytes.
+pub fn lookup_place(port: LookupPort) -> Layout {
+    port.look()
 }
 
-/// The layout of the place of a lookup whose sockets lie in `sockets`, and where what a look keeps
-/// beside them lies in it, at its alignment after the sockets. A build whose sockets ask for more
-/// than an arena's alignment, or whose place is past the address space, does not compile.
-pub(crate) const fn place_of(sockets: Layout) -> (Layout, usize) {
-    let (whole, beside) = match sockets.extend(Layout::new::<LookState>()) {
+/// [`lookup_place`] of the sockets `T`, for a build's own regions.
+pub const fn lookup_place_of<T: LookupSockets>() -> Layout {
+    place_of(Layout::new::<Option<T>>())
+}
+
+/// Where the sockets lie in the place of a lookup, whatever they are: past what a look keeps, so
+/// that state is read with nothing asked of the port.
+const SOCKETS_AT: usize = core::mem::size_of::<LookState>();
+
+/// The layout of the place of a lookup whose sockets are laid out as `sockets`. A build whose
+/// sockets ask for more than the alignment of what a look keeps, which [`SOCKETS_AT`] is
+/// aligned to, or whose place is past the address space, does not compile.
+pub(crate) const fn place_of(sockets: Layout) -> Layout {
+    let state = Layout::new::<LookState>();
+    assert!(sockets.align() <= state.align() && state.align() <= ARENA_ALIGN);
+    let (whole, at) = match state.extend(sockets) {
         Ok(placed) => placed,
         Err(_) => (sockets, usize::MAX),
     };
-    assert!(beside != usize::MAX && whole.align() <= ARENA_ALIGN);
-    (whole, beside)
+    assert!(at == SOCKETS_AT);
+    whole
 }
 
 /// Where a step of a look leaves it ([`Lookup::step`]).
@@ -157,7 +168,7 @@ pub(crate) const fn cell_holding(look: Layout) -> usize {
 /// the open asks of the room its plan gives the looks before it takes anything ([`admit`]), and
 /// what a lookup's holder asks of the cells it is made over.
 #[cfg(not(wz_on_use))]
-const fn room_holds(port: &LookupPort, bytes: usize) -> bool {
+fn room_holds(port: LookupPort, bytes: usize) -> bool {
     bytes >= cell_holding(lookup_place(port))
 }
 
@@ -211,23 +222,23 @@ impl LookPlace {
     /// # Safety
     /// The place is of [`lookup_place`]'s layout and `bytes`' alone to lend, and holds no value to
     /// drop.
-    unsafe fn placed(port: &'static LookupPort, place: NonNull<u8>, bytes: LookBytes) -> Self {
-        // SAFETY: the caller's contract: the sockets lie at the start of the place (`place_of`).
-        let at = unsafe { PortPlace::over(port, place) };
+    unsafe fn placed(port: LookupPort, place: NonNull<u8>, bytes: LookBytes) -> Self {
+        // SAFETY: the caller's contract: the sockets lie at `SOCKETS_AT` in the place (`place_of`).
+        let at = unsafe { PortPlace::over(port, place.add(SOCKETS_AT)) };
         let held = Self { at, _bytes: bytes };
         let none = LookState {
             record: FirstHello::new(),
             looking: None,
         };
-        // SAFETY: what a look keeps lies inside the place, aligned, after the sockets.
+        // SAFETY: what a look keeps lies at the start of the place, aligned.
         unsafe { held.state_at().write(none) };
         held
     }
 
     /// Where what the look keeps beside its sockets lies.
     fn state_at(&self) -> NonNull<LookState> {
-        // SAFETY: the place is a lookup's, by `placed`'s contract.
-        unsafe { self.at.beside() }.cast()
+        // SAFETY: `placed` made the sockets' place this far into the look's.
+        unsafe { self.at.at().sub(SOCKETS_AT) }.cast()
     }
 
     fn state(&self) -> &LookState {
@@ -237,7 +248,7 @@ impl LookPlace {
 
     /// The sockets' place, and what the look keeps beside them.
     fn parts(&mut self) -> (&PortPlace, &mut LookState) {
-        // SAFETY: as in `state`; it lies past the sockets, which the port alone reaches.
+        // SAFETY: as in `state`; it lies before the sockets, which the port alone reaches.
         let state = unsafe { self.state_at().as_mut() };
         (&self.at, state)
     }
@@ -248,7 +259,7 @@ impl LookPlace {
 /// answer is read, so the link the walk dials next may take the same cell.
 #[cfg(not(wz_on_use))]
 struct PlaceHolder {
-    port: &'static LookupPort,
+    port: LookupPort,
     room: LookupRoom,
     /// The place of the look under way, or of the look that found a node until its answer is read.
     held: Option<LookPlace>,
@@ -258,7 +269,7 @@ struct PlaceHolder {
 impl PlaceHolder {
     /// The holder of the place of looks over `port` in a cell of `room`; `None` where it has no
     /// cell, or cells too short for the place ([`room_holds`]).
-    fn over(port: &'static LookupPort, room: LookupRoom) -> Option<Self> {
+    fn over(port: LookupPort, room: LookupRoom) -> Option<Self> {
         room_holds(port, room.size()).then_some(Self {
             port,
             room,
@@ -306,7 +317,7 @@ struct PlaceHolder(LookPlace);
 impl PlaceHolder {
     /// The holder of the place of looks over `port` in `room`; `None` where it is too short for
     /// the place ([`lookup_place`]).
-    fn over(port: &'static LookupPort, room: LookupRoom) -> Option<Self> {
+    fn over(port: LookupPort, room: LookupRoom) -> Option<Self> {
         let place = room.place();
         if place.bytes() < lookup_place(port).size() {
             return None;
@@ -359,7 +370,7 @@ unsafe impl Sync for Lookup {}
 impl Lookup {
     /// A lookup whose looks open sockets through `port` in a place of `room`; `None` where it is too
     /// short for that place ([`lookup_place`]).
-    pub(crate) fn new(port: &'static LookupPort, room: LookupRoom) -> Option<Self> {
+    pub(crate) fn new(port: LookupPort, room: LookupRoom) -> Option<Self> {
         Some(Self {
             place: PlaceHolder::over(port, room)?,
             found: None,
