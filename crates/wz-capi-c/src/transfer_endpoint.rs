@@ -882,7 +882,6 @@ pub unsafe extern "C" fn wz_capi_c_internal_transfer_endpoint_check(
     unsafe { check_owned(this_) }
 }
 
-/// The binding's doors over sessions of the simulated world.
 #[cfg(all(
     test,
     not(feature = "zenoh-c-no-unstable-api"),
