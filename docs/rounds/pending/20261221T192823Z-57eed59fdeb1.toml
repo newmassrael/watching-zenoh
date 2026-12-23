@@ -9,5 +9,5 @@ verification = '''
 On the tree merged with main 6a5fb28f9d: wz-capi-coop tests::arena and face_rejoin, ran 79 (listen), 86 (group, listen) and 78 (listen, grow-with-peers), tests::on_use ran 9; wz-session-core closed-here test ran 1; wz-link-cause kinds ran 2; wz-capi-pico kinds ran 1, session_memory_door ran 4; clippy with -D warnings of wz-capi-coop (listen, group, grow-with-peers, tables-on-use), wz-session-core and wz-capi-pico. Sizes at the merge of 2026-12-22, not read again since: nostd +48, pdef +16, api -64, ship -64; RAM 0.
 '''
 carry = '''
-Deterministic tests lane moves the read-step clock-count test into the deterministic frame.
+The four images are read again at the landing: the sizes above are of 2026-12-22.
 '''
