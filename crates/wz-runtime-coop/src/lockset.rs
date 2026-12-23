@@ -322,11 +322,11 @@ fn reported(what: &'static str) -> bool {
         first
     };
     if first {
-        let [seat, slot, place, session] = crate::sync::ranks_held();
+        let [seat, slot, send, place, session] = crate::sync::ranks_held();
         std::eprintln!(
             "lockset: a value of {what} is taken by a second thread under no lock every take of it \
-             held, holding seat {seat}, read slot {slot}, send place {place}, session {session}, \
-             at:\n{}",
+             held, holding seat {seat}, read slot {slot}, send lock {send}, send place {place}, \
+             session {session}, at:\n{}",
             std::backtrace::Backtrace::force_capture()
         );
     }
