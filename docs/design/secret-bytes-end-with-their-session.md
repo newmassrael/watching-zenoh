@@ -23,6 +23,12 @@ it is gone.
   close of its session, and whichever lets go last wipes it. Two sessions open at once with one
   material share it, as before; a session opened after the last close makes it again.
 
+A secret is held in one of these types and in no other: `SecretBytes` or `WipedBytes` for bytes,
+`SecretText` or `EndpointTexts` for text, `WipedDocument` for a document. A field that keeps a key, a
+password or an endpoint's text as a `Vec<u8>` or a `String` of its own is a fault, unless a row of
+the table below names it with what wipes it. No check holds this: a search by a field's name finds
+public keys, file paths and the keys of captured traffic, and none a session holds.
+
 ## Where a secret lies
 
 | Place | Held as | Ends |
@@ -39,6 +45,13 @@ it is gone.
 | the key as a PEM decodes, on its way to rustls | `KeyBytes` | once the provider has read it |
 | the `dtls/` keys of a session (`HostDtls`) | `SecretBytes` | with the session |
 | zenoh-c's signing identity (`wz-capi-c` `identity.rs`) | its buffers | wiped as they were |
+
+## What the admin space answers
+
+A query for a node's config (`config` under its admin key) is answered by wz alone; upstream (1.10.2)
+answers none. The answer hides the five base64 TLS fields upstream leaves out of its config's text,
+and more than upstream does: `transport/auth/usrpwd/password`, `transport/auth/pubkey/private_key_pem`
+and the keys an endpoint's text states, all of which upstream writes out.
 
 ## Which sessions hold the material when
 
@@ -64,6 +77,13 @@ step each.
   dropped as it was read.
 - Memory swapped or dumped while a session is open holds its material.
 - Roots and certificate chains are public. They stay made once for the program.
-- An image with no heap keeps its identity in an `IdentitySlot`, for as long as it runs: it is the
-  node's own identity, whose zid is the node's, and not a session's. A pre-shared key such an image
-  states in a `static` lies in its flash, where nothing can be wiped.
+- A pre-shared key an image with no heap states in a `static` lies in its flash, where nothing can
+  be wiped.
+
+## Left to do
+
+- An image with no heap keeps its identity in an `IdentitySlot`, so an image that closes its node
+  and does not open it again leaves the identity's key in RAM. The slot lends it for the program's
+  life and takes one fill. A close that wipes it needs a slot that counts what borrows it and can be
+  filled again, and an open after it must read the provisioned chain and key again
+  (`IdentitySlot::from_pem`), or, where the image generates its identity, makes another key.
