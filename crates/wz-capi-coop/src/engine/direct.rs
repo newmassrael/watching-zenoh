@@ -19088,6 +19088,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.answers_owed.keep_refused(&face.words.owes, to, false);
     }
 
+    /// The generation of the link the row at `at` holds, zero for none, and whether a Final of a
+    /// query that came in under each of `of` goes on that link: what a test reads of the judgement a
+    /// send of what a face is owed makes (`DirectFace::answers_unsent`).
+    #[cfg(all(test, wz_owes_answers))]
+    pub(crate) fn answers_on_link(&self, at: usize, of: [u64; 2]) -> (u64, [bool; 2]) {
+        let face = self.direct.get(at).expect("the face's row");
+        let goes = of.map(|generation| {
+            face.answers_unsent(&wz_session_core::query_plane::UnsentFinal::of(
+                generation,
+                7,
+                at,
+                wz_session_core::sample::QosLevel::DEFAULT,
+            ))
+        });
+        (face.generation(), goes)
+    }
+
     /// How many faces' send places another holder has now, as a try of each finds them: none once
     /// every operation and send has let go of what it held.
     #[cfg(all(
