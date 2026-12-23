@@ -300,6 +300,7 @@ impl<V> ClientStore<V> {
             .find(&self.declarations, self.hash_of(face, id), |held| {
                 held.face == face && held.id == id
             })
+            .map(|(place, _)| place)
     }
 
     /// Whether `face` holds `id`.
@@ -365,8 +366,7 @@ impl<V: Held> ClientStore<V> {
 
     /// The declarations on exactly `keyexpr`; `None` when no client declares it.
     pub fn holders(&self, keyexpr: &str) -> Option<Holders<'_, V>> {
-        let node = self.keys.find(keyexpr)?;
-        self.keys.first(node)?;
+        let node = self.keys.heading(keyexpr)?;
         Some(Holders { store: self, node })
     }
 

@@ -321,18 +321,18 @@ impl Chains {
         *self.heads.get(self.chain_of(hash))?
     }
 
-    /// The row of `hash` that `is` answers for.
-    pub(crate) fn find<T: Chained>(
+    /// The row of `hash` that `is` answers for, and its place.
+    pub(crate) fn find<'r, T: Chained>(
         &self,
-        rows: &Rows<T>,
+        rows: &'r Rows<T>,
         hash: u32,
         is: impl Fn(&T) -> bool,
-    ) -> Option<Place> {
+    ) -> Option<(Place, &'r T)> {
         let mut at = self.first(hash);
         while let Some(place) = at {
             let row = &rows[place];
             if row.hash() == hash && is(row) {
-                return Some(place);
+                return Some((place, row));
             }
             at = row.next();
         }
@@ -480,7 +480,9 @@ mod tests {
         let mut chains = Chains::new();
         let mut places = HashMap::new();
         let find = |rows: &Rows<Row>, chains: &Chains, key: u32| {
-            chains.find(rows, row(key).hash(), |held| held.key == key)
+            chains
+                .find(rows, row(key).hash(), |held| held.key == key)
+                .map(|(place, _)| place)
         };
         assert_eq!(find(&rows, &chains, 0), None, "a table of no chain");
         for key in 0..300 {

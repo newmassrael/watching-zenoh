@@ -116,9 +116,11 @@ impl<M: Hash + Eq> KeyexprIndex<M> {
     }
 
     fn member_at(&self, node: Place, hash: u32, member: &M) -> Option<Place> {
-        self.by_member.find(&self.members, hash, |held| {
-            held.node == node && held.member == *member
-        })
+        self.by_member
+            .find(&self.members, hash, |held| {
+                held.node == node && held.member == *member
+            })
+            .map(|(place, _)| place)
     }
 
     fn place_of(&self, keyexpr: &str, member: &M) -> Option<Place> {
