@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two answers of the pico ABI's open differed from zenoh-pico's, and both are defect fixes. An endpoint with no scheme or no address is refused as zenoh-pico's reading refuses it, by the code of a locator it cannot read, and passed over for the next endpoint; before, one longer than a row ended the whole open though a good endpoint stood beside it, because the length was judged for the schemes of zenoh-pico's links alone. And an open told more endpoints than the build has rows for is refused as an invalid value of the config, as its documentation said; before, the endpoints past the rows were dropped without a word.
+'''
+changes = '''
+- wz-capi-pico endpoint.rs: checked refuses a text with no scheme or no address before it looks for a link, and judges the length of an endpoint of every scheme
+- wz-capi-pico session.rs: judged_endpoints refuses the dials past the build's rows
+- wz-session-core endpoint.rs: read_endpoint reads a slash past the locator as the end of a scheme no link has, in the config as in the metadata
+- tests: endpoint_refusal_order_tests holds each code and the order, and that a refused endpoint keeps no other from opening
+- docs/design/edge-parity.md: the two readings of a scheme agree
+'''
+verification = '''
+- at 17e7b8f5748, exit 0: clippy of wz-capi-pico in its default, nostd and wide forms; wz-capi-pico tests by the name endpoint, 28 passed in the default form, 36 in the wide one, 25 in the nostd one; open_persistence_tests 16 passed
+- at 494ce5e19bc, whose wz-session-core and wz-capi-coop are the same: clippy of wz-capi-coop with --all-features, endpoint tests of wz-session-core 12 passed, open_source tests of wz-capi-coop 16 passed; clippy of wz-session-core, default and --all-features, one commit earlier over the same source
+- 18 static gates exit 0 at d0003499605, two commits above; fact_owner_gate --entities exit 1, 5 of 10 holders, tree-wide as before
+- size-verdict of 17e7b8f5748 against 4b5e47a8740, ST-8d2, ST-8e2, both fixes and ST-8d4 together: nostd -144, pdef -494, api -478, ship -516; RAM +0 in all four. No image was made of the fixes alone; by function read_endpoint grew 32 B in nostd, pdef and api, endpoint::checked 22 in nostd and 32 in pdef and api
+- not run: the full suites, the cross builds
+'''
+carry = '''
+The assembly still judges each text's length a second time (OpenEndpoints::judge), which finds nothing the open's reading left in the pico ABI; the step that makes the two one follows the landing of RL-10's reading of each endpoint once. The other ABIs' opens were not looked at for the same two answers.
+'''
