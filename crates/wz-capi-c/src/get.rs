@@ -1320,14 +1320,21 @@ pub(crate) const fn query_target_of(
 }
 
 /// zenoh-c's consolidation constant as a wz mode, or `Z_EINVAL` for a value the enum does not
-/// name. `AUTO` (-1) is `None`: the wire byte is elided and the peer applies its own default,
-/// which is what AUTO means.
+/// name. `AUTO` (-1) is what this build of zenoh-c makes of it. With the unstable API it is `None`,
+/// named nothing, which the session resolves as zenoh's does: LATEST, or NONE for a selector with a
+/// time range. Without it, zenoh's session never reads the range (`zenoh/src/api/session.rs` @
+/// `ConsolidationMode::Auto if parameters.time_range().is_some() => ConsolidationMode::None,` sits
+/// under its `unstable` feature), so AUTO is LATEST whatever the selector says, named here for the
+/// session to keep.
 pub(crate) const fn consolidation_of(
     mode: c_int,
 ) -> Result<Option<wz_session_core::query_mode::ConsolidationMode>, ZResult> {
     use wz_session_core::query_mode::ConsolidationMode;
     match mode {
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
         Z_CONSOLIDATION_MODE_AUTO => Ok(None),
+        #[cfg(feature = "zenoh-c-no-unstable-api")]
+        Z_CONSOLIDATION_MODE_AUTO => Ok(Some(ConsolidationMode::Latest)),
         0 => Ok(Some(ConsolidationMode::None)),
         1 => Ok(Some(ConsolidationMode::Monotonic)),
         2 => Ok(Some(ConsolidationMode::Latest)),
@@ -2013,11 +2020,18 @@ mod tests {
     /// AUTO is NEGATIVE (-1), which is the detail an unsigned field or a
     /// zero-default would silently get wrong: it would land on
     /// `Z_CONSOLIDATION_MODE_NONE` and disable consolidation rather than
-    /// deferring to the peer.
+    /// resolving it. With the unstable API it names nothing, for the session to resolve; without
+    /// it, it is LATEST, which zenoh's session resolves it to there.
     #[test]
-    fn auto_consolidation_is_negative_and_elides_the_wire_byte() {
+    fn auto_consolidation_is_negative_and_named_as_the_build_resolves_it() {
         assert_eq!(Z_CONSOLIDATION_MODE_AUTO, -1);
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
         assert_eq!(consolidation_of(Z_CONSOLIDATION_MODE_AUTO), Ok(None));
+        #[cfg(feature = "zenoh-c-no-unstable-api")]
+        assert_eq!(
+            consolidation_of(Z_CONSOLIDATION_MODE_AUTO),
+            Ok(Some(wz_session_core::query_mode::ConsolidationMode::Latest))
+        );
         assert!(matches!(consolidation_of(0), Ok(Some(_))));
         assert_eq!(query_target_of(Z_QUERY_TARGET_BEST_MATCHING), Ok(None));
         assert!(matches!(query_target_of(2), Ok(Some(_))));
