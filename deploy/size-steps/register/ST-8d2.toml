@@ -1,0 +1,27 @@
+title = "a link's parameters and its endpoint's settings each read by one body"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-8d2"
+change = "If3dce33f95b7e5f613eb82c710b763fdb1c921c6"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Read in the api image at 3570ef3312a against cd00a9bd7de: place_group_link's +330 is a second
+# inlined copy of link_params (about 330 B: the config's fields read and the parameters written)
+# and a memset of the kernel (about 25 B); place_link_session holds the first copy (+92 net of the
+# moves it lost); init_core's +76 is its stores of zero, which the compiler dropped while the
+# memset lay in the same body. So link_params is one body two makings call, and the kernel is
+# zeroed in init_core, on both sides of its parameters. The estimate is of the code of the images
+# that join a group (pdef, api, ship), and no frame of a chain grows by it.
+# The reading of an endpoint's settings is in none of the four images (they have no
+# link-settings); its bytes are read in the MT twin alone and are not measured yet.
+estimate = [-350, -150]
+deletes = [
+    "link_params inlined into place_group_link and place_link_session, a copy each",
+    "params_place's zeroing of the kernel, a memset in each making",
+    "read_link_words and its words handed back by value; PickedWords::rows and rows_of",
+    "with_endpoint_times' parse of a number for each time",
+]
+adds = ["PickedWords::read_in", "read_span", "SpanRead", "PARAMS_END"]
+after = ["ST-8d"]

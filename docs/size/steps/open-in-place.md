@@ -365,6 +365,17 @@ the glue is one body: about -500 B **E**, read by objdump of the two before the 
 and ST-8d2 leave .text above ST-8b4's, what is left is split again by nm and paired before the
 next step.
 
+Measured at ST-8d (983a1ab1784) **M**: nostd +32, pdef +176, api +224, ship +96, RAM 0. The
+machine code of the api image names two causes, and ST-8d2 takes both away:
+
+| cause | B (api) | ST-8d2 |
+|---|---:|---|
+| `link_params` inlined into `place_group_link` as well as `place_link_session`, with a `memset` of the kernel in each | +330 | one body both makings call |
+| `init_core`'s stores of zero, dropped by the compiler only where the zeroing lies in the same body | +76 | the kernel zeroed in `init_core`, on both sides of its parameters |
+
+None of the four images is built with `link-settings`, so the readings' glue is in none of them:
+its bytes are the MT twin's.
+
 
 The input read twice deletes the input and `Stated` from `place_session` (to about 820) but
 measures in a read's frame above the assembly that holds them again with the measure's own values
