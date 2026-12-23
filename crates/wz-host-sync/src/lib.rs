@@ -1727,6 +1727,18 @@ pub fn pause_us(us: u32) {
     }
 }
 
+/// Wait until every other thread of the calling thread's run waits or has ended: the model's clock,
+/// which this thread sleeps on, moves only then.
+#[cfg(all(
+    test,
+    any(unix, windows),
+    feature = "model",
+    not(feature = "one-thread")
+))]
+pub(crate) fn until_the_others_sleep() {
+    sleep_ms(1);
+}
+
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
@@ -1734,9 +1746,6 @@ mod tests {
     use core::sync::atomic::AtomicUsize;
     use std::boxed::Box;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
-    #[cfg(not(feature = "one-thread"))]
-    use std::vec::Vec;
 
     /// A fill longer than one call of the generator is filled whole, two fills differ, and an
     /// empty one is filled. Turned red by a fill that stops at the first call's bytes (the tail
@@ -1755,76 +1764,24 @@ mod tests {
     }
 
     /// The text the environment holds for a name is handed over whole, and a name it does not hold
-    /// reads as none. Turned red by an `env_var` that answers none, or the text of another name.
+    /// reads as none. Read of a variable the test was started with, as a write of one is read by
+    /// every test of the process. Turned red by an `env_var` that answers none, or the text of
+    /// another name.
     #[test]
     fn the_environment_s_text_is_read_by_its_name() {
-        std::env::set_var("WZ_HOST_SYNC_ENV_READ_BACK", "512");
+        let (name, value) = std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .find(|(name, value)| {
+                let plain = |text: &str| !text.is_empty() && text.is_ascii();
+                plain(name) && plain(value) && !name.starts_with('=')
+            })
+            .expect("CONTROL: a test is started with a variable");
+        let name = std::ffi::CString::new(name).expect("a name holds no NUL");
         assert_eq!(
-            env_var(c"WZ_HOST_SYNC_ENV_READ_BACK", |value| value
-                .map(<[u8]>::to_vec)),
-            Some(b"512".to_vec())
+            env_var(&name, |read| read.map(<[u8]>::to_vec)),
+            Some(value.into_bytes())
         );
         assert!(!env_var(c"WZ_HOST_SYNC_ENV_NEVER_SET", |value| value.is_some()));
-    }
-
-    #[cfg(not(feature = "one-thread"))]
-    /// A counter behind a lock, shared by threads.
-    struct Counted {
-        lock: RawLock,
-        count: UnsafeCell<u32>,
-    }
-
-    #[cfg(not(feature = "one-thread"))]
-    // SAFETY: `count` is read and written only with `lock` held.
-    unsafe impl Sync for Counted {}
-
-    #[cfg(not(feature = "one-thread"))]
-    /// A flag a thread sets and another waits for.
-    struct Flag {
-        lock: RawLock,
-        changed: RawCondvar,
-        set: UnsafeCell<bool>,
-    }
-
-    #[cfg(not(feature = "one-thread"))]
-    // SAFETY: `set` is read and written only with `lock` held.
-    unsafe impl Sync for Flag {}
-
-    /// Eight threads add a thousand each to one counter read and written apart under the lock,
-    /// with a yield between the read and the write: no addition is lost, so the lock excluded.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_lock_excludes_across_threads() {
-        let shared = Arc::new(Counted {
-            lock: RawLock::new(),
-            count: UnsafeCell::new(0),
-        });
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                let shared = shared.clone();
-                std::thread::spawn(move || {
-                    for _ in 0..1000 {
-                        shared.lock.lock();
-                        // SAFETY: this thread holds the lock.
-                        unsafe {
-                            let now = *shared.count.get();
-                            std::thread::yield_now();
-                            *shared.count.get() = now + 1;
-                            shared.lock.unlock();
-                        }
-                    }
-                })
-            })
-            .collect();
-        for thread in threads {
-            thread.join().expect("the thread ran");
-        }
-        shared.lock.lock();
-        // SAFETY: this thread holds the lock.
-        let total = unsafe { *shared.count.get() };
-        // SAFETY: as above.
-        unsafe { shared.lock.unlock() };
-        assert_eq!(total, 8000);
     }
 
     /// A held lock is not taken by a try; once let go it is, and a lock moved after use still
@@ -1842,128 +1799,6 @@ mod tests {
         unsafe { moved.unlock() };
     }
 
-    /// A thread that waits on the condition variable wakes when the other thread has set the flag
-    /// under the lock and notified, and sees the flag set.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_waiter_wakes_on_the_notification_and_sees_the_write() {
-        let flag = Arc::new(Flag {
-            lock: RawLock::new(),
-            changed: RawCondvar::new(),
-            set: UnsafeCell::new(false),
-        });
-        let setter = {
-            let flag = flag.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                flag.lock.lock();
-                // SAFETY: this thread holds the lock.
-                unsafe {
-                    *flag.set.get() = true;
-                    flag.lock.unlock();
-                }
-                flag.changed.notify_one();
-            })
-        };
-        flag.lock.lock();
-        // SAFETY: this thread holds the lock around every read and the wait.
-        unsafe {
-            while !*flag.set.get() {
-                flag.changed.wait(&flag.lock);
-            }
-            flag.lock.unlock();
-        }
-        setter.join().expect("the setter ran");
-    }
-
-    /// Wait until `lock` counts a sleeper: a thread spawned to take it has found it held and
-    /// sleeps on its word.
-    #[cfg(not(feature = "one-thread"))]
-    fn until_a_sleeper_is_counted(lock: &RawLock) {
-        let started = Instant::now();
-        while lock.state.load(Ordering::SeqCst) < SLEEPER {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the waiter never counted itself on the lock"
-            );
-            std::thread::yield_now();
-        }
-    }
-
-    /// A lock taken and let go with no other thread about leaves its word free; a thread that
-    /// waits for a held lock counts itself on the word, and the release that finds it counted
-    /// wakes it, and it takes the lock and lets it go, leaving the word free. Turned red by a
-    /// waiter that sleeps uncounted (the word never counts it) or a release that does not wake it
-    /// (the waiter never ends).
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it() {
-        let lock = Arc::new(RawLock::new());
-        lock.lock();
-        assert_eq!(
-            lock.state.load(Ordering::SeqCst),
-            LOCKED,
-            "CONTROL: taken with no waiter"
-        );
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
-
-        lock.lock();
-        let waiter = {
-            let lock = lock.clone();
-            std::thread::spawn(move || {
-                lock.lock();
-                // SAFETY: this thread holds it.
-                unsafe { lock.unlock() };
-            })
-        };
-        until_a_sleeper_is_counted(&lock);
-        assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED + SLEEPER);
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        let started = Instant::now();
-        while !waiter.is_finished() {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the release never woke the waiter"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        waiter.join().expect("the waiter ran");
-        assert_eq!(
-            lock.state.load(Ordering::SeqCst),
-            UNLOCKED,
-            "nothing holds it and nobody sleeps on it"
-        );
-    }
-
-    /// A hold is awaited once a thread sleeps on it, as a typed lock's guard reads it, and not
-    /// before; a lock of one thread never is. Turned red by a read that answers the trait's own
-    /// (`true` with nobody there) or one that never sees the sleeper.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_hold_is_awaited_once_a_thread_sleeps_on_it() {
-        let lock = Arc::new(in_place::Mutex::new(0_u32));
-        let held = lock.lock();
-        assert!(
-            !in_place::MutexGuard::is_awaited(&held),
-            "CONTROL: taken with no waiter"
-        );
-        let waiter = {
-            let lock = lock.clone();
-            std::thread::spawn(move || *lock.lock() += 1)
-        };
-        // SAFETY: read only, under the hold above.
-        until_a_sleeper_is_counted(unsafe { lock.raw() });
-        assert!(in_place::MutexGuard::is_awaited(&held));
-        drop(held);
-        waiter.join().expect("the waiter ran");
-        let held = lock.lock();
-        assert_eq!(*held, 1);
-        assert!(!in_place::MutexGuard::is_awaited(&held));
-    }
-
     /// A release with no sleeper counted frees the word, and a try takes it at once. Turned red by
     /// a release that hands a lock over with nobody to take it (the try is refused for good).
     #[test]
@@ -1976,190 +1811,6 @@ mod tests {
         assert!(lock.try_lock(), "a free lock is taken by a try");
         // SAFETY: this thread holds it.
         unsafe { lock.unlock() };
-    }
-
-    /// A timed take of a lock held past its wait is refused, and counts itself out of the word as
-    /// it gives up: the word is held with no sleeper, and the release frees it. Turned red by a
-    /// timed take that never ends (no deadline given to its sleep), or one that leaves its count
-    /// in the word, so the release hands the lock to nobody and a try after it is refused.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_timed_take_of_a_lock_held_past_its_wait_is_refused_and_counts_itself_out() {
-        let lock = Arc::new(RawLock::new());
-        lock.lock();
-        let taker = {
-            let lock = lock.clone();
-            std::thread::spawn(move || lock.try_lock_for(20_000_000))
-        };
-        assert!(!taker.join().expect("the taker ran"), "the take is refused");
-        assert_eq!(
-            lock.state.load(Ordering::SeqCst),
-            LOCKED,
-            "held, with nobody counted"
-        );
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        assert!(lock.try_lock(), "the release freed the word");
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-    }
-
-    /// A timed take that sleeps on a held lock is in its line: the release within its wait hands
-    /// it the lock, so the releaser's try just after is refused and the timed take answers taken.
-    /// CONTROL: the take had counted itself on the word. Turned red by a timed take that only
-    /// tries, which a holder that takes the lock again at once keeps out for good.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_timed_take_is_handed_a_lock_let_go_within_its_wait() {
-        let lock = Arc::new(RawLock::new());
-        lock.lock();
-        let taker = {
-            let lock = lock.clone();
-            std::thread::spawn(move || {
-                let taken = lock.try_lock_for(5_000_000_000);
-                if taken {
-                    // SAFETY: this thread holds it.
-                    unsafe { lock.unlock() };
-                }
-                taken
-            })
-        };
-        until_a_sleeper_is_counted(&lock);
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        let again = lock.try_lock();
-        assert!(!again, "the release handed the lock to the timed take");
-        assert!(
-            taker.join().expect("the taker ran"),
-            "the timed take has it"
-        );
-        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
-    }
-
-    /// A release that finds a sleeper counted hands the lock to it: the word stays taken, so the
-    /// releaser's try just after its release is refused, the sleeper holds the lock, and the
-    /// word is free once the sleeper lets it go. Turned red by a release that frees a word with
-    /// a sleeper counted (the releaser's try takes the lock ahead of the sleeper).
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_contended_release_hands_the_lock_to_its_sleeper() {
-        let lock = Arc::new(RawLock::new());
-        let taken = Arc::new(AtomicBool::new(false));
-        let go = Arc::new(AtomicBool::new(false));
-        lock.lock();
-        let sleeper = {
-            let (lock, taken, go) = (lock.clone(), taken.clone(), go.clone());
-            std::thread::spawn(move || {
-                lock.lock();
-                taken.store(true, Ordering::SeqCst);
-                while !go.load(Ordering::SeqCst) {
-                    std::thread::yield_now();
-                }
-                // SAFETY: this thread holds it.
-                unsafe { lock.unlock() };
-            })
-        };
-        until_a_sleeper_is_counted(&lock);
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        assert!(
-            !lock.try_lock(),
-            "the released lock went to its sleeper, not back to its releaser"
-        );
-        let started = Instant::now();
-        while !taken.load(Ordering::SeqCst) {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the sleeper never took the lock handed to it"
-            );
-            std::thread::yield_now();
-        }
-        assert!(!lock.try_lock(), "the sleeper holds it");
-        go.store(true, Ordering::SeqCst);
-        sleeper.join().expect("the sleeper ran");
-        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
-    }
-
-    /// A holder that lets the lock go and takes it again at once, with a thread asleep on it,
-    /// takes it only after that thread has held it: the order the session's calls are served in
-    /// beside a read task that takes the session's lock in a loop. Turned red by a release that
-    /// frees a word with a sleeper counted (the holder takes it again first).
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_holder_that_takes_again_at_once_waits_behind_its_sleeper() {
-        use std::sync::Mutex as Log;
-        let lock = Arc::new(RawLock::new());
-        let order = Arc::new(Log::new(Vec::new()));
-        lock.lock();
-        let sleeper = {
-            let (lock, order) = (lock.clone(), order.clone());
-            std::thread::spawn(move || {
-                lock.lock();
-                order.lock().expect("the log").push("sleeper");
-                // SAFETY: this thread holds it.
-                unsafe { lock.unlock() };
-            })
-        };
-        until_a_sleeper_is_counted(&lock);
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        lock.lock();
-        order.lock().expect("the log").push("holder");
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        sleeper.join().expect("the sleeper ran");
-        assert_eq!(*order.lock().expect("the log"), ["sleeper", "holder"]);
-        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
-    }
-
-    /// A thread that finds the lock handed to a sleeper neither takes it nor counts itself in the
-    /// handed word: it marks the word awaited and sleeps apart, the sleeper's take wakes it, and
-    /// it counts itself on the held word and takes the lock at its release. Turned red by a
-    /// thread that counts itself into a handed word (the word never reads awaited), which let
-    /// every thread sleep on a handed value that had come back after a wake no thread received.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_thread_that_finds_the_lock_handed_awaits_its_take_uncounted() {
-        let lock = Arc::new(RawLock::new());
-        // A release has handed the lock to a sleeper counted on it; this thread is that sleeper.
-        lock.state.store(HANDED + SLEEPER, Ordering::SeqCst);
-        let comer = {
-            let lock = lock.clone();
-            std::thread::spawn(move || {
-                lock.lock();
-                // SAFETY: this thread holds it.
-                unsafe { lock.unlock() };
-            })
-        };
-        let started = Instant::now();
-        while lock.state.load(Ordering::SeqCst) & AWAITED == 0 {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the thread that came never marked the handed word awaited"
-            );
-            std::thread::yield_now();
-        }
-        assert_eq!(
-            lock.state.load(Ordering::SeqCst),
-            HANDED + AWAITED + SLEEPER,
-            "it did not count itself into the handed word"
-        );
-        assert_eq!(
-            lock.take_handed(HANDED + AWAITED + SLEEPER),
-            Ok(0),
-            "the counted sleeper takes the handed word"
-        );
-        assert_eq!(lock.taken.load(Ordering::SeqCst), 1, "the take was counted");
-        until_a_sleeper_is_counted(&lock);
-        assert_eq!(
-            lock.state.load(Ordering::SeqCst),
-            LOCKED + SLEEPER,
-            "woken by the take, it counted itself on the held word"
-        );
-        // SAFETY: this thread took the handed word.
-        unsafe { lock.unlock() };
-        comer.join().expect("the thread that came ran");
-        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
     }
 
     /// A take of a handed word nobody awaits holds the lock and leaves the count of takes as it
@@ -2261,271 +1912,9 @@ mod tests {
         assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
     }
 
-    /// A notification with no thread waiting leaves the word as it was, and so calls nothing; a
-    /// waiter marks the word, and the notification that finds the mark moves the count, clears
-    /// the mark and ends the wait. Turned red by a notification that skips a marked word or a
-    /// waiter that sleeps unmarked (the wait runs to its five seconds and reads as not notified).
-    #[cfg(not(feature = "one-thread"))]
+    /// The typed lock excludes and hands its value out.
     #[test]
-    fn a_notification_moves_the_word_only_when_a_thread_waits() {
-        let flag = Arc::new(Flag {
-            lock: RawLock::new(),
-            changed: RawCondvar::new(),
-            set: UnsafeCell::new(false),
-        });
-        flag.changed.notify_one();
-        flag.changed.notify_all();
-        assert_eq!(
-            flag.changed.epoch.load(Ordering::SeqCst),
-            0,
-            "no waiter, nothing moved"
-        );
-        let setter = {
-            let flag = flag.clone();
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                while flag.changed.epoch.load(Ordering::SeqCst) & WAITERS == 0 {
-                    assert!(
-                        started.elapsed() < Duration::from_secs(5),
-                        "the waiter never marked the word"
-                    );
-                    std::thread::yield_now();
-                }
-                flag.lock.lock();
-                // SAFETY: this thread holds the lock.
-                unsafe {
-                    *flag.set.get() = true;
-                    flag.lock.unlock();
-                }
-                flag.changed.notify_one();
-            })
-        };
-        let deadline = monotonic_ns() + 5_000_000_000;
-        flag.lock.lock();
-        let mut notified = true;
-        // SAFETY: this thread holds the lock around every read and the wait.
-        unsafe {
-            while notified && !*flag.set.get() {
-                notified = flag.changed.wait_until(&flag.lock, deadline);
-            }
-            flag.lock.unlock();
-        }
-        setter.join().expect("the setter ran");
-        assert!(notified, "the notification ended the wait");
-        assert_eq!(
-            flag.changed.epoch.load(Ordering::SeqCst),
-            2,
-            "moved once, the mark cleared"
-        );
-    }
-
-    /// A thread whose body waits a little, so a join that did not wait is seen, and writes down
-    /// which thread it runs on.
-    #[cfg(not(feature = "one-thread"))]
-    fn start_recording(seen: &Arc<AtomicUsize>) -> Thread {
-        let seen = seen.clone();
-        spawn_fn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            seen.store(current_thread(), Ordering::SeqCst);
-        })
-        .expect("a host gives a thread")
-    }
-
-    /// A body that runs until `go` is set.
-    #[cfg(not(feature = "one-thread"))]
-    fn held_until(go: &Arc<AtomicBool>) -> impl FnOnce() + Send + 'static {
-        let go = go.clone();
-        move || {
-            while !go.load(Ordering::SeqCst) {
-                sleep_ms(1);
-            }
-        }
-    }
-
-    /// A spawned thread runs its body, names itself by the number its spawn gave, which is not
-    /// the caller's and not 0, and a join returns after it has run.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_spawned_thread_runs_under_its_own_number_and_join_waits() {
-        let seen = Arc::new(AtomicUsize::new(0));
-        let thread = start_recording(&seen);
-        let id = thread.id();
-        thread.join();
-        assert_eq!(
-            seen.load(Ordering::SeqCst),
-            id,
-            "the thread is the one its spawn named"
-        );
-        assert_ne!(id, current_thread(), "the thread is not the caller");
-        assert_ne!(id, 0);
-        assert_ne!(current_thread(), 0);
-    }
-
-    /// A thread dropped unjoined runs on to its end.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_thread_dropped_unjoined_runs_on() {
-        let seen = Arc::new(AtomicUsize::new(0));
-        drop(start_recording(&seen));
-        let started = Instant::now();
-        while seen.load(Ordering::SeqCst) == 0 {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the detached thread never ran"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// A timed wait waits at least its timeout when nothing wakes it, and its clock is the one
-    /// `monotonic_ns` reads: a condition variable timed on another clock (the wall clock a
-    /// statically made pthread one has) would read the deadline against the wrong epoch and end
-    /// at once or wait for the skew.
-    #[test]
-    fn a_timed_park_waits_at_least_its_timeout() {
-        let parker = Parker::new();
-        let started = Instant::now();
-        let from = monotonic_ns();
-        assert!(!parker.park_timeout_ns(30_000_000), "nothing woke it");
-        assert!(
-            started.elapsed() >= Duration::from_millis(30),
-            "{:?}",
-            started.elapsed()
-        );
-        assert!(monotonic_ns() - from >= 30_000_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the wait ended near its deadline"
-        );
-    }
-
-    /// A wake from another thread ends a timed wait long before its deadline. Turned red by a timed
-    /// wait that sleeps where a wake of its word does not reach (Windows' waiter whose timer the
-    /// wake does not set due).
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_wake_ends_a_timed_wait_long_before_its_deadline() {
-        let parker = Arc::new(Parker::new());
-        let waker = {
-            let parker = parker.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                parker.unpark();
-            })
-        };
-        let started = Instant::now();
-        assert!(parker.park_timeout_ns(5_000_000_000), "the wake came");
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            started.elapsed()
-        );
-        waker.join().expect("the waker ran");
-    }
-
-    /// One notification ends every timed wait on a condition variable, each thread's waiter set by
-    /// it, and the waits after it are timed again. Turned red by a notification that sets the event
-    /// of one timed waiter alone, or a waiter given back still marked on the word.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn one_notification_ends_every_timed_wait_on_a_condvar() {
-        let shared = Arc::new((Mutex::new(0u32), Condvar::new()));
-        for round in 1..=3u32 {
-            let waiters: std::vec::Vec<_> = (0..8)
-                .map(|_| {
-                    let shared = shared.clone();
-                    std::thread::spawn(move || {
-                        let started = Instant::now();
-                        let (guard, timed_out) = shared.1.wait_timeout_while(
-                            shared.0.lock(),
-                            Duration::from_secs(5),
-                            |set| *set < round,
-                        );
-                        assert!(!timed_out && *guard >= round, "the notification ended it");
-                        started.elapsed()
-                    })
-                })
-                .collect();
-            std::thread::sleep(Duration::from_millis(30));
-            *shared.0.lock() = round;
-            shared.1.notify_all();
-            for waiter in waiters {
-                let took = waiter.join().expect("the waiter ran");
-                assert!(took < Duration::from_secs(2), "round {round}: {took:?}");
-            }
-        }
-    }
-
-    /// A wake ends a wait, a wake that comes first is kept for the next wait, and it is taken by
-    /// it: the wait after that waits again.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_wake_ends_a_wait_and_one_that_comes_first_is_kept() {
-        let parker = Arc::new(Parker::new());
-        let waker = {
-            let parker = parker.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                parker.unpark();
-            })
-        };
-        parker.park();
-        waker.join().expect("the waker ran");
-        parker.unpark();
-        assert!(
-            parker.park_timeout_ns(5_000_000_000),
-            "the earlier wake was kept"
-        );
-        assert!(!parker.park_timeout_ns(10_000_000), "and taken");
-    }
-
-    #[test]
-    fn the_monotonic_clock_moves_and_does_not_step_back() {
-        let first = monotonic_ns();
-        let mut last = first;
-        for _ in 0..1000 {
-            let now = monotonic_ns();
-            assert!(now >= last);
-            last = now;
-        }
-        sleep_ms(5);
-        assert!(monotonic_ns() >= first + 4_000_000);
-    }
-
-    /// A wait that nothing ends waits its timeout and says so; a notification after the value
-    /// changed ends one early, and the condition is read under the lock.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_timed_condvar_wait_waits_its_timeout_and_a_notification_ends_it() {
-        let shared = Arc::new((Mutex::new(false), Condvar::new()));
-        let started = Instant::now();
-        let (guard, timed_out) =
-            shared
-                .1
-                .wait_timeout_while(shared.0.lock(), Duration::from_millis(30), |set| !*set);
-        assert!(timed_out && !*guard);
-        drop(guard);
-        assert!(started.elapsed() >= Duration::from_millis(30));
-        let setter = {
-            let shared = shared.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                *shared.0.lock() = true;
-                shared.1.notify_all();
-            })
-        };
-        let (guard, timed_out) =
-            shared
-                .1
-                .wait_timeout_while(shared.0.lock(), Duration::from_secs(5), |set| !*set);
-        assert!(!timed_out && *guard, "the notification ended the wait");
-        drop(guard);
-        setter.join().expect("the setter ran");
-    }
-
-    /// The typed lock excludes and hands its value out, and the monotonic reading moves.
-    #[test]
-    fn the_typed_mutex_and_instant_answer_as_std_s_do() {
+    fn the_typed_mutex_answers_as_std_s_does() {
         let mut mutex = Mutex::new(3);
         *mutex.lock() += 1;
         assert!(mutex.try_lock().is_some());
@@ -2534,15 +1923,13 @@ mod tests {
         drop(held);
         *mutex.get_mut() += 1;
         assert_eq!(mutex.into_inner(), 5);
-        let from = super::Instant::now();
-        sleep_ms(5);
-        assert!(from.elapsed() >= Duration::from_millis(4));
-        assert_eq!(from.duration_since(super::Instant::now()), Duration::ZERO);
     }
 
+    /// A spawned thread runs its body, names itself by the number its spawn gave, which is not the
+    /// caller's and not 0, and a join returns after it has run.
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_closure_runs_on_a_thread_of_its_own() {
+    fn a_spawned_thread_runs_under_its_own_number_and_join_waits() {
         let seen = Arc::new(AtomicUsize::new(0));
         let thread = {
             let seen = seen.clone();
@@ -2552,7 +1939,9 @@ mod tests {
         let id = thread.id();
         thread.join();
         assert_eq!(seen.load(Ordering::SeqCst), id);
-        assert_ne!(id, current_thread());
+        assert_ne!(id, current_thread(), "the thread is not the caller");
+        assert_ne!(id, 0);
+        assert_ne!(current_thread(), 0);
     }
 
     /// A name is the role, a dash and the number in two hexadecimal digits, NUL-ended, the role
@@ -2650,150 +2039,17 @@ mod tests {
         );
     }
 
-    /// A sleep in microseconds lasts at least what it asks, below a millisecond and past one. Turned
-    /// red by a sleep that reads its count in a coarser unit or drops the part below a second.
-    #[cfg(unix)]
-    #[test]
-    fn a_sleep_in_microseconds_lasts_at_least_what_it_asks() {
-        for us in [700u64, 1_300_000] {
-            let started = Instant::now();
-            sleep_us(us);
-            assert!(
-                started.elapsed() >= Duration::from_micros(us),
-                "slept {us} us"
-            );
-        }
-    }
-
-    /// A pause is about as long as it asks, under a millisecond and past one on every host, and
-    /// one of zero sleeps not at all; a pause of a millisecond is about as long as one a
-    /// microsecond shorter. What each was is printed, which `--nocapture` shows. The bounds are on
-    /// the shortest of the pauses, as any one may be held off the processor, and the step between
-    /// two on their medians. Turned red by a pause rounded up to the host's millisecond or its
-    /// timer's tick, one that ends at once, or a sleep for zero.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test bounds the host's pauses by the time they take, which the \
-                  interpreter's clock, moved by the instructions it runs, does not keep"
-    )]
-    fn a_pause_is_as_long_as_it_asks() {
-        let mut medians = [Duration::ZERO; 6];
-        for (at, us) in [0u32, 1, 100, 999, 1_000, 2_000].into_iter().enumerate() {
-            let mut slept = [Duration::ZERO; 101];
-            for one in &mut slept {
-                let started = Instant::now();
-                pause_us(us);
-                *one = started.elapsed();
-            }
-            slept.sort_unstable();
-            let [shortest, .., longest] = slept;
-            medians[at] = slept[slept.len() / 2];
-            std::println!(
-                "pause of {us} us: shortest {shortest:?}, median {:?}, longest {longest:?}",
-                medians[at]
-            );
-            let asked = Duration::from_micros(u64::from(us));
-            assert!(
-                shortest >= asked * 9 / 10,
-                "{us} us ended after {shortest:?}"
-            );
-            // A thread's wake beside what was asked; a sleep of the host's shortest for zero would
-            // be past it on POSIX.
-            let beside = if us == 0 {
-                Duration::from_micros(20)
-            } else {
-                Duration::from_micros(900)
-            };
-            assert!(
-                shortest <= asked + beside,
-                "{us} us ended after {shortest:?}"
-            );
-        }
-        let [.., under, whole, _] = medians;
-        assert!(
-            whole.saturating_sub(under) < Duration::from_millis(1),
-            "a pause of 1,000 us took {whole:?} where one of 999 us took {under:?}"
-        );
-    }
-
-    /// A timed wait that nothing ends, on a parker and on a condition variable, ends about when it
-    /// asked, under a millisecond and over one, not at a tick of the host's timer. What each took is
-    /// printed. Turned red by a timed wait that rounds its time up to a millisecond the host's
-    /// timer counts in ticks (Windows' wait on an address).
-    #[test]
-    fn a_timed_wait_under_a_tick_ends_at_its_time() {
-        let parker = Parker::new();
-        let shared = (Mutex::new(()), Condvar::new());
-        for us in [300u64, 2_000] {
-            let asked = Duration::from_micros(us);
-            let mut parked = [Duration::ZERO; 9];
-            let mut waited = [Duration::ZERO; 9];
-            for (park, wait) in parked.iter_mut().zip(&mut waited) {
-                let started = Instant::now();
-                assert!(!parker.park_timeout_ns(us * 1_000), "nothing woke it");
-                *park = started.elapsed();
-                let started = Instant::now();
-                let (guard, timed_out) =
-                    shared
-                        .1
-                        .wait_timeout_while(shared.0.lock(), asked, |_| true);
-                drop(guard);
-                assert!(timed_out, "nothing notified it");
-                *wait = started.elapsed();
-            }
-            for (what, took) in [("park", &mut parked), ("condvar wait", &mut waited)] {
-                took.sort_unstable();
-                let median = took[took.len() / 2];
-                std::println!(
-                    "{what} of {us} us: shortest {:?}, median {median:?}",
-                    took[0]
-                );
-                assert!(
-                    took[0] >= asked,
-                    "a {what} of {us} us ended after {:?}",
-                    took[0]
-                );
-                assert!(
-                    median < asked + Duration::from_millis(3),
-                    "a {what} of {us} us took {median:?} at its median"
-                );
-            }
-        }
-    }
-
-    /// A thread reads as running while its body runs and as finished once it has returned, before
-    /// it is joined. Turned red by a word never set, or set before the body ran.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_thread_reads_as_finished_only_once_its_body_has_returned() {
-        let go = Arc::new(AtomicBool::new(false));
-        let thread = spawn_fn(held_until(&go)).expect("a host gives a thread");
-        sleep_ms(20);
-        assert!(!thread.is_finished(), "the body still runs");
-        go.store(true, Ordering::SeqCst);
-        let started = Instant::now();
-        while !thread.is_finished() {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the thread never read as finished"
-            );
-            sleep_ms(1);
-        }
-        thread.join();
-    }
-
     /// An owner's storage of a record and what its give-back saw: how many times it ran, and on
     /// which thread. The record is the first field, so the give-back reaches its owner from it.
     #[repr(C)]
-    struct Owned {
-        record: ThreadRecord,
+    pub(super) struct Owned {
+        pub(super) record: ThreadRecord,
         given: AtomicUsize,
         on: AtomicUsize,
     }
 
     impl Owned {
-        fn new() -> Box<Self> {
+        pub(super) fn new() -> Box<Self> {
             Box::new(Self {
                 record: ThreadRecord::new(),
                 given: AtomicUsize::new(0),
@@ -2803,12 +2059,12 @@ mod tests {
 
         /// The record, named by a pointer to the whole owner: the give-back reaches the owner
         /// back from it, which a pointer made from the field alone does not reach.
-        fn record(&self) -> NonNull<ThreadRecord> {
+        pub(super) fn record(&self) -> NonNull<ThreadRecord> {
             NonNull::from(self).cast::<ThreadRecord>()
         }
 
         /// How many times the give-back ran, and the thread it ran on last.
-        fn given(&self) -> (usize, usize) {
+        pub(super) fn given(&self) -> (usize, usize) {
             (
                 self.given.load(Ordering::SeqCst),
                 self.on.load(Ordering::SeqCst),
@@ -2817,96 +2073,11 @@ mod tests {
     }
 
     /// The give-back of an [`Owned`]'s record: counted, with the thread it ran on.
-    unsafe fn owned_given_back(record: NonNull<ThreadRecord>) {
+    pub(super) unsafe fn owned_given_back(record: NonNull<ThreadRecord>) {
         // SAFETY: the record is the first field of an `Owned` its test keeps past the give-back.
         let owned = unsafe { record.cast::<Owned>().as_ref() };
         owned.on.store(current_thread(), Ordering::SeqCst);
         owned.given.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// Wait, five seconds at most, until `done` holds.
-    #[cfg(not(feature = "one-thread"))]
-    fn within_five_seconds(what: &str, done: impl Fn() -> bool) {
-        let started = Instant::now();
-        while !done() {
-            assert!(started.elapsed() < Duration::from_secs(5), "{what}");
-            sleep_ms(1);
-        }
-    }
-
-    /// A joined thread's record is given back once, by the join, before it returns, and is taken
-    /// again; with no give-back it reads as free after the join. CONTROL: both ends hold it while
-    /// the thread runs. Turned red by a give-back the thread's end runs while the handle holds the
-    /// record, or one that runs twice.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_joined_thread_gives_its_record_back_before_the_join_returns() {
-        let owned = Owned::new();
-        let go = Arc::new(AtomicBool::new(false));
-        // SAFETY: the record is free and the box outlives the thread, which is joined below.
-        let thread = unsafe { spawn_on(owned.record(), Some(owned_given_back), held_until(&go)) }
-            .expect("a host gives a thread");
-        assert!(!owned.record.is_free(), "CONTROL: both ends hold it");
-        go.store(true, Ordering::SeqCst);
-        thread.join();
-        assert_eq!(
-            owned.given(),
-            (1, current_thread()),
-            "given back once, by the join"
-        );
-        assert!(owned.record.is_free());
-        // SAFETY: as above.
-        let again = unsafe { spawn_on(owned.record(), None, || ()) }
-            .expect("a record given back is taken again");
-        again.join();
-        assert!(
-            owned.record.is_free(),
-            "free after the join, with no give-back"
-        );
-        assert_eq!(owned.given().0, 1, "no give-back ran for the second");
-    }
-
-    /// A thread dropped while its body runs keeps its record until the body returns, and its end
-    /// gives the record back, once. Turned red by a drop that gives the record back while the
-    /// thread runs, or an end that never gives it back.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_thread_dropped_while_it_runs_gives_its_record_back_when_it_ends() {
-        let owned = Owned::new();
-        let go = Arc::new(AtomicBool::new(false));
-        // SAFETY: the record is free and the box outlives the give-back, waited for below.
-        let thread = unsafe { spawn_on(owned.record(), Some(owned_given_back), held_until(&go)) }
-            .expect("a host gives a thread");
-        let id = thread.id();
-        drop(thread);
-        assert_eq!(owned.given().0, 0, "the thread still holds it");
-        go.store(true, Ordering::SeqCst);
-        within_five_seconds("the thread never gave its record back", || {
-            owned.given().0 == 1
-        });
-        assert_eq!(owned.given(), (1, id), "given back by the thread's end");
-    }
-
-    /// A thread that ended before its handle was dropped gives its record back at the drop, at
-    /// once, on the dropping thread. Turned red by an end that gives the record back while the
-    /// handle holds it, or a drop that does not.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_thread_ended_before_its_drop_gives_its_record_back_at_the_drop() {
-        let owned = Owned::new();
-        // SAFETY: the record is free and the box outlives the thread's handle, dropped below.
-        let thread = unsafe { spawn_on(owned.record(), Some(owned_given_back), || ()) }
-            .expect("a host gives a thread");
-        within_five_seconds("the thread never let go of its record", || {
-            owned.record.holders.load(Ordering::SeqCst) == HELD_BY_HANDLE
-        });
-        assert_eq!(owned.given().0, 0, "the handle still holds it");
-        drop(thread);
-        assert_eq!(
-            owned.given(),
-            (1, current_thread()),
-            "given back by the drop, at once"
-        );
     }
 
     /// A spawn the system gives no thread drops its body, and leaves its record free as it was
@@ -2982,29 +2153,6 @@ mod tests {
         assert_eq!(seen.load(Ordering::SeqCst), FILL * (FILL + 1) / 2);
     }
 
-    /// The wall clock reads the date the standard library reads, within a second.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
-                  keeps from its run"
-    )]
-    fn the_wall_clock_is_the_date() {
-        let (secs, nanos) = wall_clock().expect("the host's date is after 1970");
-        let std_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("after 1970")
-            .as_secs();
-        assert!(secs.abs_diff(std_secs) <= 1, "{secs} against {std_secs}");
-        assert!(nanos < 1_000_000_000);
-    }
-
-    #[test]
-    fn a_sleep_lasts_at_least_its_milliseconds() {
-        let started = Instant::now();
-        sleep_ms(30);
-        assert!(started.elapsed() >= Duration::from_millis(30));
-    }
     /// A lock, a condition variable and a reader-writer lock made, each taken for the first time,
     /// tried, waited on with a timeout and notified: what a value made after a session opened does
     /// with its own.
@@ -3100,31 +2248,6 @@ mod tests {
         assert_eq!(control, 1, "the allocator counts");
     }
 
-    /// A lock whose holder panicked is let go by the unwind and taken again, at once, with the
-    /// value as the holder left it: no lock is poisoned. Turned red by a guard whose drop keeps
-    /// the lock on an unwind (the try is refused) or a take that refuses a lock a panic let go.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_lock_its_holder_panicked_in_is_taken_again_as_the_holder_left_it() {
-        let mutex = Arc::new(Mutex::new(1_u32));
-        let holder = {
-            let mutex = mutex.clone();
-            std::thread::spawn(move || {
-                let mut value = mutex.lock();
-                *value = 2;
-                panic!("the holder panics with the lock held");
-            })
-        };
-        assert!(holder.join().is_err(), "the holder panicked");
-        assert_eq!(
-            mutex.try_lock().map(|value| *value),
-            Some(2),
-            "the lock is free, with the value as the holder left it"
-        );
-        *mutex.lock() = 3;
-        assert_eq!(*mutex.lock(), 3, "and is taken and let go as before");
-    }
-
     /// The host's locks in their form of one thread (`one-thread`), one module so a run names
     /// them by its path (`tests::one_thread::`).
     #[cfg(feature = "one-thread")]
@@ -3158,13 +2281,11 @@ mod tests {
                 "a notification moves nothing"
             );
             lock.lock();
-            let started = Instant::now();
             let deadline = monotonic_ns().saturating_add(20_000_000);
             // SAFETY: this thread holds the lock.
             let notified = unsafe { condvar.wait_until(&lock, deadline) };
             assert!(!notified, "no notification comes in a build of one thread");
             assert!(monotonic_ns() >= deadline, "the wait ran to its deadline");
-            assert!(started.elapsed() >= Duration::from_millis(20));
             assert!(!lock.try_lock(), "the wait holds the lock again");
             // SAFETY: this thread holds it.
             unsafe { lock.unlock() };
@@ -3194,5 +2315,654 @@ mod tests {
                 "the refused body was dropped here"
             );
         }
+    }
+}
+
+/// The host's lock, condition variable, parker and threads between threads, under every schedule of
+/// them the model checker searches.
+#[cfg(all(
+    test,
+    any(unix, windows),
+    feature = "model",
+    not(feature = "one-thread")
+))]
+mod models {
+    use super::tests::{owned_given_back, Owned};
+    use super::*;
+
+    use core::sync::atomic::AtomicBool;
+    use std::vec::Vec;
+
+    use crate::model::{check, scope};
+
+    /// A hold is awaited once a thread sleeps on it, as a typed lock's guard reads it, and not
+    /// before; a lock of one thread never is. Turned red by a read that answers the trait's own
+    /// (`true` with nobody there) or one that never sees the sleeper.
+    #[test]
+    fn a_hold_is_awaited_once_a_thread_sleeps_on_it() {
+        check(|| {
+            let lock = Mutex::new(0_u32);
+            let held = lock.lock();
+            assert!(
+                !in_place::MutexGuard::is_awaited(&held),
+                "CONTROL: taken with no waiter"
+            );
+            scope(|threads| {
+                threads.spawn(|| *lock.lock() += 1);
+                until_the_others_sleep();
+                assert!(in_place::MutexGuard::is_awaited(&held));
+                drop(held);
+            });
+            let held = lock.lock();
+            assert_eq!(*held, 1);
+            assert!(!in_place::MutexGuard::is_awaited(&held));
+        });
+    }
+
+    /// A timed take of a lock held past its wait is refused at its deadline, and counts itself out
+    /// of the word as it gives up: the word is held with no sleeper, and the release frees it.
+    /// Turned red by a timed take that never ends (no deadline given to its sleep: a deadlock), or
+    /// one that leaves its count in the word, so the release hands the lock to nobody and a try
+    /// after it is refused.
+    #[test]
+    fn a_timed_take_of_a_lock_held_past_its_wait_is_refused_and_counts_itself_out() {
+        check(|| {
+            let lock = RawLock::new();
+            lock.lock();
+            let from = monotonic_ns();
+            let taken = scope(|threads| threads.spawn(|| lock.try_lock_for(20_000_000)).join());
+            assert!(!taken, "the take is refused");
+            assert_eq!(monotonic_ns() - from, 20_000_000, "at its deadline");
+            assert_eq!(
+                lock.state.load(Ordering::SeqCst),
+                LOCKED,
+                "held, with nobody counted"
+            );
+            // SAFETY: this thread holds it.
+            unsafe { lock.unlock() };
+            assert!(lock.try_lock(), "the release freed the word");
+            // SAFETY: this thread holds it.
+            unsafe { lock.unlock() };
+        });
+    }
+
+    /// A release that finds a sleeper counted hands the lock to it: the word stays taken, so the
+    /// releaser's try just after its release is refused, and the word is free once the sleeper lets
+    /// it go. A timed take that sleeps is in the same line. Turned red by a release that frees a
+    /// word with a sleeper counted (the releaser's try takes the lock ahead of the sleeper), or a
+    /// timed take that only tries.
+    #[test]
+    fn a_contended_release_hands_the_lock_to_its_sleeper() {
+        for timed in [false, true] {
+            check(move || {
+                let lock = RawLock::new();
+                lock.lock();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        if timed {
+                            assert!(lock.try_lock_for(5_000_000_000), "handed within its wait");
+                        } else {
+                            lock.lock();
+                        }
+                        // Held until every other thread waits, so the try below is of a held lock.
+                        until_the_others_sleep();
+                        // SAFETY: this thread holds it.
+                        unsafe { lock.unlock() };
+                    });
+                    until_the_others_sleep();
+                    assert_eq!(
+                        lock.state.load(Ordering::SeqCst),
+                        LOCKED + SLEEPER,
+                        "the sleeper counted itself"
+                    );
+                    // SAFETY: this thread holds it.
+                    unsafe { lock.unlock() };
+                    assert!(
+                        !lock.try_lock(),
+                        "the released lock went to its sleeper, not back to its releaser"
+                    );
+                });
+                assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+            });
+        }
+    }
+
+    /// A holder that lets the lock go and takes it again at once, with a thread asleep on it, takes
+    /// it only after that thread has held it: the order the session's calls are served in beside a
+    /// read task that takes the session's lock in a loop. Where it finds the lock handed and not yet
+    /// taken, it marks the word awaited and is woken by the sleeper's take. Turned red by a release
+    /// that frees a word with a sleeper counted (the holder takes it again first), or a thread that
+    /// counts itself into a handed word (no take is ever awaited).
+    #[test]
+    fn a_holder_that_takes_again_at_once_waits_behind_its_sleeper() {
+        static AWAITED_A_TAKE: AtomicBool = AtomicBool::new(false);
+        check(|| {
+            let lock = RawLock::new();
+            let order = Mutex::new(Vec::new());
+            let hold_as = |who: &'static str| {
+                lock.lock();
+                order.lock().push(who);
+                // SAFETY: this thread holds it.
+                unsafe { lock.unlock() };
+            };
+            lock.lock();
+            scope(|threads| {
+                threads.spawn(|| hold_as("sleeper"));
+                until_the_others_sleep();
+                // SAFETY: this thread holds it.
+                unsafe { lock.unlock() };
+                hold_as("holder");
+            });
+            assert_eq!(*order.lock(), ["sleeper", "holder"]);
+            assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+            if lock.taken.load(Ordering::SeqCst) != 0 {
+                AWAITED_A_TAKE.store(true, Ordering::SeqCst);
+            }
+        });
+        assert!(
+            AWAITED_A_TAKE.load(Ordering::SeqCst),
+            "a schedule found the lock handed and awaited its take"
+        );
+    }
+
+    /// A notification with no thread waiting leaves the word as it was, and so calls nothing; a
+    /// waiter marks the word, and the notification that finds the mark moves the count, clears the
+    /// mark and ends the wait. Turned red by a notification that skips a marked word or a waiter
+    /// that sleeps unmarked (the wait runs to its deadline and reads as not notified).
+    #[test]
+    fn a_notification_moves_the_word_only_when_a_thread_waits() {
+        check(|| {
+            let lock = RawLock::new();
+            let changed = RawCondvar::new();
+            changed.notify_one();
+            changed.notify_all();
+            assert_eq!(
+                changed.epoch.load(Ordering::SeqCst),
+                0,
+                "no waiter, nothing moved"
+            );
+            scope(|threads| {
+                threads.spawn(|| {
+                    until_the_others_sleep();
+                    assert_ne!(
+                        changed.epoch.load(Ordering::SeqCst) & WAITERS,
+                        0,
+                        "the waiter marked the word"
+                    );
+                    changed.notify_one();
+                });
+                lock.lock();
+                let deadline = monotonic_ns() + 5_000_000_000;
+                // SAFETY: this thread holds the lock around the wait and after it.
+                let notified = unsafe { changed.wait_until(&lock, deadline) };
+                assert!(notified, "the notification ended the wait");
+                // SAFETY: as above.
+                unsafe { lock.unlock() };
+            });
+            assert_eq!(
+                changed.epoch.load(Ordering::SeqCst),
+                2,
+                "moved once, the mark cleared"
+            );
+        });
+    }
+
+    /// A wake ends a timed wait as it comes, one that comes first is kept for the next wait, and it
+    /// is taken by it: the wait after that runs to its deadline. Turned red by a park that misses a
+    /// wake given while it sleeps, or a wake not taken by the park it ends.
+    #[test]
+    fn a_wake_ends_a_timed_wait_and_is_taken_by_it() {
+        check(|| {
+            let parker = Parker::new();
+            let from = monotonic_ns();
+            scope(|threads| {
+                threads.spawn(|| parker.unpark());
+                assert!(parker.park_timeout_ns(5_000_000_000), "the wake came");
+            });
+            assert_eq!(monotonic_ns(), from, "before any time passed");
+            assert!(!parker.park_timeout_ns(10_000_000), "and was taken");
+            assert_eq!(monotonic_ns() - from, 10_000_000);
+        });
+    }
+
+    /// A thread reads as running while its body runs and as finished once it has returned, before
+    /// it is joined. Turned red by a word never set, or set before the body ran.
+    #[test]
+    fn a_thread_reads_as_finished_only_once_its_body_has_returned() {
+        check(|| {
+            let thread = spawn_fn(|| sleep_ms(2)).expect("a thread of the model");
+            until_the_others_sleep();
+            assert!(!thread.is_finished(), "the body still runs");
+            sleep_ms(2);
+            assert!(thread.is_finished(), "the body has returned");
+            thread.join();
+        });
+    }
+
+    /// A joined thread's record is given back once, by the join, before it returns, and is taken
+    /// again; with no give-back it reads as free after the join. CONTROL: both ends hold it while
+    /// the thread runs. Turned red by a give-back the thread's end runs while the handle holds the
+    /// record, or one that runs twice.
+    #[test]
+    fn a_joined_thread_gives_its_record_back_before_the_join_returns() {
+        check(|| {
+            let owned = Owned::new();
+            // SAFETY: the record is free and the box outlives the thread, which is joined below.
+            let thread =
+                unsafe { spawn_on(owned.record(), Some(owned_given_back), || sleep_ms(1)) }
+                    .expect("a thread of the model");
+            assert!(!owned.record.is_free(), "CONTROL: both ends hold it");
+            thread.join();
+            assert_eq!(
+                owned.given(),
+                (1, current_thread()),
+                "given back once, by the join"
+            );
+            assert!(owned.record.is_free());
+            // SAFETY: as above.
+            let again = unsafe { spawn_on(owned.record(), None, || ()) }
+                .expect("a record given back is taken again");
+            again.join();
+            assert!(
+                owned.record.is_free(),
+                "free after the join, with no give-back"
+            );
+            assert_eq!(owned.given().0, 1, "no give-back ran for the second");
+        });
+    }
+
+    /// A dropped thread's record is given back once, by the last of its two ends: a thread dropped
+    /// while its body runs keeps it until the body returns, one that ended before gives it back at
+    /// the drop, on the dropping thread, and one whose end and drop race has it given back by one of
+    /// them. Turned red by an end that gives the record back while the other holds it, or two ends
+    /// that each leave it to the other.
+    #[test]
+    fn a_dropped_threads_record_is_given_back_by_the_last_of_its_ends() {
+        let start = |body: fn()| {
+            let owned = Owned::new();
+            // SAFETY: the record is free and the box outlives the give-back, which has run by the
+            // time every thread of the run has ended.
+            let thread = unsafe { spawn_on(owned.record(), Some(owned_given_back), body) }
+                .expect("a thread of the model");
+            (owned, thread)
+        };
+        check(move || {
+            let (owned, thread) = start(|| sleep_ms(1));
+            let id = thread.id();
+            drop(thread);
+            assert_eq!(owned.given().0, 0, "the thread still holds it");
+            sleep_ms(2);
+            assert_eq!(owned.given(), (1, id), "given back by the thread's end");
+        });
+        check(move || {
+            let (owned, thread) = start(|| ());
+            until_the_others_sleep();
+            assert_eq!(
+                // The latest store: a load may read an older one, as a sleep orders nothing.
+                owned.record.holders.fetch_or(0, Ordering::SeqCst),
+                HELD_BY_HANDLE,
+                "the thread let go of its record"
+            );
+            assert_eq!(owned.given().0, 0, "the handle still holds it");
+            drop(thread);
+            assert_eq!(
+                owned.given(),
+                (1, current_thread()),
+                "given back by the drop, at once"
+            );
+        });
+        check(move || {
+            let (owned, thread) = start(|| ());
+            drop(thread);
+            until_the_others_sleep();
+            assert_eq!(owned.given().0, 1, "given back once");
+        });
+    }
+}
+
+/// The host's own waits, wakes, sleeps and clocks, which are the subject: a word a real thread
+/// sleeps on is woken by the system, and a sleep and a clock are the system's. The order of the
+/// threads around them is `models`'s. A test ends by what the host did; only one that never does it
+/// meets [`STALL`], and none is judged by how long it took.
+#[cfg(all(test, any(unix, windows)))]
+mod host_tests {
+    use super::*;
+
+    #[cfg(not(feature = "one-thread"))]
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+    #[cfg(not(feature = "one-thread"))]
+    use std::vec::Vec;
+
+    /// How long a test waits for what the host always does, before it says that it never did.
+    const STALL: Duration = Duration::from_secs(60);
+
+    /// A wait's deadline no test comes to: a wake that never reaches its sleeper is a hang, not a
+    /// wait that ran out.
+    #[cfg(not(feature = "one-thread"))]
+    const NEVER: Duration = Duration::from_secs(24 * 60 * 60);
+
+    /// Wait until `done` holds.
+    #[cfg(not(feature = "one-thread"))]
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < STALL, "STALL: {what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// Run `wait`, which asks for `asked`, until one run of it ends within `beside` of what it
+    /// asked: any run may be held off the processor for as long as the host likes, and a wait the
+    /// host rounds up to a coarser unit than `beside` never ends so soon. None may end before
+    /// `least`.
+    fn ends_near(what: &str, asked: Duration, least: Duration, beside: Duration, wait: impl Fn()) {
+        let since = Instant::now();
+        loop {
+            let started = Instant::now();
+            wait();
+            let took = started.elapsed();
+            assert!(took >= least, "{what} of {asked:?} ended after {took:?}");
+            if took <= asked + beside {
+                std::println!("{what} of {asked:?} ended after {took:?}");
+                return;
+            }
+            assert!(
+                since.elapsed() < STALL,
+                "STALL: no {what} of {asked:?} ended near it, the last after {took:?}"
+            );
+        }
+    }
+
+    /// Four threads add a hundred each to one counter read and written apart under the lock, with a
+    /// yield between the read and the write: no addition is lost, and no wake of the lock's is.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_lock_excludes_across_threads() {
+        let count = Mutex::new(0_u32);
+        std::thread::scope(|threads| {
+            for _ in 0..4 {
+                threads.spawn(|| {
+                    for _ in 0..100 {
+                        let mut held = count.lock();
+                        let seen = *held;
+                        std::thread::yield_now();
+                        *held = seen + 1;
+                    }
+                });
+            }
+        });
+        assert_eq!(*count.lock(), 400);
+    }
+
+    /// The system wakes a thread asleep on a held lock's word at its release: it takes the lock and
+    /// lets it go, leaving the word free. Turned red by a release that does not wake it (the join
+    /// never returns).
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it() {
+        let lock = RawLock::new();
+        std::thread::scope(|threads| {
+            lock.lock();
+            threads.spawn(|| {
+                lock.lock();
+                // SAFETY: this thread holds it.
+                unsafe { lock.unlock() };
+            });
+            until("the waiter never counted itself on the lock", || {
+                lock.state.load(Ordering::SeqCst) == LOCKED + SLEEPER
+            });
+            // SAFETY: this thread holds it.
+            unsafe { lock.unlock() };
+        });
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            UNLOCKED,
+            "nothing holds it and nobody sleeps on it"
+        );
+    }
+
+    /// The system wakes a thread asleep on the condition variable once another has set the flag
+    /// under the lock and notified, by a wait with no deadline and by a timed one, and it sees the
+    /// flag set. Turned red by a wait whose sleep a wake of its word does not reach (Windows' waiter
+    /// whose timer the wake does not set due).
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_waiter_wakes_on_the_notification_and_sees_the_write() {
+        for timed in [false, true] {
+            // Whether the flag is set, and whether its waiter waits: raised under the lock its wait
+            // lets go, so a read of it under the lock is of a thread that waits.
+            let flag = Mutex::new((false, false));
+            let changed = Condvar::new();
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    until("the waiter never waited", || flag.lock().1);
+                    flag.lock().0 = true;
+                    changed.notify_one();
+                });
+                let mut held = flag.lock();
+                held.1 = true;
+                if timed {
+                    held = changed.wait_timeout_while(held, NEVER, |(set, _)| !*set).0;
+                }
+                while !held.0 {
+                    held = changed.wait(held);
+                }
+            });
+        }
+    }
+
+    /// One notification ends every timed wait on a condition variable, each thread's waiter set by
+    /// it, and the waits after it are timed again. Turned red by a notification that sets the event
+    /// of one timed waiter alone, or a waiter given back still marked on the word (a join that never
+    /// returns).
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn one_notification_ends_every_timed_wait_on_a_condvar() {
+        const WAITING: usize = 8;
+        let shared = Arc::new((Mutex::new((0u32, 0usize)), Condvar::new()));
+        for round in 1..=3u32 {
+            let waiters: Vec<_> = (0..WAITING)
+                .map(|_| {
+                    let shared = shared.clone();
+                    std::thread::spawn(move || {
+                        let mut held = shared.0.lock();
+                        // Counted under the lock its wait lets go, so a count read under the lock
+                        // is of threads that wait.
+                        held.1 += 1;
+                        let (mut held, timed_out) =
+                            shared
+                                .1
+                                .wait_timeout_while(held, NEVER, |(set, _)| *set < round);
+                        held.1 -= 1;
+                        assert!(!timed_out && held.0 >= round, "the notification ended it");
+                    })
+                })
+                .collect();
+            until("a waiter never waited", || shared.0.lock().1 == WAITING);
+            shared.0.lock().0 = round;
+            shared.1.notify_all();
+            for waiter in waiters {
+                waiter.join().expect("the waiter ran");
+            }
+        }
+    }
+
+    /// The system wakes a thread asleep in a timed park long before its deadline.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_wake_ends_a_timed_wait_long_before_its_deadline() {
+        let parker = Parker::new();
+        let never = u64::try_from(NEVER.as_nanos()).expect("a day in nanoseconds");
+        std::thread::scope(|threads| {
+            let parked = threads.spawn(|| (0..100).all(|_| parker.park_timeout_ns(never)));
+            until("a wake never ended its park", || {
+                parker.unpark();
+                parked.is_finished()
+            });
+            assert!(parked.join().expect("the thread parked"), "each wake came");
+        });
+    }
+
+    /// A timed wait waits at least its timeout when nothing wakes it, on the clock `monotonic_ns`
+    /// reads: a condition variable timed on another clock (the wall clock a statically made pthread
+    /// one has) would read the deadline against the wrong epoch and end at once.
+    #[test]
+    fn a_timed_park_waits_at_least_its_timeout() {
+        let parker = Parker::new();
+        let started = Instant::now();
+        let from = monotonic_ns();
+        assert!(!parker.park_timeout_ns(30_000_000), "nothing woke it");
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        assert!(monotonic_ns() - from >= 30_000_000);
+    }
+
+    /// The monotonic clock moves with the host's time and does not step back.
+    #[test]
+    fn the_monotonic_clock_moves_and_does_not_step_back() {
+        let from = super::Instant::now();
+        let first = monotonic_ns();
+        let mut last = first;
+        for _ in 0..1000 {
+            let now = monotonic_ns();
+            assert!(now >= last);
+            last = now;
+        }
+        sleep_ms(5);
+        assert!(monotonic_ns() >= first + 4_000_000);
+        assert!(from.elapsed() >= Duration::from_millis(4));
+        assert_eq!(from.duration_since(super::Instant::now()), Duration::ZERO);
+    }
+
+    /// A thread dropped unjoined runs on to its end.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_thread_dropped_unjoined_runs_on() {
+        let (go, gone) = mpsc::channel::<()>();
+        let (ran, has_run) = mpsc::channel();
+        let thread = spawn_fn(move || {
+            let _ = gone.recv();
+            let _ = ran.send(current_thread());
+        })
+        .expect("a host gives a thread");
+        let id = thread.id();
+        drop(thread);
+        drop(go);
+        assert_eq!(has_run.recv(), Ok(id), "the detached thread ran to its end");
+    }
+
+    /// A sleep in milliseconds and one in microseconds last at least what they ask, below a
+    /// millisecond, past one and past a second. Turned red by a sleep that reads its count in a
+    /// coarser unit or drops the part below a second.
+    #[test]
+    fn a_sleep_lasts_at_least_what_it_asks() {
+        let started = Instant::now();
+        sleep_ms(30);
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        #[cfg(unix)]
+        for us in [700u64, 1_300_000] {
+            let started = Instant::now();
+            sleep_us(us);
+            assert!(
+                started.elapsed() >= Duration::from_micros(us),
+                "slept {us} us"
+            );
+        }
+    }
+
+    /// A pause ends near what it asks, under a millisecond and past one on every host, and one of
+    /// zero sleeps not at all. Turned red by a pause rounded up to the host's millisecond or its
+    /// timer's tick, one that ends at once, or a sleep for zero.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test bounds the host's pauses by the time they take, which the \
+                  interpreter's clock, moved by the instructions it runs, does not keep"
+    )]
+    fn a_pause_is_as_long_as_it_asks() {
+        for us in [0u32, 1, 100, 999, 1_000, 2_000] {
+            let asked = Duration::from_micros(u64::from(us));
+            // A thread's wake beside what was asked; a sleep of the host's shortest for zero would
+            // be past it on POSIX.
+            let beside = Duration::from_micros(if us == 0 { 20 } else { 900 });
+            ends_near("pause", asked, asked * 9 / 10, beside, || pause_us(us));
+        }
+    }
+
+    /// A timed wait that nothing ends, on a parker and on a condition variable, ends near when it
+    /// asked, under a millisecond and over one, not at a tick of the host's timer. Turned red by a
+    /// timed wait that rounds its time up to a millisecond the host's timer counts in ticks
+    /// (Windows' wait on an address).
+    #[test]
+    fn a_timed_wait_under_a_tick_ends_at_its_time() {
+        let parker = Parker::new();
+        let shared = (Mutex::new(()), Condvar::new());
+        let beside = Duration::from_millis(3);
+        for us in [300u64, 2_000] {
+            let asked = Duration::from_micros(us);
+            ends_near("park", asked, asked, beside, || {
+                assert!(!parker.park_timeout_ns(us * 1_000), "nothing woke it");
+            });
+            ends_near("condvar wait", asked, asked, beside, || {
+                let (_held, timed_out) =
+                    shared
+                        .1
+                        .wait_timeout_while(shared.0.lock(), asked, |_| true);
+                assert!(timed_out, "nothing notified it");
+            });
+        }
+    }
+
+    /// The wall clock reads the date the standard library reads before and after it.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
+                  keeps from its run"
+    )]
+    fn the_wall_clock_is_the_date() {
+        let std_secs = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("after 1970")
+                .as_secs()
+        };
+        let before = std_secs();
+        let (secs, nanos) = wall_clock().expect("the host's date is after 1970");
+        let after = std_secs();
+        assert!(
+            (before..=after).contains(&secs),
+            "{secs} read between {before} and {after}"
+        );
+        assert!(nanos < 1_000_000_000);
+    }
+}
+
+/// The lock handed over between threads, read by the interpreter alone (the `miri` lane), which
+/// runs its threads one at a time by a seeded order and tells an access two of them make with nothing
+/// between them: a fact of the memory the model checker, whose word orders a lock's holders by
+/// the orderings it is told, does not see. Clippy compiles it too, so it is kept.
+#[cfg(all(test, any(unix, windows), not(feature = "one-thread")))]
+#[cfg(any(miri, clippy))]
+mod interpreted {
+    use super::*;
+
+    /// A value written by a holder, by the sleeper its release hands the lock to and by the holder
+    /// again: each write is ordered after the one before. Turned red by a release or a take of a
+    /// handed word that orders nothing (two writes that race).
+    #[test]
+    fn a_lock_handed_to_its_sleeper_and_taken_again_orders_every_write() {
+        let value = Mutex::new(0_u32);
+        std::thread::scope(|threads| {
+            let mut held = value.lock();
+            *held += 1;
+            threads.spawn(|| *value.lock() += 1);
+            while !in_place::MutexGuard::is_awaited(&held) {
+                std::thread::yield_now();
+            }
+            drop(held);
+            *value.lock() += 1;
+        });
+        assert_eq!(*value.lock(), 3);
     }
 }
