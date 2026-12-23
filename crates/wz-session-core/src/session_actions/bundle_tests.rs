@@ -4985,10 +4985,10 @@ mod lent_frame_refusal {
 
     /// A put written from the head its publisher's plain way made leaves as the frame its parts
     /// make, for a QoS byte that rides and the one that does not, and its parts' writer does not
-    /// run; a head that does not name the key (another declaration) is not written, so the frame
-    /// is still the key's own, written from its parts. Turned red by a head written for a key it
-    /// does not name, by a head whose bytes differ from the writer's, or by a head the send is
-    /// handed and does not write.
+    /// run but for a put shorter than the head's word; a head that does not name the key (another
+    /// declaration) is not written, so the frame is still the key's own, written from its parts.
+    /// Turned red by a head written for a key it does not name, by a head whose bytes differ from
+    /// the writer's, or by a head the send is handed and does not write.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_written_from_its_head_is_the_frame_its_parts_make() {
@@ -5003,23 +5003,29 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
+        // A put shorter than its head's word is the direct writer's, and a longer one its head's
+        // one run: each payload with how often that writer runs.
+        const PAYLOADS: [(&[u8], usize); 2] = [(b"v", 1), (b"a payload", 0)];
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for qos in [
+        for (qos, (payload, direct)) in [
             crate::sample::QosLevel::DEFAULT,
             crate::sample::QosLevel::from_raw(0x1a),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|qos| PAYLOADS.map(|of| (qos, of)))
+        {
             let meta = crate::metadata::PushMetadata {
                 qos: Some(qos),
                 ..Default::default()
             };
             let with_head = |head| super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"v"),
+                value: crate::byte_run::RunRef::of(payload),
                 meta: &meta,
                 head,
             };
             let parts =
-                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+                one_frame(&|actions| actions.send_plain_put_qos(key, payload, Some(qos), send));
             let own = crate::lent_push::PutHead::new(7, qos).expect("a declared id");
             assert!(with_head(Some(own)).takes_head(key), "qos {:#04x}", qos.raw);
             let before = runs();
@@ -5034,7 +5040,12 @@ mod lent_frame_refusal {
                 "the head of the key, qos {:#04x}",
                 qos.raw
             );
-            assert_eq!(runs(), before, "the head is written, not the parts");
+            assert_eq!(
+                runs() - before,
+                direct,
+                "the head's writer, {} payload bytes",
+                payload.len()
+            );
             let other = crate::lent_push::PutHead::new(8, qos).expect("a declared id");
             assert!(
                 !with_head(Some(other)).takes_head(key),
@@ -5309,6 +5320,65 @@ mod lent_frame_refusal {
             }
             assert_eq!(frames(windowed, &headed), parts, "in a window {windowed}");
         }
+    }
+
+    /// Puts too long to share a batch are each laid once in a stream of them: the batch a put does
+    /// not fit is told so by the put's length, and the put is laid in the next one. Turned red by a
+    /// full batch that lays the put out to find it does not fit, which leaves the same frames.
+    #[cfg(all(feature = "transport-batching", not(feature = "transport-stats")))]
+    #[test]
+    fn a_stream_of_long_puts_lays_each_of_them_once() {
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let meta = crate::metadata::PushMetadata::default();
+        let link = DryLink::of_width(4096, true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        let laid = || {
+            (
+                crate::lent_push::HEAD_RUNS.with(core::cell::Cell::get),
+                crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get),
+            )
+        };
+        const PUTS: usize = 8;
+        // Within the batch `params` negotiates, which would leave a longer put in fragments, and
+        // past what a batch holding another of it has left.
+        const LONG: &[u8] = &[0x5a; 900];
+        let before = laid();
+        actions.batch_start().expect("a window");
+        for _ in 0..PUTS {
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(LONG),
+                meta: &meta,
+                head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
+            };
+            assert!(parts.takes_head(key), "written from its head");
+            assert_eq!(
+                actions.send_push_qos(
+                    key,
+                    parts,
+                    super::super::SendAs {
+                        reliable: true,
+                        express: false,
+                        priority: Priority::DEFAULT,
+                    },
+                    crate::session_actions::EgressAsk::Admission
+                ),
+                Some(Ok(()))
+            );
+        }
+        actions.batch_stop().expect("the window's end");
+        let frames = link.sent.lock().expect("the sends").len();
+        assert_eq!(frames, PUTS, "CONTROL: no two puts share a batch");
+        assert_eq!(laid(), (before.0 + PUTS, before.1), "{frames} frames");
     }
 
     /// A head whose QoS byte is not the put's is not written: the put leaves with its own QoS, as

@@ -1,0 +1,18 @@
+title = "a publisher's bare put sent in its door's own frame"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc8-n-r-1223"
+change = "Ibe68a7ba6fc29abe0aaa1d90c3d813c1d87575e7"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# Step R of LC-8. A put with no options tries its publisher's kept plan in z_publisher_put, its
+# payload read where the program holds it, so write_family's six pushes, its source and options on
+# the stack and take_moved_bytes's copy of the payload are not made for it. The family's body no
+# longer asks for the plan: no other door could reach it there.
+# Stores of the 8 B put, counted by instruction in the client image's code (3fd6b042758): 22 to 9
+# where the payload is owned and holds no block, 23 to 7 where it is borrowed, so -13 to -16;
+# estimated -10. The processor's count and the images are read with step N, in its row.
+deletes = ["write_family's kept plan", "take_moved_bytes of a put sent from a kept plan"]
+after = ["LC-6"]
