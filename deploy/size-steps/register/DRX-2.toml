@@ -8,7 +8,7 @@ families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-1"]
-# Judged on instructions: stage D of a key's record from 387 to 275 in undecl/pub (E, note 5.1), and
+# Judged on instructions: stage D of a key's record from 387 to 275 in undecl/pub (E, 112, note 5.1), and
 # as much of the key's record in the other four cases. It takes DRX-1's arm out again, and has that
 # step's +112 in pdef to pay back.
 estimate = [0, 150]

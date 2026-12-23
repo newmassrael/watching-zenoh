@@ -183,7 +183,7 @@ undecl/qbl went from 11,447 to 8,874 against 12,637, and was won before. Put, ge
 move, open and recover moved by 34 at most, and the stack's peaks did not move.
 
 Its bytes, `213a87102fc` against the same base (M; the commits after it change no code): nostd +16
-and pdef +112 of flash, RAM +0 in both. api and ship were not read when this was written. DRX-2,
+pdef +112 and api +48 of flash, RAM +0 in all three. ship was not read when this was written. DRX-2,
 which takes the arm out again, has the 112 to pay back.
 
 **Stage E is gone from all five cases, not from three.** decl/sub and undecl/sub fell as much as
@@ -201,37 +201,40 @@ What is left to come, with the targets of section 4 (E):
 | the wake's half may cost at most | 5,628 | 6,494 | 5,320 | 3,501 | 2,786 |
 
 - **This lane alone wins decl/qbl**, and no other of the five.
+- Line 2 is the estimate from before IDLE-1. 5.1 replaces it for undecl/pub; the other four cells
+  were not counted again.
 - -1,912 is `rx-session.md`'s estimate for receive/8: -1,362 of the turn and -550 of the link's
   read. Those are the receiving session's and the link's lanes', and it is not measured. With it and
   DRX-1 alone four cells win: 7,651, 7,379, 6,953 and 4,183. undecl/pub does not.
 
 ### 5.1 undecl/pub is not proved
 
-| undecl/pub | total | margin |
-|---|---:|---:|
-| with DRX-1 (M) | 5,588 | -2,047 |
-| and -1,912 of the wake's half (E) | 3,676 | -135 |
-| and DRX-2 with 2b, -213 (E) | 3,463 | 78 |
-| and DRX-4, -67 (E) | 3,396 | 145 |
+| undecl/pub | whose | takes | total | margin |
+|---|---|---:|---:|---:|
+| with DRX-1 (M) | this lane | | 5,588 | -2,047 |
+| IDLE-1, a step that finds nothing ends at one word, at 325 (E) | receiving session | 843 | 4,745 | -1,204 |
+| DRX-2 and DRX-2b (E) | this lane | 213 | 4,532 | -991 |
+| one-read 4, rxs-L1, rxs-L2 (E) | receiving session, link | 742 | 3,790 | -249 |
+| one-read 5, on the step that has work (E) | receiving session | 690 | 3,100 | 441 |
 
-DRX-2 and 2b turn the cell, by 78. An error of 4% in the -1,912 takes that away, and of 8% takes the 145.
-DRX-4 waits for SCE, so 78 is the margin to plan by. Their 213 is these two:
+The margin is 12% of the reference. The cell is won though the four estimates together, 2,488, fall
+17% short, and lost at 18%. All but DRX-1 is estimated, so it is not written down as won. Three things
+the table does not hold:
 
-- `DirectSink::declare` builds a `TokenRoom` (a key's row and the token's news) for every Declare,
-  and reads its answer after. A key's record is no token. C goes from 181 to 80 without it.
-- `dispatch_declare_record` runs the token's plane, the id spaces and the remote table's match after
-  the alias is unbound. None has work for a key's record. D goes from 387 to 275 without them.
+- The operation holds one step that finds nothing, 1,168 now (M). IDLE-1 is what brings it to 325.
+- The link's 742 is taken at what a received sample pays. A declaration reads two units here, not one.
+- `rxs-4a-1223` measured 116 more a received sample than main (M). Unless a later step gives that
+  back, it comes off the margin.
 
-No other body was found. **The record's half cannot prove this cell.** What stays of it is the walk
-(130), the read (270) and the unbind (at most 235), 635 with no hand at all, against zenoh-pico's 751
-for its whole half. That floor would leave a margin of 265.
+DRX-4 would take 67 more, and waits for SCE. This lane's 213 is these two:
 
-So the margin has to come from the wake's half, 4,553 now against zenoh-pico's 1,163. With DRX-2 it
-must drop by 1,834. For the cell to win though the estimate falls 10% short, a drop of 2,038 has to
-be planned, to 2,515; at 20% short 2,293, to 2,260. That is 126 and 381 more than the -1,912. Its largest
-bodies in this case, by their own cost before DRX-1 (M): `seat_wait` 726, `row_turn` 340, `pump` 334,
-`StreamFlow::receive` 228, `take_input` 217, `step_reported` 210, `zext_session_step` 200,
-`wait_ready` 176, `rows_due_us` 156.
+- **DRX-2, 112.** `dispatch_declare_record` ran the token's plane, the id spaces and the remote
+  table's match after the alias was unbound. None has work for a key's record. D goes from 387 to 275.
+- **DRX-2b, 101.** `DirectSink::declare` builds a `TokenRoom` (a key's row and the token's news) for
+  every Declare, and reads its answer after. A key's record is no token. C goes from 181 to 80.
+
+No other body was found in the record's half. What stays of it is the walk (130), the read (270) and
+the unbind (at most 235): 635 with no hand at all, against zenoh-pico's 751 for its whole half.
 
 ### 5.2 Which let-go judges the filters
 
@@ -273,7 +276,7 @@ test. What the record says of the Interest it answers is read before the return.
 
 **DRX-2b. A Declare is handed by its kind once.** `DirectSink::declare` makes no `TokenRoom` for a
 key's record, and an entity's goes to its own table: `DeclKind::named_by` is not read in `lend_token`
-and again in `declarations_of_record`. Stage C. After `rxs-w1-1223`, which changes the same body.
+and again in `declarations_of_record`. Stage C. After `rxs-4a-1223`, which changes the same body.
 
 **DRX-3. The filters are met by the relation of facts.** `SessionTables::write_filters_meet` asks
 `keyexpr_intersects_text_with`, the body the subscribers' match has, and the general walk stays for a
@@ -293,7 +296,7 @@ legs.
 ### 6.1 The rows taken over
 
 - **rxs-T1** (`rx-session.md` 4.3) was taken over and is withdrawn above. `LG-2`, which it waited
-  for, stays `one-owner-1218`'s, and so does `LG-1`.
+  for, stays `one-owner-1218`'s. `LG-1` goes to the lane of the let-go's rows, which moves its owner.
 - **rxs-T3** (`rx-session.md` 4.3) is a step of the tables too, and is this note's DRX-3. Its row is
   on `rxs-w1-1223` and is not on main; its owner moves once that branch lands.
 
@@ -302,7 +305,7 @@ legs.
 | lane | branch | what it moves | order |
 |---|---|---|---|
 | DET, declaration fixes | `decl-fix-1223` | `engine.rs`, `session_tables/told.rs` | no file shared with DRX-1; either first |
-| DET, receive steps | `rxs-w1-1223` | `engine.rs`, `engine/direct.rs` | before DRX-2b, which changes `DirectSink::declare` |
+| DET, receive steps | `rxs-4a-1223` | `engine.rs`, `engine/direct.rs` | before DRX-2b, which changes `DirectSink::declare` |
 | RX | `rx-s2-1223` | `stream_link.rs` | no file shared |
 | GET | `gets4-1222` | `session_tables.rs` | before DRX-3 |
 
