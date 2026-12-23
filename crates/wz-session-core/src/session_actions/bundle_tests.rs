@@ -556,6 +556,72 @@ fn bundle() -> Bundle {
     (actions, link)
 }
 
+/// Parameters written where the kernel lies before it is made (`SessionCore::params_place`) are
+/// the kernel's own: the kernel made around them holds them as one made of the same parameters as
+/// a value does, and seeds its first sequence number from them. Turned red by `init_core` zeroing
+/// the kernel or writing its parameters again after they were laid, or by
+/// `KernelParams::lay` of written parameters laying anything.
+#[test]
+fn a_kernel_made_around_its_written_parameters_holds_them_as_a_value() {
+    fn stated() -> SessionInitParams {
+        SessionInitParams {
+            initial_sn: 7,
+            batch_size: 512,
+            ..params()
+        }
+    }
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+    let sink = || -> Arc<dyn BoxedLinkDriver + Send + Sync> { Arc::new(CountingLink::default()) };
+    let mut kernel =
+        core::mem::MaybeUninit::<super::SessionCore<PlainRuntime, StillClock>>::uninit();
+    let mut half = core::mem::MaybeUninit::<super::LinkState<PlainRuntime>>::uninit();
+    // SAFETY: the kernel's place is this test's, holding nothing, and reached by nothing else.
+    let written = unsafe { super::SessionCore::params_place(kernel.as_mut_ptr()) }.write(stated());
+    let in_place = Actions::build_placed(
+        <PlainRuntime as SessionRuntime>::place_link(sink()),
+        written,
+        StillClock,
+        |halves| {
+            // SAFETY: both places are this test's and apart; the kernel holds its parameters
+            // alone, laid there, and each half is read out once, whole.
+            let (half, kernel) = unsafe {
+                halves.write(half.as_mut_ptr(), kernel.as_mut_ptr());
+                (half.assume_init_read(), kernel.assume_init_read())
+            };
+            Ok::<_, HeapRefused>((Actions::hold_link(half)?, Actions::hold_core(kernel)?))
+        },
+    )
+    .expect("the heap has room");
+    let of_a_value = Actions::build(sink(), stated(), StillClock).expect("the heap has room");
+    assert_eq!(
+        (
+            of_a_value.core.params.initial_sn,
+            of_a_value.core.params.batch_size
+        ),
+        (7, 512),
+        "CONTROL: a kernel made of the parameters as a value holds them"
+    );
+    assert_eq!(
+        (
+            in_place.core.params.initial_sn,
+            in_place.core.params.batch_size
+        ),
+        (7, 512),
+        "the parameters written in place are the kernel's"
+    );
+    let first = |actions: &Actions| {
+        actions
+            .core
+            .tx
+            .mint(crate::qos::Priority::DEFAULT, true, crate::sn::Sn::MAX)
+    };
+    assert_eq!(
+        (first(&in_place), first(&of_a_value)),
+        (7, 7),
+        "the kernel seeds its first sequence number from the parameters it was made around"
+    );
+}
+
 /// [`bundle`] of a session made in the namespace `myns`, its ingress hashing under fixed keys.
 #[cfg(all(
     feature = "routing-namespace",

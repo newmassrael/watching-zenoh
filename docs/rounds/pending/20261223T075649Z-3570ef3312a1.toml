@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-8d: a link's parameters are written once, in the kernel's place of its row, instead of going down five calls as a value. A group's join writes its own over them there. This is a structural replacement step.
+'''
+changes = '''
+- wz-session-core: ValuePlace and ValueWritten in placed.rs; the kernel is made around its written parameters
+- wz-runtime-coop: RecordsPlace and RecordsWritten go; place_wire and place_actions take the place
+- wz-capi-coop: a link's making and a group's join write their parameters in place
+- deploy/size-steps/register/ST-8d.toml and docs/size/steps/open-in-place.md
+'''
+verification = '''
+- cargo test -p wz-capi-coop --all-features --lib at 983a1ab1784: 2290 passed, 8 failed, the 8 known heap tests
+- wz-session-core named tests: 2 passed; clippy of the four touched crates: 9 forms, exit 0
+- size-verdict at 983a1ab1784: nostd +32, pdef +176, api +224, ship +96, RAM +0 (structural step)
+- the stack frames are not measured yet
+'''
+carry = '''
+ST-8d2 follows: the two readings of a link's settings in one body, and the growth of place_group_link paid back.
+'''
