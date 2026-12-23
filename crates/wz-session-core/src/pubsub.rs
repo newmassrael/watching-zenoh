@@ -109,8 +109,6 @@ use crate::entity_ids::{EntityIdSource, OwnEntityIds};
 #[cfg(feature = "storage-profile")]
 #[allow(unused_imports)]
 use crate::held_list::HeldList;
-#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
-use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
 use crate::id_map::{IdRead, PeerAliasRow, PeerAliases, PeerIds};
 use crate::key_gate::{Admitted, ClassId, EntityId, EntityKind, KeyGate, KeyId, PeerOp, Refused};
@@ -145,11 +143,6 @@ use crate::wireexpr_resolve::resolve_wireexpr_in;
     feature = "interest-answer"
 ))]
 use crate::wireexpr_resolve::resolve_wireexpr_into_over;
-// R2385 — the DECLARED keyexpr's own scope has a rule of its own (the D_KEXPR
-// header has no mapping bit), and `absorb_declare` is its only caller here, so
-// this import carries that arm's gate rather than the wider `any(..)` above.
-#[cfg(all(feature = "alloc", feature = "codec-declare"))]
-use crate::wireexpr_resolve::resolve_declared_keyexpr_into_over;
 // R311y739 — the two-space PAIR is `alloc`-gated only: the `own_mapping_space`
 // field and the `mapping_spaces()` accessor exist in every `alloc` profile,
 // including one with no wire-dispatch consumer compiled in, whereas the
@@ -166,8 +159,6 @@ use crate::wireexpr_resolve::MappingSpaces;
 // profile's. A session in a slot installs none (its own space is read through the
 // slot's handle, which the registry does not take yet), and reads `M=0` aliases as
 // the relay face does.
-#[cfg(all(feature = "codec-declare", feature = "alloc"))]
-use crate::transport_profile::owned::DeclareOwnedVariant;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::SharedOwnMappingSpace;
 // R311gb (Track 2) — these wire-dispatch-supporting imports feed the
@@ -772,6 +763,15 @@ pub enum LinkKey<K> {
     /// meets it.
     PastBound,
 }
+
+// The one place a peer's key declaration is taken in: built where a form of it is, the owned one or
+// the one lent where its frame lies, so nothing that only they call is left without them.
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "storage-profile",
+    any(feature = "alloc", wz_lent_records)
+))]
+mod alias_absorb;
 
 // ARCHITECTURE section 9.2 -- the delivery of a Push the in-place receive path
 // lends ([`IterationEvent::InPlace`]).
@@ -2271,7 +2271,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             crate::driver_loop::RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
                 if let Some(declare) = record.lent_declare() {
-                    self.take_declare(keys, subs, declare);
+                    let _ = self.take_declare(keys, subs, declare);
                 }
                 0
             }
@@ -2287,7 +2287,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
     /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
     /// it resolve through. Any other declaration binds nothing here, and the session's own key
-    /// space is not read for it.
+    /// space is not read for it. Whether the Declare was a key's, which no plane after it reads.
     #[cfg(all(
         feature = "codec-declare",
         feature = "storage-profile",
@@ -2299,15 +2299,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
-    ) {
+    ) -> bool {
         use wz_codecs::declare::DeclareViewVariant as V;
         let body = &declare.view().body;
-        if matches!(
+        let of_key = matches!(
             body,
             V::CodecZenohDeclKexpr(_) | V::CodecZenohUndeclKexpr(_)
-        ) {
+        );
+        if of_key {
             self.absorb_declare_view(keys, body, subs.own_space().as_ref(), declare.sender());
         }
+        of_key
     }
 
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
@@ -4667,133 +4669,6 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming.own_zid.held()
     }
 
-    /// R121d — absorb a `Declare` envelope's inner body so the
-    /// peer mapping table tracks the peer's locally-declared
-    /// keyexpr aliases. Only `DeclKexpr` and `UndeclKexpr` are
-    /// processed; the other Declare sub-variants are routed to
-    /// their dedicated registries elsewhere in the runtime and
-    /// must not mutate the keyexpr table.
-    ///
-    /// R218 — every `DeclareVariant` arm is matched explicitly so
-    /// that adding a new arm in the upstream codec catalog
-    /// surfaces as a compile error here rather than a silent
-    /// miss. The intentional no-op arms cite the dedicated
-    /// registry that owns each Declare sub-type.
-    ///
-    /// R311gb (Track 2) — `all(codec-declare, alloc)`-gated: it mutates
-    /// the `alloc`-gated alias table via the `alloc`
-    /// `resolve_wireexpr`, so a `codec-declare`-without-`alloc` profile
-    /// elides it (its sole caller `dispatch` is already `alloc`-gated).
-    ///
-    /// S9a — a `DeclKexpr` for a NEW id with the alias table full, or at the quota
-    /// its creator stated ([`Self::limit_aliases_to`]), is REFUSED and
-    /// counted ([`Self::alias_refusals`]), never grown for: the alias is not
-    /// recorded, and a later message that names it resolves to nothing and is
-    /// dropped, which is what any message naming an id the peer never declared
-    /// has always been. A peer that re-declares an id it holds is replacing, and
-    /// needs no room.
-    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-    pub(crate) fn absorb_declare<O: Storage>(
-        &mut self,
-        keys: &P::Keys,
-        body: &DeclareOwnedVariant,
-        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
-    ) {
-        match body {
-            DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
-                // Resolve the declared keyexpr to a literal string,
-                // following the same composition rule as Push
-                // resolution (id==0 → suffix verbatim; id!=0 →
-                // table[id] + suffix). If the inner reference is
-                // unresolvable we skip — recording a partial entry
-                // would later mis-fire subscriber matches.
-                // R311y739 — the INNER reference resolves against both spaces
-                // (the peer may alias an id it learned from us), while the
-                // BINDING `d.id -> literal` goes into the peer's space and only
-                // there: `d.id` is a number the PEER minted. Bound to a `let`
-                // before the insert so the immutable spaces borrow ends first.
-                //
-                // R2385 — through `resolve_declared_keyexpr`, not
-                // `resolve_wireexpr_in`. Both spaces were already reachable
-                // here, but the ARM decided which one was read, and on
-                // `D_KEXPR` the arm is a decoder constant rather than a wire
-                // bit: bit 6 of that header is Reserved, so wz pinned the
-                // `WireexprLocal` (peer's-space) arm and a zenoh peer's scope —
-                // which names an id WE declared — resolved to nothing.
-                //
-                // S9a — resolved into a bounded buffer and bound from it, so
-                // the fixed backing does the whole absorb without the heap.
-                let mut frame = Default::default();
-                let literal = match resolve_declared_keyexpr_into_over(
-                    &d.keyexpr.body,
-                    self.naming.spaces(keys),
-                    own,
-                    crate::wireexpr_resolve::ComposeRoom::buffer(
-                        &mut self.compose,
-                        keys,
-                        &mut frame,
-                    ),
-                ) {
-                    Ok(Some(literal)) => literal,
-                    // Unresolvable, or too long for the table's text.
-                    Ok(None) | Err(_) => return,
-                };
-                // Past the quota or a row's text the alias is dropped; with no room where the rows
-                // keep their keys it is dropped and counted with the alias table's refusals, as
-                // zenoh-pico drops one its heap cannot hold.
-                let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
-                    Ok(text) => text,
-                    Err(crate::bounded::KeyUnkept::TooLong) => return,
-                    Err(crate::bounded::KeyUnkept::NoRoom) => {
-                        self.naming.count_alias_refused(keys);
-                        return;
-                    }
-                };
-                // A refusal, for want of room or past the quota, is counted by the
-                // table itself; the declaration that did not fit is dropped here, with
-                // the peer none the wiser.
-                self.naming.bind_alias(
-                    keys,
-                    crate::wire_id::declared_peer_key(d.id),
-                    crate::id_map::AliasRow::new(text),
-                );
-            }
-            DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
-                self.naming
-                    .unbind_alias(keys, crate::wire_id::declared_peer_key(u.id));
-            }
-            // DeclSubscriber / UndeclSubscriber are observed by
-            // `crate::declare::subscriber::DeclSubscriberRegistry`
-            // so the runtime can fire user callbacks on peer
-            // subscriber lifecycle — not a keyexpr-table concern.
-            DeclareOwnedVariant::CodecZenohDeclSubscriber(_)
-            | DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => {}
-            // DeclQueryable / UndeclQueryable are observed by
-            // `crate::declare::queryable::QueryableRegistry` so
-            // the runtime can fire user callbacks on peer
-            // queryable lifecycle — not a keyexpr-table concern.
-            DeclareOwnedVariant::CodecZenohDeclQueryable(_)
-            | DeclareOwnedVariant::CodecZenohUndeclQueryable(_) => {}
-            // DeclToken / UndeclToken are observed by
-            // `crate::declare::liveliness::TokenRegistry` for the
-            // peer liveliness layer — not a keyexpr-table concern.
-            DeclareOwnedVariant::CodecZenohDeclToken(_)
-            | DeclareOwnedVariant::CodecZenohUndeclToken(_) => {}
-            // DeclFinal is the terminator marker zenoh emits after
-            // an initial declaration burst. No side effects in
-            // this registry — the runtime's session glue tracks
-            // the marker separately if it cares about burst
-            // completion.
-            DeclareOwnedVariant::CodecZenohDeclFinal(_) => {}
-            // Default arm preserves an unknown wire tag for
-            // forward compatibility (codegen generates this for
-            // every variant-dispatch enum). The peer keyexpr
-            // table is by definition not affected by an unknown
-            // Declare sub-type.
-            DeclareOwnedVariant::Default { .. } => {}
-        }
-    }
-
     /// The key of every alias the peer declared ([`crate::wire_id::sender_peer_key`]), in no
     /// stated order.
     #[cfg(all(
@@ -4853,91 +4728,6 @@ impl<P: Storage> SubscriberPeer<P> {
             )
         })
     }
-
-    /// [`Self::absorb_declare`] for a `Declare` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]): the same two arms by the same rules, over the
-    /// declaration as it is decoded where its frame lies. The keyexpr a `DeclKexpr`
-    /// declares is resolved by the one rule both forms share
-    /// ([`crate::wireexpr_resolve::resolve_declared_keyexpr_view`]), into a
-    /// bounded buffer, so the slot profile absorbs an alias without the heap and
-    /// without the owned `DeclareOwned` it could not build. Every other arm is
-    /// another registry's, as in the owned form. The alias is bound and unbound under
-    /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
-    /// one peer of a link.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        wz_lent_records
-    ))]
-    pub(crate) fn absorb_declare_view<O: Storage>(
-        &mut self,
-        keys: &P::Keys,
-        body: &wz_codecs::declare::DeclareViewVariant<'_>,
-        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
-        sender: u64,
-    ) {
-        use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
-        match body {
-            DeclareVariant::CodecZenohDeclKexpr(d) => {
-                let key = crate::wire_id::declared_sender_peer_key(sender, d.id);
-                // One a group's member declared past those it may hold is refused as one the
-                // table has no room for is.
-                #[cfg(all(
-                    feature = "session-multicast",
-                    feature = "alloc",
-                    feature = "codec-frame",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                ))]
-                if crate::multicast_member_scope::past_member_keyexprs(key, self.alias_ids(keys)) {
-                    self.naming.count_alias_refused(keys);
-                    return;
-                }
-                let mut frame = Default::default();
-                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
-                    &d.keyexpr.body,
-                    self.naming.spaces(keys).from_sender(sender),
-                    own,
-                    crate::wireexpr_resolve::ComposeRoom::buffer(
-                        &mut self.compose,
-                        keys,
-                        &mut frame,
-                    ),
-                ) {
-                    Ok(Some(literal)) => literal,
-                    // Unresolvable, or too long for the table's text.
-                    Ok(None) | Err(_) => return,
-                };
-                // Past the quota or a row's text the alias is dropped; with no room where the rows
-                // keep their keys it is dropped and counted with the alias table's refusals, as
-                // zenoh-pico drops one its heap cannot hold.
-                let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
-                    Ok(text) => text,
-                    Err(crate::bounded::KeyUnkept::TooLong) => return,
-                    Err(crate::bounded::KeyUnkept::NoRoom) => {
-                        self.naming.count_alias_refused(keys);
-                        return;
-                    }
-                };
-                // A refusal is counted by the table itself, as for the owned form.
-                self.naming
-                    .bind_alias(keys, key, crate::id_map::AliasRow::new(text));
-            }
-            DeclareVariant::CodecZenohUndeclKexpr(u) => {
-                self.naming
-                    .unbind_alias(keys, crate::wire_id::declared_sender_peer_key(sender, u.id));
-            }
-            // The other arms are the dedicated registries', as in the owned form.
-            DeclareVariant::CodecZenohDeclSubscriber(_)
-            | DeclareVariant::CodecZenohUndeclSubscriber(_)
-            | DeclareVariant::CodecZenohDeclQueryable(_)
-            | DeclareVariant::CodecZenohUndeclQueryable(_)
-            | DeclareVariant::CodecZenohDeclToken(_)
-            | DeclareVariant::CodecZenohUndeclToken(_)
-            | DeclareVariant::CodecZenohDeclFinal(_)
-            | DeclareVariant::Default { .. } => {}
-        }
-    }
 }
 
 /// The peer's alias table lent its side's keys, to bind and unbind ([`PeerIds::lend`]): what the
@@ -4975,75 +4765,6 @@ impl<P: Storage> PeerNaming<P> {
                 keys,
                 crate::row_pool::PeerSlot::Aliases,
             )
-        }
-    }
-
-    /// Bind the peer's alias `id` to `row`, the table lent the side's keys for this bind alone.
-    /// Past the alias quota or the table's room it is refused and counted by the table; a group's
-    /// table holds the rows reserved for its members whatever one peer's quota and room.
-    #[cfg(feature = "codec-declare")]
-    fn bind_alias(&mut self, keys: &P::Keys, id: u64, row: PeerAliasRow<P>) {
-        self.names_changed();
-        let quota = self.alias_quota;
-        #[cfg(feature = "carries-multicast-declarations")]
-        if self.members_aliases != 0 {
-            let rows = usize::from(self.members_aliases);
-            // SAFETY: as `aliases_ref`'s.
-            let mut aliases = unsafe {
-                <PeerAliases<P> as PeerIds<PeerAliasRow<P>, P::Keys>>::lend(
-                    &mut self.aliases,
-                    keys,
-                    crate::row_pool::PeerSlot::Aliases,
-                )
-            };
-            let _ = crate::id_map::IdMap::bind_reserved(
-                &mut aliases,
-                id,
-                row,
-                |count| quota.admits(count),
-                rows,
-            );
-            return;
-        }
-        // SAFETY: as `aliases_ref`'s.
-        let _ = unsafe {
-            PeerIds::bind_lent(
-                &mut self.aliases,
-                keys,
-                crate::row_pool::PeerSlot::Aliases,
-                id,
-                row,
-                |count| quota.admits_in::<P>(count),
-            )
-        };
-    }
-
-    /// Unbind the peer's alias `id`, the table lent the side's keys for this alone.
-    #[cfg(feature = "codec-declare")]
-    fn unbind_alias(&mut self, keys: &P::Keys, id: u64) {
-        self.names_changed();
-        // SAFETY: as `aliases_ref`'s.
-        let _ = unsafe {
-            PeerIds::<PeerAliasRow<P>, P::Keys>::unbind_lent(
-                &mut self.aliases,
-                keys,
-                crate::row_pool::PeerSlot::Aliases,
-                id,
-            )
-        };
-    }
-
-    /// Count an alias refused before it reached the table, with what the table refuses.
-    #[cfg(feature = "codec-declare")]
-    fn count_alias_refused(&mut self, keys: &P::Keys) {
-        self.names_changed();
-        // SAFETY: as `aliases_ref`'s.
-        unsafe {
-            PeerIds::<PeerAliasRow<P>, P::Keys>::count_refused_lent(
-                &mut self.aliases,
-                keys,
-                crate::row_pool::PeerSlot::Aliases,
-            );
         }
     }
 
