@@ -3378,15 +3378,18 @@ help = "A droppable message that finds its conduit or its session held by anothe
 [[capability]]
 id = "dial-in-flight"
 kconfig = "WZ_CAP_DIAL_IN_FLIGHT"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's open connects and
+# Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico's open connects and
 # waits in one call, walking the resolver's addresses there, so a connect the other end is slow to
-# answer holds its caller and none is refused later. A behaviour of the cooperative engine's dial
-# (wz-runtime-coop's feature of the same name), not a door; the tokio engine's dials connect on its
-# own tasks whatever is named.
+# answer holds its caller and none is refused later. On in a zenoh-c build that names nothing: zenoh
+# connects a peer's endpoint on a task of its own (`zenoh/src/net/runtime/orchestrator.rs` @
+# `self.spawn_peer_connector(endpoint.clone()).await`), and zenoh-c's session is zenoh's. A
+# behaviour of the cooperative engine's dial (wz-runtime-coop's feature of the same name), not a
+# door; the tokio engine's dials connect on its own tasks whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = []
 help = "A dial that does not hold the session: a stream link's connect is begun without waiting and asked at each later step, and a connect refused once under way passes to the next address its host resolved to. Off, a dial connects and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open does, so a connect the other end does not answer holds the open or the redial for as long."
 
@@ -11487,6 +11490,12 @@ capability has only off.
 '''
 
 [policy.original_default]
+# zenoh connects on its async runtime, and a peer's connector runs behind its open on a task of its
+# own (`zenoh/src/net/runtime/orchestrator.rs` @
+# `self.spawn_peer_connector(endpoint.clone()).await`), so a connect the other end does not answer
+# holds no caller; zenoh-c's session is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
 zenoh-pico = "off"
 
 
