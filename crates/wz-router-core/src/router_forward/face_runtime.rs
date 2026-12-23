@@ -17,6 +17,7 @@ use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 #[cfg(feature = "shared-key-ids")]
 use super::face_key_form::FaceKeyForm;
+use super::face_marks::FaceMarks;
 use super::Zid;
 use crate::face_io::FaceIo;
 use crate::router_engine::RouterEngine;
@@ -30,19 +31,12 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// has room, so that a face that stopped reading costs the faces that do not feed it
     /// nothing (see [`egress`](super::egress)).
     pub(super) held: Queues<L>,
-    /// What this face, as a SOURCE, waits on while it is gated
-    /// ([`RouterInbound::read_gate`](crate::router_inbound::RouterInbound::read_gate)): the pass that
-    /// takes its last gate away wakes it, once, with a stored permit, and no other face's release
-    /// or link's room does.
-    pub(super) gate_wake: Arc<L::Wake>,
+    /// What outlives a guard of the tables, and may outlive the face: its gate's wake, the chains
+    /// being sent to it and the room its link told of.
+    pub(super) marks: Arc<FaceMarks<L::Wake>>,
     /// The ids this node gave the declarations it sent to the face, when the face keeps them by
     /// id ([`declaration_ids`](super::declaration_ids)).
     pub(super) declaration_ids: L::Lock<DeclarationIds>,
-    /// Whether a chain of fragments is being sent to this face, as a DESTINATION, off the
-    /// router's threads, in each lane ([`egress`](super::egress), indexed by `Lane::index`):
-    /// while it is, what is routed to the face in that lane is held behind it, so that it keeps
-    /// its place in the order.
-    pub(super) chain_in_flight: Arc<[core::sync::atomic::AtomicBool; 2]>,
     /// The key ids the face's link holds and how a key sent to the face is named, read once from
     /// the link and the peer's role as the face registers.
     #[cfg(feature = "shared-key-ids")]
@@ -70,12 +64,8 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
         Self {
             actions,
             held: Queues::default(),
-            gate_wake: Arc::new(L::wake_new()),
+            marks: Arc::new(FaceMarks::new(L::wake_new())),
             declaration_ids: L::mutex(DeclarationIds::default()),
-            chain_in_flight: Arc::new([
-                core::sync::atomic::AtomicBool::new(false),
-                core::sync::atomic::AtomicBool::new(false),
-            ]),
             #[cfg(feature = "shared-key-ids")]
             key_form,
             key_table,

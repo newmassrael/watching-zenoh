@@ -51,20 +51,14 @@ pub enum Written {
 #[derive(Clone, Debug)]
 pub struct AdminConfig {
     space: AdminConfigWriteSpace,
-    document: Json5Value,
     stated: Arc<AdminSpaceStatement>,
 }
 
 impl AdminConfig {
     /// The configuration of `space`, as its open stated it in `statement`.
     pub fn new(space: &AdminSpace, statement: AdminSpaceStatement) -> Self {
-        // The open rendered the document it had read, so it reads back; a statement of no
-        // document is the empty one.
-        let document =
-            json5::parse(&statement.config_json).unwrap_or_else(|_| Json5Value::Object(Vec::new()));
         Self {
             space: AdminConfigWriteSpace::new(&space.zid_hex, space.whatami.to_str()),
-            document,
             stated: Arc::new(statement),
         }
     }
@@ -109,19 +103,16 @@ impl AdminConfig {
         };
         let document = match body {
             AdminConfigWriteBody::Put(payload) => match core::str::from_utf8(payload) {
-                Ok(text) => inserted(&self.document, key, text),
+                Ok(text) => inserted(&self.stated.document, key, text),
                 Err(_) => return Written::NotUtf8,
             },
-            AdminConfigWriteBody::Del => removed(&self.document, key),
+            AdminConfigWriteBody::Del => removed(&self.stated.document, key),
         };
         let read = document.and_then(|document| {
-            AdminSpaceStatement::of_written(&document)
-                .map(|stated| (document, stated))
-                .map_err(|refused| refused.to_string())
+            AdminSpaceStatement::of_written(document).map_err(|refused| refused.to_string())
         });
         match read {
-            Ok((document, stated)) => {
-                self.document = document;
+            Ok(stated) => {
                 self.stated = Arc::new(stated);
                 Written::Applied
             }
@@ -303,7 +294,7 @@ mod tests {
     /// The configuration of a peer's space opened from `document`.
     fn config(document: &str) -> AdminConfig {
         let parsed = json5::parse(document).expect("json5");
-        let statement = AdminSpaceStatement::of_written(&parsed).expect("the reader takes it");
+        let statement = AdminSpaceStatement::of_written(parsed).expect("the reader takes it");
         let space = AdminSpace::new([0x11; 16], WhatAmI::Peer, "v", true, "null", "{}");
         AdminConfig::new(&space, statement)
     }
@@ -340,6 +331,30 @@ mod tests {
             stated.config_json
         );
         assert_eq!(AdminStated::of(&stated).metadata_json, r#"{"name":"b"}"#);
+    }
+
+    /// A secret the document states is held through a write to another key and answered to no query.
+    /// Turned red by a write that changes the document the queries are answered with.
+    #[test]
+    fn a_write_keeps_the_secret_no_query_is_answered_with() {
+        const ENDPOINT: &str = "tls/h:1#psk=0badc0de";
+        let mut config = config(&format!(
+            "{{ {WRITABLE}, connect: {{ endpoints: [\"{ENDPOINT}\"] }} }}"
+        ));
+        assert_eq!(put(&mut config, "metadata", "1"), Written::Applied);
+        let stated = config.statement();
+        assert_eq!(
+            stated.document.get("connect/endpoints"),
+            Some(&Json5Value::Array(alloc::vec![Json5Value::String(
+                ENDPOINT.to_string()
+            )]))
+        );
+        assert!(
+            stated.config_json.contains("tls/h:1#psk=<8 bytes>")
+                && !stated.config_json.contains("0badc0de"),
+            "{}",
+            stated.config_json
+        );
     }
 
     /// A put under sections the document does not state makes them. Turned red by a path walk that

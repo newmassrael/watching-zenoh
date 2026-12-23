@@ -730,8 +730,10 @@ fn a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no
         // Whether the read failed for a closed session, and the links held before and after it.
         let window: Arc<Mutex<Option<(bool, usize, usize)>>> = Arc::default();
         let into = window.clone();
-        *engine.takes.close_window.lock().unwrap() =
-            Some(Box::new(move |session: &dyn std::any::Any| {
+        engine
+            .takes
+            .close_window
+            .set(Box::new(move |session: &dyn std::any::Any| {
                 let session = session
                     .downcast_ref::<super::sim::SimEngine>()
                     .expect("the sim's session");
