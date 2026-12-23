@@ -732,6 +732,18 @@ impl OrderedFold for SelectionFold {
             .map_or_else(Default::default, |p| p.filter.moving_facts())
     }
 
+    /// The row plane judges the transport messages too, which a list given a
+    /// session late does carry, and of the grouping it reads for them only what
+    /// [`crate::filter::Filter::reads_zid`] and the moving facts name. With no
+    /// planes, a selector that was not asked says nothing of any row, and one
+    /// that was ambiguous is read again whenever the capture names another node.
+    fn regroups(&self) -> bool {
+        match &self.planes {
+            Some(planes) => !planes.filter.reads_zid(),
+            None => self.ambiguities.is_empty(),
+        }
+    }
+
     fn reads_tree(&self) -> bool {
         self.planes.as_ref().is_some_and(|p| p.filter.reads_tree())
     }
@@ -1239,7 +1251,10 @@ pub(crate) fn first_held(d: &crate::Dissection) -> Vec<u64> {
 /// The planes begin again from the first message when the capture is not the
 /// last one plus messages that sort after it (a list that left or appeared in
 /// front of another, a message decoded after a packet that followed it), when the
-/// session grouping or the capture's origin moved, when the selector or the
+/// session grouping moved for a row already judged (a session given to a list
+/// that already carried a network message, one that renumbers the others, or,
+/// under a selector with a `zid`, `zids` or `session` term, any node named), when
+/// the capture's origin moved, when the selector or the
 /// handle's list ids it is read against are other ones, and when what the planes
 /// keep that is not a row's (the exchanges still open) has outgrown what the
 /// lists hold (four entries per held message and a thousand more). A front trim
@@ -1263,9 +1278,13 @@ pub(crate) fn first_held(d: &crate::Dissection) -> Vec<u64> {
 /// closes or is displaced and reads as unclosed until then. So the rows asked
 /// again are the request rows of the exchanges that were open; every other row
 /// keeps the word it was given, which is the word a walk from the first message
-/// gives it. What can move every row (the grouping, a flow's zenoh word that a
-/// selector reads, a zid prefix that becomes ambiguous) begins the planes again,
-/// and then every row is compared, as it always was.
+/// gives it. A session that opens on a list whose rows so far are transport
+/// messages (its INITs, its OPENs) moves none of them, unless the selector reads
+/// the zids that handshake names, so the planes go on across every session a
+/// peer that reconnects opens. What can move a row already judged (any other
+/// change of the grouping, a flow's zenoh word that a selector reads, a zid
+/// prefix that becomes ambiguous) begins the planes again, and then every row
+/// is compared, as it always was.
 ///
 /// # A verdict can change after it is given, and this says which
 ///

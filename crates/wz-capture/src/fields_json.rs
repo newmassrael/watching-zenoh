@@ -394,10 +394,12 @@ pub fn fields_json_since_coordinated(
 /// So when the capture is a prefix-extension of the one the last call saw (see
 /// [`crate::Dissection`]'s ordering condition, held by the same check the census
 /// folds use but for one thing: a front trim does not end the prefix, see below),
-/// with the same session grouping and the same declaration text, no held row can
-/// read differently and the document says so without looking: there is nothing to
-/// compare. Any other state is compared, by writing every row once into a scratch
-/// and holding each digest against the one remembered.
+/// with the same session grouping, or one that only gave a session to flows
+/// that had carried no network message (every session that opens after another),
+/// and the same declaration text, no held row can read differently and the
+/// document says so without looking: there is nothing to compare. Any other state
+/// is compared, by writing every row once into a scratch and holding each digest
+/// against the one remembered.
 ///
 /// # A front trim, and what this memory is then
 ///
@@ -646,6 +648,12 @@ impl FieldsMemory {
     /// What this memory has done since it was made.
     pub fn stats(&self) -> FieldsStats {
         self.stats
+    }
+
+    /// The work of the exchange pairing this memory keeps, for a test.
+    #[cfg(test)]
+    pub(crate) fn pairing_work(&self) -> crate::FoldStats {
+        self.pairing_work
     }
 
     /// Give up the walk of the container the rows were read again from: the
@@ -960,14 +968,25 @@ fn document_since_judged<W: DocOut>(
     let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes_across_trims(d));
     let origin_ms = d.capture_origin_ms();
     // The capture is a prefix-extension of the one the last call saw, and the
-    // messages that arrived since, when it is. A trim of a list's FRONT does not
-    // end the prefix here: the rows already written were written from the
-    // history this memory holds, and the messages a ceiling took are not rows that
-    // can still be asked for (see `crate::TrimPolicy`).
+    // messages that arrived since, when it is. Of the grouping a row reads its
+    // list's owners and nothing else, and those only where it holds a network
+    // message, so a session given to a list that carried none moves no row. A
+    // trim of a list's FRONT does not end the prefix here: the rows already
+    // written were written from the history this memory holds, and the messages a
+    // ceiling took are not rows that can still be asked for (see
+    // `crate::TrimPolicy`).
     let advance = memory
         .saved
         .as_ref()
-        .filter(|saved| saved.grouping == grouping && saved.origin_ms == origin_ms)
+        .filter(|saved| {
+            saved.origin_ms == origin_ms
+                && saved.grouping.goes_on_as(
+                    &grouping,
+                    crate::filter::MovingFacts::default(),
+                    true,
+                    |list| d.walked_only_transport(list, &saved.marks),
+                )
+        })
         .and_then(|saved| d.capture_order_since_across_trims(Some(&saved.marks)));
     let continues = advance.is_some();
     // The heads the last document wrote are what the consumer holds only while
@@ -1125,7 +1144,7 @@ fn document_since_judged<W: DocOut>(
     // last one, or because a list's walk cannot continue, keeps the table the
     // last walk filled and absorbs only what arrived since, on the conditions
     // the table itself depends on: the capture is a prefix-extension under the
-    // same grouping and origin (`advance`), the last walk filled the table, and
+    // same owners and origin (`advance`), the last walk filled the table, and
     // no QUIC list holds a message (for the reason the resume rule gives).
     let keep_table = resume || (advance.is_some() && memory.walk.table_whole && !quic_held);
     // Which request each `ResponseFinal` row closed: the exchange plane's own

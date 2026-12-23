@@ -296,3 +296,50 @@ fn a_trimmed_capture_reads_as_from_a_judge_that_let_go_of_nothing() {
         assert!(said.contains(word), "no row read {word}");
     }
 }
+
+/// FLOWS THAT OPEN ONE AFTER ANOTHER ARE JUDGED ACROSS, NOT AGAIN: each names a
+/// sender no flow named before and sends a few frames, and after every packet
+/// the judge has begun once, has taken each message once, and holds the
+/// judgements one that met the whole capture at once holds.
+#[test]
+fn a_session_that_opens_does_not_begin_the_judge_again() {
+    const FLOWS: usize = 5;
+    let text = declarations();
+    let map = installed(&text);
+    let mut capture = Capture::new(0, None);
+    capture.flows = FLOWS;
+    let mut memory = E2eMemory::new();
+    for flow in 0..FLOWS {
+        let mut sends = Vec::from([
+            (true, init_wire(&[flow as u8 + 1, 0x22, 0x33, 0x44])),
+            (false, init_wire(&[0x55, 0x66, 0x77, 0x88])),
+        ]);
+        sends.extend([8usize, 9, 10, 20].map(|n| {
+            let sample = push(sender_space(0, Some("demo/e2e/a")), &capture.frames[n]);
+            (true, frame_carrying(&sample))
+        }));
+        for (from_low, message) in sends {
+            capture.send(flow, from_low, &message);
+            let ours = judge(&mut memory, &capture, &map, &text);
+            let fresh = judge(&mut E2eMemory::new(), &capture, &map, &text);
+            assert_eq!(ours.len(), fresh.len());
+            for (list, (_, _, rows)) in capture.d.message_lists_with_origin().enumerate() {
+                for produced in 0..rows.produced() {
+                    assert_eq!(
+                        format!("{:?}", ours.get(list, produced, 0)),
+                        format!("{:?}", fresh.get(list, produced, 0)),
+                        "flow {flow}: list {list}, row {produced}"
+                    );
+                }
+            }
+        }
+    }
+    let judged = judge(&mut memory, &capture, &map, &text).len();
+    assert_eq!(judged, 4 * FLOWS, "every sample was judged");
+    let stats = memory.stats();
+    assert_eq!(
+        (stats.restarts, stats.messages_folded),
+        (1, capture.packets.len() as u64),
+        "{stats:?}"
+    );
+}
