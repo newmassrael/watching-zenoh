@@ -232,7 +232,8 @@ on the send asks a supervisor. It adds the same to both and pulls each rate of t
 | 1,350, break-even | 1.00 | 1.00 |
 | 880, LC-7's target | 1.14 | 1.31 |
 
-The target stays 880, so the cell is won without the runner's sleep too. By the sender's own samples the put's
+LC-7's target of 880 is no longer the condition: its steps gave a fifth of what was promised of them, and the
+condition is the five cells below. By the sender's own samples the put's
 cycles are `legs_unheld` with what is inlined in it 20.6%, `dispatch_network_message_in` 7.4%, `publish_kept` 6.3%,
 `push_within` 5.4%, `write_family` 4.6%, `send_kept` 4.0%, `slice_from` 3.9%, `TxRoute::push` 3.7%. That core
 holds LC-7 up to 7c-5b, 7a too: a put to one face was sent with no walk by 7a and is sent by the one walk since
@@ -250,4 +251,33 @@ took 70 instructions and 47 cycles):
 | 7c-5b (`8b864ce04de`) | 1,494.8 | 145 | 615 |
 | 7c-3/4, 7c-3w, 7c-6 (`lc7c6-1223`) | not measured | | |
 
-Proved by the sender's user instructions a message at or under 1,350, then 30 runs with the whole interval above 1.
+The step is done when the sender's five losing cells, of the eighteen counted on pc5 (`28cedd45878`, 7 runs, a
+message), are at or under the compared stack's. The other thirteen are won and stay so: the receiver's nine, and
+among the sender's a 64 B put's cycles, 864 against 959.
+
+| the sender, a message | wz | not over |
+|---|---|---|
+| 8 B, locked operations | 9.06 | 6.20 |
+| 8 B, stores | 326.5 | 201.0 |
+| 8 B, cycles | 702 | 580 |
+| 64 B, locked operations | 9.28 | 6.87 |
+| 64 B, stores | 331.9 | 234.0 |
+
+What each step takes from them. A put's instructions are one count at 8 and at 64 B, so a step takes its locked
+operations and stores from both sizes. Locked operations are read in the code, a lock's take and its release being two;
+cycles are estimated; no step's stores are estimated yet, and each is counted at its tip.
+
+| step | locked operations, both sizes | cycles, 8 B | stores, both sizes |
+|---|---|---|---|
+| 7c-6, the conduit's lock | 2 | 40 | counted at the tip |
+| 7c-3/4 | 0 | 19 to 33 | counted at the tip |
+| 7c-8, `prepared_lock` | 2 | 40 | counted at the tip |
+| 7c-7, the sender's name | 1 | 20 | counted at the tip |
+| P-1, the static buffer's door | 0 | 35 | the payload's words written once where they were made and copied |
+| W, the walk's state | 0 | 45 | `UnheldLegs` and `PlaceWalk`, not built before a wait |
+| D, the message's form | 0 | 30 | `TxRoute`, `FrameEmit` and the push's arguments |
+| all | 5, leaving 4.1 and 4.3 | 229 to 243, leaving 459 to 473 | to take: 125.5 at 8 B, 97.9 at 64 B |
+
+7c-6 and 7c-8 alone bring the locked operations under both bounds. The stores have no estimate that reaches
+theirs: after W and D what is left is counted by line, and names the next step. Then both throughput cells are run,
+30 runs each, won when the whole interval is above 1; at 8 B that is expected at 548 cycles or less (estimated).
