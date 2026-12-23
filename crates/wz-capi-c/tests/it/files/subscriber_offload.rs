@@ -51,8 +51,10 @@ use wz_capi_c::sub::{
 /// What a callback saw and how it was told to behave. Leaked for the test's life: the library
 /// may call it until the C `drop(context)` has run, which the tests wait for.
 struct Ctx {
-    /// The first call waits until the lane is released, so a lane fills behind it.
+    /// The first call waits until the lane is released, so a lane fills behind it. One made on
+    /// the test's own thread does not: nobody would let it go.
     hold_first: bool,
+    test: ThreadId,
     told: Mutex<Told>,
     changed: Condvar,
 }
@@ -108,6 +110,7 @@ impl Drop for Held {
 fn new_ctx(hold_first: bool) -> &'static Ctx {
     Box::leak(Box::new(Ctx {
         hold_first,
+        test: std::thread::current().id(),
         told: Mutex::default(),
         changed: Condvar::new(),
     }))
@@ -120,7 +123,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
         told.seen.push((n, std::thread::current().id()));
         told.seen.len() == 1
     });
-    if first && ctx.hold_first {
+    if first && ctx.hold_first && std::thread::current().id() != ctx.test {
         ctx.wait_until(|told| told.released);
     }
 }
@@ -286,8 +289,7 @@ fn an_offloaded_callback_runs_off_the_putting_thread_while_a_plain_one_runs_inli
         "the control runs inside the put"
     );
 
-    // The callback waits until released, which happens only below: had it run inside the put, the
-    // put would not have returned.
+    // Released only below, so the put returned while the callback was still busy.
     lane.wait_until(|told| !told.seen.is_empty());
     let lane_seen = lane.seen();
     assert_eq!(lane_seen.len(), 1);
