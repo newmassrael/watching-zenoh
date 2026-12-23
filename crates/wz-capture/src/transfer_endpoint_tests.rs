@@ -152,7 +152,7 @@ impl Loopback {
     fn send(&mut self, len: usize) -> u32 {
         let to = [Receiver {
             number: 2,
-            node: node(2),
+            node: Some(node(2)),
         }];
         let sender = &mut self.peers[0].endpoint;
         sender.send(whole(len), TARGET, None, &to).expect("sent")

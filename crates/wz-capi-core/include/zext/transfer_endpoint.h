@@ -309,11 +309,20 @@ typedef struct zext_transfer_endpoint_options_t {
 } zext_transfer_endpoint_options_t;
 
 /* One receiver of a message sent: 24 bytes on every target. An element of
- * an array, so it has no struct_size and never grows. */
+ * an array, so it has no struct_size and never grows.
+ *
+ * A node all zero is one the program does not know. Where the protocol puts
+ * samples to nodes, the first node that answers the offer under number is
+ * then the receiver's until the message is over, WHATEVER it answers: one
+ * that is busy, or refuses, holds the receiver as one that takes it does, so
+ * give each node of a deployment a number of its own. What another node says
+ * under the number after is not taken, and counted
+ * (zext_transfer_endpoint_get_counts). Since revision
+ * @abi-revision(transfer-endpoint-learns). */
 typedef struct zext_transfer_recipient_t {
   uint64_t number; /* the number the protocol knows it by */
   z_id_t node;     /* the node its samples are put to, on a channel whose
-                      samples are put to one */
+                      samples are put to one; all zero, not known */
 } zext_transfer_recipient_t;
 
 /* A sample to put: 56 bytes on a 64-bit target, 40 on a 32-bit one, with no
@@ -376,6 +385,20 @@ typedef struct zext_transfer_endpoint_event_t {
   size_t whole_len;
   uint64_t key; /* the key of the instance of the message received */
 } zext_transfer_endpoint_event_t;
+
+/* What an endpoint counted since it was made: 16 bytes on every target, with
+ * no padding. Since revision
+ * @abi-revision(transfer-endpoint-learns). */
+typedef struct zext_transfer_endpoint_counts_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t other_answers; /* the answers, words on an end and aborts not
+                             taken, as another node had answered first under
+                             the number of a receiver whose node the program
+                             did not say */
+} zext_transfer_endpoint_counts_t;
 
 /* How an endpoint is bound to its session (zext_transfer_endpoint_bind): 16
  * bytes on every target, with no padding. Since revision
@@ -462,8 +485,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_receive(
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint, or a NULL message or
  * recipients with a length; Z_EINVAL for a message with no bytes or more than
  * the protocol moves, no receiver, one receiver named twice, a number that
- * does not fit its place in the protocol, or a protocol whose messages state
- * a key; ZEXT_ERR_OVERFLOW while the endpoint holds as many messages or
+ * does not fit its place in the protocol, a receiver whose node is all zero
+ * where the protocol puts to a node before an answer to an offer on a key
+ * could say which, or a protocol whose messages state a key;
+ * ZEXT_ERR_OVERFLOW while the endpoint holds as many messages or
  * receivers as its shape does, or a protocol with no id moves the same
  * message already. Nothing is sent on a refusal, and refusal says why. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_send(
@@ -540,6 +565,14 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_put(
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_settle(
     const zext_loaned_transfer_endpoint_t *this_,
     zext_transfer_put_outcome_t outcome, uint64_t now_ms);
+
+/* Write what the endpoint counted since it was made into out. Z_OK;
+ * ZEXT_ERR_NULL for a NULL or dropped endpoint or a NULL out; Z_EINVAL for a
+ * struct_size short of the struct; nothing is written on an error. Since
+ * revision @abi-revision(transfer-endpoint-learns). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_get_counts(
+    const zext_loaned_transfer_endpoint_t *this_,
+    zext_transfer_endpoint_counts_t *out);
 
 /* Write what came of a message since the last event into out. Z_OK;
  * ZEXT_ERR_NOT_FOUND when there is none, out holding ZEXT_TRANSFER_EVENT_
@@ -711,6 +744,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_next_put_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_settle_t)(
     const zext_loaned_transfer_endpoint_t *this_,
     zext_transfer_put_outcome_t outcome, uint64_t now_ms);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_get_counts_t)(
+    const zext_loaned_transfer_endpoint_t *this_,
+    zext_transfer_endpoint_counts_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_next_event_t)(
     const zext_loaned_transfer_endpoint_t *this_,
     zext_transfer_endpoint_event_t *out);

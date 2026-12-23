@@ -351,6 +351,8 @@ pub type wz_capi_c_transfer_recipient_t = zext_transfer_recipient_t;
 pub type wz_capi_c_transfer_put_t = zext_transfer_put_t;
 /// `zext_transfer_endpoint_event_t` under this library's name.
 pub type wz_capi_c_transfer_endpoint_event_t = zext_transfer_endpoint_event_t;
+/// `zext_transfer_endpoint_counts_t` under this library's name.
+pub type wz_capi_c_transfer_endpoint_counts_t = zext_transfer_endpoint_counts_t;
 
 /// An owned endpoint: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -646,6 +648,21 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_settle(
     now_ms: u64,
 ) -> ZResult {
     body::settle(word(this_), outcome, now_ms)
+}
+
+/// What the endpoint counted since it was made, written to `out`.
+///
+/// The pico ABI's `zext_transfer_endpoint_get_counts`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_get_counts(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    out: *mut wz_capi_c_transfer_endpoint_counts_t,
+) -> ZResult {
+    body::get_counts(word(this_), out)
 }
 
 /// What came of a message since the last event, written to `out`.
@@ -1190,6 +1207,75 @@ mod tests {
             assert_eq!(ended, [(ZEXT_TRANSFER_END_ABORTED, 42)]);
             wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
             wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut high));
+        }
+    }
+
+    /// A receiver whose node is all zero is at the node that first answers, and what another node
+    /// answers under its number is counted through this library's door, which refuses in its
+    /// codes. Turned red by a count that is not the endpoint's, or a zero node read as a node.
+    #[test]
+    fn a_recipient_with_no_node_is_the_node_that_answers() {
+        // SAFETY: every pointer is a live local; each endpoint is dropped once, at the end.
+        unsafe {
+            let mut room = vec![0u8; PLACE_BYTES];
+            let mut low =
+                made(&mut [], &shape(1, 0), PROTOCOL, &options(1)).expect("the sender is made");
+            let mut high =
+                made(&mut room, &shape(0, 1), PROTOCOL, &options(2)).expect("the receiver is made");
+            let sender = wz_capi_c_transfer_endpoint_loan(&low);
+            let receiver = wz_capi_c_transfer_endpoint_loan(&high);
+            let whole = [7u8; 30];
+            let to = wz_capi_c_transfer_recipient_t {
+                number: 2,
+                node: z_id_t { id: [0; 16] },
+            };
+            let sent = wz_capi_c_transfer_endpoint_send(
+                sender,
+                whole.as_ptr(),
+                whole.len(),
+                TARGET,
+                &to,
+                1,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            );
+            assert_eq!(sent, Z_OK);
+            assert_eq!(carry(sender, 1, receiver, 0), 1, "the offer");
+            let mut answer = wz_capi_c_transfer_put_t::default();
+            let owed = wz_capi_c_transfer_endpoint_next_put(receiver, &mut answer);
+            assert_eq!(owed, Z_OK);
+            for from in [zid(2), zid(3)] {
+                let read = wz_capi_c_transfer_endpoint_receive(
+                    sender,
+                    answer.channel,
+                    answer.bytes,
+                    answer.len,
+                    &from,
+                    0,
+                );
+                assert_eq!(read, Z_OK);
+            }
+            let mut counts = wz_capi_c_transfer_endpoint_counts_t::default();
+            let read = wz_capi_c_transfer_endpoint_get_counts(sender, &mut counts);
+            assert_eq!((read, counts.other_answers), (Z_OK, 1));
+            let mut piece = wz_capi_c_transfer_put_t::default();
+            let owed = wz_capi_c_transfer_endpoint_next_put(sender, &mut piece);
+            assert_eq!((owed, piece.has_node), (Z_OK, true));
+            assert_eq!(piece.node.id, zid(2).id);
+
+            counts.struct_size -= 1;
+            let short = wz_capi_c_transfer_endpoint_get_counts(sender, &mut counts);
+            assert_eq!(short, Z_EINVAL);
+            let nowhere = wz_capi_c_transfer_endpoint_get_counts(sender, core::ptr::null_mut());
+            assert_eq!(nowhere, Z_ENULL);
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut high));
+            let mut counts = wz_capi_c_transfer_endpoint_counts_t::default();
+            let gone = wz_capi_c_transfer_endpoint_loan(&low);
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_get_counts(gone, &mut counts),
+                Z_ENULL
+            );
         }
     }
 

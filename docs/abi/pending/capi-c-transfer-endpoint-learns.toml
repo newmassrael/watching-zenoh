@@ -1,0 +1,11 @@
+summary = '''
+A receiver's node may be left out: a wz_capi_c_transfer_recipient_t whose node is all zero is at the node
+that first answers the offer under its number, whatever it answers, until the message is over, and
+the samples the protocol puts to one node go there. What another node says under the number after is
+not taken and counted: wz_capi_c_transfer_endpoint_get_counts writes how many into a
+wz_capi_c_transfer_endpoint_counts_t. A protocol that puts to a node before an answer to an offer on a key
+could say which refuses such a receiver with Z_EINVAL.
+'''
+change = "addition"
+family = "capi-c"
+adds = ["wz_capi_c_transfer_endpoint_get_counts"]
