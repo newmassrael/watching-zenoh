@@ -32,6 +32,7 @@ use tokio::sync::Notify;
 
 use wz_host_sync::ThreadRole;
 use wz_open_plan::configured_zid::ZID_LENGTH;
+use wz_open_plan::secret_text::EndpointTexts;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
 #[cfg(feature = "node-scouting")]
 use wz_runtime_tokio::accept_loop::DialIntent;
@@ -75,6 +76,7 @@ use crate::scouting_node::{ScoutLink, ScoutingPlan};
 #[cfg(feature = "peer")]
 use crate::scouting_responder::{bind_responder, Advertised, LateLocators, Responder};
 use wz_platform::caller_span::CallerSpan;
+use wz_session_core::endpoint::ShownEndpoint;
 
 // How an open's two phases treat an endpoint that fails is the document's, read by the open plan
 // (`wz-open-plan`); the phases are run here and by the runtime.
@@ -1999,7 +2001,10 @@ async fn drive_client(
         )
         .await
         .map_err(|e| {
-            log_open_failure(&format!("connect to {endpoints:?}"), &e);
+            log_open_failure(
+                &format!("connect to {:?}", EndpointTexts::from(endpoints.to_vec())),
+                &e,
+            );
             e.last.unwrap_or(OpenError::LinkFailed)
         }),
     };
@@ -2164,11 +2169,6 @@ impl wz_session_core::driver_loop::EventSink for PumpedSink<'_> {
             .map_or(wz_session_core::driver_loop::Admission::Deliver, |held| {
                 held.admit(facts)
             })
-    }
-
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
     }
 
     fn takes_units(&mut self, _begun: bool) {}
@@ -3795,7 +3795,7 @@ async fn bind_listener(
     let listener = bind_endpoint_with_config(endpoint, &accept_cfg)
         .await
         .map_err(|e| {
-            log_open_failure(&format!("bind {endpoint}"), &e);
+            log_open_failure(&format!("bind {}", ShownEndpoint(endpoint)), &e);
             OpenError::of_endpoint(endpoint, &e)
         })?;
     // CALLER fail-fast (mesh accept loop): pico's z_open(listen) holds N
@@ -3826,7 +3826,10 @@ async fn bind_listener(
     // dials in: a `mode: router` session says Router, so the dialler lists it among its
     // routers (`z_info_routers_zid`) and not among its peers. It was always Peer here.
     let params = init_params(whatami, zid, link_conf).map_err(|e| {
-        log_open_failure(&format!("session parameters for {endpoint}"), &e);
+        log_open_failure(
+            &format!("session parameters for {}", ShownEndpoint(endpoint)),
+            &e,
+        );
         OpenError::DriveFailed
     })?;
     Ok(Listening {
@@ -4218,13 +4221,13 @@ impl ResolvedGroup {
             Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(Box::new(reth))),
             Ok(_) => {
                 log_open_failure(
-                    &format!("group {endpoint}"),
+                    &format!("group {}", ShownEndpoint(endpoint)),
                     &"a group of a kind this build does not join",
                 );
                 None
             }
             Err(e) => {
-                log_open_failure(&format!("group {endpoint}"), &e);
+                log_open_failure(&format!("group {}", ShownEndpoint(endpoint)), &e);
                 None
             }
         }
@@ -4488,7 +4491,7 @@ async fn serve_group<D, B, Fut>(
                         messages: &messages,
                     },
                 ),
-                Err(e) => log_open_failure(&format!("join {}", label.endpoint), e),
+                Err(e) => log_open_failure(&format!("join {}", ShownEndpoint(label.endpoint)), e),
             }
             let _ = up.send(joined.is_ok());
         },

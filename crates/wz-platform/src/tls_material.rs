@@ -12,6 +12,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::secret_bytes::SecretBytes;
+
 /// The TLS material a C-ABI `z_open` carries, already RESOLVED to PEM bytes.
 ///
 /// R311y534 — this replaces the two `Option<String>` listen-cert PATHS the quic
@@ -53,12 +55,12 @@ pub struct CapiTlsConfig {
     /// `Z_CONFIG_TLS_CONNECT_CERTIFICATE{,_BASE64}_KEY` + its private key),
     /// gated by `Z_CONFIG_TLS_ENABLE_MTLS_KEY`. Both-or-neither.
     pub connect_cert_pem: Option<Vec<u8>>,
-    pub connect_key_pem: Option<Vec<u8>>,
+    pub connect_key_pem: Option<SecretBytes>,
     /// The cert chain + private key a `tls/...` or `quic/...` LISTEN presents
     /// (pico `Z_CONFIG_TLS_LISTEN_{CERTIFICATE,PRIVATE_KEY}{,_BASE64}_KEY`).
     /// zenoh feeds ONE tls block to both backends, so one pair serves both.
     pub listen_cert_pem: Option<Vec<u8>>,
-    pub listen_key_pem: Option<Vec<u8>>,
+    pub listen_key_pem: Option<SecretBytes>,
     /// Require and verify a CLIENT cert on the accept side (pico
     /// `Z_CONFIG_TLS_ENABLE_MTLS_KEY` read by a listener). The bundle is
     /// [`Self::root_ca_pem`], mirroring pico, which uses the one CA value for
@@ -121,7 +123,7 @@ impl core::fmt::Debug for PskMaterial {
 #[derive(Clone, PartialEq, Eq)]
 pub struct TlsPsk {
     /// The key's bytes, [`Self::KEY_MIN`] to [`Self::KEY_MAX`] of them.
-    pub key: Vec<u8>,
+    pub key: SecretBytes,
     /// The identity a dial names the key by and a listener requires, 1 to
     /// [`Self::IDENTITY_MAX`] bytes.
     pub identity: Vec<u8>,
@@ -149,7 +151,7 @@ impl core::fmt::Debug for TlsPsk {
 
 /// A PEM field as `None` or `Some(<n> bytes)`: the size says whether material arrived, the
 /// bytes themselves are not for a log.
-struct PemSize<'a>(&'a Option<Vec<u8>>);
+struct PemSize<'a>(Option<&'a [u8]>);
 
 impl core::fmt::Debug for PemSize<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -164,12 +166,15 @@ impl core::fmt::Debug for CapiTlsConfig {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut shown = f.debug_struct("CapiTlsConfig");
         shown
-            .field("root_ca_pem", &PemSize(&self.root_ca_pem))
+            .field("root_ca_pem", &PemSize(self.root_ca_pem.as_deref()))
             .field("verify_name_on_connect", &self.verify_name_on_connect)
-            .field("connect_cert_pem", &PemSize(&self.connect_cert_pem))
-            .field("connect_key_pem", &PemSize(&self.connect_key_pem))
-            .field("listen_cert_pem", &PemSize(&self.listen_cert_pem))
-            .field("listen_key_pem", &PemSize(&self.listen_key_pem))
+            .field(
+                "connect_cert_pem",
+                &PemSize(self.connect_cert_pem.as_deref()),
+            )
+            .field("connect_key_pem", &PemSize(self.connect_key_pem.as_deref()))
+            .field("listen_cert_pem", &PemSize(self.listen_cert_pem.as_deref()))
+            .field("listen_key_pem", &PemSize(self.listen_key_pem.as_deref()))
             .field("require_client_auth", &self.require_client_auth)
             .field("refuse_empty_roots", &self.refuse_empty_roots)
             .field("close_link_on_expiration", &self.close_link_on_expiration);
@@ -271,7 +276,7 @@ impl CapiTlsConfig {
     /// Separate from the fields because "mTLS enabled" and "the material for it
     /// arrived" are two conditions, and a half-configured pair must not silently
     /// degrade to one-way TLS.
-    pub fn client_auth_pair(&self) -> Option<(&[u8], &[u8])> {
+    pub fn client_auth_pair(&self) -> Option<(&[u8], &SecretBytes)> {
         match (&self.connect_cert_pem, &self.connect_key_pem) {
             (Some(cert), Some(key)) => Some((cert, key)),
             _ => None,
@@ -287,8 +292,8 @@ mod tests {
     #[test]
     fn debug_shows_the_size_of_a_pem_and_never_its_bytes() {
         let config = CapiTlsConfig {
-            connect_key_pem: Some(b"-----BEGIN PRIVATE KEY-----SECRETCONNECT".to_vec()),
-            listen_key_pem: Some(b"-----BEGIN PRIVATE KEY-----SECRETLISTEN".to_vec()),
+            connect_key_pem: Some(b"-----BEGIN PRIVATE KEY-----SECRETCONNECT".to_vec().into()),
+            listen_key_pem: Some(b"-----BEGIN PRIVATE KEY-----SECRETLISTEN".to_vec().into()),
             listen_cert_pem: Some(b"-----BEGIN CERTIFICATE-----PUBLIC".to_vec()),
             ..CapiTlsConfig::default()
         };
@@ -306,7 +311,7 @@ mod tests {
     fn debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes() {
         let config = CapiTlsConfig {
             psk: PskMaterial::of(TlsPsk {
-                key: b"SECRETSECRETSECR".to_vec(),
+                key: b"SECRETSECRETSECR".to_vec().into(),
                 identity: b"wz-node".to_vec(),
             }),
             ..CapiTlsConfig::default()
@@ -321,11 +326,11 @@ mod tests {
     fn the_client_auth_pair_needs_both_halves() {
         let both = CapiTlsConfig {
             connect_cert_pem: Some(b"cert".to_vec()),
-            connect_key_pem: Some(b"key".to_vec()),
+            connect_key_pem: Some(b"key".to_vec().into()),
             ..CapiTlsConfig::default()
         };
         assert_eq!(
-            both.client_auth_pair(),
+            both.client_auth_pair().map(|(cert, key)| (cert, &key[..])),
             Some((b"cert".as_slice(), b"key".as_slice()))
         );
 

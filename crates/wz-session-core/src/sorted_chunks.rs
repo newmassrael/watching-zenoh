@@ -108,6 +108,15 @@ impl<K, V> SortedChunks<K, V> {
         self.iter().map(|(_, v)| v)
     }
 
+    /// Rewrite every entry in place, its key included, in key order. The new
+    /// keys must be in the order of the old ones, which is the caller's to hold:
+    /// it renames a part of the key that keeps its order, and no entry moves.
+    pub fn rewrite_in_order(&mut self, mut rewrite: impl FnMut(&mut K, &mut V)) {
+        for (key, value) in self.chunks.iter_mut().flatten() {
+            rewrite(key, value);
+        }
+    }
+
     /// Keep the entries `keep` says yes to, in one pass, and give back every
     /// chunk left with none. The order of what is kept does not move, so every
     /// chunk is still sorted and above the one before it.
@@ -395,6 +404,31 @@ mod tests {
             .iter()
             .map(|(k, v)| (*k, *v))
             .eq(reference.iter().map(|(k, v)| (*k, *v))));
+    }
+
+    /// `rewrite_in_order` reaches every entry of every chunk once, key and value,
+    /// in key order, and the map is found by its new keys and by none of the old
+    /// that moved. Red if a chunk is passed over.
+    #[test]
+    fn rewrite_in_order_rewrites_every_entry_where_it_stands() {
+        let mut map: SortedChunks<(u32, u32), u32> = SortedChunks::new();
+        for i in 0..500u32 {
+            map.insert((i / 100, i), i);
+        }
+        assert!(map.chunks.len() > 1);
+        let (bytes, mut order) = (map.allocated_bytes(), Vec::new());
+        map.rewrite_in_order(|(group, i), value| {
+            order.push(*i);
+            *group += u32::from(*group >= 2);
+            *value += 1;
+        });
+        assert!(order.into_iter().eq(0..500));
+        assert_eq!((map.len(), map.allocated_bytes()), (500, bytes));
+        for i in 0..500u32 {
+            let (was, now) = (i / 100, i / 100 + u32::from(i >= 200));
+            assert_eq!(map.get(&(now, i)), Some(&(i + 1)));
+            assert_eq!(map.contains_key(&(was, i)), was == now, "{i}");
+        }
     }
 
     /// `remove_range` takes out what a `BTreeMap` holds in the range, whatever the

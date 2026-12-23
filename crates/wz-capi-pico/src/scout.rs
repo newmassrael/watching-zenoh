@@ -793,7 +793,8 @@ fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
         .map_err(|refused| {
             // Its cause in a word, so the log takes no `Debug` form of it.
             let why = refused.as_str();
-            wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}");
+            let shown = wz_session_core::endpoint::ShownEndpoint(locator);
+            wz_session_core::diag_warn!("scout: the locator {shown} is refused: {why}");
         })
         .ok()
 }

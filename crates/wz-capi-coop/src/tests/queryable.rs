@@ -3487,6 +3487,64 @@ fn a_reply_keyed_outside_its_query_is_refused_in_its_callback_and_by_its_keep() 
     });
 }
 
+/// A reply stamped by an id of no set byte, which names no clock, is refused and nothing of it is
+/// written: zenoh-pico cannot write such a timestamp
+/// (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `_Z_DEBUG("Attempted to encode invalid ID 0");`)
+/// and a zenoh peer refuses to read one
+/// (`commons/zenoh-codec/src/core/timestamp.rs` @ `let id = uhlc::ID::try_from(&id[..size]).map_err(|_| DidntRead)?;`).
+/// The CONTROL is the same reply under an id with one byte set, which leaves. Turned red by a
+/// session that writes a reply onto its link whatever its timestamp names (`Session::send_reply`).
+#[test]
+fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_and_writes_nothing() {
+    use wz_session_core::query_sink::ReplyMeta;
+    use wz_session_core::sample::TimestampHint;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        declare(&engine, "demo/stamp/**", move |engine, query, row| {
+            let key = query.keyexpr;
+            let mut named = [0_u8; 16];
+            named[0] = 1;
+            let mut made = into.lock().unwrap();
+            for zid in [named, [0_u8; 16]] {
+                let stamp = TimestampHint::new(7, &zid).expect("a sixteen-byte id");
+                let meta = ReplyMeta::new().with_timestamp(Some(&stamp));
+                let parts = AnswerParts::keyed_meta(key, b"stamped", meta);
+                made.push(engine.reply_query(
+                    row,
+                    key,
+                    &parts.into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
+                ));
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(43, "demo/stamp/a"));
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.contains(&"final"))
+        });
+        sim.rest(&engine);
+        let made = made.lock().unwrap().clone();
+        assert_eq!(
+            made.first(),
+            Some(&Ok(())),
+            "CONTROL: seed {seed:#x}: a reply stamped by a named clock"
+        );
+        assert_eq!(made.len(), 2, "both replies were made");
+        assert_eq!(made[1], Err(ReplyError::UnnamedClock), "seed {seed:#x}");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "final"],
+            "a refused reply writes nothing"
+        );
+    });
+}
+
 /// A query that accepts replies under any key (`_anyke`) admits one keyed outside its own, made in
 /// its callback and by its keep alike: what a query accepts is read off its parameters as it
 /// arrives and kept with its keep. The CONTROL is the same two replies to a query that states
