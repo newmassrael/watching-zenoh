@@ -661,6 +661,11 @@ pub struct StatsKeyFilters {
     keys: Vec<String>,
 }
 
+/// Whether a session of this build counts what it carries (`transport-stats`), and so takes a
+/// filter list that names a key. For a caller outside the crate, whose own features do not say how
+/// this one was built.
+pub const SESSIONS_COUNT: bool = cfg!(feature = "transport-stats");
+
 /// Why a filter list was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatsKeyFiltersError {
