@@ -443,9 +443,7 @@ commit and plans it by `--rev "$WZ_JUDGED_SHA"` (a dispatch's `sha`, else the ru
 2026-12-09 Nightly (run 48257677096) and Platform (run 48267323899), dispatched at a commit older
 than their workflow file, checked that commit out; its planner refused the file's call (exit 2),
 the plan job failed and 21 jobs were skipped. Mutation (run 48283960434) fell back to every job,
-but its dynamic matrix had no row and the run ended with one job. A table key and a plan of the
-judged commit are the workflow's planner's, so they agree with each other whatever the judged
-commit is. `lane_verdicts.py --check` (`check_plan_job`) holds each plan job to that shape, and
+but its dynamic matrix had no row and the run ended with one job. `lane_verdicts.py --check` (`check_plan_job`) holds each plan job to that shape, and
 `night_dispatch.py` lets that one checkout be the workflow's revision. `lane_verdicts.py --check` holds every
 job to the plan's guard and every lane step to its own, each output to its fallback, and every
 call a workflow makes to the planner to the planner's own parser (`parse_call`), at each choice
@@ -526,58 +524,25 @@ keys (`_reached_code` and its Rust port) and keeps the tools key and the printed
 over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A
 landing that moves one lane runs that lane's job, and a night after a quiet day runs only its audit.
 
-### 2.8 One reading of a commit's lanes, read by every run of it
+### 2.8 A plan reads the lanes its run keys, and no other
 
-**Measured.** CI's plan at 38ed7c45b7 took 75 s, 70.5 of them in the `lanes` phase (listing the
-units and analysing what each reads) and little in making digests. Read on a loaded workstation (a
-reference, not a judgement), every one of the 476 units took about what ci.yml's 31 lanes took
-(81.9 s against 92.7 s at 8ca3407a66): the analysis is shared by the lanes, so reading all of them
-costs about what reading one workflow's does.
+**Measured, 2026-12-09 to 2026-12-23.** Each plan made a table of every lane at its commit and kept it
+in the Actions cache for the next run of that commit. A push needs 31 lanes, a night of Mutation one
+and a night of Platform none; each made all 598 analyses. The push plans read, 158 of them, took a median of
+282 s and at most 440 s, in front of every job, and the ones past the job's 8 minutes were cut. A
+push is the first run of its commit, so it read no kept table.
 
-**Who reads one commit.** A push starts one workflow, ci.yml, whose `plan` job every other job
-already `needs`: within a run the reading is made once. Across runs it is made again by each: the
-nights of CI, Nightly, Platform and Mutation, which `night-dispatch.yml` starts one at a time once
-`main` has moved, most often at the head the push run read; a re-run attempt; a candidate's
-dispatch at a `sha`. `lane-verdicts.yml` reads each run's own plan and plans nothing. On
-2026-12-09 the three nights' plans the record read took 414, 136 and 126 s.
+**The rule.** The plan analyses the lanes whose steps it keys (`keyer`, `wanted`) and keeps no
+reading for another run. A lane parted by its legs that the run's steps run whole (`run_whole`: C0 on a
+push) is first asked as one run of all its legs: it is opaque where one leg is, an opaque lane has no
+key, and its legs are then not read one by one. Runs of one commit share what the reader's own
+store holds on a machine that keeps it; a hosted runner keeps none.
 
-**Why no caller workflow.** Calling ci.yml, Platform and Mutation from one workflow would make the
-push run start Platform and Mutation again (2.4 took them off the push), or make the night one run
-of every night's jobs at once, which is the pool's wait that 2.4 and 4 measure; and the night
-readers find each night by its workflow and name. Runs started apart share a reading through a
-store, not through `needs`.
+**Selftest.** The lanes asked are the wanted ones and no other; an opaque lane run whole is asked once
+and its legs are not; a lane some step runs a part of is not one run whole; an option of the table is
+one the planner no longer takes.
 
-**The table** (`make_table` in `lane_verdicts.py`) is one JSON reading of a commit:
-its format, the reader's version (`_reader_version`), the tree, the reader it was read with
-(`hosted`, the reader `keyer` uses: a runner's machine is its image, held in K), and for every unit
-of `lanes(root, rev)` its lane, part, `opaque`, `class` and `D(L, t)` (none for an opaque or S
-unit). All units, not one workflow's: the cost is the same and every later reader finds its own.
-About 476 entries of 150 bytes.
-
-**Where it is kept.** The Actions cache, class `lane-table`, key `lane-table-<tree>-<reader>` with
-no restore prefix: a table of another tree or another reader's code is never restored. The first
-job of a run that reads lanes (each `plan` job) restores it by that key, which
-`lane_verdicts.py --table-key` prints without reading any lane; on a miss the plan makes the table
-where it would have read it (`--table <file>`), plans from it, and a later step saves it. As with the manifest, only `main`'s runs save where `main`'s runs read, so a pull
-request cannot place a table `main` reads; and of those only a run that judges no dispatched `sha`
-(`night_dispatch.py`, a candidate's run saves no cache). No ref and no commit holds it: a derived reading kept
-in the tree would be an input of the lanes that read the tree, and could disagree with it.
-
-**How it is read.** The plan's `keyer` and `parts_reader` take their units and each `D` from
-the table when `rev`'s tree, this process's reader version and the hosted reader are the table's.
-A table of anything else, or none, is made again in its place; one that cannot be made leaves the
-plan to read the tree as before, and a unit the table lacks is read from the tree. The plan's
-summary says which (`the lanes' table: ...`). `lane_digest` itself is unchanged, so local readers (`red_lanes`, C0) and the Rust
-port read as they did. The table is the same function's answer to the same inputs, so reading it
-cannot reuse what making it would not.
-
-**Selftest.** At one tree and reader the plan reads the table and makes no record; one byte of a
-lane's input is another tree, so another key, and the units are made; a table of another reader
-version, another tree or another reader is not read; a unit the table lacks is made; a table that
-does not parse is no table.
-
-**Judged by** the first night after it lands: each plan after the first at one head says
-`table read` and its `lanes` phase falls from 126-414 s to the restore's seconds.
+**Judged by** the first push after it lands: its plan's line `seconds by phase` against the 282 s.
 
 ### 2.9 A job a run meant to run is judged, or named as not judged
 
@@ -646,6 +611,20 @@ pass. It sets the status `jobs judged (<workflow>)` on the commit the run judged
 one, and fails. A run that kept no plan names a job meant on only some of its event's runs as not
 known. ci.yml's `nightly-verdict` reads the newest night of each workflow the same way and names
 each such job beside the night's reds, so a night is green only when it judged what it meant to.
+
+### 2.10 A pass is reused only where the record could read it
+
+**Found, 2026-12-24.** The 203 plans of those days keyed 6,682 units and reused none. The record reads each
+job's image from the job's log; the runner's `gh` (2.107) refuses to print a log, which holds escape
+sequences, without a flag an older `gh` does not know, the refusal was taken for a log that says
+nothing, and a verdict whose image is unread is not kept. Every record said `0 pass(es) and 0 red(s)`,
+and no reader of it was red.
+
+**The rule.** A job's log is read by `commit_verdict.job_log` alone, which asks with the flags the `gh`
+at hand knows; none kept (404, 410) is one answer and a failure to read is another. The record counts
+the jobs that ran whose image it read and did not, and is red where one was not. The plan's summary names each unit
+reused with the run and commit whose pass it is, each unit the audit runs again beside a pass, and the
+jobs that do not run.
 
 ## 3. What this leaves
 
