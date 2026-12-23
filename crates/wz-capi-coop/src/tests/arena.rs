@@ -1212,9 +1212,9 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
+            ("group rows", 1, 11_224),
             ("link group receive buffers", 1, 2_048),
             ("link group transmit slots", 1, 1_450),
-            ("group rows", 1, 11_224),
         ],
         "the rows that hold the group"
     );
@@ -1239,8 +1239,8 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("join", 8),
             ("session place", 136),
             ("join row", 1_016),
-            ("join parameters", 880),
-            ("join facts", 56),
+            ("join parameters", 872),
+            ("join facts", 64),
             ("row cells", 80),
             ("member table", 9_600),
             ("member buffers", 48),
