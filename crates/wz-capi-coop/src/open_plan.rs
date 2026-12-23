@@ -755,7 +755,7 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
 /// own, with each endpoint's `#exit_on_failure` on top, as zenoh resolves it per endpoint
 /// (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`). An endpoint's
 /// `#retry_period_*` is its link's own, read by the link from the text it is handed
-/// (`LinkSettings::with_endpoint_config`) over these schedules, so endpoints that state
+/// (`LinkSettings::read_endpoint_config`) over these schedules, so endpoints that state
 /// different waits share a phase.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct EndpointsPhase {
@@ -1330,8 +1330,8 @@ mod tests {
             plain.config.persistence.connect_pace
         );
         assert_eq!(dial, [tailed]);
-        let link =
-            wz_session_core::link_settings::LinkSettings::default().with_endpoint_config(tailed);
+        let mut link = wz_session_core::link_settings::LinkSettings::default();
+        link.read_endpoint_config(tailed);
         let pace = open.config.persistence.connect_pace.of_endpoint(&link);
         assert_ne!(pace, open.config.persistence.connect_pace, "the link's own");
         assert_eq!(

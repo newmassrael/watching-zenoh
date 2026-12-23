@@ -860,7 +860,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// The statement the link dialled to or taken on `endpoint` reads before its handshake, apart
     /// from the session's (`link-settings`): its endpoint's, and where it is dialled for `node`
     /// the statement made for that node read inside it ([`LinkStatements::of_node`]), with what
-    /// the endpoint's own config states where neither does ([`LinkSettings::with_endpoint_config`]);
+    /// the endpoint's own config states where neither does ([`LinkSettings::read_endpoint_config`]);
     /// one that states nothing when none does, or for a link of no endpoint.
     #[cfg(feature = "link-settings")]
     pub fn link_settings_of(
@@ -883,9 +883,9 @@ impl<T: TransportFaces> TransportState<T> {
         node: Option<&crate::faces::NodeZid>,
     ) -> LinkSettings {
         let node: &[u8] = node.map_or(&[], |node| node);
-        self.link_settings
-            .of_node(Some(endpoint), node)
-            .with_endpoint_config(endpoint)
+        let mut stated = self.link_settings.of_node(Some(endpoint), node);
+        stated.read_endpoint_config(endpoint);
+        stated
     }
 
     /// The rule the tries of the port in `row` are paced by, where the session's ports' is

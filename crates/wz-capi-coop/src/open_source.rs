@@ -213,7 +213,7 @@ fn text_refusal(
     let kept = row.as_str();
     // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
     // that is no batch, or a word its key does not take, is a value of the text its reader
-    // refuses, here before any link reads it (`LinkSettings::with_endpoint_config`).
+    // refuses, here before any link reads it (`LinkSettings::read_endpoint_config`).
     #[cfg(feature = "link-settings")]
     if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(kept, batch).is_err() {
         return Some(TextRefusal::ValueRefused);

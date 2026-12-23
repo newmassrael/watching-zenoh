@@ -5113,9 +5113,9 @@ mod tests {
             open_retry: OpenRetry::Endless,
             ..TIMES
         };
-        let stated = LinkSettings::default()
-            .with_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=0")
-            .life_times();
+        let mut stated = LinkSettings::default();
+        stated.read_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=0");
+        let stated = stated.life_times();
         let refused = |link: &mut UnicastLink, now_us: u64| {
             link.bound_dial(stated);
             let refused = link.input(LinkInput::DialRefused, now_us);
