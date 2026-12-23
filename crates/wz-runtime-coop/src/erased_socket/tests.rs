@@ -460,7 +460,7 @@ fn a_datagram_socket_that_does_not_lend_is_asked_no_lend() {
     let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops)).expect(HELD);
     assert!(!datagram.lends_in_place());
     assert_eq!(
-        datagram.lend_recv(&mut |_, _| true),
+        datagram.lend_recv(OnDatagram::new(&mut |_: &[u8], _: SocketAddr| true)),
         Err(SocketFault::WRONG_FLOW)
     );
 }
