@@ -743,7 +743,7 @@ fn a_session_closed_before_its_router_is_made_makes_none() {
 /// A routing session refuses a get that asks for a report of its sends link by link, by name, and
 /// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
 /// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
-/// get that takes a report it leaves empty (`Session::ask_legs`).
+/// get that takes a report it leaves empty (`Session::issue_order`).
 #[cfg(all(feature = "link-report", feature = "query"))]
 #[test]
 fn a_routing_sessions_get_refuses_a_report_of_its_links() {
@@ -2044,7 +2044,7 @@ mod routed_queries {
     /// The routing session's get is asked of the faces by the router, and ends with the router's
     /// end of it: B's and C's queryables each answer it once, and a get no queryable answers still
     /// ends, with nothing. Turned red by a get the router is not asked (`Session::route_get` in
-    /// `Session::ask_legs`: it ends at once with nothing), a reply the router routes back that
+    /// `Session::issue_order`: it ends at once with nothing), a reply the router routes back that
     /// the get is not handed (`Session::hand_routed_reply`), or a leg the router's end does not
     /// end (`Session::end_routed_leg`: the get never ends).
     #[test]
@@ -2377,7 +2377,7 @@ mod routed_queries {
 
     /// A get of the routing session that asks its own queryables alone holds no leg on the
     /// router and asks no face: it ends with nothing though B and C answer its key. Turned red by
-    /// a router leg held whatever the get's destination (`remote` in `Session::ask_legs`).
+    /// a router leg held whatever the get's destination (`remote` in `Session::issue_order`).
     #[test]
     fn the_routing_sessions_get_for_its_own_queryables_alone_asks_no_face() {
         each_seed(|seed| {
@@ -2413,7 +2413,7 @@ mod routed_queries {
     /// nothing and is not widened. The CONTROL is the same get addressed to no node, which both
     /// answer. Turned red by an addressed get the router routes as any other
     /// (`FaceRouter::local_get_to` not taken in `Session::route_get`: B answers too), or one
-    /// that holds no leg on the router (`Session::ask_legs`: nobody answers).
+    /// that holds no leg on the router (`Session::issue_order`: nobody answers).
     #[cfg(feature = "get-to-peer")]
     #[test]
     fn the_routing_sessions_get_addressed_to_one_node_asks_that_nodes_face_alone() {
@@ -2493,7 +2493,7 @@ mod routed_queries {
     /// without the router: one reply of each, the session's own answering once; once the session's
     /// queryable is undeclared the get finds C's alone. C's reply is the control that the router
     /// asked the face. Turned red by a get whose leg of the session's own queryables is dropped
-    /// once it holds one on the router (`Session::ask_legs`: "own" is missing), or a router
+    /// once it holds one on the router (`Session::issue_order`: "own" is missing), or a router
     /// that routes the session's get back to the queryable it hosts for the session
     /// (`FaceRouter::local_get` asking the local face: "own" answers twice).
     #[cfg(feature = "local-queryable")]
@@ -2800,7 +2800,7 @@ mod routed_tokens {
     /// The routing session's liveliness get is answered by the router with the tokens of the
     /// other nodes its tables hold, and ends; one no token meets ends with nothing, and a token
     /// its node retracted is found no more. Turned red by a liveliness get that holds no leg on
-    /// the router (`Session::ask_legs`: nothing answers), or one the router's tables are not
+    /// the router (`Session::issue_order`: nothing answers), or one the router's tables are not
     /// read for (`Session::route_snapshot`).
     #[cfg(feature = "liveliness-get")]
     #[test]

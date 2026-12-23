@@ -3177,7 +3177,7 @@ mod asked {
     /// the other member's reply and Final, sent on the same group and first (the addressed member
     /// answers late), are dropped. The CONTROLs are the same get with no fallback, which asks
     /// nobody, and a get addressed to no node, which both members answer. Turned red by a fallback
-    /// leg not narrowed to its node (`Session::ask_legs`, `admit_answers_only_of`), by a reply
+    /// leg not narrowed to its node (`Session::issue_order`, `admit_answers_only_of`), by a reply
     /// or a Final admitted without the member it came from (`DirectSink::sender`), or by a group
     /// asked that does not hold the node (`GroupFace::holds_member`).
     #[cfg(feature = "get-to-peer")]
@@ -3402,7 +3402,7 @@ mod asked {
     /// returns, and the member is asked nothing. The CONTROL is a get of no token asked after it,
     /// which the member answers. Turned red by an issue that asks the group after the cancel (the
     /// member counts a query), or that reads the ended row as a want of room (the settle of
-    /// `Session::ask_legs`'s groups; the call answers `GroupsPastBound`). Run under each seed of
+    /// `Session::issue_order`'s groups; the call answers `GroupsPastBound`). Run under each seed of
     /// `SEEDS`, both members stepped by the test's turns.
     #[cfg(all(feature = "std", feature = "local-queryable"))]
     #[test]
@@ -3497,7 +3497,7 @@ mod asked {
     /// A get's leg to a group holds the group row's send place, as a put's leg does, before it
     /// takes the session and writes the query, and the get is answered as before. Turned red by a
     /// leg written through the join's stage with the row's place not held
-    /// (`Session::ask_legs`). Run under each seed of `SEEDS`, both members stepped by the
+    /// (`Session::issue_order`). Run under each seed of `SEEDS`, both members stepped by the
     /// test's turns.
     #[test]
     fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {
@@ -3531,7 +3531,7 @@ mod asked {
     /// groups were asked (`registry::ISSUE_PLACE`), the member is asked, and its reply and Final
     /// end the get. The CONTROL is the hand-out, which runs inside the issue. Turned red by an
     /// issue whose first hold leaves the row owed nothing before its group is asked
-    /// (`Session::ask_legs`): the hand-out retires the get, the group is asked of no row, and the
+    /// (`Session::issue_order`): the hand-out retires the get, the group is asked of no row, and the
     /// get ends with no reply. Run under each seed of `SEEDS`, both members stepped by the test's
     /// turns.
     #[cfg(feature = "std")]
@@ -3578,7 +3578,7 @@ mod asked {
 
     /// A get of the group whose member leaves between the issue's first hold, of a group of two
     /// members, and the group's write, is owed the Final of the member left alone: the members are
-    /// counted in the hold that writes to them (`Session::ask_legs`), so the get ends with that
+    /// counted in the hold that writes to them (`Session::issue_order`), so the get ends with that
     /// member's answer and Final, long before its deadline. The CONTROL is the leave, which the
     /// asker heard inside the issue. Turned red by Finals counted in the first hold: the get waits
     /// for the gone member's Final until its deadline, past the test's wait.
@@ -3638,7 +3638,7 @@ mod asked {
 
     /// A get of the group a member joins between the issue's first hold, of a group of one member,
     /// and the group's write, is owed the Finals of both: the members are counted in the hold that
-    /// writes to them (`Session::ask_legs`), so the get stands until the joined member's answer and
+    /// writes to them (`Session::issue_order`), so the get stands until the joined member's answer and
     /// Final come, in every order the three members are stepped. Where the other member, which has
     /// no queryable for the key and owes its Final alone, and the asker are stepped ahead of the
     /// joined one, a get owed the first count alone has ended by the joined member's answer, and
