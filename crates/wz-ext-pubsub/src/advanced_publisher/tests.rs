@@ -9,6 +9,12 @@ use wz_node_time::node_clock::NodeHlc;
 
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
+use wz_session_core::{
+    query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError, ReplyOut},
+    sample::QosLevel,
+};
 
 /// One sample a host sent: its kind, its payload's length, its time word and its number.
 type SentSample = (SampleKind, usize, Option<u64>, Option<u32>);
@@ -463,17 +469,15 @@ fn refused_time_and_numbers(order: NumberOrder, after_refusal: u32) {
     );
 }
 
-/// A refusal of the host's send is the put's, and the sample is not kept: a cache never answers a
-/// recovery with a sample no peer was sent. Turned red by a sample kept before it is sent.
+/// A refusal of the host's send is the put's, and the sample is kept all the same, as zenoh-pico's
+/// put and zenoh's keep it before they send it: a subscriber that asks for its number after is
+/// answered with it. Turned red by a sample kept only once it was sent.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
-fn a_sample_the_host_could_not_send_is_not_kept() {
-    let block = block_on(
-        "demo/held",
-        plain(),
-        Some(CacheStore::new(CacheConfig::default())),
-    );
+fn a_sample_whose_send_failed_answers_a_later_query() {
+    let store = CacheStore::new(CacheConfig::default());
+    let block = block_on("demo/held", plain(), Some(store.clone()));
     let refused = block.put_with(
         NodeHlc::disabled().view(),
         b"x",
@@ -481,7 +485,37 @@ fn a_sample_the_host_could_not_send_is_not_kept() {
         |_, _| Err(PublishError::HeldConduit),
     );
     assert_eq!(refused, Err(PublishError::HeldConduit));
-    assert_eq!(block.cache().map(CacheStore::len), Some(0));
+
+    let mut answered = Numbers::default();
+    let asked = QueryRef {
+        parameters: Some(b"_sn=0..0"),
+        ..QueryRef::new(0, "demo/held", QosLevel::DEFAULT)
+    };
+    store.query_handler(|| 0)(&asked, &mut answered);
+    assert_eq!(answered.0, [Some(0)]);
+}
+
+/// The numbers of the samples a cache answered with, in order.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
+#[derive(Default)]
+struct Numbers(Vec<Option<u32>>);
+
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
+impl ReplyOut for Numbers {
+    fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+        self.0.push(parts.source_info.map(|source| source.sn));
+        Ok(())
+    }
+    fn send_err(&mut self, _: ErrParts<'_>) -> Result<(), ReplyError> {
+        Ok(())
+    }
+    fn with_responder(&mut self, _: &[u8], _: u32) {}
+    fn clear_responder(&mut self) {}
+    fn responder(&self) -> Option<(&[u8], u32)> {
+        None
+    }
 }
 
 /// A cache of `config` in `memory`, which its caller keeps where it is past the cache's use.
@@ -498,12 +532,13 @@ fn cache_in(
 }
 
 /// A cache in lent bytes that refuses a new sample refuses the put past its depth before it is
-/// sent or numbered, and a put admitted and then refused by the send or the clock gives its room
-/// back, so the next put is admitted. Turned red by a put body that does not withdraw an admitted
-/// sample it did not keep (the third put is refused), or a cache that lets its oldest go.
+/// sent or numbered. A put the clock refused gives its room back, so the next put is admitted, and
+/// one the send refused keeps its sample and its room. Turned red by a put body that does not
+/// withdraw the room of a sample it never stamped (the third put is refused), one that withdraws a
+/// failed send's (the fourth is admitted), or a cache that lets its oldest go.
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
-fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_its_room_back() {
+fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_an_unstamped_put_gives_its_room_back() {
     let mut words = vec![0u64; 1024 / 8];
     let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
     let span = core::ptr::NonNull::slice_from_raw_parts(span, 1024);
@@ -547,19 +582,14 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
     };
     assert_eq!(put(b"a", Ok(10), true), Ok(1));
     assert_eq!(
-        put(b"b", Ok(11), false),
-        Err(PublishError::HeldConduit),
-        "the send refused it"
-    );
-    assert_eq!(
         put(b"b", Err(PublishError::ClockUntrusted), true),
         Err(PublishError::ClockUntrusted),
         "the clock refused it"
     );
     assert_eq!(
-        put(b"b", Ok(12), true),
-        Ok(1),
-        "the refusals gave their room back"
+        put(b"b", Ok(12), false),
+        Err(PublishError::HeldConduit),
+        "admitted to the room the clock's refusal gave back, and refused by the send"
     );
     assert_eq!(
         put(b"c", Ok(13), true),
@@ -572,8 +602,13 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
             .iter()
             .map(|sample| (sample.2, sample.3))
             .collect::<Vec<_>>(),
-        [(Some(10), Some(0)), (Some(12), Some(2))],
-        "the refused put past the depth sent nothing and took no number"
+        [(Some(10), Some(0))],
+        "the refused put past the depth sent nothing"
+    );
+    assert_eq!(
+        counter.load(Ordering::Relaxed),
+        2,
+        "nor took a number, where the failed send's sample keeps the one it took"
     );
     memory.let_go();
     assert_eq!(lent.len(), 0);
@@ -607,15 +642,15 @@ impl SampleKeep for KeptStamps {
     }
 }
 
-/// A put's kept record carries the stamps its wire carried: what the options hold once the host
-/// sent them, a time the host's send wrote over the put's included, and no stamps of the keep's
-/// own. Turned red by a keep handed the stamps the put made before its send.
+/// A put's kept record carries the stamps its wire carries, and is made before the host sends: a
+/// subscriber that asks for a sample as soon as it learns of its number finds it kept. Turned red
+/// by a keep that stamps for itself, or one after the send.
 #[test]
 fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
     let counter = AtomicU32::new(5);
     let keep = KeptStamps::default();
     let sent = Sent::default();
-    let put = |restamp: Option<u64>| {
+    let put = |time: u64| {
         publish_sample(
             &OnePut {
                 keyexpr: "demo/kept",
@@ -630,18 +665,20 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
                 order: NumberOrder::default(),
             },
             Some(&keep),
-            || Ok(42),
+            || Ok(time),
             &mut PublishOptions::put(),
             |options| {
-                if let (Some(time), Some(timestamp)) = (restamp, &mut options.timestamp) {
-                    timestamp.time = time;
-                }
+                assert_eq!(
+                    keep.0.lock().unwrap().last().map(|kept| kept.0),
+                    Some(time),
+                    "kept before it is sent"
+                );
                 sent.send(b"x", options.clone())
             },
         )
     };
-    assert_eq!(put(None), Ok(1));
-    assert_eq!(put(Some(99)), Ok(1));
+    assert_eq!(put(42), Ok(1));
+    assert_eq!(put(99), Ok(1));
     let wire: Vec<(u64, Option<u32>)> = sent
         .all()
         .iter()
@@ -651,73 +688,79 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
     assert_eq!(
         *keep.0.lock().unwrap(),
         wire,
-        "the cache keeps what the wire carried"
+        "the cache keeps what the wire carries"
     );
 }
 
-/// A cache in lent bytes refuses a sample longer than they hold before the sample takes a time or a
-/// number, and nothing is sent; a sample they hold is sent and kept, numbered as if the refusal had
-/// not been. A lent attachment and schema take bytes as the payload does. Turned red
-/// by a room check after the send, or one that leaves the lent parts out of the sample's length.
+/// A cache in lent bytes that refuses new samples refuses one longer than they hold before the
+/// sample takes a time or a number, and nothing is sent; one that lets its oldest go sends it
+/// unkept, numbered, as both upstreams' caches do. A sample they hold is sent and kept. A lent
+/// attachment and schema take bytes as the payload does. Turned red by a room check after the
+/// send, one that leaves the lent parts out of the sample's length, or one policy for both.
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
-fn a_cache_refuses_a_sample_past_its_bytes_before_anything_is_sent() {
-    let len = crate::advanced_cache::lent_span_bytes(1, 100).expect("a size");
-    let mut words = vec![0u64; len.div_ceil(8)];
-    let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
-    let span = core::ptr::NonNull::slice_from_raw_parts(span, len);
-    // SAFETY: `words` outlives the memory, which nothing else touches.
-    let memory = unsafe { crate::advanced_cache::CacheMemory::lent(span) }.expect("an arena");
-    let lent = cache_in(
-        &memory,
-        CacheConfig::default(),
-        crate::advanced_cache::Overflow::EvictOldest,
-    );
-    let counter = AtomicU32::new(0);
-    let sent = Sent::default();
-    let put = |payload: &'static [u8], options: AdvancedPutOptions<'static>| {
-        publish_sample(
-            &OnePut {
-                keyexpr: "demo/lent",
-                payload: SamplePayload::Bytes(payload),
-                options,
-                kind: SampleKind::Put,
-            },
-            SampleStamps {
-                zid: &[0x01],
-                eid: 7,
-                counter: Some(&counter),
-                order: NumberOrder::AfterTime,
-            },
-            Some(&lent),
-            || Ok(10),
-            &mut PublishOptions::put(),
-            |options| sent.send(payload, options.clone()),
-        )
-    };
+fn a_sample_past_a_caches_bytes_is_refused_or_sent_unkept_as_its_policy_says() {
+    use crate::advanced_cache::Overflow;
     static LONG: [u8; 1100] = [0; 1100];
     static SIDE: [u8; 1000] = [7; 1000];
-    assert_eq!(
-        put(&LONG, AdvancedPutOptions::default()),
-        Err(PublishError::ExceedsCacheRoom)
-    );
-    assert_eq!(
-        put(
+    for overflow in [Overflow::RefuseNew, Overflow::EvictOldest] {
+        let len = crate::advanced_cache::lent_span_bytes(1, 100).expect("a size");
+        let mut words = vec![0u64; len.div_ceil(8)];
+        let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+        let span = core::ptr::NonNull::slice_from_raw_parts(span, len);
+        // SAFETY: `words` outlives the memory, which nothing else touches.
+        let memory = unsafe { crate::advanced_cache::CacheMemory::lent(span) }.expect("an arena");
+        let lent = cache_in(&memory, CacheConfig::default(), overflow);
+        let counter = AtomicU32::new(0);
+        let sent = Sent::default();
+        let put = |payload: &'static [u8], options: AdvancedPutOptions<'static>| {
+            publish_sample(
+                &OnePut {
+                    keyexpr: "demo/lent",
+                    payload: SamplePayload::Bytes(payload),
+                    options,
+                    kind: SampleKind::Put,
+                },
+                SampleStamps {
+                    zid: &[0x01],
+                    eid: 7,
+                    counter: Some(&counter),
+                    order: NumberOrder::AfterTime,
+                },
+                Some(&lent),
+                || Ok(10),
+                &mut PublishOptions::put(),
+                |options| sent.send(payload, options.clone()),
+            )
+        };
+        let long = put(&LONG, AdvancedPutOptions::default());
+        let side = put(
             b"x",
             AdvancedPutOptions::default()
                 .with_attachment_lent(&SIDE)
                 .with_encoding_ref(EncodingRef {
                     packed_id: 3,
                     schema: Some(b"text/plain"),
-                })
-        ),
-        Err(PublishError::ExceedsCacheRoom),
-        "the lent attachment counts"
-    );
-    assert!(sent.all().is_empty(), "nothing was sent");
-    assert_eq!(put(&LONG[..100], AdvancedPutOptions::default()), Ok(100));
-    assert_eq!(sent.all().first().map(|s| s.3), Some(Some(0)));
-    assert_eq!(lent.len(), 1);
+                }),
+        );
+        let unkept = if overflow == Overflow::RefuseNew {
+            assert_eq!(long, Err(PublishError::ExceedsCacheRoom));
+            assert_eq!(
+                side,
+                Err(PublishError::ExceedsCacheRoom),
+                "the lent attachment counts"
+            );
+            0
+        } else {
+            assert_eq!((long, side), (Ok(LONG.len()), Ok(1)));
+            2
+        };
+        assert_eq!(sent.all().len(), unkept as usize, "{overflow:?}");
+        assert_eq!(lent.len(), 0, "{overflow:?}: neither is kept");
+        assert_eq!(put(&LONG[..100], AdvancedPutOptions::default()), Ok(100));
+        assert_eq!(sent.all().last().map(|s| s.3), Some(Some(unkept)));
+        assert_eq!(lent.len(), 1);
+    }
 }
 
 /// What a test's beacon was sent: the key, the payload and the arm.

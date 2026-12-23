@@ -1938,3 +1938,11 @@ change = "I1d92e30dbe1d53832740a4d10d40d54f825cb21a"
 [[landed]]
 step = "stamp-1"
 change = "I5d5f2f74b1c6de3717e328e7974e80d85a947ca1"
+
+[[landed]]
+step = "RL-10f"
+change = "Ie5a629789f3a2d082969a09d6b854125d4a32371"
+
+[[landed]]
+step = "ST-8d4"
+change = "Ic1cd8e53ce9d2f22d548f7bfe9c0e2f8becfc7f4"
