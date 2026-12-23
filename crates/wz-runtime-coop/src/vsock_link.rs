@@ -32,7 +32,8 @@ pub trait VsockOpen {
     /// The listener this platform opens, which yields the same socket.
     type Listener: FamilyListen<Socket = Self::Socket>;
 
-    /// Connect to `at`: [`LinkOpenError::Refused`] when no listener takes it,
+    /// Begin a connection to `at`, which the socket tells the end of
+    /// ([`FamilySocket::connected`]): [`LinkOpenError::Refused`] when no listener takes it,
     /// [`LinkOpenError::Exhausted`] when the platform had no socket to give,
     /// [`LinkOpenError::Unsupported`] when the host has no vsock transport.
     fn connect(&self, at: VsockLocator) -> Result<Self::Socket, LinkOpenError>;
@@ -83,18 +84,20 @@ impl<O: VsockOpen> SockFamilyOpen for Vsock<O> {
         Locator::Vsock(at)
     }
 
+    fn connect(&self, at: VsockLocator) -> Result<O::Socket, LinkOpenError> {
+        self.0.connect(at)
+    }
+
     // A socket whose ends the platform cannot tell is no link, as upstream's dial fails on its
     // `local_addr()?` (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @
     // `let local_addr = stream.local_addr()?;`).
-    fn connect(&self, at: VsockLocator) -> Result<(O::Socket, SockEnds), LinkOpenError> {
-        let socket = self.0.connect(at)?;
-        let local = self.0.local_of(&socket).ok_or(LinkOpenError::Refused)?;
-        let peer = self.0.peer_of(&socket).ok_or(LinkOpenError::Refused)?;
-        let ends = SockEnds {
+    fn dialled(&self, _at: VsockLocator, socket: &O::Socket) -> Result<SockEnds, LinkOpenError> {
+        let local = self.0.local_of(socket).ok_or(LinkOpenError::Refused)?;
+        let peer = self.0.peer_of(socket).ok_or(LinkOpenError::Refused)?;
+        Ok(SockEnds {
             local: end_name(local),
             peer: end_name(peer),
-        };
-        Ok((socket, ends))
+        })
     }
 
     // The listener holds where the kernel bound it, a port asked for at `VMADDR_PORT_ANY` the
@@ -161,10 +164,21 @@ mod tests {
         write: Queue,
         local: VsockLocator,
         peer: Option<VsockLocator>,
+        made: Rc<Cell<Result<bool, LinkOpenError>>>,
+        waited_us: Rc<Cell<u64>>,
     }
 
     impl FamilySocket for TestSocket {
         type Error = ();
+
+        fn connected(&self) -> Result<bool, LinkOpenError> {
+            self.made.get()
+        }
+
+        fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+            self.waited_us.set(self.waited_us.get() + timeout_us);
+            (false, timeout_us)
+        }
 
         fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
             self.write.borrow_mut().extend(bytes.iter().copied());
@@ -192,12 +206,15 @@ mod tests {
     type Pending = Rc<RefCell<VecDeque<TestSocket>>>;
 
     /// The host's vsock transport, as the test keeps it: this machine's context, the listened
-    /// addresses, the next port the kernel gives, and whether it tells a peer's address.
+    /// addresses, the next port the kernel gives, whether it tells a peer's address, what it says
+    /// of the connections begun, and the time its sockets were waited on for.
     struct Host {
         cid: u32,
         listening: RefCell<BTreeMap<(u32, u32), Pending>>,
         next_port: Cell<u32>,
         tells_peers: Cell<bool>,
+        made: Rc<Cell<Result<bool, LinkOpenError>>>,
+        waited_us: Rc<Cell<u64>>,
     }
 
     #[derive(Clone)]
@@ -210,6 +227,8 @@ mod tests {
                 listening: RefCell::default(),
                 next_port: Cell::new(1024),
                 tells_peers: Cell::new(true),
+                made: Rc::new(Cell::new(Ok(true))),
+                waited_us: Rc::default(),
             }))
         }
     }
@@ -256,12 +275,16 @@ mod tests {
                 write: Rc::clone(&back),
                 local: at,
                 peer: told(local),
+                made: Rc::new(Cell::new(Ok(true))),
+                waited_us: Rc::default(),
             });
             Ok(TestSocket {
                 read: back,
                 write: there,
                 local,
                 peer: told(at),
+                made: Rc::clone(&self.0.made),
+                waited_us: Rc::clone(&self.0.waited_us),
             })
         }
 
@@ -398,6 +421,36 @@ mod tests {
             .pump()
             .recv_with(&mut |batch| got.extend_from_slice(batch)));
         assert_eq!(got, b"abc");
+    }
+
+    /// A connection the platform answers later is a dial left under way: begun and asked without a
+    /// wait, a link once it is made and a refusal once it is refused. The CONTROL is the open that
+    /// answers with its link, which waits for the same connection and gives up in its time. Turned
+    /// red by a dial that waits for its connection in the call that begins or asks it, or one that
+    /// makes a link of a connection still under way.
+    #[test]
+    fn a_connection_answered_later_is_a_dial_left_under_way() {
+        let open = TestOpen::default();
+        let links = links(&open);
+        let _listener = links.open_listener(vsock(1, 9000)).expect("a listener");
+        for answer in [Ok(true), Err(LinkOpenError::Refused)] {
+            open.0.made.set(Ok(false));
+            let mut dial = links.begin_initiator(vsock(1, 9000)).expect("a dial");
+            for _ in 0..3 {
+                assert!(dial.poll().is_none(), "under way");
+            }
+            open.0.made.set(answer);
+            let answered = dial.poll().expect("the connection answered");
+            assert_eq!(answered.map(|_| ()), answer.map(|_| ()));
+            assert!(dial.poll().is_none(), "a dial answers once");
+        }
+        assert_eq!(open.0.waited_us.get(), 0, "neither dial waited");
+        open.0.made.set(Ok(false));
+        assert!(matches!(
+            links.open_initiator(vsock(1, 9000)),
+            Err(LinkOpenError::Refused)
+        ));
+        assert_eq!(open.0.waited_us.get(), 10_000_000);
     }
 
     /// A port no listener holds refuses a dial, by either way of dialling; one listener holds a
