@@ -17896,10 +17896,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     // read of the face's peer and ending what it refuses for whoever asked. The host never sees
     // those declarations, so a key the peer named by id is one its rules cannot resolve.
 
-    fn runs_on(&mut self) -> bool {
-        self.host.runs_on()
-    }
-
     fn takes_units(&mut self, begun: bool) {
         self.host.takes_units(begun);
     }
@@ -18309,11 +18305,6 @@ mod tests {
                 false
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -18337,22 +18328,17 @@ mod tests {
         );
     }
 
-    /// The router's read of a face runs a take of whole units on, and begins and ends it, as the
-    /// engine's hand says, so a run of a routed face's units is one take as a face no router reads
-    /// is. Turned red by a read that answers `runs_on` itself or does not pass `takes_units` on.
+    /// The router's read of a face begins and ends a take of whole units as the engine's hand is
+    /// told, so a run of a routed face's units is one take as a face no router reads is. Turned red
+    /// by a read that does not pass `takes_units` on.
     #[test]
     fn the_read_of_a_face_takes_units_as_the_engines_hand_says() {
         struct Runs {
-            runs: bool,
             takes: [Option<bool>; 2],
         }
 
         impl wz_session_core::driver_loop::EventSink for Runs {
             fn event(&mut self, _: IterationEvent<'_, '_>) {}
-
-            fn runs_on(&mut self) -> bool {
-                core::mem::replace(&mut self.runs, false)
-            }
 
             fn takes_units(&mut self, begun: bool) {
                 self.takes[usize::from(!begun)] = Some(begun);
@@ -18360,18 +18346,11 @@ mod tests {
         }
 
         let fwd = RouterForwarder::new(zid(0x01));
-        let mut host = Runs {
-            runs: true,
-            takes: [None; 2],
-        };
-        let mut ran = Vec::new();
+        let mut host = Runs { takes: [None; 2] };
         crate::router_inbound::RouterInbound::read_unit(&fwd, FaceId(0), &mut host, &mut |hand| {
             hand.takes_units(true);
-            ran.push(hand.runs_on());
-            ran.push(hand.runs_on());
             hand.takes_units(false);
         });
-        assert_eq!(ran, [true, false], "the hand runs on once");
         assert_eq!(host.takes, [Some(true), Some(false)]);
     }
 
@@ -18394,11 +18373,6 @@ mod tests {
                     step.call();
                 }
                 waits
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -21804,11 +21778,6 @@ mod tests {
             ) -> wz_session_core::driver_loop::Admission {
                 self.asked += 1;
                 wz_session_core::driver_loop::Admission::Drop
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
