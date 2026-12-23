@@ -1,0 +1,34 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three test modules of the C libraries whose verdict could change with the host's load now run in a simulated world, where it is a function of the test alone.
+
+Three peers that dial one another ran over counting relays on host TCP and read the wall clock. They are now sessions of the pico library over the program's streams, stepped on the test's thread, and a dial is read where it crosses that network. When a dial is answered, and how, is stated by the test: at once, late, refused, ended with nothing sent back, or ended after the first answer. The six tests stand, and the first of them runs each opening order against each order of answers instead of the one order a host happened to give.
+
+The simulated world behind the zenoh-c library gets a time of its own. Its sessions open on the program's time base, which stands still while the world turns and moves only when the world is at rest or a test runs it on. The tests of a session's own advanced subscriber and of a publisher's matching listener run there; before, each read an absence after a sleep. The clock is one type in the test support crate, used by both libraries' worlds: a call that waits on a time nothing moves is found by name and not by a runner's deadline.
+
+No product code changes.
+'''
+changes = '''
+- wz-host-test-support still_clock.rs: the clock of a simulated world, with the bound of reads that finds a wait nothing ends; the pico world's own copy is gone
+- wz-capi-pico tests/it/files/three_peers_dial_once.rs: the six tests of src/three_peers_dial_once_tests.rs, which is deleted; tests/support/program_streams.rs records each dial and answers it as the test states
+- wz-capi-c src/sim_world.rs: the world's sessions run on its own time where the build has time-base; run_ms runs it on
+- wz-capi-c src/advanced_plane.rs, src/publisher.rs: the same-session tests and the matching listener's tests run in the world
+- wz-capi-c src/session/quiet_peer.rs: the peer the unit tests open listens nowhere, so none of them takes a host port
+- docs/deterministic-tests: three rows fewer in system-layer.tsv (one system, two pending) and in wall-clock-lines.tsv (170 rows and 1330 lines to 167 and 1293)
+- scripts/lib/nondefault_test_legs.toml: the whole-crate leg with the advanced plane also turns on the doors the world is built from
+'''
+verification = '''
+- on f85b5c05f79: wz-host-test-support still_clock, 2 passed; wz-capi-pico, the three dialling peers, 6 passed, and 45 and 94 unit tests that use its world or stand beside it; wz-capi-c with the features of its widened leg, 48 passed, the three same-session and the two matching tests among them
+- on the tip before two drops were added to one test: wz-capi-c with all features, 52 passed
+- on 5fdc5a9b296, main merged in: wz-capi-c with the widened leg's features, 16 passed; the three dialling peers, 6 passed; clippy of wz-capi-pico with the leg of its merged test binary, exit 0; the static gates again, as below
+- red by mutation, on a commit thrown away since: a face that no longer stands by for a node another face holds dials it again, and 4 of the 6 dialling tests fail; a filter that counts the session's own subscribers wherever it sends fails both matching tests. The same-session advanced tests passed under both and were not seen red
+- clippy with warnings denied and all targets, exit 0: wz-host-test-support; wz-capi-c by default, with the world's doors and without its time, and with the widened leg; wz-capi-pico by default and with the leg of its merged test binary
+- the static gates and the ported gates a lane may run: exit 0, but for the entity-holders verdict, exit 1, which was not compared with main's and names no type of this change
+- of the 87 tests of the merged pico test binary that use the program's streams, 84 passed and 3 failed; the same 3 fail with the merge base's own copy of the streams, so the change to the streams is not their cause
+- not run: Layer C1bnl, the whole suites, the tests of the legs that build the zenoh-c world without its time
+'''
+carry = '''
+- Three tests of the merged pico test binary fail every time in the form of the leg wz-capi-pico:--test-target=it:80ccec16: held_samples_across_chunks_are_handed_in_their_pieces, lent_bytes_that_refuse_a_timestamped_sample_count_it_lost and lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest. They are not repaid here.
+- 56 pending rows of wz-capi-c, 14 of wz-capi-core and 4 of wz-capi-pico remain, the tests of coop_engine.rs with 76 wall-clock lines first among them.
+- The matching listener's and the same-session tests no longer run in the crate's default form, whose build has none of the doors the world is made from; the whole-crate leg 262a6fb0 runs them.
+'''

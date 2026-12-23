@@ -39,12 +39,22 @@
 //! [`QUIET_MS`] of its time passed with it at rest and nothing carried. Guards are counts of
 //! passes.
 //!
+//! What a run does is a function of its script and the world's seed ([`World::seeded`]): the seed
+//! draws the order the sessions are turned in at each pass, the zid of a session whose
+//! configuration states none, and everything a session draws ([`Entropy`]). A test that runs under
+//! each seed of the run (`wz_host_test_support::seeds::each_seed`) names the seed it failed under,
+//! which is all a failure needs to be had again.
+//!
 //! A world listens on as many locators as its sessions state, each a stream listener of the
 //! session that opened it; a dial of a locator no session listens on is refused at once.
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use wz_host_test_support::seeds::{splitmix, SEEDS};
+use wz_session_core::entropy::{EntropyHolding, EntropySource, EntropyUnavailable, SharedDraw};
 use zenoh_core::Wait;
 use zenoh_result::ZResult;
 
@@ -69,6 +79,62 @@ const QUIET_MS: u64 = 1_000;
 
 /// The world's time when it is made, in nanoseconds: an epoch of its own, apart from zero.
 const EPOCH_NS: u64 = 1_000_000_000;
+
+/// The world's stream for the order its passes turn the sessions in, apart from the ones its
+/// sessions draw from.
+const SCHEDULE_STREAM: u64 = 0x5343_4845_4455_4c45;
+
+/// The step of a splitmix64 stream, by which the streams of a world's sessions are set apart.
+const STREAM_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+
+thread_local! {
+    /// The stream the session this thread is opening in a world draws from.
+    static OPENING: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// What a session of a test build with the world draws from: a session a world opens, a stream of
+/// the world's seed, and any other the host's source. Either way it is drawn from through a shared
+/// reference, as the host's source alone is, so a session of the world holds its source as a
+/// program's session does.
+pub(crate) enum Entropy {
+    /// The host's source.
+    Host,
+    /// A splitmix64 stream, by its state.
+    Seeded(AtomicU64),
+}
+
+impl Entropy {
+    /// The source of the session this thread is opening.
+    pub(crate) fn of_the_open() -> Self {
+        OPENING
+            .get()
+            .map_or(Self::Host, |stream| Self::Seeded(AtomicU64::new(stream)))
+    }
+
+    fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        let state = match self {
+            Self::Host => return wz_runtime_posix::host::Entropy.try_fill_bytes(buf),
+            Self::Seeded(state) => state,
+        };
+        for chunk in buf.chunks_mut(8) {
+            // Each draw takes the state its step finds, so no two draws are of one state.
+            let mut found = state.fetch_add(STREAM_STEP, Ordering::Relaxed);
+            let word = splitmix(&mut found).to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+impl EntropySource for Entropy {
+    fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        self.fill(buf)
+    }
+}
+
+impl EntropyHolding for Entropy {
+    const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
+}
 
 /// The world's time, as its sessions' time base reads it.
 struct WorldTime(Arc<AtomicU64>);
@@ -121,9 +187,14 @@ struct State {
     moves: u64,
     /// The world's time since which it was at rest with nothing carried, in nanoseconds.
     quiet_from_ns: u64,
-    /// The world's time it last carried bytes to a session, in nanoseconds: when what a session
-    /// last heard reached it.
-    carried_at_ns: u64,
+    /// When the world last carried bytes to each session it carried any to, by the session's
+    /// transport, in nanoseconds of its time: when the session last heard anything.
+    heard_at_ns: BTreeMap<usize, u64>,
+    /// The state of the stream the order of each pass is drawn from.
+    schedule: u64,
+    /// A digest of everything the world carried, in order: to whom, at which instant of its time
+    /// and which bytes.
+    carried: u64,
     /// Whether the world drops what any session sends, as a network that falls silent does.
     silent: bool,
     /// Whether a turn of a session the world turns found its run over.
@@ -147,6 +218,8 @@ impl State {
 
 /// A network of streams between sessions of this crate, and the turns that turn them.
 pub(crate) struct World {
+    /// What every draw of the world and of its sessions comes from.
+    seed: u64,
     state: Mutex<State>,
     /// The world's time, in nanoseconds.
     now_ns: Arc<AtomicU64>,
@@ -195,13 +268,19 @@ impl Drop for Node {
 }
 
 impl World {
-    /// A world of streams, with no listener yet.
+    /// A world of the first of the fixed seeds, for a test that runs under no other.
     pub(crate) fn new() -> Arc<Self> {
+        Self::seeded(SEEDS[0])
+    }
+
+    /// A world of streams under `seed`, with no listener yet.
+    pub(crate) fn seeded(seed: u64) -> Arc<Self> {
         let now_ns = Arc::new(AtomicU64::new(EPOCH_NS));
         Arc::new(Self {
+            seed,
             state: Mutex::new(State {
+                schedule: seed ^ SCHEDULE_STREAM,
                 quiet_from_ns: EPOCH_NS,
-                carried_at_ns: EPOCH_NS,
                 ..State::default()
             }),
             // A world's time base is read by its sessions to their end, so its storage is the
@@ -230,14 +309,34 @@ impl World {
     /// A session opened from `config` over a transport of its own and on the world's time, for a
     /// driver the world's turns are, or why its open was refused. Its open only begins its dial, so
     /// its links come up in the turns that follow. The configuration scouts nothing, which the
-    /// program's transport refuses.
+    /// program's transport refuses. One that states no `id` is given one the world's seed draws, and
+    /// what the session draws is drawn from a stream of that seed's of its own.
     pub(crate) fn open(self: &Arc<Self>, mut config: Config) -> ZResult<Node> {
         config
             .insert_json5("scouting/multicast/enabled", "false")
             .expect("the configuration takes the key");
+        let mut stream = self.stream_of_the_next();
+        if config.get_json("id")? == "null" {
+            // An id's text has no leading zero and no id is zero.
+            let id = (u128::from(splitmix(&mut stream) | 1 << 63) << 64)
+                | u128::from(splitmix(&mut stream));
+            config.insert_json5("id", &format!(r#""{id:x}""#))?;
+        }
         config.set_transport(self.transport());
         config.set_time_base(self.time_base.clone());
-        let (session, driver) = crate::open(config).for_driver().wait()?;
+        let opened = {
+            // The stream is this open's alone, however the open ends.
+            struct Closed;
+            impl Drop for Closed {
+                fn drop(&mut self) {
+                    OPENING.set(None);
+                }
+            }
+            let _closed = Closed;
+            OPENING.set(Some(stream));
+            crate::open(config).for_driver().wait()
+        };
+        let (session, driver) = opened?;
         let run = driver.run();
         let mut state = self.state();
         let key = state.next_key;
@@ -265,6 +364,33 @@ impl World {
             Ok(node) => node,
             Err(refused) => panic!("{what}: {refused} ({})", self.reading()),
         }
+    }
+
+    /// The stream the next session opened in the world draws from: the seed's, by the transport
+    /// it will be given.
+    fn stream_of_the_next(&self) -> u64 {
+        let nth = u64::try_from(self.state().transports.len()).expect("a count of transports");
+        let mut state = self.seed ^ (nth + 1).wrapping_mul(STREAM_STEP);
+        splitmix(&mut state)
+    }
+
+    /// Two peers of the world with the link between them up and the world at rest: one that
+    /// listens on the world's first locator, and one that dialled it there. Each states its own of
+    /// `stated` beside its endpoint, JSON5 members of a configuration, or `""` for none.
+    pub(crate) fn two_peers(self: &Arc<Self>, stated: [&str; 2]) -> [Node; 2] {
+        let at = Self::locator(0);
+        let [at_listening, at_dialling] = stated;
+        let listening = self.opened(
+            &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }}, {at_listening} }}"#),
+            "the listening peer opens",
+        );
+        let dialling = self.opened(
+            &format!(r#"{{ mode: "peer", connect: {{ endpoints: ["{at}"] }}, {at_dialling} }}"#),
+            "the dialling peer opens",
+        );
+        self.turns_to_rest();
+        assert_eq!(self.streams(), (1, 1), "the two peers hold one stream");
+        [listening, dialling]
     }
 
     /// A transport whose program is the world.
@@ -322,14 +448,25 @@ impl World {
     fn carry(&self, from: End, bytes: &[u8]) -> ProgramSend {
         let to = {
             let mut state = self.state();
-            let Some(to) = state.peer_of(from) else {
-                return ProgramSend::Closed;
-            };
+            // Before the stream is looked for: one its other end closed takes what is sent too.
             if state.silent {
                 return ProgramSend::Wrote(bytes.len());
             }
+            let Some(to) = state.peer_of(from) else {
+                return ProgramSend::Closed;
+            };
             state.moves += 1;
-            state.carried_at_ns = self.now_ns();
+            let to_whom = u64::try_from(to.transport).expect("a count of transports");
+            let at_ns = self.now_ns();
+            state.heard_at_ns.insert(to.transport, at_ns);
+            let digest = [to_whom, at_ns]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .chain(bytes.iter().copied())
+                .fold(state.carried, |digest, byte| {
+                    (digest ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+                });
+            state.carried = digest;
             to
         };
         let Some(transport) = self.transport_at(to.transport) else {
@@ -343,12 +480,13 @@ impl World {
         }
     }
 
-    /// The link `end` is closed: its stream ends, and the other end is told.
+    /// The link `end` is closed: its stream ends, and the other end is told, unless the world fell
+    /// silent.
     fn close_end(&self, end: End) {
         let peer = {
             let mut state = self.state();
             state.listeners.retain(|(_, listener)| *listener != end);
-            let peer = state.peer_of(end);
+            let peer = state.peer_of(end).filter(|_| !state.silent);
             state.streams.retain(|stream| !stream.contains(&end));
             state.moves += 1;
             peer
@@ -372,14 +510,24 @@ impl World {
     }
 
     /// One pass: each session of the world turned once, waiting for nothing, its keep-alives owed
-    /// now sent beside the turn as its driver sends them.
+    /// now sent beside the turn as its driver sends them. The order the sessions are turned in is
+    /// drawn anew for each pass, which is the interleaving the read tasks of a host's sessions
+    /// reach by the host's schedule.
     fn pass(&self) {
-        let drivers: Vec<(usize, SessionDriver, DrivenRun)> = self
-            .state()
-            .turned
-            .iter()
-            .map(|turned| (turned.key, turned.driver.clone(), turned.run))
-            .collect();
+        let drivers = {
+            let mut state = self.state();
+            let mut drivers: Vec<(usize, SessionDriver, DrivenRun)> = state
+                .turned
+                .iter()
+                .map(|turned| (turned.key, turned.driver.clone(), turned.run))
+                .collect();
+            for left in (2..=drivers.len()).rev() {
+                let below = u64::try_from(left).expect("a count of sessions");
+                let drawn = splitmix(&mut state.schedule) % below;
+                drivers.swap(left - 1, usize::try_from(drawn).expect("below a count"));
+            }
+            drivers
+        };
         let mut waits = Vec::new();
         for (key, driver, run) in drivers {
             let turn = driver.turn(run, TURN_BOUND_MS, &mut waits);
@@ -505,7 +653,8 @@ impl World {
     }
 
     /// From here on the world drops what any session sends, as a network that falls silent does:
-    /// each send is taken whole and reaches no one.
+    /// each send is taken whole and reaches no one, and a link closed at one end is not told to the
+    /// other.
     pub(crate) fn fall_silent(&self) {
         self.state().silent = true;
     }
@@ -514,6 +663,12 @@ impl World {
     pub(crate) fn streams(&self) -> (u8, usize) {
         let state = self.state();
         (state.accepted, state.streams.len())
+    }
+
+    /// The digest of everything the world carried so far, in order, and how many times it moved.
+    fn trace(&self) -> (u64, u64) {
+        let state = self.state();
+        (state.carried, state.moves)
     }
 
     /// What the world holds, for the message of a failure.
@@ -543,7 +698,11 @@ impl World {
                 .iter()
                 .map(|turned| turned.lease_in_ms)
                 .collect::<Vec<_>>(),
-            (state.carried_at_ns - EPOCH_NS) / 1_000_000,
+            state
+                .heard_at_ns
+                .values()
+                .max()
+                .map_or(0, |at| (at - EPOCH_NS) / 1_000_000),
             (self.now_ns() - EPOCH_NS) / 1_000_000,
         )
     }
@@ -607,7 +766,41 @@ impl AppPort for Side {
 
 #[cfg(test)]
 mod tests {
+    use wz_host_test_support::seeds::each_seed;
+
     use super::*;
+
+    /// A run is a function of its script and its seed: everything the world carried, the cookies,
+    /// the initial sequence numbers and the zids among it, is the same in two runs of one seed, and
+    /// no two of the fixed seeds carry the same. Turned red by a session of the world that draws from
+    /// the host's source or takes a zid of the host's, by a pass whose order anything but the seed
+    /// decides, or by anything a session sends that reads the host's clock.
+    #[test]
+    fn a_run_of_one_seed_carries_the_same_bytes_and_another_seed_others() {
+        let run = |seed: u64| {
+            let world = World::seeded(seed);
+            let [listening, dialling] = world.two_peers(["", ""]);
+            let _subscriber = listening
+                .declare_subscriber("lab/world/run")
+                .callback(|_| {})
+                .wait()
+                .expect("declares");
+            world.turns_to_rest();
+            dialling
+                .put("lab/world/run", vec![7u8; 100_000])
+                .wait()
+                .expect("puts");
+            world.turns_to_rest();
+            world.trace()
+        };
+        let mut traces = std::collections::BTreeSet::new();
+        for seed in SEEDS {
+            let trace = run(seed);
+            assert_eq!(trace, run(seed), "seed {seed:#x} gave two runs");
+            traces.insert(trace);
+        }
+        assert_eq!(traces.len(), SEEDS.len(), "each seed is a run of its own");
+    }
 
     /// A stream the listener's transport accepted is no rest while its session has not taken it,
     /// nor once taken while bytes on it are unread; taken with nothing to read, the world rests.
@@ -704,60 +897,60 @@ mod tests {
     /// keeps its peer through as many passes as a run allows while the world's time stands still
     /// (THE CONTROL: a pass counts no time, and no host clock is read), and lets go of it once a
     /// whole lease of the world's time has passed since it last heard the peer, which may be before
-    /// the silence. Turned red by a session whose lease reads the host's clock (it would never
-    /// expire here, the world's time aside), a world that moves its time in a pass, or a session
-    /// whose closing, a handshake's deadline, leaves its link's due to be read anew at every turn,
-    /// so the world never rests and its time stands still.
+    /// the silence. The listener lets go of the dialler by the same lease, in an order the seed
+    /// draws, and the silent world does not tell of it. Turned red by a session whose lease reads the
+    /// host's clock (it would never expire here, the world's time aside), a lease judged shorter than
+    /// stated, a world that moves its time in a pass, or a session whose closing, a handshake's
+    /// deadline, leaves its link's due to be read anew at every turn, so the world never rests and
+    /// its time stands still.
     #[test]
     fn a_peer_fallen_silent_is_let_go_of_on_the_worlds_time_alone() {
         const LEASE_MS: u64 = 1_000;
-        let world = World::new();
-        let at = World::locator(0);
-        let node = |endpoints: &str| {
-            format!(
-                r#"{{ mode: "peer", {endpoints},
+        each_seed(|seed| {
+            let world = World::seeded(seed);
+            let at = World::locator(0);
+            let node = |endpoints: &str| {
+                format!(
+                    r#"{{ mode: "peer", {endpoints},
                       transport: {{ link: {{ tx: {{ lease: {LEASE_MS} }} }} }} }}"#
-            )
-        };
-        let _listening = world.opened(
-            &node(&format!(r#"listen: {{ endpoints: ["{at}"] }}"#)),
-            "the listener opens",
-        );
-        let dialling = world.opened(
-            &node(&format!(r#"connect: {{ endpoints: ["{at}"] }}"#)),
-            "the dialler opens",
-        );
-        let peers = || dialling.info().peers_zid().wait().count();
-        // Its keep-alives carry something more often than the world's quiet, so it never settles.
-        world.turns_until("the dialler to hold the listener as its peer", || {
-            peers() == 1
+                )
+            };
+            let _listening = world.opened(
+                &node(&format!(r#"listen: {{ endpoints: ["{at}"] }}"#)),
+                "the listener opens",
+            );
+            let dialling = world.opened(
+                &node(&format!(r#"connect: {{ endpoints: ["{at}"] }}"#)),
+                "the dialler opens",
+            );
+            let peers = || dialling.info().peers_zid().wait().count();
+            // Its keep-alives carry something more often than the world's quiet, so it never settles.
+            world.turns_until("the dialler to hold the listener as its peer", || {
+                peers() == 1
+            });
+            world.turns_until("the world at rest", || world.rests());
+            world.fall_silent();
+            let dialler_at = 1;
+            let heard = world.state().heard_at_ns[&dialler_at];
+            let still = world.now_ns();
+            for _ in 0..TURNS {
+                world.pass();
+            }
+            assert_eq!(
+                (world.streams().1, world.now_ns()),
+                (1, still),
+                "CONTROL: passes with the world's time standing still keep the stream"
+            );
+            // Asked of the world at rest alone: a question to a session is work of its turn, which
+            // would keep the world from resting and its time from moving on.
+            world.turns_until("the dialler to let go of its silent peer", || {
+                world.rests() && peers() == 0
+            });
+            assert!(
+                world.now_ns() - heard >= LEASE_MS * 1_000_000,
+                "the peer was let go of before a lease passed since it was last heard ({})",
+                world.reading()
+            );
         });
-        world.turns_until("the world at rest", || world.rests());
-        world.fall_silent();
-        let heard = world.state().carried_at_ns;
-        let still = world.now_ns();
-        for _ in 0..TURNS {
-            world.pass();
-        }
-        assert_eq!(
-            (world.streams().1, world.now_ns()),
-            (1, still),
-            "CONTROL: passes with the world's time standing still keep the stream"
-        );
-        // Read off the world: a question to a session is work of its turn, which would keep it
-        // from resting and the world's time from moving on.
-        world.turns_until("the dialler to close its silent peer's stream", || {
-            world.streams().1 == 0
-        });
-        assert!(
-            world.now_ns() - heard >= LEASE_MS * 1_000_000,
-            "the peer was let go of before a lease passed since it was last heard ({})",
-            world.reading()
-        );
-        assert_eq!(
-            peers(),
-            0,
-            "the dialler holds no peer once its stream is closed"
-        );
     }
 }
