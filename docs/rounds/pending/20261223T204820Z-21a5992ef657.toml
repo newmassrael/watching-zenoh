@@ -1,0 +1,36 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three tests of the pico library that failed every time are right again, and seventeen session tests of the zenoh-c library run in the simulated world instead of over host ports and sleeps.
+
+The three pico tests were stale, not the library. Since ca0bb78c779 a subscriber keeps each held sample as one record, where it kept a chain of chunks. The bytes sized for one sample are sized for a sample with every part it may have, so two short samples fit in them, and a held payload is one piece. The tests now fill the room of one sample, and ask that a held payload is lent from inside the bytes the program lent.
+
+The seventeen tests of puts, queries and liveliness sent again and again until something arrived or twenty seconds passed. Each now sends once when the world is at rest and counts what arrived exactly, so a sample delivered twice fails them too.
+
+No product code changes.
+'''
+changes = '''
+- wz-capi-pico tests/it/files/advanced_subscriber_lent_hold_back.rs and advanced_subscriber_held_pieces.rs: read against one record a sample; held_samples_across_chunks_are_handed_in_their_pieces is now held_samples_are_handed_from_the_bytes_they_are_held_in
+- wz-capi-c src/session/coop_engine/tests/puts.rs, queries.rs, tokens.rs: nine, three and five tests moved out of coop_engine.rs
+- wz-capi-c src/sim_world.rs: the world's close is there in every build of the world
+- docs/deterministic-tests/wall-clock-lines.tsv: coop_engine.rs from 76 lines to 70
+- docs/zenoh-logic-as-sce-kinds/files.md: a row for each new test file
+- nondefault_test_legs.toml and c1bnl_leg_weights.tsv: the three legs that chose a moved test by its old path name it where it is, and build the simulated world beside the features they had
+'''
+verification = '''
+- first red commit of the three pico tests, run on each with the features the two files need: the parent of ca0bb78c779, 4 passed; ca0bb78c779, 1 passed and 3 failed with the messages main shows
+- on d57539b115e: the two pico files with the features of the leg of the merged test binary, 4 passed
+- on 49aea149903: the three new modules with the features of the whole-crate leg 262a6fb0, 17 passed; clippy of wz-capi-c with warnings denied and all targets, exit 0 by default, with that leg's features, and with the world's doors beside switch-doors and transfer-endpoint
+- after 49aea149903 only a documentation table changed
+- red by mutation, on commits thrown away since: all 17 moved tests; the three same-session advanced tests, which count 6 for 3 when a subscriber hands each sample twice; the three repaired pico tests, when the bytes are sized for twice the samples and a held payload is copied out
+- the static gates and the ported gates a lane may run: exit 0, but for the entity-holders verdict, exit 1, not compared with main's; it names no type this change adds
+- on 6e1d33e60d9, whose tree is that of 88db707d49d, which takes the shared key declarations in: the moved puts, the joined-key put and the key tests of wz-capi-c with the leg's features, 23 passed; the static and ported gates exit 0, the entity-holders verdict exit 1 as before; clippy not run on that tree
+- on the tree of 22f27f280c0 but for the names of the three legs: each leg's own build and tests, 2 passed under gossip and 1 passed under the interest answer and the liveliness get
+- on 22f27f280c0: clippy of wz-capi-pico with warnings denied, all targets and the features of the leg of the merged test binary, exit 0; the library tests of wz-capi-c and wz-capi-pico check without a warning in the narrowest forms that compile the moved files
+- on 21a5992ef65, which takes 91dfe5bf7c87 and 707e66082f3b in: the moved puts, 9 passed; the static and ported gates exit 0 (the entity-holders verdict not run again)
+- not run: the whole suites, Layer C1bnl, sizes
+'''
+carry = '''
+- coop_engine.rs keeps 70 wall-clock lines and its pending row; 56 pending rows of wz-capi-c, 14 of wz-capi-core and 4 of wz-capi-pico remain.
+- The seventeen moved tests no longer run in the crate's default form; the whole-crate leg 262a6fb0 runs them. The two gossip tests also need time-base.
+- This change stands on 5fdc5a9b296, which was not on main when it was written.
+'''
