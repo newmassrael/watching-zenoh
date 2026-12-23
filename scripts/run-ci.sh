@@ -4367,6 +4367,7 @@ layer_c0_test_discipline() {
     _runci_leg wz_verify_store.selftest -- bash scripts/wz-verify.sh --selftest
     _runci_leg loop_milestone.selftest -- python3 scripts/lib/loop_milestone.py --selftest
     _runci_leg zephyr_cargo_lines.selftest -- python3 scripts/lib/zephyr_cargo_lines.py --selftest
+    _runci_leg zephyr_fault.selftest -- python3 scripts/lib/zephyr_fault.py --selftest
     _runci_leg capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --selftest
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
     # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
@@ -30561,6 +30562,17 @@ _qz_kconfig_equivalence() {
         WZ_ZEPHYR_BASE="$_QZ_BASE" python3 scripts/lib/wz_config.py --check-equivalence
 }
 
+# _qz_captured_output <label> <elf> <console log>
+#
+# What a boot that failed printed, and beside it what its fatal error was and in which function
+# (scripts/lib/zephyr_fault.py): the image goes with the verdict, so its addresses are named here
+# or never. The reading is evidence beside the red and decides nothing.
+_qz_captured_output() {
+    echo "  ── $1: captured qemu output ──"
+    sed 's/^/    | /' "$3"
+    python3 scripts/lib/zephyr_fault.py "$2" "$3" || true
+}
+
 # _qz_boot_sentinel <app dir> <build dir> <sentinel> <backstop s> <polls>
 #
 # Boots the image `_qz_west_build` left in <build dir> on mps2-an385 and reads its
@@ -30607,8 +30619,7 @@ _qz_boot_sentinel() {
         echo "  Qz run $app via mps2/an385 (mps2-an385) PASS"
     else
         echo "  Qz run $app FAIL (no '$sentinel PASS' console sentinel)" >&2
-        echo "  ── Qz: captured qemu output ──" >&2
-        sed 's/^/    | /' "$qlog" >&2
+        _qz_captured_output Qz "$build_dir/zephyr/zephyr.elf" "$qlog" >&2
         rc=1
     fi
     rm -f "$qlog"
@@ -30645,8 +30656,7 @@ _qz_admin_node_probe() {
         echo "  Qz run deploy/zephyr-admin-node (fixed-memory admin over sockets, secure channel) via mps2/an385 PASS"
     else
         echo "  Qz run deploy/zephyr-admin-node (fixed-memory admin over sockets, secure channel) FAIL (no READY line, or the probe's verdict above)" >&2
-        echo "  ── Qz: captured qemu output ──" >&2
-        sed 's/^/    | /' "$prod_log" >&2
+        _qz_captured_output Qz "$build_dir/zephyr/zephyr.elf" "$prod_log" >&2
         rc=1
     fi
     kill "$prod_pid" 2>/dev/null
@@ -30865,8 +30875,7 @@ layer_qzp_pico_abi_mcu_image() {
         echo "  Qzp run W-st via mps2/an385 (mps2-an385): a client session to zenohd and a subscriber PASS"
     else
         echo "  Qzp run W-st FAIL (no 'MCU-SPEED READY workload=sub' line after the arm-W boot line)" >&2
-        echo "  ── Qzp: captured qemu output ──" >&2
-        sed 's/^/    | /' "$qlog" >&2
+        _qz_captured_output Qzp "$images/W-st.elf" "$qlog" >&2
         echo "  ── Qzp: the router's last lines ──" >&2
         tail -n 20 "$router_log" | sed 's/^/    router| /' >&2
         fail=1
