@@ -2678,7 +2678,7 @@ impl StreamSocket for SimStream {
 
 impl Drop for SimStream {
     fn drop(&mut self) {
-        self.net.state().release_stream(self.id);
+        uncounted(|| self.net.state().release_stream(self.id));
     }
 }
 
