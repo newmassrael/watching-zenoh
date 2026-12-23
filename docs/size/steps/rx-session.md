@@ -1,7 +1,7 @@
 # The receiving session: the wake-up and the declaration tables
 
-Status: map, 2026-12-23. Two steps are made, on a branch: one-read 4a (2.2)
-and rxs-W3 (2.4).
+Status: map, 2026-12-23. Three steps are made, on a branch: one-read 4a (2.2),
+rxs-W3 (2.4) and IDLE-1 (2.5).
 
 The cell is what a session pays to take in what its peer sent: a Push, and a declaration or an
 undeclaration of the peer's. It is split on two axes. The first is what every wake-up costs before
@@ -219,9 +219,10 @@ while a lost link waited to be dialled again.
 
 The recover's steps stay in number, 1,122, as the program makes one each millisecond, so it still
 loses; it breaks even at about 623 a step. **Receiving got worse**, by 116 instructions and by 28 and
-25 misses, in `pump` and `row_turn`, which grew. These bytes and lines are owed: one-read 4 and
-rxs-L1 are judged on giving them back as well as on their own targets, from main's 5,186 and 242.25
-and not from the figures here.
+25 misses, in `pump` and `row_turn`, which grew. The lines are instructions, not
+data: of a put's first-level misses 3,978 are of instructions and 312 of data, and over a socket no
+data line is missed before or after. They are owed, and one-read is judged on giving them back, from
+main's 5,186 and 242.25 and not from the figures here. Its register row names the steps that do.
 
 - **Before the time to dial again.** The end of a lost link stood until the next link was placed,
   and each pass that found it standing looked at the face's life. A row with no link was also owed
@@ -255,109 +256,78 @@ transport lane's files and wait for none. Over sockets there is no ring and no `
 those two take nothing there. The same bodies turn a declaration: decl/pub's `seat_wait` and
 `row_turn` cost what receive/8's do.
 
-### 2.5 A step that finds nothing ends at two words (IDLE-1)
+### 2.5 A step that finds nothing asks the links and reads the dues once (IDLE-1)
 
-A program that steps its session calls the step each millisecond. The step that finds nothing costs
+A program that steps its session calls the step each millisecond. The step that finds nothing cost
 1,050 to 1,224 with rxs-W3, for a wait gathered, an entry found or not, and the rows' dues walked
-again for the report. The step needs two answers, and each has one owner:
+again for the report. The step needs two answers, and each has its owner already:
 
-- **is there something to read**: each link's bit in its transport's ready word (`ReadyWord`). The word
-  is the transport's and other sessions share it, so a session asks the bits of its own links and
-  ports, one load each;
-- **when is the earliest due**: the session's due word (`SessionDue`), widened from the session's
-  own due to the earliest of the session's, the rows' and the links'.
+- **is there something to read**: the links' stack, asked of each link, port and opening the session
+  waits on (`LinkWaits::holds`);
+- **when is the earliest due**: the rows' due words and the session's (`SessionDue`), read where they
+  stand, in the one walk of the rows that asks the links.
 
-A fact of the session that is neither, a lost link's end, a buffer that came free, the router's
-rouse, a row's owed parts, input its read took and left, is work owed now: the function that writes
-it lowers the due to now, as a chain staged beside the read does already.
+With no link holding anything, nothing owed and the earliest due later than now, the step ends: no
+wait is gathered, no row turned, no lock taken, and the walk hands its due to the report
+(`StepRead::left_us`). No copy is kept of either answer.
 
-With no bit up and the earliest due later than now, the step ends: no seat, no row, no entry, and its
-report is that due less now. No copy is kept of either answer.
+**The stack answers in three ways** (`LinkHolds`): nothing, something, or that it keeps no word of
+the entry. A link of the program's transport has its mark, one bit of the transport's ready word. A
+socket of the system has none, and only a wait finds out. The third answer is not the second: a
+socket read as holding input had every step turn every row and make every receive call. So an entry
+its stack keeps no word of has the step gather its wait as before; and as the answer stands as long
+as the entry does, the reader keeps it (`ReaderOwn::untold`) and asks no more until the links move.
 
-**Who writes a due today, and whether it passes the session's word.**
+**What a step does with the answer.**
 
-| due | written by | outside the seat | passes the word | in IDLE-1 |
-|---|---|---|---|---|
-| the session's own: ledger, timers, tickers, ports, router tick | each hold's let-go (`SessionDue::leave`) | yes, under the session's lock | yes, as a store that also raises it | lowers it |
-| a row's life | `arm_life`, and a look owed at once | slot holder | no | moved to the door |
-| a row's pump | `arm_pump`, `arm_pump_earlier`, `RowWake::arm`, a chain staged beside | yes | no | moved to the door |
-| a link's lease, keep-alive and handshake | `DueWord::rearm`, `lower`, `hold`, in the row's word | yes: a paced send, the application's wake | no | the row's lend carries the session's word, lowered after the row's |
+| found | the step |
+|---|---|
+| nothing held, owed or due | ends there |
+| a link holds something, a due came, or a row is owed a turn | turns the rows, the marked ones read, with no wait gathered |
+| an entry with no word, a row lent to another read, a port with a connection, a dial's answer, a link waiting for a buffer or for room | gathers its wait and looks, as before |
 
-The door is one function that takes the entry and the session's word. The entry's field is private,
-so a write that skips the word does not compile.
+**No input is lost between two steps that find nothing.** A link's mark is raised and lowered only
+under its transport's lock: raised in the hold that wrote the input, lowered in the hold whose read
+left the link with nothing. A look that came too early is answered by the next. No waker is kept for
+it. A read that sleeps does not rest on the mark: it keeps its waker under the same lock.
 
-**The rule.** It is the link word's own (`due_word`), used once more:
-
-- a nearer due lowers the word; a later one, or one withdrawn, leaves it. The word may be early and is
-  never late;
-- it is raised only by a read whose word came: the read marks the word as being read, counts every due
-  again, and holds the earliest. A lowering made meanwhile takes the mark away, and the hold then
-  leaves the word to be read anew. A compare with the value read is not enough: a due nearer than the
-  new earliest and later than the old one changes nothing in the word and would be lost;
-- a writer writes its due first and the word after. The session's own needs no fence: the read counts
-  it under the lock the writer held. A link's due, written with no lock, needs a sequentially
-  consistent fence between the two in a build of threads, and the reader one after its mark; a build
-  of one thread has neither.
-
-An early word costs one step that counts again. The link's word is early in the same way today.
-
-**Who does not end there.** A session with an entry no bit stands for: a socket or an event polled at
-a look, a port asked at each step, a group whose input is no entry, a row lent to another read.
-
-**No input is lost between the two.** A bit is raised and lowered only under the table's lock: raised
-in the hold that wrote the input, lowered in the hold whose read left the link with nothing. So at
-the end of each hold it says what the queue says, and no lowering covers input that came beside the
-read. The look takes no lock: it sees the bit, and what was written before it, or it runs before the
-raise and the next step sees it. No waker has to be kept for that. A sleeping read does not rest on the
-look: it keeps its waker under the same lock. An end stands in the bit until the link is let go of, a
-port's bit stands while a connection waits on it, and a link of the shared bit is always marked and
-costs a read.
-
-**The step that reads gathers no wait either.** `row_wait` reads what the last read told, so input
-that came since is found only by asking every entry. It asks the link's bit instead, by the link's own
-`holds_input`, and a marked link is `FaceEntry::Holds`, which ends the walk with no wait. A port is
-asked only where its bit is up. A group's input has no bit, and such a session gathers its wait as
-today. A socket of the system has no bit: its row answers as today, and its cost is to be measured,
-since the question alone must not cost it.
+**A due widened to one word was left out.** The first design kept the earliest due of the session,
+its rows and its links in one word, lowered by every write of a due. It puts a load and a compare in
+each such write, a mark and a fence for a build of threads, and it is a second copy of what the rows
+hold. The walk reads the originals. On the program's transport it costs about 300 instructions a face at each
+step, which a session of many faces pays: one-read is judged on that slope.
 
 **The clock.** A due is compared as an absolute time, so a clock that goes back leaves every due
-unserved until it catches up, with or without this step. `ClockSource` promises that it does not:
-POSIX reads `CLOCK_MONOTONIC`, Windows the performance counter, Zephyr a 64-bit tick, and the
-program's time base is held from going back. The FreeRTOS clock breaks the promise: it reads a 32-bit
-tick and does not widen it, so it returns to zero after 49.7 days at 1 kHz. That is a defect of the
-clock, repaired there.
+unserved until it catches up, with or without this step. `ClockSource` promises that it does not.
 
-**What goes.** `rung_alone`; the program clock's ring as an entry the wait finds; the walk of
-`rows_due_us`; the entries kept from one idle wait to the next (`kept_ms`, `keep_beside_faces`)
-for a session that ends here; the `quiet` flag handed through the wait.
+**What goes, and when.** IDLE-1 takes the wait out of a step whose links tell, and the second walk of
+the dues out of every step whose look found nothing. The bodies a session over sockets still takes
+stay until one-read 5 writes the turn in one loop: `Session::rung_alone`, `Session::rows_due_us`,
+`ReaderOwn::kept_ms`, and `Session::step_asks` as a body apart from `Session::seat_wait`.
 
-**A step that finds nothing, counted.** Estimated, session 2:
+**Measured on the program's transport**, session 2, the first form of the step against rxs-W3:
 
-| part | instructions |
-|---|---:|
-| the program's own tell of the time | 65 |
-| the door | 100 |
-| the drive's step and the report | 105 |
-| the clock | 21 |
-| two loads, the word's mark taken off, two compares | 30 |
-| together | 321 |
+| case | from | to | zenoh-pico |
+|---|---:|---:|---:|
+| recover | 1,322,024 | 805,507 | 828,118 |
+| settle | 135,119 | 81,410 | 97,711 |
+| warm | 34,731 | 30,317 | 31,651 |
+| receive/8 | 5,300 | 4,331 | 3,669 |
 
-A nearer write costs a load and a compare more, about 6; a receive makes about four, so about 25 an
-operation on the steps that do work.
+The step wins the first three and not receive/8, whose rest is one-read 4 and 5 and rxs-L1.
 
-| case, session 2 | measured | expected | reference | |
-|---|---:|---:|---:|---|
-| recover | 1,319,589 | 498,000 | 828,118 | wins; breaks even at 623 a step |
-| settle | 135,104 | 45,200 | 97,711 | wins |
-| warm | 34,730 | 30,400 to 30,650 | 31,651 | 3 to 4 %, inside the error of the estimate |
-| receive/8, the idle step | 5,302 | about 4,430 | 3,669 | not alone |
-| and no wait in the step that reads | | about 3,780 | 3,669 | not alone |
-| and the link's bytes read once (one-read 4 and 5, rxs-L1) | | about 3,320 | 3,669 | wins |
+**Over sockets** the first form took a second answer for a third, and its idle step got worse. The
+form above is to be measured. Instructions, listener with 1 and 8 faces:
 
-**Proved by**, each red on the engine without its part: a step after each kind of fact does its work; a
-due that comes is served in the step it comes; a due lowered beside the count is not lost (the model
-checker, red with the hold made a store, and red with the value compared in place of the mark); a
-session with a socket never ends here; no row is reached and nothing is held by 50 such steps.
+| case | main | rxs-W3 | first form |
+|---|---:|---:|---:|
+| idle step, a session that dialled | 1,102 | 1,124 | 2,020 |
+| idle step, a listener, 1 face | 1,303 | 1,326 | 1,385 |
+| idle step, a listener, 8 faces | 3,333 | 3,503 | 3,506 |
+| receive of 8 B, 1 face | 3,365 | 3,446 | 3,531 |
+| receive of 8 B, 8 faces | 6,616 | 6,844 | 6,873 |
+
+One-read is not done while any of the five stands above main's.
 
 ## 3. Axis 1: the read of the link
 
@@ -528,7 +498,7 @@ where it is made, and a received key is made by the peer.
 | rxs-L1 | link | `rxs-L1` | yes | link read, receive/8 and decl/sub |
 | rxs-W3 | turn | `rxs-W3` | yes | a step that finds nothing, 1,459 and 3,169 to 1,224 and 1,050 |
 | rxs-L2 | link | `rxs-L2` | yes | the wait of the program's transport |
-| IDLE-1 | turn | `IDLE-1`, after rxs-W3 | yes | a step that finds nothing, 1,224 to 325; no wait in the step that reads |
+| IDLE-1 | turn | `IDLE-1`, after rxs-W3 | yes | a step that finds nothing; no wait in the step that reads |
 | rxs-T1 | tables | `rxs-T1`, after `LG-2` | yes | tables, decl/sub, decl/qbl, undecl/sub |
 | rxs-T3 | tables | `rxs-T3` | withdrawn (4.3) | |
 | rxs-T2 | tables | none until read | | `from_utf8` a declaration |
