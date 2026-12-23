@@ -524,6 +524,9 @@ pub mod frame_verdict;
 // holds of the program.
 pub mod callbacks;
 
+// The two rules a due is counted by: a deadline's, and a tick's that repeats.
+pub mod dues;
+
 // The periodic jobs of a session as its state holds them: the rows an engine with no task of its
 // own runs as the session is stepped.
 pub mod periodic_jobs;

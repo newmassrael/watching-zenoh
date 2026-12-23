@@ -238,7 +238,7 @@ impl LeaseExpiry {
     /// mark its handshake left. A lease of zero, which the wire carries, is judged each millisecond.
     pub fn lost_at(self, open_ms: u64, heard_ms: u64, lease_ms: u64) -> u64 {
         match in_build(self) {
-            Self::AfterLastReceipt => heard_ms.saturating_add(lease_ms).saturating_add(1),
+            Self::AfterLastReceipt => crate::dues::deadline_after(heard_ms, lease_ms),
             Self::OnceALease => {
                 let lease = NonZeroU64::new(lease_ms).unwrap_or(NonZeroU64::MIN);
                 // How far into its lease the last receipt came, counted from the millisecond after
