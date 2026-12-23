@@ -744,8 +744,8 @@ of session 1 +479. By function, in session 2:
 
 Read in the source, no pair is one work done twice: `rows_of` is deleted and its loop is in
 `read_span` (8dadd0b840c), the verdicts' compare is at its callers (RL-17), and the input's stage was
-cut out of `place_session` (f7e9f181187). What grew is `with_endpoint_config`, whose place for the
-statement's words and loop over its times came with the first of those; RL-10's lane has that body.
+cut out of `place_session` (f7e9f181187). What is left is `with_endpoint_config`. Whether it runs
+404 more or was counted under its caller's name before is not read yet; RL-10's lane has that body.
 
 Both readers run for an endpoint that states no config, which has nothing to read: `read_span`
 looked for the four keys that have a row among words that hold none. It ends at an empty span. Not
