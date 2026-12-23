@@ -1032,6 +1032,99 @@ mod two_stacks {
         }
     }
 
+    /// The listener and `faces` sessions that dial it, none stepped yet, on a listener that holds no
+    /// face more and takes `pending` of them in their handshake at once.
+    fn dialled_at_once(
+        sim: &Sim,
+        faces: u8,
+        pending: usize,
+    ) -> (EngineHold<Engine>, Vec<EngineHold<Engine>>) {
+        let config = listening(usize::from(faces), &[ON_SOCKETS]).with(|config| CoopConfig {
+            max_faces: usize::from(faces),
+            accept_pending: pending,
+            ..config
+        });
+        let subject = open(sim, config, EitherLinks::Left(sockets(sim, SESSION_HOST)));
+        let peers = (0..faces).map(|peer| dialler(sim, peer)).collect();
+        (subject, peers)
+    }
+
+    /// Step the listener and its peers in turn, `pass_ms` between two rounds, until every peer is a
+    /// face of the listener's: the rounds it took, `None` where [`STEPS`] of them did not do.
+    fn rounds_to_attach(
+        sim: &Sim,
+        subject: &Engine,
+        peers: &[EngineHold<Engine>],
+        pass_ms: u64,
+    ) -> Option<usize> {
+        (0..STEPS).find(|_| {
+            let _ = step(subject);
+            for peer in peers {
+                let _ = step(peer);
+            }
+            sim.advance_ms(pass_ms);
+            subject.faces_up() == peers.len() && peers.iter().all(|peer| peer.faces_up() == 1)
+        })
+    }
+
+    /// Every session that dials a listener at the same time becomes a face of it, up to as many as
+    /// it holds, whether it takes one handshake at once, some or all of them, with the clock
+    /// standing still and with time passing between the steps. Turned red by a step that answers
+    /// it has nothing to do while a connection waits on its port (`Session::step_asks`).
+    #[test]
+    fn as_many_as_a_listener_holds_attach_when_they_dial_at_once() {
+        for faces in [2_u8, 9, 10] {
+            for pending in [1, usize::from(faces) / 2, usize::from(faces)] {
+                for pass_ms in [0, 1, 40] {
+                    let sim = Sim::new(SEED);
+                    let (subject, peers) = dialled_at_once(&sim, faces, pending);
+                    let rounds = rounds_to_attach(&sim, &subject, &peers, pass_ms);
+                    assert!(
+                        rounds.is_some(),
+                        "{} of {faces} attached, {pending} handshakes at once, {pass_ms} ms a round",
+                        subject.faces_up()
+                    );
+                    for engine in core::iter::once(&subject).chain(&peers) {
+                        wz_capi_port::SessionDrive::close(&**engine);
+                    }
+                }
+            }
+        }
+    }
+
+    /// From every order in which a listener and two sessions that dial it take their first steps,
+    /// both attach: no order leaves a step of the listener's answering that nothing is to do while
+    /// one is still to attach. Every order of [`FIRST_STEPS`] steps among the three is run, then
+    /// the three in turn. Turned red as
+    /// [`as_many_as_a_listener_holds_attach_when_they_dial_at_once`] is, by the orders that reach
+    /// it.
+    #[test]
+    fn from_every_order_of_the_first_steps_each_that_dials_attaches() {
+        const FIRST_STEPS: u32 = 6;
+        for pending in [1, 2] {
+            for order in 0..3_usize.pow(FIRST_STEPS) {
+                let sim = Sim::new(SEED);
+                let (subject, peers) = dialled_at_once(&sim, 2, pending);
+                let mut left = order;
+                for _ in 0..FIRST_STEPS {
+                    let _ = match left % 3 {
+                        0 => step(&subject),
+                        peer => step(&peers[peer - 1]),
+                    };
+                    left /= 3;
+                }
+                assert!(
+                    rounds_to_attach(&sim, &subject, &peers, 0).is_some(),
+                    "order {order}, {pending} handshakes at once: {} attached",
+                    subject.faces_up()
+                );
+                for engine in core::iter::once(&subject).chain(&peers) {
+                    wz_capi_port::SessionDrive::close(&**engine);
+                }
+            }
+        }
+    }
+
     /// A session with a link of each stack turns no row and reads no socket at a step with nothing
     /// to do, and hands out what comes on either. Turned red by a socket's untold answer read as
     /// input beside a program's link that tells.
