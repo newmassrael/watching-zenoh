@@ -12,7 +12,9 @@
 //! operations are the ones a declaration and a route cache's miss ask of it: `find` (a key that is
 //! declared), `miss` (one that is not and shares all but its last chunk), `value` (what one face
 //! holds on a key), `turn` (a declaration made and withdrawn) and `meet` (the keys a literal key
-//! intersects).
+//! intersects), of which `meet-asked` asks with the chunk before the last a `*`, and `meet-held` asks
+//! with the literal key of a store whose keys have that `*`: the last chunk is then followed from a
+//! path that is not the text asked with.
 //!
 //! One operation on one shape a run, `WZ_DECL_N` times over; the difference of two counts over
 //! the difference of their `WZ_DECL_N` is one operation's instructions, the set-up cancelling:
@@ -36,7 +38,15 @@ const FACES: u64 = 8;
 const KEYS_A_FACE: u64 = 64;
 const KEYS: u64 = FACES * KEYS_A_FACE;
 const SHAPES: [&str; 3] = ["short", "long", "deep"];
-const OPERATIONS: [&str; 5] = ["find", "miss", "value", "turn", "meet"];
+const OPERATIONS: [&str; 7] = [
+    "find",
+    "miss",
+    "value",
+    "turn",
+    "meet",
+    "meet-asked",
+    "meet-held",
+];
 
 /// Key `n` of a shape: every key of it but the last chunk is the same.
 fn key(shape: &str, n: u64) -> String {
@@ -48,10 +58,18 @@ fn key(shape: &str, n: u64) -> String {
     }
 }
 
-fn store(shape: &str) -> ClientSubStore {
+/// `key` with the chunk before its last a `*`.
+fn with_a_wild_chunk(key: &str) -> String {
+    let mut chunks: Vec<&str> = key.split('/').collect();
+    let before_last = chunks.len() - 2;
+    chunks[before_last] = "*";
+    chunks.join("/")
+}
+
+fn store(keys: &[String]) -> ClientSubStore {
     let mut store = ClientSubStore::new(RemoteKeyHasher::new(0x6465_636c, 0x636f_7374));
-    for n in 0..KEYS {
-        store.insert(FaceId(n / KEYS_A_FACE), n, &key(shape, n), ());
+    for (n, key) in (0..).zip(keys) {
+        store.insert(FaceId(n / KEYS_A_FACE), n, key, ());
     }
     store
 }
@@ -59,13 +77,18 @@ fn store(shape: &str) -> ClientSubStore {
 /// Do `operation` `times` over the keys of `shape` in turn, and return how many of them answered
 /// what the store holds.
 fn run(shape: &str, operation: &str, times: u64) -> u64 {
-    let mut store = store(shape);
     let held: Vec<String> = (0..KEYS).map(|n| key(shape, n)).collect();
+    let wild: Vec<String> = held.iter().map(|key| with_a_wild_chunk(key)).collect();
+    let mut store = store(if operation == "meet-held" {
+        &wild
+    } else {
+        &held
+    });
     let absent: Vec<String> = (KEYS..2 * KEYS).map(|n| key(shape, n)).collect();
     let mut answered = 0;
     for turn in 0..times {
         let n = turn % KEYS;
-        let (held, absent) = (&held[n as usize], &absent[n as usize]);
+        let (held, absent, wild) = (&held[n as usize], &absent[n as usize], &wild[n as usize]);
         let face = FaceId(n / KEYS_A_FACE);
         let right = match operation {
             "find" => store.names_key(black_box(held)),
@@ -75,7 +98,8 @@ fn run(shape: &str, operation: &str, times: u64) -> u64 {
                 let displaced = store.insert(face, KEYS, black_box(absent), ());
                 displaced.is_none() && store.remove_id(face, KEYS).is_some()
             }
-            "meet" => store.keys_intersecting(black_box(held)).len() == 1,
+            "meet" | "meet-held" => store.keys_intersecting(black_box(held)).len() == 1,
+            "meet-asked" => store.keys_intersecting(black_box(wild)).len() == 1,
             other => panic!("WZ_DECL_OP names no operation: {other}"),
         };
         answered += u64::from(right);
