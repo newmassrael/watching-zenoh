@@ -9314,11 +9314,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             most_us,
             at,
         );
-        // A step that turned a row asks once more, for its report and for the steps after it.
+        // A step that turned a row leaves the steps after it, and its report, how long nothing is
+        // due: by the rows alone where a look before the turn asked everything they name, by
+        // another look elsewhere.
         #[cfg(any(feature = "listen", feature = "group"))]
         if asks && read.is_ok() && at.left_us.is_none() && seat.asks_links() {
-            let mut ready = ReadyRows::none(0);
-            self.step_asks(&mut seat, NONE_LENT, &mut ready, at);
+            if seat.waits.any(SessionWaits::MARKED) {
+                self.leave_quiet(&seat, at);
+            } else {
+                let mut ready = ReadyRows::none(0);
+                self.step_asks(&mut seat, NONE_LENT, &mut ready, at);
+            }
         }
         read.map_err(StepRefused::from)
     }
@@ -11315,6 +11321,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             owed = true;
         }
         self.step_found(owed, due_us, at, Some(kept))
+    }
+
+    /// What a step that turned rows leaves the steps after it, `own` its reader's, where the rows
+    /// still tell what the bits of the last look were read after: the rows' earliest due now, those
+    /// bits (`Self::quiet`), and in `at` how long nothing is due. Nothing is asked of a link here,
+    /// nor is the word of what was stirred cleared: what came or was moved since the look before
+    /// the turn began has the next step look. Nothing is left where a row is owed a turn, a due
+    /// came or a link changed.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn leave_quiet(&self, own: &ReaderOwn, at: &mut StepRead) {
+        let lent = NONE_LENT;
+        #[cfg(feature = "router")]
+        let lent = self.gated_rows(lent);
+        let (mut due_us, mut owed) = (u64::MAX, false);
+        let named = self.look_rows(lent, &mut due_us, &mut owed);
+        if owed || !named.is_some_and(|named| named.is_told() && named == own.faces) {
+            return;
+        }
+        let _ = self.step_found(false, due_us, at, Some(self.quiet.marks()));
     }
 
     /// `Self::step_asks` of each link by itself (`LinkWaits::holds`), and of each row's dues and
