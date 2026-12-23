@@ -16468,7 +16468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// no parts, or a link it was given after the take, is not handed to `leg`. A pass made again
     /// for the faces `again` names passes over every other. What the last leg that failed came
     /// to, else `Ok(0)`. What a test counts the legs of a publish by.
-    #[cfg(all(wz_face_places, test, feature = "std"))]
+    #[cfg(all(wz_face_writes, test, feature = "std"))]
     #[inline(always)]
     pub(super) fn on_face_legs<P: ?Sized>(
         &self,
