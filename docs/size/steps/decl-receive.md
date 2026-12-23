@@ -182,6 +182,10 @@ session, the harness of section 0. The base reads within 11 of section 1 in ever
 undecl/qbl went from 11,447 to 8,874 against 12,637, and was won before. Put, get and close did not
 move, open and recover moved by 34 at most, and the stack's peaks did not move.
 
+Its bytes, `213a87102fc` against the same base (M; the commits after it change no code): nostd +16
+and pdef +112 of flash, RAM +0 in both. api and ship were not read when this was written. DRX-2,
+which takes the arm out again, has the 112 to pay back.
+
 **Stage E is gone from all five cases, not from three.** decl/sub and undecl/sub fell as much as
 decl/qbl, where no filter is met. So the subscriber's record of those cases meets no filter
 either: the key's record alone had the filters judged again (D, from the equal falls; not traced).
