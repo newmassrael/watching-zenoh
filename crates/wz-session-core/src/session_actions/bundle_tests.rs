@@ -6031,6 +6031,131 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
+    /// A Request rejoined from its fragments is lent apart from the walk of its message, as a
+    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink that hands
+    /// Requests apart is handed the query with no walk of records under the hand and the put
+    /// within the walk of its `Frame`. The CONTROL is a sink that hands none apart, handed the
+    /// query within the walk of the rejoined message. Turned red by a rejoined message walked with
+    /// its Request handed in the walk, by a Request lent twice or not at all, and by a lend that
+    /// loses the `Frame` after the chain.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "rx-push",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "request-query",
+        feature = "query-attachment"
+    ))]
+    #[test]
+    fn a_rejoined_request_is_lent_apart_from_the_walk_of_its_message() {
+        use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent, RecordKind};
+        use crate::face_rejoin::FaceRejoin;
+        use crate::network_message::NetworkMessage;
+        use crate::wire_key::WireKey;
+
+        const CAP: usize = 1 << 13;
+
+        /// A host that hands Requests apart while `apart`, and notes each record it is handed
+        /// with whether a walk of records was under the hand.
+        struct Rejoined {
+            apart: bool,
+            walking: bool,
+            handed: Vec<(RecordKind, bool)>,
+        }
+
+        impl EventSink for Rejoined {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+                self.handed.push((record.kind(), self.walking));
+            }
+
+            fn hands_requests_apart(&self) -> bool {
+                self.apart
+            }
+
+            fn walk_lent(
+                &mut self,
+                walk: crate::driver_loop::LentWalk<'_>,
+            ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+                self.walking = true;
+                let walked = crate::driver_loop::walk_lent_payload(walk, self);
+                self.walking = false;
+                walked
+            }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let request = crate::request_build::RequestQueryBuilder::new(
+            9,
+            WireKey::literal("home/chain").expect("a key"),
+        )
+        .query_attachment(&alloc::vec![0x5a; chain_len(&actions)])
+        .build()
+        .expect("a request");
+        assert_eq!(
+            actions.send_network_message_qos(
+                NetworkMessage::Request(alloc::boxed::Box::new(request)),
+                true,
+                false,
+                Priority::DEFAULT
+            ),
+            Ok(()),
+            "a query that leaves as a chain"
+        );
+        assert_eq!(put(&actions, 1), Some(Ok(())), "a frame behind it");
+        let sent = link.sent.lock().expect("the sends").clone();
+        assert!(sent.len() > 2, "CONTROL: the query is of two fragments");
+
+        let read = |apart: bool| {
+            let (peer, mut engine) = open_peer(&actions);
+            let cells =
+                crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
+            let mut face = FaceRejoin::<2, CAP, crate::chain_staging::OwnStaging<2, CAP>>::new(
+                crate::chain_staging::OwnStaging::over(&cells, 2),
+            );
+            let mut reader = crate::drive::DatagramReader::new();
+            let mut host = Rejoined {
+                apart,
+                walking: false,
+                handed: Vec::new(),
+            };
+            for unit in &sent {
+                crate::drive::dispatch_datagram_in(
+                    crate::drive::LentDatagram::bytes(unit),
+                    crate::drive::ReadFor::new(&*peer, peer.kernel_peer()),
+                    &mut engine,
+                    &mut reader,
+                    &mut face,
+                    0,
+                    &mut host,
+                );
+            }
+            host.handed
+        };
+        assert_eq!(
+            read(true),
+            [(RecordKind::Request, false), (RecordKind::Push, true)],
+            "the query lent apart from the walk, once, then the put"
+        );
+        assert_eq!(
+            read(false),
+            [(RecordKind::Request, true), (RecordKind::Push, true)],
+            "CONTROL: a host that hands none apart is handed the query in the walk"
+        );
+    }
+
     /// A receive over a lent stage takes it out for a fragment and for a dropped `Frame`'s channel
     /// alone: a `Frame`'s record is handed with the stage still lent, the record of a message
     /// rejoined from fragments with it taken out, a `Frame` the SN gate dropped ends the message its
@@ -18479,7 +18604,9 @@ mod ring_lend {
                 ),
                 deadline: PushDeadline::new(false, &tx_queue()),
             },
-            &Put { value },
+            crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
+                Put { value }.write_wire(out)
+            }),
         );
         match pushed {
             Pushed::Written(Ok(outcome)) => Some(outcome),

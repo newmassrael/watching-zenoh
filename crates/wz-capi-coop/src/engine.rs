@@ -270,8 +270,6 @@ mod owed;
 mod parked;
 #[cfg(wz_owes_answers)]
 pub(crate) use parked::KEPT_REQUEST_BYTES;
-#[cfg(feature = "queryable")]
-pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
 // forms a build lays out at the open. The on-use form counts them in its own tables.
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
@@ -8151,9 +8149,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// moved none of it publishes nothing.
     verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
     /// The places of the faces whose link is up, the set's mark the links' generation it was read
-    /// at (`FaceWires::faces_up`): a take that finds the generation where the set marks it reads
-    /// the faces up off the set and walks no face. Read anew after every change of a face's link,
-    /// as the generation counts each.
+    /// at (`Session::faces_reached`): a take of every face that finds the generation where the set
+    /// marks it reads the faces up off the set and walks no face. Read anew after every change of
+    /// a face's link, as the generation counts each.
     #[cfg(wz_reached_faces)]
     faces_up: wz_session_core::handed::FacesUp<{ crate::arena::FACE_SLOT_WORDS }>,
     /// What the write filters' plans stand on as the last hold left it
@@ -8571,6 +8569,10 @@ struct UpFacts {
     peer: Option<SessionZid>,
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
+    /// Whether the link's peer is a client this session holds south of it
+    /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks.
+    #[cfg(feature = "interest-answer")]
+    client_south: bool,
     /// The region bound the link's peer announced on its Open, which places it for the gossip of
     /// the session (`gossip`) and in the region the admin space reports it in (`admin-space`).
     #[cfg(any(feature = "gossip", feature = "admin-space"))]
@@ -8714,6 +8716,8 @@ impl UpFacts {
         Self {
             peer: peer.zid,
             whatami: peer.whatami,
+            #[cfg(feature = "interest-answer")]
+            client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: peer.remote_bound,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
@@ -9428,6 +9432,58 @@ unsafe fn finish<Row: wz_session_core::row_callback::LatchedRow<Latch = Latch>>(
         // The row is retired and keeps its slot until its ender gives it back by this place.
         Finish::Last => CallEnd::LetGo(at),
         Finish::Joined => CallEnd::Joined,
+    }
+}
+
+/// A call begun on one row of the one table of entities, in the frame of its maker, with no lock
+/// of the session held: ended as this drops, by its maker's return and by a panic that unwinds out
+/// of the callback alike. A door that catches such a panic leaves the session standing, and its
+/// close waits for every call begun on its rows. The calls of a pin lie in its room, which ends
+/// them the same way (`pinned::CallsLeft`).
+#[cfg(any(feature = "advanced", all(feature = "router", feature = "queryable")))]
+struct EntityInHand<
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    session: &'a Session<L, C, Abi>,
+    call: core::mem::ManuallyDrop<wz_session_core::row_callback::RowCall<EntityLatched<Abi>>>,
+}
+
+#[cfg(any(feature = "advanced", all(feature = "router", feature = "queryable")))]
+impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    EntityInHand<'a, L, C, Abi>
+{
+    /// `call`, begun on a row of `session`'s tables.
+    fn new(
+        session: &'a Session<L, C, Abi>,
+        call: wz_session_core::row_callback::RowCall<EntityLatched<Abi>>,
+    ) -> Self {
+        Self {
+            session,
+            call: core::mem::ManuallyDrop::new(call),
+        }
+    }
+
+    /// The row the call was begun on.
+    fn row(&self) -> &EntityLatched<Abi> {
+        // SAFETY: the row lies where the call began until its last call ended, and this one ends
+        // as this drops.
+        unsafe { self.call.row() }
+    }
+}
+
+#[cfg(any(feature = "advanced", all(feature = "router", feature = "queryable")))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
+    for EntityInHand<'_, L, C, Abi>
+{
+    fn drop(&mut self) {
+        // SAFETY: taken once, here, and not read after.
+        let call = unsafe { core::mem::ManuallyDrop::take(&mut self.call) };
+        // SAFETY: the call was begun on its row and is ended once, with no lock held.
+        let end = unsafe { finish(call) };
+        self.session.entity_call_ended(end);
     }
 }
 
@@ -11111,6 +11167,10 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // where the body starts, beside the head's other written rows.
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(holds.face_row);
+    // The blocks of the session's keys, in the body past every row the open writes: the open writes
+    // their space's state in the session's region and none of them.
+    #[cfg(not(wz_on_use))]
+    plan.lay_keys(limits);
     // The program's queues are the last row: a memory that gives each link its own queues takes
     // the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -12492,43 +12552,11 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// of links admits and, under `write-filter-scope = link`, those whose peer declared what its
     /// filter counts; of a put addressed to one node, that node's face alone, read off what the
     /// face's link said of its peer as it came up.
-    // Built where a walk of the faces' wires reads it: the walk of every face up, a put sent
-    // under one send place or to the nodes of a set, and a get asked under the take that decides
-    // it. A take that reads the faces up apart from their wires reads the kept set
-    // (`Self::faces_up`).
-    #[cfg(any(
-        all(test, feature = "std"),
-        wz_walks_up_wires,
-        all(feature = "query", not(wz_request_after_take)),
-        all(
-            feature = "push",
-            any(
-                feature = "publish-targets",
-                not(any(wz_face_places, wz_send_lock)),
-                all(
-                    not(wz_face_places),
-                    any(wz_promises, all(feature = "admission-retry", feature = "listen"))
-                ),
-                all(wz_dial_alone, not(wz_one_link))
-            )
-        )
-    ))]
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r;
-
-    /// Whether `reach` takes its write or its get to `face`: its set of links admits the face's
-    /// and, under `write-filter-scope = link`, its peer declared what the filter counts; of one
-    /// addressed to a node or held by a gate, the node at its far end is one it takes. The one
-    /// judgement of a face every walk of the faces up makes.
-    #[cfg(any(wz_reaches, all(test, feature = "std")))]
-    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool;
-
-    /// The places of the faces whose link is up, marked with the links' generation they were read
-    /// at: kept from the last read while the generation stands, read off the faces once it moved.
-    #[cfg(wz_reached_faces)]
-    fn faces_up(&self) -> DroppedOn;
 
     /// Note in `report` each face of `reached`, the faces the take that decided a write read it
     /// goes to (`Session::faces_reached`), by its link and the node its peer announced, as a send
@@ -12652,71 +12680,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         report.note_face(at, link, node, outcome);
     }
 
-    // Built where a walk of the faces' wires reads it: the walk of every face up, a put sent
-    // under one send place or to the nodes of a set, and a get asked under the take that decides
-    // it. A take that reads the faces up apart from their wires reads the kept set
-    // (`Self::faces_up`).
-    #[cfg(any(
-        all(test, feature = "std"),
-        wz_walks_up_wires,
-        all(feature = "query", not(wz_request_after_take)),
-        all(
-            feature = "push",
-            any(
-                feature = "publish-targets",
-                not(any(wz_face_places, wz_send_lock)),
-                all(
-                    not(wz_face_places),
-                    any(wz_promises, all(feature = "admission-retry", feature = "listen"))
-                ),
-                all(wz_dial_alone, not(wz_one_link))
-            )
-        )
-    ))]
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
+        #[cfg(wz_reach_asks_peer)]
+        let asks = reach.asks_peer();
         self.faces
             .placed()
-            .filter(move |(_, place)| self.reaches_face(&reach, place))
+            .filter(move |(_, place)| {
+                let goes = reach.face(&place.row);
+                #[cfg(wz_reach_asks_peer)]
+                let goes = goes && (!asks || self.reaches_node(&reach, place));
+                goes
+            })
             .filter_map(|(at, place)| Some((at, FaceRec::up_wire(place)?)))
-    }
-
-    #[cfg(any(wz_reaches, all(test, feature = "std")))]
-    #[inline(always)]
-    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
-        let goes = reach.face(&face.row);
-        #[cfg(wz_reach_asks_peer)]
-        let goes = goes && (!reach.asks_peer() || self.reaches_node(reach, face));
-        goes
-    }
-
-    #[cfg(wz_reached_faces)]
-    fn faces_up(&self) -> DroppedOn {
-        let read = |up: &mut DroppedOn| {
-            for (at, place) in self.faces.placed() {
-                if FaceRec::up(place).is_some() {
-                    up.insert(at);
-                }
-            }
-        };
-        let up = self
-            .engine
-            .faces_up
-            .at(self.engine.transport.links.generation(), read);
-        // Every change of a face's link moves the generation: a test build reads the faces anew
-        // at every take, and finds them as the kept set holds them.
-        #[cfg(all(test, feature = "std"))]
-        {
-            let mut fresh = DroppedOn::none(up.as_of());
-            read(&mut fresh);
-            assert!(
-                up == fresh,
-                "the faces up moved under a generation that stands"
-            );
-        }
-        up
     }
 
     // Out of line: the walks share this one body, and a write that asks no peer never enters it.
@@ -18779,13 +18758,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         found
     }
 
-    /// Run the callback `call` was begun for on `query`, answered under `generation`, unless its
-    /// queryable was undeclared since. What its replies are built from lies in the query's row
-    /// (`Self::answering`), so a reply by the row the callback is handed is made the same from any
-    /// thread. The caller ends the call.
+    /// Run the callback of the queryable `entity`, a call begun on it, on `query`, answered under
+    /// `generation`, unless the queryable was undeclared since. What its replies are built from
+    /// lies in the query's row (`Self::answering`), so a reply by the row the callback is handed is
+    /// made the same from any thread. The caller ends the call.
     #[cfg(feature = "queryable")]
-    fn ask_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
-        if call.retired() {
+    fn ask_queryable(&self, entity: &EntityLatched<Abi>, query: &QueryRef<'_>, generation: u64) {
+        if entity.retired() {
             return;
         }
         let row = wz_capi_port::QueryRow {
@@ -18795,21 +18774,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A gated publisher's history holds the gate of the query's link closed while it answers,
         // and opens it as it returns (`history_gates`).
         #[cfg(feature = "link-history-gate")]
-        let held = self.history_began(call, generation);
-        call.ask(query, row);
+        let held = self.history_began(entity, generation);
+        query::ask::<Abi>(entity, query, row);
         #[cfg(feature = "link-history-gate")]
         if let Some(held) = held {
             self.history_returned(held);
         }
     }
 
-    /// Hand `query`, one the router handed, to the queryable `call` was begun for
+    /// Hand `query`, one the router handed, to the queryable `entity`, a call begun on it
     /// ([`Self::ask_queryable`]), then end the turn and the hold its call took on the query's Final
     /// ([`Self::answer`]). A peer's query and the session's own get are held by their arrival alone
     /// (`Self::run_peer_queryable`).
     #[cfg(all(feature = "queryable", feature = "router"))]
-    fn run_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
-        self.ask_queryable(call, query, generation);
+    fn run_queryable(&self, entity: &EntityLatched<Abi>, query: &QueryRef<'_>, generation: u64) {
+        self.ask_queryable(entity, query, generation);
         // The router's query is not answered on a link of the session's, so no reply to it holds a
         // link's replies.
         self.answer(generation, query.rid, query::Release::Hold, false);
@@ -25152,14 +25131,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(call) = call else {
             return;
         };
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; only a subscriber's row is begun here (`column_entity`).
-        if let Some(row) = unsafe { call.row() }.samples() {
+        // A row undeclared while the walk held it is let go of by the call that ends last.
+        let call = EntityInHand::new(self, call);
+        // Only a subscriber's row is begun here (`column_entity`).
+        if let Some(row) = call.row().samples() {
             self.walk_turn(row, entry);
         }
-        // A row undeclared while the walk held it is let go of by the call that ends last.
-        // SAFETY: as above; the call ends once, with no lock held.
-        self.entity_call_ended(unsafe { finish(call) });
     }
 
     /// The session's [`SessionApi::keep_query`].
@@ -27438,6 +27415,8 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
+            #[cfg(feature = "interest-answer")]
+            client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: None,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]

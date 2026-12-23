@@ -25,7 +25,7 @@ The fact register (`deploy/fact_owners.json`) files seven rows under step 6a:
 | `wz-runtime-coop::link_storage` | link-records | `LinkTables.rx`, `LinkTables.tx` | 6a-2, paid there |
 | `wz-capi-coop::engine::open::region` | link-session | `FormBeside.cells` | 6a-2, paid there |
 | `wz-capi-coop::engine::open::region` | replay | `StateTables.cache` | 6a-1d, paid there (section 3.6) |
-| `wz-capi-coop::region` | keys | `StateRegion.keys` | 6a-3 |
+| `wz-capi-coop::region` | keys | `StateRegion.keys` | paid by `AO-head`: the region keeps the key space's state, its blocks are a row of the arena |
 
 This note designs 6a-1 in full and fixes the frame 6a-2 and 6a-3 follow. The coordinator's
 rulings of 2026-12-09 on its three questions (Q1 to Q3) are written into sections 3.3, 3.5 and

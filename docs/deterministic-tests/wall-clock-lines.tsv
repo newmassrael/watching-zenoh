@@ -84,6 +84,7 @@ crates/wz-capi-core/src/scouting_node.rs::tests	1
 crates/wz-capi-dissect/src/lib.rs::tests	18
 crates/wz-capi-pico/src/drive_mode.rs::world_tests	1
 crates/wz-capi-pico/src/handlers.rs::tests	2
+crates/wz-capi-pico/src/link_stability_tests.rs	13
 crates/wz-capi-pico/src/os/windows.rs::tests	2
 crates/wz-capi-pico/src/sync.rs::tests	2
 crates/wz-capi-pico/src/three_peers_dial_once_tests.rs	31

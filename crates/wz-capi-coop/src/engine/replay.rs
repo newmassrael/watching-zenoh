@@ -1552,8 +1552,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     EngineHalf<L, C, Abi>
 {
-    /// Whether a face whose peer is a client is told a subscriber only where one of the FUTURE
-    /// Interests its row keeps asks for it ([`asked_by`]): in a session that answers its links'
+    /// Whether a face whose peer is a client south of the session is told a subscriber only where
+    /// one of the FUTURE Interests its row keeps asks for it ([`asked_by`]): in a session that answers its links'
     /// Interests (its policy `interest-answer`) and is no client itself, as a router or a peer
     /// tells the clients south of it only what they asked for. Every other face is told every
     /// change.
@@ -1562,8 +1562,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.config.whatami != WhatAmI::Client && self.policy.interest_answer()
     }
 
-    /// Whether the FUTURE Interests of a face whose peer is a client are kept where the session
-    /// answers none (its policy `interest-answer` off), for the router the session may make to
+    /// Whether the FUTURE Interests of a face whose peer is a client south of the session are kept
+    /// where it answers none (its policy `interest-answer` off), for the router the session may make to
     /// hold with the face (`keeps-client-interests`): in a session that is no client itself, as
     /// only a router or a peer has clients south of it.
     #[cfg(feature = "keeps-client-interests")]
@@ -2706,8 +2706,8 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
 }
 
 /// The FUTURE Interests the row `row` of a face keeps, where the face's peer is told a subscriber
-/// only where one of them asks for it: a client's (`facts`, what its link said as it came up), of a
-/// session that asks its faces (`asks`, [`EngineHalf::asks_faces`]). `None` for every other face,
+/// only where one of them asks for it: a client's held south of the session (`facts`, what its link
+/// said as it came up), of a session that asks its faces (`asks`, [`EngineHalf::asks_faces`]). `None` for every other face,
 /// told every change.
 #[cfg(feature = "interest-answer")]
 fn asked_by<'r>(
@@ -2715,7 +2715,7 @@ fn asked_by<'r>(
     facts: Option<&super::UpFacts>,
     row: &'r mut super::registry::FaceRow,
 ) -> Option<wz_session_core::table_view::TableViewMut<'r, SubscriberPeer<crate::FacePolicy>>> {
-    let client = facts.and_then(|facts| facts.whatami) == Some(WhatAmI::Client.to_wire());
+    let client = facts.is_some_and(|facts| facts.client_south);
     (asks && client).then(|| row.peer.subscribers_mut())
 }
 

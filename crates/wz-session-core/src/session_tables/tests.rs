@@ -11092,14 +11092,17 @@ fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec
 
 /// A peer's message on a planned key pins the rows its plan names that hear a peer, one pin at a
 /// time: the rows a message named by its text pins, in the same order. A row declared on the key
-/// between two pins of a message is reached by the rest of its walk, from the row it stopped at:
-/// what the walk read off the plan is compiled again at the pin after the move. The CONTROL is the
-/// message named by its text. Turned red by a pin that does not go on from the row it stopped at, a
-/// row named that hears no peer taken (`FanReach::hears`), or rows read before a move taken as
-/// current after it (`SessionTables::planned`).
+/// between two pins of a message is not reached by the rest of its walk, which goes on from the row
+/// it stopped at over the rows its first pin saw; the next message reaches it. That is zenoh-pico's
+/// delivery: it takes the subscriptions a key reaches into a list under the session's lock once
+/// (lines 230 to 259 of `vendor/zenoh-pico/src/session/subscription.c` @ `static z_result_t _z_subscription_get_infos(_z_session_t *zn, _z_subscriber_kind_t kind,`) and calls each of that list with the lock let go of (lines 266 to
+/// 305, `_z_trigger_subscriptions_impl`), so a subscription declared by one of those calls is not
+/// in the list. The CONTROL is the message named by its text. Turned red by a pin that does not go
+/// on from the row it stopped at, a row named that hears no peer taken (`FanReach::hears`), or a
+/// walk that reaches past its fence (`SessionTables::pin`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
-fn a_planned_fan_pins_the_rows_its_plan_names_and_those_declared_between_its_pins() {
+fn a_planned_fan_pins_the_rows_its_plan_names_and_not_those_declared_between_its_pins() {
     let mut tables = latched_tables();
     for (n, key, origin) in [
         (1, "a/b", Locality::Any),
@@ -11131,8 +11134,14 @@ fn a_planned_fan_pins_the_rows_its_plan_names_and_those_declared_between_its_pin
         .unwrap();
     assert_eq!(
         pinned_in_turn(&mut tables, &mut fan),
-        std::vec![4, 5],
-        "the rest of the walk, the row declared since among it"
+        std::vec![4],
+        "the rest of the walk, without the row declared since"
+    );
+    let read = tables.read_plan("a/b", &plan);
+    assert_eq!(
+        pinned_in_turn(&mut tables, &mut PinnedFanOut::of_peer("a/b", None, read)),
+        std::vec![1, 4, 5],
+        "the next message reaches it"
     );
 }
 
@@ -11367,6 +11376,99 @@ fn a_pin_out_of_room_leaves_the_walk_at_the_row_it_had_no_room_for() {
     }
 }
 
+/// A walk that stops at a full room reaches the rows its first pin saw: a row declared after that
+/// stop, as a call of the first pin's rows declares one, is not reached by its later pins, and one
+/// undeclared after it is passed; a walk begun after the declaration reaches the declared row. As
+/// zenoh-pico's delivery calls the subscriptions it listed under its lock once (lines 230 to 259 of
+/// `vendor/zenoh-pico/src/session/subscription.c` @ `static z_result_t _z_subscription_get_infos(_z_session_t *zn, _z_subscriber_kind_t kind,`, and `_z_trigger_subscriptions_impl` below it). Turned red by a later pin that reaches a
+/// row past the walk's fence (`row.id > fence` in `SessionTables::pin`), or a fence set at a
+/// later pin than the first stop (`PinReach::fence_at`).
+#[test]
+fn a_walk_past_its_room_reaches_the_rows_its_first_pin_saw() {
+    let mut tables = latched_tables();
+    let mut declared = Vec::new();
+    for n in 1..=3 {
+        let row = tables
+            .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+        declared.push(row.handle);
+    }
+    let mut fan = PinnedFanOut::new("k", None);
+    let mut first = BoundedVec::<_, 2, Static>::new_static();
+    assert!(!tables.pin_subscribers(&mut fan, &mut first));
+    assert_eq!(
+        numbers(&first),
+        std::vec![1, 2],
+        "CONTROL: the walk stopped"
+    );
+    let fourth = tables
+        .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(4))
+        .unwrap();
+    let mut rest = BoundedVec::<_, 2, Static>::new_static();
+    assert!(tables.pin_subscribers(&mut fan, &mut rest));
+    assert_eq!(
+        numbers(&rest),
+        std::vec![3],
+        "the row declared since is passed"
+    );
+    assert!(!end_all(&mut first));
+    assert!(!end_all(&mut rest));
+
+    let mut fan = PinnedFanOut::new("k", None);
+    let mut first = BoundedVec::<_, 2, Static>::new_static();
+    assert!(!tables.pin_subscribers(&mut fan, &mut first));
+    assert_eq!(numbers(&first), std::vec![1, 2]);
+    assert!(tables.undeclare_subscriber(declared[2]).is_some());
+    let mut rest = BoundedVec::<_, 2, Static>::new_static();
+    assert!(tables.pin_subscribers(&mut fan, &mut rest));
+    assert_eq!(
+        numbers(&rest),
+        std::vec![4],
+        "the row undeclared since is passed, the one declared before the walk reached"
+    );
+    assert!(!end_all(&mut first));
+    assert!(!end_all(&mut rest));
+    assert!(tables.undeclare_subscriber(fourth.handle).is_some());
+}
+
+/// A walk over more rows than the room of a pin holds reaches each once and in the table's order,
+/// one room after another, whatever the count of rows: the room of every delivery is a chunk
+/// (`PIN_CHUNK`), not the most rows of a kind. Turned red by a pin that loses or repeats a row
+/// where a room ends (`PinReach::resume_at`), or a room sized by the rows again.
+#[test]
+fn a_walk_over_more_rows_than_its_room_reaches_each_once_in_order() {
+    const { assert!(PINNED_ROWS <= PIN_CHUNK, "a pin's room is a chunk") };
+    let mut tables = latched_tables();
+    let count = (2 * PINNED_ROWS + 1).min(caps::MAX_SUBSCRIPTIONS);
+    let count = u32::try_from(count).expect("a count of rows");
+    for n in 1..=count {
+        tables
+            .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    let mut fan = PinnedFanOut::new("k", None);
+    let (mut seen, mut pins) = (Vec::new(), 0usize);
+    loop {
+        let mut room = PinnedRoom::<PinnedCall>::new();
+        let whole = tables.pin_subscribers(&mut fan, &mut room);
+        pins += 1;
+        while let Some(call) = room.take() {
+            seen.push(call.call());
+            assert!(!ended(call), "a live row's call marks nothing");
+        }
+        if whole {
+            break;
+        }
+    }
+    assert_eq!(seen, (1..=count).collect::<Vec<_>>());
+    let count = usize::try_from(count).expect("a count of rows");
+    assert_eq!(
+        pins,
+        count.div_ceil(PINNED_ROWS).max(1),
+        "one pin a full room and one past"
+    );
+}
+
 /// One pin of `fan` over the rows `board` keeps, with room for `N` calls and the key gate told
 /// `open`: what the pin says, and the numbers of the rows it began calls on, each call ended.
 fn pin_told<const N: usize>(
@@ -11491,6 +11593,46 @@ fn a_pin_of_the_rows_told_out_of_room_leaves_the_walk_at_the_row_it_had_no_room_
         (Some(true), Vec::new()),
         "a walk that ended stays ended"
     );
+}
+
+/// A pin over the rows told that stops at a full room fences the walk at the rows told, so the pin
+/// of the tables that goes on from it passes a row declared since, as a pin of the tables that
+/// stops does. Turned red by a pin over the rows told that leaves its walk unfenced
+/// (`fence_at` in `PinnedFanOut::pin_published`).
+#[test]
+fn a_pin_of_the_rows_told_out_of_room_fences_the_walk_at_the_rows_told() {
+    let board = Board::<LatchedRow>::new();
+    let mut tables = latched_tables();
+    tables.publish_rows_to(Board::told(&board));
+    for n in 1..=3 {
+        tables
+            .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    let mut fan = PinnedFanOut::new("k", None);
+    assert_eq!(
+        pin_told::<2>(&board, &mut fan, true),
+        (Some(false), std::vec![1, 2])
+    );
+    tables
+        .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(4))
+        .unwrap();
+    let mut rest = BoundedVec::<_, 8, Static>::new_static();
+    assert!(tables.pin_subscribers(&mut fan, &mut rest));
+    assert_eq!(
+        numbers(&rest),
+        std::vec![3],
+        "the row declared since is passed"
+    );
+    assert!(!end_all(&mut rest));
+    let mut again = BoundedVec::<_, 8, Static>::new_static();
+    assert!(tables.pin_subscribers(&mut PinnedFanOut::new("k", None), &mut again));
+    assert_eq!(
+        numbers(&again),
+        std::vec![1, 2, 3, 4],
+        "CONTROL: a new walk reaches it"
+    );
+    assert!(!end_all(&mut again));
 }
 
 /// A pin over the rows told leaves to the tables' holder, with nothing of the walk moved, what
@@ -15105,6 +15247,7 @@ fn the_tables_rows_are_the_builds_bounds_of_their_kinds() {
         caps::MAX_SUBSCRIPTIONS
             .max(caps::MAX_LIVELINESS_SUBSCRIPTIONS)
             .max(queryables)
+            .min(PIN_CHUNK)
     );
     // A plan holds a bit for every place of the one table of entities, so a row a key reaches
     // anywhere in a table held to the build's bound is planned.
