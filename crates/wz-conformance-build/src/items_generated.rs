@@ -180,6 +180,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("dial-address-reader", &["core", "pico"]),
     ("listen-in-background", &["core", "pico", "c"]),
     ("accept-pending-close", &["core", "pico", "c"]),
+    ("listen-set", &["core", "pico"]),
     ("link-takeover", &["core", "pico", "c"]),
     ("config-limits", &["core", "pico"]),
     ("interest-future", &["core", "pico", "c"]),

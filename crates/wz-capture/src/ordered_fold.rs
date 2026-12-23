@@ -39,10 +39,10 @@
 //! zids a selector's prefix is read against. A handshake that arrives after the
 //! messages it names changes all of them for messages already folded, and a fold
 //! that kept going would hold the old reading. A handshake that arrives before
-//! any message it would change does not: the census planes go on when a later
-//! grouping only gives a session to lists whose folded messages carry no network
-//! message, and their selector reads no zid (`OrderedFold::regroups`), which is
-//! every session after the first opening as the capture grows.
+//! any message it would change does not: a fold whose selector reads no zid
+//! (`OrderedFold::regroups`) goes on when a later grouping only gives a session
+//! to lists whose folded messages carry no network message, which is every
+//! session after the first opening as the capture grows.
 //!
 //! # What proves it
 //!
@@ -117,17 +117,18 @@ pub(crate) trait OrderedFold: Clone {
 
     /// Whether this fold may go on under a later session grouping that only
     /// attributes lists whose messages it took carry no network message
-    /// ([`SessionGrouping::regroups_as`]): a fold whose readings of a list's
+    /// ([`SessionGrouping::goes_on_as`]): a fold whose readings of a list's
     /// messages depend on the list's owners and zids only through the records,
     /// declarations and requests it carries, and whose selector reads no zid
-    /// the capture names. Such a fold goes on across the handshake of every
-    /// session after the first.
+    /// the capture names ([`crate::filter::Filter::reads_zid`]), so that no
+    /// transport message it judged is judged otherwise either. Such a fold goes
+    /// on across the handshake of every session after the first.
     ///
-    /// `false` unless a fold says so: then it begins again whenever the
-    /// grouping moves, which is never a wrong answer.
-    fn regroups(&self) -> bool {
-        false
-    }
+    /// Required for the reason [`Self::moving_facts`] is, the other way round:
+    /// a fold that says `false` begins again at every handshake, which is never
+    /// a wrong answer and costs the whole capture each time, so a plane that was
+    /// never asked would pay that in silence.
+    fn regroups(&self) -> bool;
 
     /// Called once a walk has fed every message it took, before the fold is
     /// kept and read: where a fold settles what a reading would otherwise work
@@ -344,13 +345,12 @@ impl<F: OrderedFold> Resumable<F> {
         let resumed = match &self.saved {
             Some(s)
                 if s.origin_ms == origin_ms
-                    && (s.grouping.continues_as(grouping, s.fold.moving_facts())
-                        || (s.fold.regroups()
-                            && s.grouping.regroups_as(
-                                grouping,
-                                s.fold.moving_facts(),
-                                |list| dissection.walked_only_transport(list, &s.marks),
-                            ))) =>
+                    && s.grouping.goes_on_as(
+                        grouping,
+                        s.fold.moving_facts(),
+                        s.fold.regroups(),
+                        |list| dissection.walked_only_transport(list, &s.marks),
+                    ) =>
             {
                 match trims {
                     TrimPolicy::Restart => dissection.capture_order_since(Some(&s.marks)),
@@ -509,11 +509,6 @@ fn steps(progress: Option<&Progress<'_>>, n: u64) -> bool {
 /// listener. Each plane's fold is the one it always was.
 #[derive(Debug, Clone)]
 pub(crate) struct CensusFold {
-    /// The selector reads no zid the capture names, so the planes may go on
-    /// when a later session's handshake adds a session to the grouping
-    /// ([`OrderedFold::regroups`]). Each plane reads a list's owners and zids
-    /// for the records, declarations and requests of that list alone.
-    regroups: bool,
     pub(crate) keyexprs: crate::agg::AggFold,
     #[cfg(feature = "network-codecs")]
     pub(crate) exchanges: crate::exchange::ExchangeFold,
@@ -531,7 +526,6 @@ impl CensusFold {
         grouping: &SessionGrouping,
     ) -> Self {
         Self {
-            regroups: !filter.reads_zid(),
             keyexprs: crate::agg::AggFold::begin(dissection, filter, grouping),
             #[cfg(feature = "network-codecs")]
             exchanges: crate::exchange::ExchangeFold::begin(dissection, filter, grouping),
@@ -555,7 +549,13 @@ impl OrderedFold for CensusFold {
     }
 
     fn regroups(&self) -> bool {
-        self.regroups
+        let regroups = self.keyexprs.regroups();
+        #[cfg(feature = "network-codecs")]
+        let regroups = regroups
+            && self.exchanges.regroups()
+            && self.payloads.regroups()
+            && self.interests.regroups();
+        regroups
     }
 
     fn reads_tree(&self) -> bool {
