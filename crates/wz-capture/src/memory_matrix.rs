@@ -1108,3 +1108,84 @@ fn what_a_row_costs_does_not_follow_the_size_of_its_unit() {
     }
     assert!(findings.is_empty(), "\n{}", findings.join("\n"));
 }
+
+/// A payload many batches long, so what a row keeps of a body dwarfs what it keeps
+/// of itself.
+#[cfg(feature = "fixtures")]
+const LARGE_PAYLOAD: usize = 300_000;
+
+/// The ceiling the cases below read under: a few of those payloads.
+#[cfg(feature = "fixtures")]
+const BODY_CEILING: usize = 1 << 20;
+
+/// What a dissection may hold beside the bodies its ceiling bounds, for the
+/// captures below: the rows and what was judged of them (a few hundred bytes a
+/// fragment), the tables a first message makes, the chunks' tails over the bytes
+/// in use, and the buffer a chain is joined in while it is open. Less than one
+/// payload, so a single body held outside the counted place fails the case.
+#[cfg(feature = "fixtures")]
+const BESIDE_BODIES: usize = LARGE_PAYLOAD - 1;
+
+/// Messages many batches long, read under a byte ceiling that a few of them fill:
+/// what is held follows the ceiling and not the capture, and is what is reported.
+///
+/// The byte ceiling is the one figure a caller sizes memory by. A row whose bytes
+/// it takes keeps its record; a copy of the message kept for the row would be held
+/// past the ceiling and, being no buffer the list counts, past the report.
+#[cfg(feature = "fixtures")]
+#[test]
+fn the_byte_ceiling_bounds_every_body_the_rows_can_read() {
+    let limits = |per_direction| crate::DissectionLimits {
+        stream_bytes_per_direction: per_direction,
+        stream_bytes_total: Some(BODY_CEILING),
+        chain_bytes: Some(4 * LARGE_PAYLOAD),
+        ..crate::DissectionLimits::default()
+    };
+    let mut findings: Vec<alloc::string::String> = Vec::new();
+    for (ceiling, limits) in [
+        ("in all", limits(None)),
+        ("in all and per direction", limits(Some(BODY_CEILING / 4))),
+    ] {
+        let read = |messages: usize| {
+            let file = crate::fixtures::large_message_stream_capture(messages, LARGE_PAYLOAD);
+            let run: Run = Box::new(move || {
+                Dissection::from_capture_bounded(&file, limits).expect("the capture reads")
+            });
+            sample(&run, Expect::List(is_stream))
+        };
+        drop(read(1));
+        let (small, large) = (read(12), read(24));
+        assert!(
+            large.rows > small.rows && small.populated,
+            "{} rows then {}: the ceiling takes bytes and no message",
+            small.rows,
+            large.rows
+        );
+        for (messages, sample) in [(12, &small), (24, &large)] {
+            std::eprintln!(
+                "{ceiling}, {messages} messages: {} rows, {} B held, {} reported",
+                sample.rows,
+                sample.held,
+                sample.reported
+            );
+            assert_eq!(sample.leaked, 0, "{ceiling}: bytes left after a drop");
+            if sample.held > (BODY_CEILING + BESIDE_BODIES) as isize {
+                findings.push(alloc::format!(
+                    "{ceiling}: {messages} messages of {LARGE_PAYLOAD} B hold {} B under a \
+                     ceiling of {BODY_CEILING}. It reports {:?}",
+                    sample.held,
+                    sample.memory
+                ));
+            }
+        }
+        let added = large.held - small.held;
+        let reported = large.reported as isize - small.reported as isize;
+        if added != reported {
+            findings.push(alloc::format!(
+                "{ceiling}: twice the messages hold {added} B more and report {reported}; {}",
+                growth_by_size(&small, &large)
+            ));
+        }
+    }
+    assert!(findings.is_empty(), "\n{}", findings.join("\n"));
+}
