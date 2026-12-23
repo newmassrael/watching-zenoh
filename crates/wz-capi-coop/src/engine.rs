@@ -14483,8 +14483,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The parameters a link's session is opened with, `cookie_signing_key` its own
     /// ([`Self::link_key`]), written at `place`, the kernel's of the row the link is made in
     /// (`kernel_params`), so they are never a value of the making's frames.
-    // Always inlined: the parameters are written from the frame of the making of the link.
-    #[inline(always)]
+    // Not inlined by an attribute: a link's making and a group's join call the one body, and what
+    // it writes is a value of neither's frame.
     fn link_params<'p>(
         &self,
         cookie_signing_key: CookieKey,
@@ -14982,8 +14982,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             MadeLinks(links),
             clock,
             entropy,
-            input,
-            policy,
+            input.written_at(&mut core::mem::MaybeUninit::uninit()),
+            &policy,
             key_ids,
             storage,
         )
@@ -14997,13 +14997,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// what was found is answered where the lend counts their rows. The session's tables tell their
     /// rows to the engine's lists once the engine is assembled, in the caller's frame, so the lock
     /// that telling takes, and what its release publishes, never stands on the assembly's frame.
+    ///
+    /// The input is read where the caller made it, never moved to the assembly: what of it the
+    /// session keeps goes from there to the engine's place in one copy.
     #[inline(always)]
     pub fn assemble_at<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
         clock: C,
         entropy: <L as LinksEntropy>::Source,
-        input: OpenInput<'_>,
-        policy: SessionPolicy,
+        input: ValueWritten<'_, OpenInput<'_>>,
+        policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
@@ -15021,12 +15024,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links: M,
         clock: C,
         entropy: <L as LinksEntropy>::Source,
-        input: OpenInput<'_>,
-        policy: SessionPolicy,
+        input: ValueWritten<'_, OpenInput<'_>>,
+        policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let OpenStorage { memory, plan } = storage;
+        // Read where the caller holds it to the end: the config and the statements are moved once,
+        // from there to the engine's place, and an open refused before that drops them there.
+        let mut input = input;
         let OpenInput {
             config,
             limits,
@@ -15034,7 +15040,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
             judged,
-        } = input;
+        } = &mut *input;
+        let (limits, judged) = (*limits, *judged);
+        // Read where the input holds them: a copy is their three lists on the assembly's frame.
+        let endpoints: &OpenEndpoints<'_> = endpoints;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
         // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its
         // dialect, as the pico ABI's `close-tells-peers` does, so only a queue that tells nothing
@@ -15044,15 +15053,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "the session's queue is built in its wire dialect"
         );
         #[cfg(feature = "gossip")]
-        let policy = gossip_admits(policy, &config);
+        let admitted = gossip_admits(*policy, config);
+        #[cfg(feature = "gossip")]
+        let policy = &admitted;
         // What goes to the transport and the judge apart from the config the engine keeps.
-        #[cfg(any(
-            feature = "auth-usrpwd",
-            feature = "auth-pubkey",
-            feature = "handshake-offer",
-            feature = "sample-verdict"
-        ))]
-        let mut config = config;
         #[cfg(feature = "handshake-offer")]
         let handshake_offer = config.handshake_offer.take().unwrap_or_default();
         // A session that is no node keeps no south apart, the preset that announces nothing.
@@ -15074,27 +15078,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
         #[cfg(feature = "fragment-pacing")]
-        admit_fragment_pacing::<L>(&policy, limits)?;
+        admit_fragment_pacing::<L>(policy, limits)?;
         // Every refusal of the config that costs nothing, asked before anything is taken.
         admit_config(
-            &config,
+            config,
             endpoints.groups,
             #[cfg(feature = "link-settings")]
-            &policy,
+            policy,
             #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
             &key_ids,
             #[cfg(feature = "link-settings")]
-            &link_settings,
+            link_settings,
         )?;
         #[cfg(feature = "key-wire-forms")]
-        let key_forms = key_ids.admit(&policy, limits)?;
+        let key_forms = key_ids.admit(policy, limits)?;
         #[cfg(not(feature = "key-wire-forms"))]
-        key_ids.admit(&policy)?;
+        key_ids.admit(policy)?;
         // Made after every refusal that costs nothing, where the open may still refuse the heap's
         // answer.
         #[cfg(feature = "link-tasks")]
         let paths = path_tasks::PathTasks::of(
-            &link_settings,
+            link_settings,
             #[cfg(feature = "link-dispatch")]
             limits,
         )
@@ -15105,7 +15109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "transport-compression",
             feature = "transport-shm"
         ))]
-        let offer = session_offer(&config);
+        let offer = session_offer(config);
         // The session's multilink key, made after every refusal that costs nothing, as it costs a
         // key's generation.
         #[cfg(feature = "transport-multilink")]
@@ -15163,7 +15167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let region = regions.region_at(at)?;
                 let plan = Self::by_region(
                     region,
-                    &config,
+                    config,
                     endpoints.groups,
                     #[cfg(not(wz_on_use))]
                     links_shape,
@@ -15174,7 +15178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // of datagrams alone opens no stream its config names.
             #[cfg(any(feature = "runtime-plan", test))]
             PlanFrom::Config => {
-                let shape = crate::arena::PlanShape::of(&config, endpoints.groups)
+                let shape = crate::arena::PlanShape::of(config, endpoints.groups)
                     .under_held_publish_drop(policy.held_publish_drop())
                     .over::<L>();
                 let handles = shape.handles().ok_or(ArenaRefused::TooLarge)?;
@@ -15201,7 +15205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // `_z_id_t zid = _z_session_get_zid(cfg);`): drawn of the source itself, before the source
         // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
-        let wire = session_zid(&config, &policy, &endpoints, &mut entropy)?;
+        let wire = session_zid(config, policy, endpoints, &mut entropy)?;
         // Where the tables take their memory on use the source's cell is the heap's, and a heap
         // with no room for it is memory the open cannot be given; elsewhere the cell lies in the
         // session's image, made once the lend laid it out. Where reads lead and follow each other,
@@ -15258,7 +15262,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The clock's bound alone: the clock is built where the engine keeps it, once nothing
         // refuses (`Self::engine_of`).
         #[cfg(feature = "node-clock")]
-        let node_clock = node_clock_bound(&config, &wire)?;
+        let node_clock = node_clock_bound(config, &wire)?;
         // The link admission, over a row for each link the plan holds buffers for, which the lend
         // hands it (`LinkBookRows`): a link the session takes after its open is admitted in place. A
         // link taken off a port supersedes the ones its node held that the session's
@@ -15267,7 +15271,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let admit = |rows: LinkBookRows<AdmissionPolicy>| {
             let admission = Admission::<C>::over(&wire, policy.link_tie_order(), rows);
             #[cfg(feature = "link-takeover")]
-            let admission = admission.taking_over(takeover_answer(&policy));
+            let admission = admission.taking_over(takeover_answer(policy));
             admission.judging(policy.link_admission())
         };
         // What the open makes of its image, written where the engine keeps it: every refusal of
@@ -15300,16 +15304,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     feature = "lookup-walk",
                     feature = "queryable"
                 ))]
-                config: &config,
+                config,
                 limits,
-                texts: &endpoints,
+                texts: endpoints,
                 judged,
                 #[cfg(feature = "reassembly-router")]
-                policy: &policy,
+                policy,
                 #[cfg(feature = "group")]
                 member_keys,
                 #[cfg(all(feature = "group", feature = "link-settings"))]
-                statements: &link_settings,
+                statements: link_settings,
                 tables,
                 clock: &clock,
                 handles,
@@ -15484,7 +15488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // as zenoh's client connect does; a peer and a router dial every endpoint.
                 holds_retried_endpoint: config.whatami == WhatAmI::Client
                     && policy.client_connect_holds_endpoint(),
-                ..link_times(&config)
+                ..link_times(config)
             },
             LinkRole::Dial,
             // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
@@ -15573,7 +15577,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A link taken off a port takes the place of the links held to its node that the
             // session's `link-takeover` answers it takes the place of.
             #[cfg(feature = "link-takeover")]
-            (*addr_of_mut!((*transport).links)).take_over_links(takeover_answer(&policy));
+            (*addr_of_mut!((*transport).links)).take_over_links(takeover_answer(policy));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.groups).write(group_rows);
             // The lend wrote the face table before the groups' rows were made, its groups' store
@@ -15587,7 +15591,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "key-wire-forms")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
-            addr_of_mut!((*transport).link_settings).write(link_settings);
+            addr_of_mut!((*transport).link_settings).write(core::mem::take(link_settings));
             #[cfg(any(
                 feature = "transport-qos",
                 feature = "transport-lowlatency",
@@ -15621,7 +15625,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).key_ids).write(());
             addr_of_mut!((*at).local_requests).write(());
             left_empty(addr_of_mut!((*at).matching));
-            addr_of_mut!((*at).replay_pacing).write(ReplayPacing::of_snapshot(&policy, limits));
+            addr_of_mut!((*at).replay_pacing).write(ReplayPacing::of_snapshot(policy, limits));
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*at).plane).write(());
             #[cfg(all(
@@ -15663,7 +15667,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.group_redial_ms)
                 .write(NonZeroU64::new(limits.multicast_reopen_interval_ms() as u64));
-            addr_of_mut!((*at).engine.config).write(config);
+            // The config leaves the caller's place here, for good: nothing drops the input after.
+            addr_of_mut!((*at).engine.config).write(core::ptr::read(config));
+            input.keep();
             #[cfg(feature = "time-base")]
             drop((*at).engine.config.clock_moves.take());
             addr_of_mut!((*at).engine.limits).write(*limits);
@@ -15671,7 +15677,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.namespace).write(namespace);
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.router_keys).write(router_keys);
-            addr_of_mut!((*at).engine.policy).write(policy);
+            addr_of_mut!((*at).engine.policy).write(*policy);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).engine.key_set).write(None);
             #[cfg(feature = "link-sets")]

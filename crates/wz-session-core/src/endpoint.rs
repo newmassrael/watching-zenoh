@@ -24,10 +24,10 @@ use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 /// the scheme is that build's reader's to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
-    /// No scheme: no `/` comes before the text's first `#`, or nothing before the first `/`.
+    /// No scheme: the text holds no `/`, or opens with it.
     Unnamed,
     /// A scheme no link of wz or zenoh-pico is named by, among them the text before a `/` that
-    /// only the metadata holds, which zenoh-pico reads as the scheme too.
+    /// only the metadata or the config holds, which zenoh-pico reads as the scheme too.
     Other,
     /// `tcp/`.
     Tcp,
@@ -184,8 +184,8 @@ pub struct EndpointView<'a> {
     /// the locator it opens.
     pub locator: &'a str,
     /// The locator's scheme, the text before its first `/`; where the locator holds none, a `/`
-    /// in the metadata makes the text before it a scheme no link is named by, as zenoh-pico reads
-    /// the scheme before the first `/` of the text ahead of its config.
+    /// in the metadata or the config makes the text before it a scheme no link is named by, as
+    /// zenoh-pico reads the scheme before the first `/` of the text.
     pub scheme: Scheme,
     /// The locator after its first `/`; the whole locator when it names no scheme.
     pub address: &'a str,
@@ -272,7 +272,7 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
     let (locator, metadata, config, tail) = split_tail(endpoint);
     let (scheme, address) = match split_once_byte(locator, b'/') {
         Some((name, address)) => (Scheme::named(name), address),
-        None if metadata.bytes().any(|byte| byte == b'/') => (Scheme::Other, locator),
+        None if endpoint.bytes().any(|byte| byte == b'/') => (Scheme::Other, locator),
         None => (Scheme::Unnamed, locator),
     };
     EndpointView {
@@ -646,15 +646,16 @@ mod tests {
                 "bt/00:11#x=1",
                 view("bt/00:11", Scheme::Other, "00:11", "", "x=1", true),
             ),
-            // A `/` in the metadata alone makes the text before it a scheme no link has; one in
-            // the config names none.
+            // A `/` past the locator makes the text before it a scheme no link has, as pico cuts
+            // the scheme at the text's first `/` (`vendor/zenoh-pico/src/link/endpoint.c` @
+            // `static z_result_t _z_locator_protocol_from_string(`).
             (
                 "tcp?a/b",
                 view("tcp", Scheme::Other, "tcp", "a/b", "", true),
             ),
             (
                 "tcp#a/b",
-                view("tcp", Scheme::Unnamed, "tcp", "", "a/b", true),
+                view("tcp", Scheme::Other, "tcp", "", "a/b", true),
             ),
             ("/x", view("/x", Scheme::Unnamed, "x", "", "", false)),
             (

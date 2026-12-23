@@ -1618,6 +1618,7 @@ fn open_planned(
         .collect();
     // The parts of the session's links, where the open keeps them until it makes the links.
     let mut parts = core::mem::MaybeUninit::uninit();
+    let mut input = core::mem::MaybeUninit::uninit();
     let engine = Engine::assemble_timed(
         (wz_capi_coop::session_time::TimedLinks {
             time_base,
@@ -1651,8 +1652,9 @@ fn open_planned(
         .clocked(&mut parts)?,
         host::entropy(),
         wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
-            .joining(&group_views),
-        policy,
+            .joining(&group_views)
+            .written_at(&mut input),
+        &policy,
         key_ids,
         wz_capi_coop::arena::OpenStorage {
             memory: &HostPages,
