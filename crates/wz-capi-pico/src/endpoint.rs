@@ -47,8 +47,10 @@ pub(crate) enum Side {
 /// engine for `side`, or the code pico's open refuses it with: the one judgement of every locator
 /// of an open, so the side a locator is asked for is all its judgements differ by.
 ///
-/// A scheme this build has no link for is refused first, with pico's
-/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a config or a metadata the reading
+/// A text with no scheme or no address is refused with `_Z_ERR_CONFIG_LOCATOR_INVALID`, as pico's
+/// reading refuses it before it looks for a link (`vendor/zenoh-pico/src/link/endpoint.c` @
+/// `static z_result_t _z_locator_protocol_from_string(`), then a scheme this build has no link for
+/// with pico's `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a config or a metadata the reading
 /// refuses with `_Z_ERR_CONFIG_LOCATOR_INVALID`, the code pico's open and its listen answer for any
 /// endpoint their reading refuses (`vendor/zenoh-pico/src/link/link.c` @
 /// `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`), and a text the engine is handed past the build's
@@ -80,11 +82,12 @@ pub(crate) fn checked_view<'a>(
     side: Side,
 ) -> Result<RowText<'a>, crate::result::ZResult> {
     let unread = view.metadata_unread();
-    // A text with no scheme is the engine's to refuse, as an endpoint it cannot read. pico reads
-    // the metadata of an endpoint of any scheme before it asks for a link, so an unread one is
-    // refused as unread whether or not a link of the build takes the scheme.
-    if view.scheme != Scheme::Unnamed && !link_built(view.scheme) {
-        return Err(if unread {
+    // pico reads the scheme, the address and the metadata of an endpoint of any scheme before it
+    // asks for a link, so one unread is refused as unread whether or not a link of the build takes
+    // the scheme.
+    let unnamed = view.scheme == Scheme::Unnamed || view.address.is_empty();
+    if unnamed || !link_built(view.scheme) {
+        return Err(if unnamed || unread {
             crate::result::Z_ERR_CONFIG_LOCATOR_INVALID
         } else {
             crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
@@ -99,12 +102,7 @@ pub(crate) fn checked_view<'a>(
     let judged = view.scheme.pico_config_keys().is_some();
     let row = if judged {
         match RowText::read(endpoint, view) {
-            Some(row) if !unread => {
-                if !row.fits(MAX_LOCATOR_LEN) {
-                    return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-                }
-                row
-            }
+            Some(row) if !unread => row,
             _ if side == Side::Peer && !unread => {
                 return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
             }
@@ -113,6 +111,11 @@ pub(crate) fn checked_view<'a>(
     } else {
         RowText::whole(endpoint, view)
     };
+    // Judged for every scheme here, where a refused endpoint is passed over for the next as pico's
+    // walk passes over it: the assembly refuses the whole open for a text past its row.
+    if !row.fits(MAX_LOCATOR_LEN) {
+        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    }
     // A unicast `udp/` endpoint nothing listens on names no link ([`Side::Listen`]); a group is
     // no unicast endpoint and is not judged here.
     if !cfg!(feature = "udp-listen")
@@ -195,8 +198,6 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
 #[cfg(test)]
 mod tests {
     use super::*;
-    // The texts past the bound are written by the tests of a `tcp/` endpoint alone.
-    #[cfg(feature = "link-tcp")]
     use crate::prelude::*;
     #[cfg(feature = "link-tls-psk")]
     use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
@@ -603,9 +604,8 @@ mod tests {
     }
 
     /// A scheme this build has no link for is refused before anything is opened, as zenoh-pico
-    /// refuses one its switches left out; one it has goes on to the reading of its config, and a
-    /// text with no scheme to the engine. Turned red by a scheme judged built that no link of the
-    /// build opens, or by a built one refused.
+    /// refuses one its switches left out; one it has goes on to the reading of its config. Turned red
+    /// by a scheme judged built that no link of the build opens, or by a built one refused.
     #[test]
     fn a_scheme_without_a_link_in_this_build_is_unknown() {
         for unknown in [
@@ -627,7 +627,6 @@ mod tests {
             checked_endpoint("vsock/2:7447?rel"),
             Err(Z_ERR_CONFIG_LOCATOR_INVALID)
         );
-        assert_eq!(checked_endpoint("no-scheme"), Ok(()));
         for (endpoint, built) in [
             ("tcp/127.0.0.1:7447", cfg!(feature = "link-tcp")),
             ("udp/127.0.0.1:7447", cfg!(feature = "link-udp")),
@@ -650,6 +649,61 @@ mod tests {
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
             };
             assert_eq!(checked_endpoint(endpoint), expected, "{endpoint}");
+        }
+    }
+
+    /// A text with no scheme or no address is refused as pico's reading refuses it, before a link is
+    /// looked for and whatever its length and side; a scheme's name that ends past the locator is
+    /// one no link has. Turned red by such a text handed to the engine, which refuses the whole
+    /// open for one past a row.
+    #[test]
+    fn a_text_with_no_scheme_or_no_address_is_no_endpoint() {
+        let long = "x".repeat(MAX_LOCATOR_LEN + 1);
+        for side in [Side::Dial, Side::Peer] {
+            for unread in [
+                "",
+                "/",
+                "no-scheme",
+                "/127.0.0.1:7447",
+                "tcp/",
+                "vsock/#x=1",
+                &long,
+            ] {
+                assert_eq!(
+                    checked(unread, side),
+                    Err(Z_ERR_CONFIG_LOCATOR_INVALID),
+                    "{unread:?}"
+                );
+            }
+            assert_eq!(
+                checked("tcp#a/b", side),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+            );
+        }
+    }
+
+    /// An endpoint of a link zenoh-pico has none of is judged for its length as any other. Turned
+    /// red by one past a row handed to the engine.
+    #[test]
+    fn an_endpoint_of_a_link_pico_has_none_of_is_held_to_the_bound() {
+        let past = "x".repeat(MAX_LOCATOR_LEN);
+        for (scheme, built) in [
+            ("quic", cfg!(feature = "transport-link-quic")),
+            (
+                "unixpipe",
+                cfg!(all(feature = "transport-link-unixpipe", unix)),
+            ),
+        ] {
+            let expected = if built {
+                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+            } else {
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+            };
+            assert_eq!(
+                checked_endpoint(&format!("{scheme}/{past}")),
+                Err(expected),
+                "{scheme}"
+            );
         }
     }
 

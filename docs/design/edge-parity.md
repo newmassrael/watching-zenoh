@@ -523,8 +523,8 @@ keeps one config and replaces a key in a loop is the case this gives up.
 
 T4 leaves the pico doors' `scheme_of` reading the scheme before the text's first `/` wherever it
 falls, where `read_endpoint` reads it from the locator alone: the two differ only for a text whose
-locator names no scheme and whose tail holds a `/`, which the door refuses as an unknown scheme
-today and would hand to the engine as no scheme. Kept, so no refusal moves.
+locator names no scheme and whose tail holds a `/`, which zenoh-pico refuses as an unknown scheme.
+`read_endpoint` answers such a text as a scheme no link has, so the two agree.
 
 Y3 makes the form of one thread an explicit selector and not the absence of `multi-thread`: a
 build that names neither is the single-threaded arm over the host's locks as they were, which every

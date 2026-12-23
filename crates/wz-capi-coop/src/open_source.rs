@@ -19,6 +19,7 @@ use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 use wz_session_core::limit_binding::UnlentRows;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 
 use crate::arena::{ArenaLimit, ArenaRefused};
 use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
@@ -531,6 +532,15 @@ impl<'a> OpenInput<'a> {
             link_settings: wz_session_core::link_settings::LinkStatements::new(),
             judged,
         }
+    }
+
+    /// This input at `place`, where the open's caller holds it until the engine is assembled of it.
+    #[inline(always)]
+    pub fn written_at<'p>(
+        self,
+        place: &'p mut core::mem::MaybeUninit<Self>,
+    ) -> ValueWritten<'p, Self> {
+        ValuePlace::new(place).write(self)
     }
 
     /// This input, joining `groups`, which its config counts.
