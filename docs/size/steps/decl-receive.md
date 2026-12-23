@@ -420,9 +420,14 @@ each function takes at its entry with its return address, and tell what a step m
 | main `4b5e47a8740` | 608 | 592 | 592 | 1,168 | 1,184 |
 | with DRX-2b and DRX-5 | 480 | 480 | 480 | 1,152 | 1,168 |
 | with DRX-6 too (M, `57ad526f25a`) | 480 | 480 | 480 | 896 | 912 |
+| with DRX-7 too (M, `13ab1cfc0e5`) | 480 | 480 | 480 | 576 | 592 |
 
 DRX-6 against main `399f0a003b8`, bytes of the images (M): nostd 0, pdef -128, api +96, RAM 0 in each. All of
-it is the one body `DirectSink::declare`; no other frame of the chain moved.
+it is the one body `DirectSink::declare`; no other frame of the chain moved. With DRX-7 against the same main:
+nostd 0, pdef +32, api +112, RAM 0, so DRX-7 alone is +160 in pdef, past its estimate, and +16 in api.
+
+**A token's Declare is deeper for it (M).** `declare_token` takes 640 and `declare` 576 below it, 1,216 in pdef and
+1,232 in api, where main had 1,152 and 1,168 in one frame. What is taken off is every other Declare's.
 
 - **What stood twice in `lend_view` was the view**, returned by the codec's read and copied to be handed.
   DRX-5 leaves one, of 168 B.
@@ -431,7 +436,10 @@ it is the one body `DirectSink::declare`; no other frame of the chain moved.
   or the other. Every Declare's hand has both on its frame, though only a token's fills one. DRX-6 leaves
   the news's.
 - `walk_lent` is the receive lane's to write again, and no step of this note changes it.
-- **What is left (D, of that note's frames).** 6,864 B of the 9,816 lie above `walk_lent`, so `walk_lent` and all
+- **Read again by unwinding on main `399f0a003b8` (M, that note's run, a subscriber and a queryable declared):**
+  `walk_lent` 1,056, `lend_view` 528, `declare` 1,232, which ends 9,312 B deep, its callees not counted. The unwinder
+  tells where a function's own frame ends, so each size is read against its caller's.
+- **What is left (D, of that note's first frames).** 6,864 B of the 9,816 lie above `walk_lent`, so `walk_lent` and all
   below it have 1,328 B; they take 2,952. DRX-2b, DRX-5 and DRX-6 take about 400 of it (E, off the size
   images), so about 1,220 stay to go.
 - **The largest is `walk_lent`**: 1,064 B in that note's build and 256 in the pdef image. At 256 about 420 would
