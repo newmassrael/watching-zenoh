@@ -11,7 +11,11 @@ owner = "lc8-n-r-1223"
 # modes, release and refusal for want of room say nothing of such a payload, calls that body for one
 # a null deleter or a static text makes.
 # Stores of the making of an 8 B payload, counted by instruction: 13, expected 3; instructions 77,
-# expected 12. Neither the new code's assembly nor its images are read yet.
+# expected 12. Read in the image pico-api-coop-nostd: 3 stores, 14 instructions with the export's jump
+# and no frame.
+# MEASURED with LC-8 N and R against main 399f0a003b8: nostd, pdef and api -72 each, the DLL +12 (text
+# -32, rodata +44 as the unwind records of the new functions), RAM 0. N and R alone read -128, -128,
+# -96 and -16 against an earlier main, so this step costs about +56, +56, +24 and +28.
 estimate = [-64, 32]
 deletes = ["SliceMode::BYTES_STATIC", "slice_from's own making of a standing payload"]
 after = ["LC-8R"]
