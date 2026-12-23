@@ -682,9 +682,9 @@ The row is taken over from `rx-session.md` 3.3. Its code waits for IDLE-1 on mai
 - **Why the first.** The program's buffer is its own again once its call returns, and the call may come from
   another thread, or from inside a callback, while a batch of the link's buffer is lent.
 - **Why the second.** The framing reads a batch where it lies whole, and the ring may cut it at its end.
-- **Only the program's transport has the ring.** It carries no secure channel (`app_link.rs`'s `kind_at` refuses a `tls/` locator),
-  and a socket's receive runs neither move of it. So the receive of 8 bytes over a socket (3,026, target
-  2,000) loses nothing by this step. That cell's part is the wait's replacement and 9.3.
+- **Only the program's transport has the ring.** It carries no secure channel (`app_link.rs`'s `kind_at`
+  refuses a `tls/` locator), and a socket's receive runs neither move of it. So this step is no part of a
+  receive over a socket, and is counted in no row of one.
 
 What they cost (M, `3477be82033`, a call with all it calls):
 
@@ -696,7 +696,7 @@ What they cost (M, `3477be82033`, a call with all it calls):
 A two-record item is handed in twice and read once, so the second move is not paid twice. Each move makes
 two block copies, one to the ring's end and one from its front, and the second is empty.
 
-### 9.2 Four forms, and the one taken
+### 9.2 Four forms, and the ring straight
 
 | form | saves, one record (E) | a batch cut at the ring's end | why not |
 |---|---:|---|---|
@@ -712,7 +712,7 @@ two block copies, one to the ring's end and one from its front, and the second i
 - One body serves both kinds of link, and a datagram gains most: it is queued in three pieces.
 - **The one copy itself is worth about 30 more**, for one form's RAM and a rule of its own. At 1,024 bytes the
   second copy is worth more, and no case of the five reads that much. It is not taken.
-- **This makes rxs-L1 a diet, and not the one copy its row names.** It is judged as one: no image may grow.
+- **rxs-L1 is this form, a diet** (decided 2026-12-24): no image grows, and no RAM.
 
 ### 9.3 What no step touches, beside the reference
 
@@ -732,6 +732,27 @@ undecl/pub, own instructions (M), the simulator's own left out on both sides:
   datagram's facts for a stream, asks the link's kind once for each rule of the other kinds, and finds the
   bound in `admit` and again in the ring. A stream met once by its kind is about 160 (E), so about 95 an item
   of one record and twice that in one of two.
-- It would take undecl/pub's margin from 131 to about 226 (E). It is not a row, and no code is written for it.
+- It is row rxs-L3 (9.4). It would take undecl/pub's margin from 131 to about 226 (E), which is still not
+  counted won.
 - It is the program's transport's alone: over a socket it saves nothing. There `stream_try_read`'s 112 is the
   line over the reference, and it holds the table of this transport, so a socket's has to be read apart.
+
+### 9.4 rxs-L3: a stream is not asked a datagram's rules
+
+A link's kind is fixed where it is opened (`Link::reset`) and does not move after. The hand-in reads it once
+and goes one way:
+
+| rule | asked now of a stream | after |
+|---|---|---|
+| a listener carries nothing | yes | by the one match on the kind |
+| a group's missing fact, its destination | twice, by the kind | in a datagram's arm |
+| a group's source | once more, after the state | in a datagram's arm |
+| no bytes, of a stream | by the kind | in a stream's arm |
+| the longest datagram and locator | by the kind | in a datagram's arm |
+| what a record takes in the ring (`stored_len`) | by the kind | in a datagram's arm: a stream's is its length |
+| the head and the locator pushed before the bytes (`Link::push`) | by the kind | in a datagram's arm |
+| the state, the bound, the mark | yes | yes, one body for both |
+
+- The order of the refusals is kept: a program is answered as now for every kind and state.
+- 257 to about 160 (E), so about 95 an item of one record and twice that in one of two. No field is added.
+- A diet, after rxs-L1, which writes the ring's half of the same call. Both wait for IDLE-1 on main.
