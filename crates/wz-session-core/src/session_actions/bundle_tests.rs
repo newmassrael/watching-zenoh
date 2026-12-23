@@ -11107,27 +11107,15 @@ mod keep_alive_pace {
         (actions, link, interval)
     }
 
-    /// A clock that reads one instant, for a send the test stamps at it.
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    struct SentAt(u64);
-
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    impl crate::transport_tx::SendClock for SentAt {
-        fn now_ms(&self) -> u64 {
-            self.0
-        }
-    }
-
     /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
     #[cfg(feature = "carries-keep-alive-after-send")]
     fn send_at(
         actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
         at: u64,
     ) {
-        let clock = SentAt(at);
         let mut route = actions.route();
         if route.clock.is_some() {
-            route.clock = Some(&clock);
+            route.clock = Some(crate::transport_tx::SendClock::over(&at, |at| *at));
         }
         super::hand_frame(
             &route,

@@ -13,7 +13,9 @@
 //! or settled as such (`LinkOutcome::Aborted`), and a write's group that held no member is told so
 //! (`LinkReason::NoPeer`).
 
+#[cfg(test)]
 use wz_session_core::link_report::LinkReport;
+use wz_session_core::link_report::ReportRef;
 pub(super) use wz_session_core::link_report::{LinkOutcome, LinkRefusal};
 use wz_session_core::link_restriction::{FaceLink, LinkSlot};
 use wz_session_core::send_wire_error::SendWireError;
@@ -26,7 +28,7 @@ const UNNOTED: u16 = u16::MAX;
 /// Noted and settled through a shared borrow, as the report itself is (`LinkReport`): a write's
 /// legs and its groups' hold the one report at once.
 pub(super) struct ReportedLegs<'r> {
-    report: &'r dyn LinkReport,
+    report: ReportRef<'r>,
     entries: [core::cell::Cell<u16>; super::registry::LEG_FACES],
     /// How many entries a write's take noted for the members of the group at each place, from the
     /// entry `entries` keeps for that place: its leg settles them all (`Self::keep_members`).
@@ -39,7 +41,7 @@ pub(super) struct ReportedLegs<'r> {
 }
 
 impl<'r> ReportedLegs<'r> {
-    pub(super) fn new(report: &'r dyn LinkReport) -> Self {
+    pub(super) fn new(report: ReportRef<'r>) -> Self {
         Self {
             report,
             entries: [const { core::cell::Cell::new(UNNOTED) }; super::registry::LEG_FACES],
@@ -394,7 +396,7 @@ mod tests {
     fn a_writes_group_its_take_found_empty_is_told_no_peer() {
         let member = SessionZid::from_array([0xc1]);
         for report in [Many::default(), Many::by_member()] {
-            let reported = ReportedLegs::new(&report);
+            let reported = ReportedLegs::new(ReportRef::of(&report));
             reported.keep_members(0, FaceLink::UNNAMED, &Rows(&[None, None]));
             reported.keep_members(1, FaceLink::UNNAMED, &Rows(&[None, Some(member)]));
             reported.note_group(0, FaceLink::UNNAMED, LinkOutcome::Sent);
@@ -412,7 +414,11 @@ mod tests {
             );
         }
         let unread = Many::default();
-        ReportedLegs::new(&unread).note_group(0, FaceLink::UNNAMED, LinkOutcome::NoRoute);
+        ReportedLegs::new(ReportRef::of(&unread)).note_group(
+            0,
+            FaceLink::UNNAMED,
+            LinkOutcome::NoRoute,
+        );
         assert!(
             unread.reasons().is_empty(),
             "CONTROL: a group whose members were not read is told nothing"
@@ -433,7 +439,7 @@ mod tests {
             SessionZid::from_array([0xa2]),
         ];
         let per_member = Many::by_member();
-        ReportedLegs::new(&per_member).note_group_of(
+        ReportedLegs::new(ReportRef::of(&per_member)).note_group_of(
             FaceLink::UNNAMED,
             Some(&Rows(&[Some(members[0]), None, Some(members[1])])),
             LinkOutcome::Dropped,
@@ -446,7 +452,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         let none = Many::by_member();
-        ReportedLegs::new(&none).note_group_of(
+        ReportedLegs::new(ReportRef::of(&none)).note_group_of(
             FaceLink::UNNAMED,
             Some(&Rows(&[None])),
             LinkOutcome::NoRoute,
@@ -457,14 +463,18 @@ mod tests {
             "a group with no member, once"
         );
         let unread = Many::by_member();
-        ReportedLegs::new(&unread).note_group_of(FaceLink::UNNAMED, None, LinkOutcome::Aborted);
+        ReportedLegs::new(ReportRef::of(&unread)).note_group_of(
+            FaceLink::UNNAMED,
+            None,
+            LinkOutcome::Aborted,
+        );
         assert_eq!(
             unread.entries(),
             vec![(slot, None, LinkOutcome::Aborted)],
             "a group whose members are not read, once"
         );
         let once = Many::default();
-        ReportedLegs::new(&once).note_group_of(
+        ReportedLegs::new(ReportRef::of(&once)).note_group_of(
             FaceLink::UNNAMED,
             Some(&Rows(&[Some(members[0]), Some(members[1])])),
             LinkOutcome::Sent,
@@ -490,7 +500,7 @@ mod tests {
             SessionZid::from_array([0xb2]),
         ];
         let report = Many::by_member();
-        let reported = ReportedLegs::new(&report);
+        let reported = ReportedLegs::new(ReportRef::of(&report));
         // A face noted before the group, as the take notes the faces first.
         reported.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Dropped);
         reported.keep_members(1, FaceLink::UNNAMED, &Rows(&members.map(Some)));
@@ -521,7 +531,7 @@ mod tests {
         assert_eq!(report.entries().len(), 4);
         assert_eq!(report.entries()[3], (slot, None, LinkOutcome::NoRoute));
         let once = Many::default();
-        let reported = ReportedLegs::new(&once);
+        let reported = ReportedLegs::new(ReportRef::of(&once));
         reported.keep_members(1, FaceLink::UNNAMED, &Rows(&members.map(Some)));
         assert!(
             once.entries().is_empty(),
@@ -541,7 +551,7 @@ mod tests {
     #[test]
     fn a_face_is_noted_by_its_slot_and_its_peer() {
         let two = Two::default();
-        let reported = ReportedLegs::new(&two);
+        let reported = ReportedLegs::new(ReportRef::of(&two));
         let node = SessionZid::from_array([0xc1]);
         #[cfg(feature = "link-sets")]
         let (link, slot) = (FaceLink::of(LinkSlot::listener(0)), LinkSlot::listener(0));
@@ -596,7 +606,7 @@ mod tests {
     fn the_write_settles_the_entry_its_face_was_noted_under() {
         let last = super::super::registry::LEG_FACES - 1;
         let two = Two::default();
-        let reported = ReportedLegs::new(&two);
+        let reported = ReportedLegs::new(ReportRef::of(&two));
         reported.note_face(last, FaceLink::UNNAMED, None, LinkOutcome::Sent);
         reported.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Sent);
         reported.settle(0, LinkOutcome::Refused(LinkRefusal::Unstated));
@@ -606,7 +616,7 @@ mod tests {
             Some(LinkOutcome::Refused(LinkRefusal::Unstated))
         );
         // The report is full: a place noted now is past its room.
-        let later = ReportedLegs::new(&two);
+        let later = ReportedLegs::new(ReportRef::of(&two));
         later.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Sent);
         assert_eq!(
             two.past(),

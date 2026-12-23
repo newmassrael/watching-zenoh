@@ -519,6 +519,16 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
         # (`build.rs`), so the public methods the engine keeps them through
         # (`TableViewMut::owe_link_interest` and those beside it, `pubsub.rs`) name no feature;
         # the generated domain of its policy reads the feature itself.
+        # A link's keep-alive told from what the session last sent. What it gates is the clock a
+        # send stamps its link's line with, a field of `TxRoute` (`transport_tx.rs`), and the
+        # statements that read it; the callback type of that clock, `SendClock`, stands in every
+        # build, since a type a macro declares is one rustc names no feature for when it is gone.
+        "carries-keep-alive-after-send": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "gates the field of `TxRoute` that holds a send's clock, the statements that stamp a "
+            "link by it, and the generated domain of its policy, which the census re-derives "
+            "every run"
+        ),
         "carries-interest-answer": (
             "no `#[cfg]` in this package attaches this feature to a publicly visible item; its "
             "condition is the build cfg `wz_owes_interest` (`build.rs`), which gates the methods "

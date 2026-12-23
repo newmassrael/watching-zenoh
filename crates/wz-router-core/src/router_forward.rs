@@ -2607,7 +2607,7 @@ fn lent_keyexpr<'k>(
     spaces: MappingSpaces<'k, wz_session_core::bounded::Heap>,
     composed: &'k mut KeyexprBuf,
 ) -> Option<Cow<'k, str>> {
-    match resolve_plain_parts(key.senders, key.id, key.suffix, spaces, composed) {
+    match resolve_plain_parts(key.senders, key.id, key.suffix, spaces, composed.into()) {
         Ok(text) => text.map(Cow::Borrowed),
         Err(KeyexprPastBound) => {
             resolve_parts_in(key.senders, key.id, key.suffix, spaces).map(Cow::Owned)
