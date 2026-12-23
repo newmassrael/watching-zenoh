@@ -550,7 +550,9 @@ impl<'f> LentView<'f> for wz_codecs::interest::InterestView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Interest,
             cursor,
-            Self::read_into_with,
+            // Returned and set, which writes it once: read in place, a refused Interest leaves the
+            // default of the view behind it, and that is one more way to fill the whole view.
+            |reader, view, hook| *view = Self::read_with(reader, hook),
             hand,
         )
     }
