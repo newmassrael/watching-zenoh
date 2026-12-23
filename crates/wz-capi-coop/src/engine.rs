@@ -3655,6 +3655,10 @@ pub(crate) struct Takes {
     /// (`Session::issue_order`).
     #[cfg(feature = "query")]
     pub(crate) get_face_walks: core::sync::atomic::AtomicUsize,
+    /// The takes that read the faces up off the face table, the kept set being of a generation the
+    /// links left (`Session::faces_reached`).
+    #[cfg(wz_reached_faces)]
+    pub(crate) faces_up_reads: core::sync::atomic::AtomicUsize,
     /// The sends that waited for their links' room (`Session::until_room`).
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     pub(crate) room_waits: core::sync::atomic::AtomicUsize,
@@ -8170,9 +8174,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// moved none of it publishes nothing.
     verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
     /// The places of the faces whose link is up, the set's mark the links' generation it was read
-    /// at (`Session::faces_reached`): a take of every face that finds the generation where the set
-    /// marks it reads the faces up off the set and walks no face. Read anew after every change of
-    /// a face's link, as the generation counts each.
+    /// at (`Session::faces_reached`): a take that finds the generation where the set marks it reads
+    /// the faces up off the set and walks no other face. Read anew after every change of a face's
+    /// link, as the generation counts each.
     #[cfg(wz_reached_faces)]
     faces_up: wz_session_core::handed::FacesUp<{ crate::arena::FACE_SLOT_WORDS }>,
     /// What the write filters' plans stand on as the last hold left it
@@ -12579,11 +12583,18 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// of links admits and, under `write-filter-scope = link`, those whose peer declared what its
     /// filter counts; of a put addressed to one node, that node's face alone, read off what the
     /// face's link said of its peer as it came up.
-    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    #[cfg(any(wz_walks_reach, all(test, feature = "std")))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r;
+
+    /// Whether `reach` takes its write or its get to `face`: its set of links admits the face's
+    /// and, under `write-filter-scope = link`, its peer declared what the filter counts; of one
+    /// addressed to a node or held by a gate, the node at its far end is one it takes. The one
+    /// judgement of a face, which the walk of a take and the walk of the wires both make.
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool;
 
     /// Note in `report` each face of `reached`, the faces the take that decided a write read it
     /// goes to (`Session::faces_reached`), by its link and the node its peer announced, as a send
@@ -12707,22 +12718,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         report.note_face(at, link, node, outcome);
     }
 
-    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    #[cfg(any(wz_walks_reach, all(test, feature = "std")))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
-        #[cfg(wz_reach_asks_peer)]
-        let asks = reach.asks_peer();
         self.faces
             .placed()
-            .filter(move |(_, place)| {
-                let goes = reach.face(&place.row);
-                #[cfg(wz_reach_asks_peer)]
-                let goes = goes && (!asks || self.reaches_node(&reach, place));
-                goes
-            })
+            .filter(move |(_, place)| self.reaches_face(&reach, place))
             .filter_map(|(at, place)| Some((at, FaceRec::up_wire(place)?)))
+    }
+
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    #[inline(always)]
+    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
+        let goes = reach.face(&face.row);
+        #[cfg(wz_reach_asks_peer)]
+        let goes = goes && (!reach.asks_peer() || self.reaches_node(reach, face));
+        goes
     }
 
     // Out of line: the walks share this one body, and a write that asks no peer never enters it.
