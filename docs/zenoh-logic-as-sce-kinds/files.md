@@ -925,6 +925,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-packet-socket/src/raweth_socket.rs` | S9 | |
 | `crates/wz-platform/src/caller_span.rs` | S7 | |
 | `crates/wz-platform/src/file.rs` | S7 | |
+| `crates/wz-platform/src/host_load.rs` | S5 | |
 | `crates/wz-platform/src/image_stand_in.rs` | excluded: test | The functions an MCU image links for the platform's `os`, made of the test process's own `std` so the kernel arm's callers link as an image would; reached only by `mod image_stand_in` under `all(any(test, feature = "image-stand-in"), not(feature = "std"), not(feature = "os-sys"))` (`lib.rs:49`), the feature named by a dev-dependency alone. |
 | `crates/wz-platform/src/lib.rs` | S7 | |
 | `crates/wz-platform/src/os.rs` | S7 | |

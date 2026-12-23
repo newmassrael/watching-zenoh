@@ -349,7 +349,6 @@ crates/wz-runtime-tokio/src/loop_peers.rs::tests	pending	thread	tokio exit remov
 crates/wz-runtime-tokio/src/multicast_glue.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/multicast_pipeline.rs::tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/raweth_group.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/resource_snapshot_host.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/scouting_fanout.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/scouting_static.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/serial_pipeline.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
