@@ -19489,9 +19489,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _owed = ended_walk.then(|| self.deliveries.owe());
             let after_calls = taken.callback.is_none();
             drop(core);
-            // What it held, then its timeout, by the end's walk of the one hand-out, from its row
+            // What it held, then its timeout, by the one body of every get's call, from its row
             // in hand or through the call begun where one of it ran.
-            self.call_pinned(None, true, pinned::Walk::Ended(&mut taken), false);
+            self.call_get(pinned::GetHand::Ended(&mut taken));
             // What it held is given back where it lies, with no lock taken for it: the next hold
             // that holds a reply fills its rows.
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
@@ -21295,7 +21295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(call) = call {
                 // A callback that steps the session from inside the reply hands out nothing
                 // itself, as one inside a delivery does.
-                self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
+                self.call_get(pinned::GetHand::Reply(&reply, call));
             }
             return Ok(());
         }
@@ -21951,7 +21951,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let call = held.0.hand().admit_own_token(get, &reply);
             drop(held);
             if let Some(call) = call {
-                self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
+                self.call_get(pinned::GetHand::Reply(&reply, call));
             }
         }
     }

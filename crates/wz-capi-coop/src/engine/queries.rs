@@ -333,7 +333,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
-        self.call_pinned(Some(&mut calls), whole, walk, false);
+        self.call_pinned(&mut calls, whole, walk, false);
         // Where each send ends in its call the held replies leave before the Final is owed, so the
         // loss of one is read before its query is ended.
         #[cfg(wz_holds_in_call)]
@@ -426,7 +426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(walk) if !whole || !calls.is_empty() => {
                 drop(held);
                 self.answering(query::LOCAL_QUERY, rid, accept, qos);
-                self.call_pinned(Some(&mut calls), whole, walk, false);
+                self.call_pinned(&mut calls, whole, walk, false);
                 // A callback may have closed the session, whose close then ends the get.
                 let _ = self.live_or_unreleased(end);
             }
