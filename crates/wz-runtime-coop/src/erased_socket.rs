@@ -524,11 +524,9 @@ pub struct SocketOps {
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     set_send_low_water: unsafe fn(&SocketPlace, usize),
-    try_read:
-        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    try_read: ReadStream,
     #[cfg(feature = "posted-reads")]
-    read_posted:
-        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    read_posted: ReadStream,
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
     #[cfg(feature = "dtls")]
     sealed: unsafe fn(&SocketPlace) -> Result<bool, SocketFault>,
@@ -572,13 +570,10 @@ pub struct SocketOps {
     #[cfg(feature = "fragment-pacing")]
     hold_for: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     set_receive_timeout: unsafe fn(&SocketPlace, c_int) -> bool,
-    recv_waiting:
-        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<Received>, SocketFault>,
-    try_recv:
-        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    recv_waiting: ReadDatagram,
+    try_recv: ReadDatagram,
     #[cfg(feature = "posted-reads")]
-    recv_posted:
-        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    recv_posted: ReadDatagram,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "udp-listen")]
     holds_port_source: unsafe fn(&SocketPlace) -> bool,
@@ -590,6 +585,15 @@ pub struct SocketOps {
     lent_capacity: usize,
     lend_recv: LendRecv,
 }
+
+/// A stream socket's read by its right to read, in the call or posted (`StreamSocket::try_read_by`).
+type ReadStream =
+    unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<usize>, SocketFault>;
+
+/// A datagram socket's read by its right to read, in the call, waited for or posted
+/// (`DatagramSocket::try_recv_by`).
+type ReadDatagram =
+    unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<Received>, SocketFault>;
 
 /// A datagram socket's lend of the datagram at the head of its queue to a reader, where the socket
 /// queued it (`DatagramSocket::lend_recv`): whether one was lent, the reader's answer passed on.
