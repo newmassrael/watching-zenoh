@@ -559,11 +559,12 @@ A put reads -1 and a receive 0, and the heap's top does not move. The queries ca
 was estimated, the declarations to -135 where -180 was, the open to -130 and -282 where the keys' row
 alone was -75.
 
-The relink's +840 is not taken apart: the reading by function covers the open's call alone. An
-earlier reading of the same phase counts 2,244 wakes of the session in it, so one instruction added
-to a wake would be more than twice the +840. By reading the code, and not by a measurement, the
-bodies this layout changed that a lost link runs are the ones that let rows of the peers' pools go,
-judge the write filters anew and find the declarations told again.
+Read by function, the +840 is two counts of a wake: `publish_verdicts_at` +2,079 over some 2,027 calls
+and `look` -1,005 over 1,008. The first is one register moved before the comparison that returns: the
+walk of the filters behind that comparison was compiled into the same body, and its registers are
+saved by every call. The walk is a body of its own since, so a hold that moved no verdict pays for
+the comparison alone. At 695746e123d over main 399f0a003b8 the relink reads -145, the queries -93 and
+the declarations -109, before that change.
 
 Private memory of a session, unnamed pages and the heap, KiB, five runs alike:
 
@@ -575,8 +576,9 @@ Private memory of a session, unnamed pages and the heap, KiB, five runs alike:
 | the first session, bare | 136 | 128 |
 | the first session, one subscriber on it | 156 | 136 |
 
-The 36 KiB of the table of 6.5, a dialler's open after `AO-link-page`, is an estimate of what a
-process of one session grows by, not a reading of these lines.
+What a session must come to is 6.8's: 26 KiB more a session and 32 with a subscriber on it. The 36 KiB
+of the table of 6.5, a dialler's open after `AO-link-page`, was an estimate of a process of one
+session, not a reading of these lines, and is no target any more.
 
 ### 6.7 What the steps after this layout keep to
 
@@ -604,6 +606,74 @@ layout has one body, so each is read against four conditions before it lands:
    arena starts, and with that the pages a face's row and its link's buffers cross. `AO-link-page`
    derives its places from the head, and the pages are read again after `AO-image-hot`.
 
+### 6.8 One more session in 26 KiB, and in 32 with a subscriber
+
+The targets are private memory a session adds, set on 2026-12-24: 26 KiB bare and 32 with one
+subscriber, where this form reads 68 and 76 (6.6). Where the 68 lie is read from the second session
+of `a_listening_sessions_resident_pages_measured` at 695746e123d, a dialler joined, release, in the
+form with the comparison's features and limits. It holds 18 pages, 72 KiB, one page over the
+measurement session's 17; which page that harness does not hold is not known.
+
+The bytes are those of the runs that are not zero, two runs under 16 B apart joined. A field written
+with zeros takes its page and is in no byte count, so a page's rounding is at most what is stated.
+
+| place | pages | KiB | bytes | rounding, B | what is written there |
+|---|---|---:|---:|---:|---|
+| the state | 0-1 | 8 | 380 | 7,812 | the heads of its tables, up to byte 6,670 |
+| the engine | 8-13 | 24 | 3,591 | 20,985 | its fields, between the rows of tables no one has used |
+| the open's rows | 15-16 | 8 | 1,618 | 6,574 | the records, the runtime state, the texts, the peers' directory, the places |
+| the face's row | 25-27 | 12 | 2,390 | 9,863 | the row's fields, over 8,272 B of it |
+| the receive buffer | 27 | with the row's | 35 | | a message's front |
+| the transmit slot | 28 | 4 | 42 | 4,054 | a message's front |
+| the faces' claims and admission | 250 | 4 | 28 | 4,068 | two rows past 600,000 B of reassembly |
+| the read task's stack | 3 pages | 12 | 2,093 | 10,195 | its frames, and the thread's own data at the top |
+| all | 18 | 72 | 10,177 | 63,551 | |
+
+A table's rows take none of it: a bare session writes no page of them. So 62 of the 72 KiB are
+rounding, and no table made smaller takes a page off. What takes them off is that what the open
+writes lies in one run.
+
+**What must be gone for 26.** 26 KiB are 6 pages and a half, so 6:
+
+| part | pages now | pages left | what must be gone |
+|---|---:|---:|---|
+| the read task's stack | 3 | 2 | its frames past two pages (`AO-rx-stack`); the thread's data at the top keeps the second |
+| the run the open writes: the state, the engine, the open's rows, the face's row | 13 | 3 | every row not yet used that stands between two fields the open writes |
+| the receive buffer and the transmit slot | 1, and a share of the row's last | 1 | the end of one page as the place both start in (`AO-link-page`) |
+| the claims and admission | 1 | 0 | their place past the reassembly: they join the run |
+| all | 18 | 6, 24 KiB | |
+
+Three pages are 12,288 B. The run's parts, as they stand after the steps already designed, are 6,670
+of the state, about 4,110 of the engine, 2,850 of the open's rows and 8,270 of the face's row: 21,900,
+six pages. That form comes to 9 pages, 36 KiB, and is refused. Two parts are over: the state writes 380 B
+over 6,670 and the face's row 2,390 over 8,270. So the structure is one rule for every part and not
+for the engine alone: *a part that lies in the block is parted into its head, which the open writes,
+and its rows, which their first user writes; the heads lie in one run and the rows after them.* The
+run's budget:
+
+| part | bytes at most | by |
+|---|---:|---|
+| the state's heads | 1,300 | `AO-image-hot`, with its arrays past the run |
+| the engine's fields | 4,200 | `AO-engine-tail` |
+| the open's rows, the claims and the admission among them | 2,900 | `AO-block-rows`, landed with this form; the two rows join it by `AO-link-page` |
+| the face's row, the first of them | 3,800 | `AO-face-head`, a step of this replacement |
+| all | 12,200 | |
+
+88 B are to spare, so the budget is a bound a test holds and not a hope: the run's length is read off
+the layout of the build's own form, and a part that passes its share turns it red. What the face's
+row writes with zeros is not read yet and is the first task of `AO-face-head`; past 3,800 B, the
+places of the program's objects (808 B) are the next to leave the run.
+
+**What must be gone for 32.** A subscriber may take two pages. The first declaration writes one page
+of the block, the tables' slots and the keys (6.6). The engine's rows it uses, a slot of the plans
+and the lists published, are to lie in one page, the first past the run. 24 and 8 are 32, with none
+to spare, so a third page is a refusal: the lists' heads are the run's, and their rows and the plans'
+last slot start the page after it.
+
+Every figure of this section but the 18 pages and their bytes is an estimate. Nothing here allocates
+past the open: each place is in the open's one block. The order is `AO-link-page`, `AO-engine-tail`,
+`AO-image-hot`, `AO-face-head`, with `AO-rx-stack` apart from them, and the pages are read after each.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
@@ -613,7 +683,7 @@ layout has one body, so each is read against four conditions before it lands:
    together (6.3, 6.5), so that the memory of step 1 costs no process more than the form before it.
    The three land as one item.
 3. **AO-link-page**: a face's row and its link's buffers in one block (6.4, 6.5).
-4. **AO-engine-tail** and **AO-image-hot**, steps of `docs/size/steps/listener-face-at-open.md`,
+4. **AO-engine-tail**, **AO-image-hot** and **AO-face-head** (6.8), the first two steps of `docs/size/steps/listener-face-at-open.md`,
    stand on step 3 and keep to 6.7.
 5. **ALLOC-2**: section 4, after the reading of the release form.
 

@@ -24,7 +24,9 @@ owner = "alloc-open-1223"
 # Read at 0dc31cc054b over main 4b5e47a8740, the release form, the measured run's two sessions. The
 # stack 6,440 and 9,176 B and the heap's top, no change; the open's call 68,685 to 68,555 and 66,090
 # to 65,808 instructions; the links -184 and -148; the asker's queries -85; the other's declarations
-# -135; a put -1; a receive 0; the other's relink +840 (3,485,129 to 3,485,969), not read by function.
+# -135; a put -1; a receive 0; the other's relink +840 (3,485,129 to 3,485,969), one register moved
+# before the comparison of publish_verdicts_at. At 695746e123d over main 399f0a003b8: the relink
+# -145, queries -93, declarations -109.
 # Private memory a session (unnamed pages and heap, five runs alike), KiB: bare 76 to 68, with one
 # subscriber 96 to 76, so a subscriber's share 20 to 8; the first session 136 to 128, 156 to 136.
 # The 36 KiB a dialler's open grows by after AO-link-page, in the design's table, is an estimate.

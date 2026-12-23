@@ -18,6 +18,9 @@ owner = "alloc-open-1223"
 # AO cells from 32 KiB to 28 against the reference's 32: under by 4. The room is the same bytes the
 # two rows hold now, so no role writes a page more; it lands only where region_pages reads that
 # for pub, sub, ping and pong.
+# The faces' claims and the links' admission rows, 56 B past the reassembly's 600,000, are a page of
+# their own at every open; they join the rows the open writes with this step (section 6.8 of
+# docs/size/steps/tables-at-open.md, which states the pages a session may hold).
 estimate = [-128, 128]
 deletes = ["the link's receive buffers and transmit slots laid as two rows apart in the block", "a page written for each of the two at a link's open"]
 after = ["AO-block-rows"]
