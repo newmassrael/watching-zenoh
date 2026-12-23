@@ -2446,7 +2446,7 @@ mod shared_sink_tests {
         legs[0](delete("k", 0));
         let after_first = told.with(|told| told.clone());
         legs[1](delete("k", 0));
-        let after_last = told.with(|told| core::mem::take(told));
+        let after_last = told.with(core::mem::take);
         for change in [put("k", 1), put("k", 2), delete("k", 3)] {
             wz_session_core::callbacks::LivelinessCallback::hand(&sink, change);
         }
