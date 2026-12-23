@@ -284,6 +284,18 @@ impl<'a> ReplyParts<'a> {
         false
     }
 
+    /// Whether the reply carries a timestamp whose id names no clock
+    /// ([`crate::sample::names_a_clock`]), which no writer of a reply writes.
+    pub fn stamped_by_no_clock(&self) -> bool {
+        match &self.kind {
+            PartsKind::Reply {
+                timestamp: Some(stamp),
+                ..
+            } => cfg!(feature = "pubsub-timestamp") && !crate::sample::names_a_clock(stamp.zid),
+            _ => false,
+        }
+    }
+
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
     /// none for a Del or for a buffer of shared memory, which is not copied, and its attachment's.
     /// What a reply is refused by as too large ([`ReplyBounds`]).
@@ -572,6 +584,38 @@ mod tests {
                 source_info: None,
             },
         )
+    }
+
+    /// A reply is stamped by no clock where its timestamp's id has no set bit, in a build that
+    /// writes the timestamp, and one with no timestamp is not. Turned red by a build that refuses
+    /// a reply over a field it leaves out.
+    #[test]
+    fn a_reply_is_stamped_by_no_clock_where_its_id_has_no_set_bit() {
+        let stamped = |zid: Option<&'static [u8]>| {
+            ReplyParts::new(
+                1,
+                "a/b",
+                None,
+                QosLevel::DEFAULT,
+                PartsKind::Reply {
+                    body: PartsBody::Del,
+                    encoding: None,
+                    timestamp: zid.map(|zid| TimestampParts { time: 1, zid }),
+                    attachment: None,
+                    source_info: None,
+                },
+            )
+            .stamped_by_no_clock()
+        };
+        assert!(!stamped(None));
+        assert!(!stamped(Some(&[0, 1])));
+        for zid in [&[][..], &[0; 16][..]] {
+            assert_eq!(
+                stamped(Some(zid)),
+                cfg!(feature = "pubsub-timestamp"),
+                "{zid:?}"
+            );
+        }
     }
 
     /// An Err goes at the QoS its form states: under `data-block` at the data priority, blocking

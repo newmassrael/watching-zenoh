@@ -1526,6 +1526,22 @@ static REPLY_DEFAULTS: Defaults = Defaults::of::<z_query_reply_options_t>(image!
     preset!(z_query_reply_options_t, priority: c_int = Z_PRIORITY_DATA),
 ]));
 
+/// Whether zenoh-c refuses a reply at `ke` under `timestamp` to `query`, which it answers
+/// `Z_EGENERIC` as every failed reply (`zenoh-c/src/queryable.rs` @
+/// `if let Err(e) = reply.wait() {`): zenoh's reply bails for a key outside the query's
+/// (`zenoh/src/api/queryable.rs` @
+/// `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`), and a
+/// timestamp whose id names no clock is one upstream's cannot hold and no peer can read
+/// (`wz_session_core::sample::names_a_clock`).
+fn reply_is_refused(
+    query: &QueryMarshal,
+    ke: &str,
+    timestamp: Option<&wz_session_core::sample::TimestampHint>,
+) -> bool {
+    !reply_keyexpr_is_covered(query.keyexpr.text(), ke, query.anyke)
+        || timestamp.is_some_and(|stamp| !wz_session_core::sample::names_a_clock(&stamp.zid))
+}
+
 /// Reply to a query (zenoh-c `z_query_reply`), consuming the payload.
 ///
 /// The `reply ⊆ query` contract is enforced here rather than trusted: a reply
@@ -1585,12 +1601,7 @@ pub unsafe extern "C" fn z_query_reply(
         let Some(payload) = taken else {
             return Z_ENULL;
         };
-        if !reply_keyexpr_is_covered(marshal.keyexpr.text(), ke, marshal.anyke) {
-            // zenoh's reply bails for a key outside the query's
-            // (`zenoh/src/api/queryable.rs` @
-            // `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`),
-            // which zenoh-c answers `Z_EGENERIC` as every failed reply
-            // (`zenoh-c/src/queryable.rs` @ `if let Err(e) = reply.wait() {`).
+        if reply_is_refused(marshal, ke, timestamp.as_ref()) {
             return crate::result::Z_EGENERIC;
         }
         // R2947 — `is_express`, read only when options were given, as upstream
@@ -1799,12 +1810,7 @@ pub unsafe extern "C" fn z_query_reply_del(
         let Some(ke) = (unsafe { keyexpr_str(key_expr) }) else {
             return Z_ENULL;
         };
-        if !reply_keyexpr_is_covered(marshal.keyexpr.text(), ke, marshal.anyke) {
-            // zenoh's reply bails for a key outside the query's
-            // (`zenoh/src/api/queryable.rs` @
-            // `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`),
-            // which zenoh-c answers `Z_EGENERIC` as every failed reply
-            // (`zenoh-c/src/queryable.rs` @ `if let Err(e) = reply.wait() {`).
+        if reply_is_refused(marshal, ke, timestamp.as_ref()) {
             return crate::result::Z_EGENERIC;
         }
         // R2947 — `is_express`, read only when options were given, as upstream

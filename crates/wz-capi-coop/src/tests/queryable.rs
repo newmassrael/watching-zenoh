@@ -3536,7 +3536,7 @@ fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_and_writes_nothing() 
             "CONTROL: seed {seed:#x}: a reply stamped by a named clock"
         );
         assert_eq!(made.len(), 2, "both replies were made");
-        assert!(made[1].is_err(), "a reply stamped by no clock is refused");
+        assert_eq!(made[1], Err(ReplyError::UnnamedClock), "seed {seed:#x}");
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             vec!["reply", "final"],
