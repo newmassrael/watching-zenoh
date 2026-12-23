@@ -25,7 +25,7 @@ use wz_heap::late_commit::{LateRef, OpenCommit};
 #[cfg(wz_rows_late)]
 use wz_session_core::bounded::{commit_laid_out, late_room};
 #[cfg(all(feature = "host-pages", not(wz_on_use)))]
-use wz_session_core::bounded::{first_slot_bytes, write_first_slots, FirstSlots};
+use wz_session_core::bounded::{first_slot_bytes, write_first_slots, FirstLines};
 use wz_session_core::bounded::{
     laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
 };
@@ -70,8 +70,8 @@ pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
     }
 }
 
-/// The run the first slots of the tables of a session of callback set `Abi` lie in together, its
-/// peers' pools' among them (`ArenaPlan::lay_first_slots`): a page of the block that every table's
+/// The run the first slots of the tables of a session of callback set `Abi` lie in together
+/// (`ArenaPlan::lay_first_slots`): a page of the block that every table's
 /// first declarations write, in place of the page each table starts on.
 #[cfg(all(feature = "host-pages", not(wz_on_use)))]
 pub(crate) struct FirstRun<Abi>(core::marker::PhantomData<Abi>);
@@ -90,13 +90,9 @@ impl<Abi: EngineCallbacks> FirstRun<Abi> {
     /// The bytes of the run's slots, from a page's start.
     pub(crate) const BYTES: usize = Self::bytes_of(Self::ROUNDS);
 
-    /// The bytes `rounds` rounds take: the application's tables' in the order of their description
-    /// and, where the session's faces share them, the peers' pools' after them.
+    /// The bytes `rounds` rounds take, the tables' in the order of their description.
     const fn bytes_of(rounds: u16) -> usize {
-        let own = first_slot_bytes(app_lines::<Abi>().seq_lines(), rounds);
-        #[cfg(wz_face_spans)]
-        let own = own.saturating_add(wz_session_core::peer_tables::first_pool_bytes(rounds));
-        own
+        first_slot_bytes(app_lines::<Abi>().seq_lines(), rounds)
     }
 
     /// The run in the span its plan laid out at `span`, and the place right past it, where the
@@ -105,17 +101,14 @@ impl<Abi: EngineCallbacks> FirstRun<Abi> {
     /// # Safety
     /// `span` starts the bytes `ArenaPlan::lay_first_slots` laid out for [`Self::BYTES`], lent to
     /// this alone, in the block the tables' rows lie in and standing as long.
-    pub(in crate::engine) unsafe fn at(span: NonNull<u8>) -> (FirstSlots, NonNull<u8>) {
+    pub(in crate::engine) unsafe fn at(span: NonNull<u8>) -> (NonNull<u8>, NonNull<u8>) {
         const IN_PAGE: usize = wz_host_sync::pages::ALIGN.wrapping_sub(1);
         let to_page = (span.as_ptr() as usize).wrapping_neg() & IN_PAGE;
         // SAFETY: the caller's contract: the span is longer than the run by what an arena's
         // alignment leaves to a page's start, so the run ends inside it, aligned as it starts.
         unsafe {
             let first = span.add(to_page);
-            (
-                FirstSlots::over(first, Self::ROUNDS),
-                first.add(Self::BYTES),
-            )
+            (first, first.add(Self::BYTES))
         }
     }
 }
@@ -201,23 +194,32 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
         }
     }
 
-    /// Lay the first slots of the half's tables in `first`, the rest where the open lent them, in
+    /// The first slots of the half's tables, folded by the build as [`Self::APP_LAID`] is.
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    const APP_FIRST: &'static FirstLines<APP_LINE_ROOM> = &FirstLines::of(
+        app_lines::<Abi>().seq_lines(),
+        Self::APP_LAID,
+        FirstRun::<Abi>::ROUNDS,
+    );
+
+    /// Lay the first slots of the half's tables in `run`, the rest where the open lent them, in
     /// `rows` ([`Self::open`]).
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` [`Self::open`] lent `rows`, before any table adds a row;
-    /// `first` is a run of [`FirstRun`] no table took of.
+    /// `run` is a run of [`FirstRun`] nothing else reaches, in the block the rows lie in.
     #[cfg(all(feature = "host-pages", not(wz_on_use)))]
     pub(in crate::engine) unsafe fn lay_first_slots(
         at: NonNull<Self>,
         rows: NonNull<u8>,
-        first: &mut FirstSlots,
+        run: NonNull<u8>,
     ) {
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
         // its rows by these very writes, and the run counts its lines.
         unsafe {
             let half = addr_of_mut!((*at.as_ptr()).app).cast::<u8>();
-            write_first_slots(NonNull::new_unchecked(half), Self::APP_LAID, rows, first);
+            let first = Self::APP_FIRST.as_slice();
+            write_first_slots(NonNull::new_unchecked(half), first, rows, run);
         }
     }
 
@@ -432,11 +434,12 @@ mod tests {
         let base = NonNull::from(&mut *memory).cast::<u8>();
         for off in [0, ARENA_ALIGN, ALIGN - ARENA_ALIGN] {
             // SAFETY: the span and the run in it lie in the memory, which no table takes of.
-            let (span, (_, end)) = unsafe {
+            let (span, (first, end)) = unsafe {
                 let span = base.add(off);
                 (span, Run::at(span))
             };
-            let from = end.as_ptr() as usize - Run::BYTES;
+            let from = first.as_ptr() as usize;
+            assert_eq!(from + Run::BYTES, end.as_ptr() as usize, "off {off}");
             assert!(from.is_multiple_of(ALIGN), "off {off}");
             let into = from - span.as_ptr() as usize;
             assert!(into <= ALIGN - ARENA_ALIGN, "off {off}: {into} bytes in");

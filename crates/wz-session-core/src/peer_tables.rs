@@ -829,8 +829,25 @@ const fn first_of(place: usize) -> u16 {
     }
 }
 
-/// The bytes `rounds` rounds of the pools' rows take of the run the first slots of a session's
-/// tables lie in ([`FirstSlots`]), which [`lay_peer_pools`] is handed.
+/// The most rounds of the pools' first rows ([`FirstSlots`]), each the rows a peer that declares one of
+/// each kind takes, that lie in `span` bytes with the directory [`lay_peer_pools`] writes before them.
+pub const fn first_pool_rounds(span: usize) -> u16 {
+    #[cfg(feature = "peer-row-pools")]
+    let directory = DIRECTORY_SPAN;
+    #[cfg(not(feature = "peer-row-pools"))]
+    let directory = 0;
+    let mut rounds = 0_u16;
+    while rounds < u16::MAX
+        && first_pool_bytes(1) != 0
+        && directory.saturating_add(first_pool_bytes(rounds.saturating_add(1))) <= span
+    {
+        rounds = rounds.saturating_add(1);
+    }
+    rounds
+}
+
+/// The bytes `rounds` rounds of the pools' first rows take past the directory, which
+/// [`lay_peer_pools`] lays them out in.
 pub const fn first_pool_bytes(rounds: u16) -> usize {
     #[cfg(feature = "peer-row-pools")]
     {
@@ -1002,8 +1019,8 @@ pub fn lend_peer_pools(
 /// states out: the directory and the pools' heads at `directory`, of the bytes
 /// [`PeerPoolRows::directory_bytes`] counts, and the rows in the `bytes` at `at`, which
 /// [`PeerPoolRows::row_bytes`] does, so what an open writes lies apart from the rows it does not. The
-/// first rows of each pool lie in `first`, its next [`first_pool_bytes`], beside the first slots of
-/// the session's own tables.
+/// first `rounds` rounds of each pool's rows lie past the heads, in the [`first_pool_bytes`] of them
+/// the plan laid out there: what a peer declares first is then written beside what the open wrote.
 /// Nothing is refused, by that plan, and the open that lays the pools out has no refusal past its
 /// take. Out of line, so every open calls the one body.
 #[cfg(feature = "peer-row-pools")]
@@ -1014,17 +1031,22 @@ pub fn lay_peer_pools(
     (at, bytes): (At, usize),
     keys: KeySpace,
     rows: PeerPoolRows,
-    first: &mut FirstSlots,
+    rounds: u16,
 ) {
     debug_assert!(
         rows.row_bytes().is_some_and(|whole| whole <= bytes),
         "the plan laid out the pools' rows"
     );
-    let named = laid.span(directory, DIRECTORY_SPAN);
+    let named = laid.span(
+        directory,
+        DIRECTORY_SPAN.saturating_add(first_pool_bytes(rounds)),
+    );
     // SAFETY: the plan laid the directory's span out for the pools alone, on an arena's alignment,
-    // in the arena the rows lie in; the caller's first slots hold the pools' rounds.
-    let lent =
-        unsafe { lend_rows_named_at(named, &mut laid.arena_at(at, bytes), keys, rows, first) };
+    // in the arena the rows lie in, the pools' first rounds after the heads, which end on one.
+    let lent = unsafe {
+        let mut first = FirstSlots::over(named.add(DIRECTORY_SPAN), rounds);
+        lend_rows_named_at(named, &mut laid.arena_at(at, bytes), keys, rows, &mut first)
+    };
     debug_assert!(lent.is_ok(), "the span its plan laid out holds the pools");
 }
 
@@ -1036,9 +1058,9 @@ pub fn lay_peer_pools(
     (at, bytes): (At, usize),
     keys: KeySpace,
     rows: PeerPoolRows,
-    first: &mut FirstSlots,
+    rounds: u16,
 ) {
-    let _ = (laid, directory, at, bytes, keys, rows, first);
+    let _ = (laid, directory, at, bytes, keys, rows, rounds);
 }
 
 /// What each pool `keys`, a session's key arena, names holds now; `None` where the session lent
@@ -1989,10 +2011,14 @@ mod lent_tests {
             remote_decls: 5,
             interests: 7,
         };
-        let named = rows.directory_bytes().expect("a small directory");
+        const ROUNDS: u16 = 2;
+        let heads = rows.directory_bytes().expect("a small directory");
         let bytes = rows.row_bytes().expect("small pools");
-        assert_eq!(rows.arena_bytes(), Some(named + bytes));
-        // The rows, a span's gap, then the directory's span.
+        assert_eq!(rows.arena_bytes(), Some(heads + bytes));
+        let first = first_pool_bytes(ROUNDS);
+        assert!(first > 0, "CONTROL: the pools have first rows");
+        let named = heads + first;
+        // The rows, a span's gap, then the directory's span and the pools' first rounds.
         let directory = At::START.past(bytes + ARENA_ALIGN);
         let blocks = (bytes + ARENA_ALIGN + named) / ARENA_ALIGN;
         let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
@@ -2002,24 +2028,38 @@ mod lent_tests {
         // SAFETY: the pools' two spans lie inside the arena, apart, and are laid once.
         let laid = unsafe { Laid::over(&arena, blocks * ARENA_ALIGN) };
         let space = keys(1024);
-        lay_peer_pools(
-            &laid,
-            directory,
-            (At::START, bytes),
-            space,
-            rows,
-            &mut FirstSlots::none(),
-        );
+        lay_peer_pools(&laid, directory, (At::START, bytes), space, rows, ROUNDS);
         let from = laid.span(At::START, bytes + ARENA_ALIGN);
         // SAFETY: the bytes lie in the arena, zero as it was taken, and nothing writes them here.
         let unwritten = unsafe { core::slice::from_raw_parts(from.as_ptr(), bytes + ARENA_ALIGN) };
         assert!(unwritten.iter().all(|byte| *byte == 0), "no row is written");
+        let near = laid.span(directory.past(heads), first);
+        // SAFETY: as above, of the pools' first rounds.
+        let unwritten = unsafe { core::slice::from_raw_parts(near.as_ptr(), first) };
+        assert!(
+            unwritten.iter().all(|byte| *byte == 0),
+            "nor one of the first rounds"
+        );
         let counts = peer_pool_counts(space).expect("the pools were laid");
         assert_eq!(
             (counts.aliases.rows, counts.subscribers.rows),
             (3, 5),
             "each place its own count"
         );
+    }
+
+    /// The rounds of a span are the most whose rows fit it with the directory, and none of a span the
+    /// directory fills. Turned red by a round past the span, or by one left out that fits.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_span_holds_the_most_rounds_that_fit() {
+        for span in [DIRECTORY_SPAN, DIRECTORY_SPAN + first_pool_bytes(1), 4096] {
+            let rounds = first_pool_rounds(span);
+            assert!(DIRECTORY_SPAN + first_pool_bytes(rounds) <= span);
+            assert!(DIRECTORY_SPAN + first_pool_bytes(rounds + 1) > span);
+        }
+        assert_eq!(first_pool_rounds(DIRECTORY_SPAN), 0);
+        assert_eq!(first_pool_rounds(0), 0);
     }
 
     /// Each place of the directory is lent the rows of its own count, a place the build keeps no

@@ -3206,9 +3206,8 @@ pub struct LaidLine {
     at: u32,
     room: u32,
     /// The bytes of a slot of a slot map's column; zero for any other line.
+    #[cfg(feature = "commit-rows")]
     slot: u32,
-    /// The line's own ([`SeqPlace::first`]).
-    first: u16,
 }
 
 impl LaidLine {
@@ -3222,8 +3221,8 @@ impl LaidLine {
         seq: 0,
         at: 0,
         room: 0,
+        #[cfg(feature = "commit-rows")]
         slot: 0,
-        first: 0,
     };
 }
 
@@ -3253,8 +3252,8 @@ pub const fn fold_laid_out(
                 seq: line.seq,
                 at: 0,
                 room: LaidLine::HANDLE,
+                #[cfg(feature = "commit-rows")]
                 slot: 0,
-                first: 0,
             },
             Shape::Column => {
                 if bytes > u32::MAX as usize || line.room == LaidLine::HANDLE {
@@ -3272,8 +3271,8 @@ pub const fn fold_laid_out(
                     seq: line.seq,
                     at: start,
                     room: line.room,
+                    #[cfg(feature = "commit-rows")]
                     slot: if line.first != 0 { line.stride } else { 0 },
-                    first: line.first,
                 }
             }
             Shape::Seq => return Err(LayoutRefused::OwnSequence),
@@ -3449,31 +3448,105 @@ pub const fn first_slot_bytes(lines: &[SeqPlace], rounds: u16) -> usize {
     bytes
 }
 
-/// Lay the first slots of the slot maps `laid` describes apart from their rest, each the next of
-/// `first` in the lines' order. Run once after [`write_laid_out`] wrote the sets, before any table
-/// makes a slot.
+/// Where the first slots of one table of a description lie apart from its rest, folded by the build
+/// ([`FirstLines`]).
+#[derive(Clone, Copy, Debug)]
+pub struct FirstLine {
+    /// The line's own ([`SeqPlace::seq`]).
+    seq: u32,
+    /// How far the table's first slots lie into the run of them, less how far its rows do into the
+    /// rows.
+    apart: i32,
+    /// How many slots lie in the run.
+    near: u16,
+}
+
+/// The first slots of every slot map of a description ([`first_slot_bytes`]), the writes of an open
+/// that lays them in a run of their own ([`write_first_slots`]).
+#[derive(Clone, Copy, Debug)]
+pub struct FirstLines<const L: usize> {
+    lines: [FirstLine; L],
+    len: usize,
+}
+
+impl<const L: usize> FirstLines<L> {
+    /// The writes for `rounds` rounds of the slots `lines` describe, `laid` what those folded to
+    /// ([`fold_laid_out`]). A table whose slots lie past what a table keeps the distance in is left
+    /// out: its slots all lie among its rest.
+    pub const fn of(lines: &[SeqPlace], laid: &[LaidLine], rounds: u16) -> Self {
+        let mut out = Self {
+            lines: [FirstLine {
+                seq: 0,
+                apart: 0,
+                near: 0,
+            }; L],
+            len: 0,
+        };
+        let (mut lines, mut laid) = (lines, laid);
+        let mut run = 0_usize;
+        while let ([line, lines_after @ ..], [at, laid_after @ ..]) = (lines, laid) {
+            if line.first != 0 {
+                let near = rounds.saturating_mul(line.first);
+                let near = if line.room < near as u32 {
+                    line.room as u16
+                } else {
+                    near
+                };
+                if run <= i32::MAX as usize && at.at <= i32::MAX as u32 {
+                    if let Some((_, [first, ..])) = out.lines.split_at_mut_checked(out.len) {
+                        *first = FirstLine {
+                            seq: line.seq,
+                            apart: (run as i32).wrapping_sub(at.at as i32),
+                            near,
+                        };
+                        out.len = out.len.saturating_add(1);
+                    }
+                }
+                run =
+                    run.saturating_add(FirstSlots::bytes(rounds, line.first, line.stride as usize));
+            }
+            lines = lines_after;
+            laid = laid_after;
+        }
+        out
+    }
+
+    /// The writes, one for each table with slots in the run.
+    pub const fn as_slice(&self) -> &[FirstLine] {
+        match self.lines.split_at_checked(self.len) {
+            Some((lines, _)) => lines,
+            None => &self.lines,
+        }
+    }
+}
+
+/// Lay the first slots of the tables `first` names in `run`, apart from their rest in `rows`: the
+/// distance between the two is the open's, all else a constant of the build. Run once after
+/// [`write_laid_out`] wrote the sets, before any table makes a slot.
 ///
 /// # Safety
-/// As [`write_laid_out`]'s of `base`, `laid` and `rows`; `first` holds [`first_slot_bytes`] of the
-/// lines `laid` was folded from.
+/// As [`write_laid_out`]'s of `base` and `rows`, `first` folded from the description those were; `run`
+/// is [`first_slot_bytes`] of its rounds, aligned to [`ARENA_ALIGN`], in the block the rows lie in,
+/// reached by nothing but the tables and standing as long as they do.
 #[inline(never)]
 pub unsafe fn write_first_slots(
     base: NonNull<u8>,
-    laid: &[LaidLine],
+    first: &[FirstLine],
     rows: NonNull<u8>,
-    first: &mut FirstSlots,
+    run: NonNull<u8>,
 ) {
-    for line in laid {
-        if line.slot == 0 {
+    let from = (run.as_ptr() as isize).wrapping_sub(rows.as_ptr() as isize);
+    let Ok(from) = i32::try_from(from) else {
+        return;
+    };
+    for line in first {
+        let Some(apart) = from.checked_add(line.apart) else {
             continue;
-        }
-        // SAFETY: the caller's contract: the column's rows lie so far into the rows' bytes.
-        let among = unsafe { rows.add(line.at as usize) };
-        let (apart, near) = first.take(line.first, line.slot as usize, line.room, among);
+        };
         // SAFETY: the caller's contract: `seq` is the rows' span of a slot map's columns
-        // ([`SeqPlace::first`]), which made no slot, and the slots taken are that table's alone.
+        // ([`SeqPlace::first`]), which made no slot, and its slots in the run are that table's alone.
         unsafe {
-            crate::slot_map::write_first_slots(base.add(line.seq as usize), apart, near);
+            crate::slot_map::write_first_slots(base.add(line.seq as usize), apart, line.near);
         }
     }
 }

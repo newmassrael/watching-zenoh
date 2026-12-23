@@ -484,7 +484,7 @@ pub enum ArenaPart {
     /// The one wake the session's links park on ([`ArenaPlan::lay_links_wake`]).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     LinksWake,
-    /// The first slots of the session's tables and its peers' pools
+    /// The first slots of the session's tables
     /// ([`ArenaPlan::lay_first_slots`]).
     #[cfg(all(feature = "host-pages", not(wz_on_use)))]
     FirstSlots,
@@ -886,6 +886,18 @@ const PROGRAM_QUEUE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_
 /// program's transport, whose links make no wake of their own, lays none out, nor does a session
 /// whose tables take their memory on use, whose links' wake lies in a cell of the heap.
 const LINKS_WAKE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_use))) as usize;
+/// The rounds of the peers' pools' first rows that lie past the pools' directory
+/// (`wz_session_core::peer_tables::lay_peer_pools`): as many as half a page holds with it, so that
+/// the span takes one page of the head or the edge of two, which the open's rows on its two sides
+/// write anyway. None but where the block's untouched pages are the system's to keep.
+#[cfg(wz_face_spans)]
+pub(crate) const FIRST_POOL_ROUNDS: u16 = {
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    let rounds = wz_session_core::peer_tables::first_pool_rounds(wz_host_sync::pages::ALIGN / 2);
+    #[cfg(not(all(feature = "host-pages", not(wz_on_use))))]
+    let rounds = 0;
+    rounds
+};
 /// The run of the tables' first slots (`ArenaPlan::lay_first_slots`): none but where the block's
 /// untouched pages are the system's to keep.
 const FIRST_SLOT_ROWS: usize = cfg!(all(feature = "host-pages", not(wz_on_use))) as usize;
@@ -3057,8 +3069,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             }
             self.session.pools_at = (at, self.laid_since(at));
             // The directory the session's key arena names them by, and their heads: all the open
-            // writes of the pools, in the head, apart from their rows.
-            let directory = self.sized(pools.directory_bytes());
+            // writes of the pools, in the head, apart from their rows but the first of each
+            // (`FIRST_POOL_ROUNDS`).
+            let directory = self.sized(pools.directory_bytes()).saturating_add(
+                wz_session_core::peer_tables::first_pool_bytes(FIRST_POOL_ROUNDS),
+            );
             self.session.directory_at = self.put(ArenaPart::PeerRowDirectory, 1, directory);
         }
         #[cfg(feature = "queryable")]
@@ -3633,7 +3648,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the run the first slots of the session's tables and its peers' pools lie in together
+    /// Lay out the run the first slots of the session's tables lie in together
     /// (`wz_session_core::bounded::FirstSlots`), `bytes` of them from a page's start, which the lend
     /// finds in the run: the plan knows no address, so the run is a page's alignment longer. Laid
     /// right before the keys' blocks (`Self::lay_keys`), which the lend starts at the slots' end: a

@@ -2268,7 +2268,7 @@ fn a_lent_tables_slots_are_the_front_of_its_span() {
 #[test]
 fn a_tables_first_slots_lie_apart_from_its_rest() {
     use crate::bounded::{
-        first_slot_bytes, fold_laid_out, write_first_slots, write_laid_out, FirstSlots, LaidLine,
+        first_slot_bytes, fold_laid_out, write_first_slots, write_laid_out, FirstLines, LaidLine,
     };
     use std::rc::Rc;
     type Rows = RegionMap<Rc<u32>, 8>;
@@ -2278,6 +2278,7 @@ fn a_tables_first_slots_lie_apart_from_its_rest() {
     let mut laid = [LaidLine::EMPTY; 2];
     let bytes = fold_laid_out(&lines, &mut laid).expect("a small table");
     let near = first_slot_bytes(&lines, 2);
+    let first = FirstLines::<2>::of(&lines, &laid, 2);
     assert_eq!(near, Arena::span(2 * SLOT).unwrap(), "two rounds of one");
     let mut memory = std::vec![0_u128; (near + bytes) / 16];
     let apart = NonNull::from(&mut *memory).cast::<u8>();
@@ -2288,7 +2289,7 @@ fn a_tables_first_slots_lie_apart_from_its_rest() {
     let rest = unsafe {
         let rest = apart.add(near);
         write_laid_out(base, &laid, rest);
-        write_first_slots(base, &laid, rest, &mut FirstSlots::over(apart, 2));
+        write_first_slots(base, first.as_slice(), rest, apart);
         rest
     };
     let value = Rc::new(7);
@@ -2313,6 +2314,56 @@ fn a_tables_first_slots_lie_apart_from_its_rest() {
     assert_eq!(Rc::strong_count(&value), 6);
     drop(map);
     assert_eq!(Rc::strong_count(&value), 1, "each dropped once");
+}
+
+/// A change of the row a handle names finds its slot once, and a walk of a table that made no slot
+/// hands nothing and leaves its cursor. Turned red by a change that finds the slot again, or by a
+/// walk past the slots made.
+#[test]
+fn a_change_finds_its_slot_once_and_an_empty_walk_none() {
+    let mut map: RegionMap<u32, 2> = placed();
+    let mut cursor = 0;
+    assert_eq!(map.next_from(&mut cursor), None);
+    assert_eq!(cursor, 0, "no slot was passed");
+    let row = map.insert(7).expect("room");
+    let (looks, pinned) = finds::of(|| map.pin(row));
+    assert_eq!(looks, 1, "pin");
+    let pinned = pinned.expect("a live row");
+    let (looks, removed) = finds::of(|| map.remove(row));
+    assert!(matches!(removed, Some(Removal::AfterCalls)));
+    assert_eq!(looks, 1, "remove");
+    assert!(map.pin(row).is_none(), "a retired row takes no pin");
+    let (looks, last) = finds::of(|| map.unpin(pinned));
+    assert_eq!(last, Some(7), "the last pin hands the row back");
+    assert_eq!(looks, 1, "unpin");
+    assert!(map.remove(row).is_none(), "nor is it there again");
+}
+
+/// The writes of the first slots hold each table's at most its own room, and a table's place in the
+/// run is past the whole rounds of the ones before it. Turned red by a table handed a slot it has no
+/// room for, or by one laid where the slots its neighbour was short of would lie.
+#[test]
+fn the_folded_first_slots_stay_inside_their_tables() {
+    use crate::bounded::{fold_laid_out, write_first_slots, write_laid_out, FirstLines, LaidLine};
+    type Rows = RegionMap<u32, 2>;
+    let lines = Rows::lines();
+    let mut laid = [LaidLine::EMPTY; 2];
+    fold_laid_out(&lines, &mut laid).expect("a small table");
+    let first = FirstLines::<2>::of(&lines, &laid, 4);
+    assert_eq!(first.as_slice().len(), 1, "a set's handle has no slots");
+    let mut memory = std::vec![0_u128; 64];
+    let run = NonNull::from(&mut *memory).cast::<u8>();
+    let map: Rows = unlent();
+    let base = map.block.cast::<u8>();
+    // SAFETY: the table is the fixture's and holds nothing; the memory is aligned, holds four
+    // slots and then two, and is dropped after the table (declared before it).
+    unsafe {
+        let rest = run.add(512);
+        write_laid_out(base, &laid, rest);
+        write_first_slots(base, first.as_slice(), rest, run);
+    }
+    let cols = &map.table().cols.cols;
+    assert_eq!((cols.near, cols.apart), (2, -512), "its room and no more");
 }
 
 /// A chain table's first rows lie in the run it was handed and the rest in its own span, each at the
