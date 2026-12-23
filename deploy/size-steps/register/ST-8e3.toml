@@ -1,0 +1,16 @@
+title = "a link session's parameters written where the session keeps them"
+design = "docs/size/steps/open-in-place.md"
+section = "4.2"
+status = "branch"
+branch = "st-8e2"
+change = "I2e3dcba0ed258cd537bf7166ce4b7e55573411ff"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# EngineHalf::link_params built the parameters as a value: the config's policy and limits copied onto
+# the frame, then from the frame to the place its caller had handed it for them. Each field is
+# written at the place instead. The estimate is half of what the machine code moves through the
+# frame in nostd: 246 B in, 117 between two places of it, 244 out.
+estimate = [-170, 0]
+deletes = ["link_params' value of SessionInitParams on the frame"]
+after = ["ST-8d4"]
