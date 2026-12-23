@@ -391,6 +391,25 @@ impl Meta {
     fn named(&self) -> u16 {
         self.generation as u16
     }
+
+    /// Take the live row out of every lookup: whether its slot is to be freed now, as no pin holds
+    /// it; retired otherwise.
+    #[inline(always)]
+    fn retires(&mut self) -> bool {
+        let now = self.link == 0;
+        if !now {
+            self.state = State::Retired;
+        }
+        now
+    }
+
+    /// Whether this is the slot of the live row `handle` names, or with `retired_too` of a retired
+    /// one, the slot found at the handle's place.
+    #[inline(always)]
+    fn holds(&self, handle: RawHandle, retired_too: bool) -> bool {
+        self.named() == handle.generation()
+            && (self.state == State::Live || (retired_too && self.state == State::Retired))
+    }
 }
 
 /// The bytes of a slot's metadata, which lead the slot's cell where a table's set lends it its
@@ -663,15 +682,13 @@ impl Core {
         };
         slot.generation = self.floor;
         slot.state = State::Free;
+        slot.link = NIL;
         self.link_free(meta, at);
     }
 
-    /// Link the free slot at `at` last on the free list.
+    /// Put the free slot at `at`, which links to none, last on the free list.
     fn link_free(&mut self, mut meta: MarksMut<'_>, at: usize) {
         let named = link(at);
-        if let Some(slot) = meta.get_mut(at) {
-            slot.link = NIL;
-        }
         match linked(self.last).and_then(|last| meta.get_mut(last)) {
             Some(last) => last.link = named,
             None => self.free = named,
@@ -685,10 +702,20 @@ impl Core {
         #[cfg(test)]
         finds::one();
         let place = handle.place();
-        let slot = meta.get(place)?;
-        let named = slot.named() == handle.generation()
-            && (slot.state == State::Live || (retired_too && slot.state == State::Retired));
-        named.then_some(place)
+        meta.get(place)?.holds(handle, retired_too).then_some(place)
+    }
+
+    /// [`Self::find`]'s slot, to change: a change of the slot a handle names finds it once.
+    #[inline(always)]
+    fn find_slot<'m>(
+        meta: &'m mut MarksMut<'_>,
+        handle: RawHandle,
+        retired_too: bool,
+    ) -> Option<&'m mut Meta> {
+        #[cfg(test)]
+        finds::one();
+        meta.get_mut(handle.place())
+            .filter(|slot| slot.holds(handle, retired_too))
     }
 
     /// Put the slot at `at` back on the free list, last, at its next generation; where it has
@@ -716,6 +743,7 @@ impl Core {
         slot.generation = next;
         self.high = self.high.max(next);
         slot.state = State::Free;
+        slot.link = NIL;
         self.link_free(meta, at);
     }
 
@@ -733,11 +761,22 @@ impl Core {
     #[inline(never)]
     fn retire_at(&mut self, mut meta: MarksMut<'_>, at: usize) -> Option<Retired> {
         let slot = meta.get_mut(at)?;
-        if slot.link == 0 {
+        if slot.retires() {
             self.free(meta, at);
             Some(Retired::Now(at))
         } else {
-            slot.state = State::Retired;
+            Some(Retired::Deferred)
+        }
+    }
+
+    /// [`Self::retire_at`] of the live row `handle` names; `None` when it names none.
+    #[inline(always)]
+    fn retire(&mut self, mut meta: MarksMut<'_>, handle: RawHandle) -> Option<Retired> {
+        if Self::find_slot(&mut meta, handle, false)?.retires() {
+            let at = handle.place();
+            self.free(meta, at);
+            Some(Retired::Now(at))
+        } else {
             Some(Retired::Deferred)
         }
     }
@@ -746,10 +785,9 @@ impl Core {
     /// leaves it: no row takes it until [`Self::let_go`]. `false` when it names no such row.
     #[inline(never)]
     fn keep(mut meta: MarksMut<'_>, handle: RawHandle) -> bool {
-        let Some(at) = Self::find(meta.read(), handle, true) else {
-            return false;
-        };
-        meta.get_mut(at).map(|slot| slot.keep = true).is_some()
+        Self::find_slot(&mut meta, handle, true)
+            .map(|slot| slot.keep = true)
+            .is_some()
     }
 
     /// Let go of the slot `handle` names, kept ([`Self::keep`]): freed now where its
@@ -773,16 +811,19 @@ impl Core {
     /// Pin the live row `handle` names; `false` when it names none or its pins
     /// are at their count's end.
     #[inline(never)]
-    fn pin(meta: MarksMut<'_>, handle: RawHandle) -> bool {
-        Self::find(meta.read(), handle, false).is_some_and(|at| Self::pin_at(meta, at))
+    fn pin(mut meta: MarksMut<'_>, handle: RawHandle) -> bool {
+        Self::find_slot(&mut meta, handle, false).is_some_and(Self::pin_slot)
     }
 
     /// [`Self::pin`] of the live row at `at`, found already.
     #[inline(never)]
     fn pin_at(mut meta: MarksMut<'_>, at: usize) -> bool {
-        let Some(slot) = meta.get_mut(at) else {
-            return false;
-        };
+        meta.get_mut(at).is_some_and(Self::pin_slot)
+    }
+
+    /// One pin more on the row of `slot`; `false` at their count's end.
+    #[inline(always)]
+    fn pin_slot(slot: &mut Meta) -> bool {
         match slot.link.checked_add(1) {
             Some(pins) => {
                 slot.link = pins;
@@ -795,8 +836,8 @@ impl Core {
     /// Give back a pin of the row `handle` names.
     #[inline(never)]
     fn unpin(&mut self, mut meta: MarksMut<'_>, handle: RawHandle) -> Option<Unpinned> {
-        let at = Self::find(meta.read(), handle, true)?;
-        let slot = meta.get_mut(at)?;
+        let at = handle.place();
+        let slot = Self::find_slot(&mut meta, handle, true)?;
         slot.link = slot.link.checked_sub(1)?;
         if slot.link == 0 && slot.state == State::Retired {
             self.free(meta, at);
@@ -1273,10 +1314,23 @@ unsafe fn place_over_pages(rows: Paged, slots: usize, at: usize, stride: usize) 
 }
 
 /// The place of the row at `place` taken at `generation` while its slot holds it live, or with
-/// `retired_too` retired. One body for every table, which reads the slot and finds the row in one
-/// call, as a lookup did when it found the slot alone.
+/// `retired_too` retired. One body for every table reached by its lend, which reads the slot and finds
+/// the row in one call, as a lookup did when it found the slot alone.
 #[inline(never)]
 fn find_row<L: RowLayout>(
+    marks: Marks<'_>,
+    rows: L,
+    stride: usize,
+    handle: RawHandle,
+    retired_too: bool,
+) -> Option<NonNull<u8>> {
+    find_in_slots(marks, rows, stride, handle, retired_too)
+}
+
+/// The work of [`find_row`], in the caller's own frame: a caller that has just read where the slots
+/// lie hands them on in registers and not by the place of a value written for it.
+#[inline(always)]
+fn find_in_slots<L: RowLayout>(
     marks: Marks<'_>,
     rows: L,
     stride: usize,
@@ -1286,9 +1340,7 @@ fn find_row<L: RowLayout>(
     #[cfg(test)]
     finds::one();
     let place = handle.place();
-    let slot = marks.get(place)?;
-    let named = slot.named() == handle.generation()
-        && (slot.state == State::Live || (retired_too && slot.state == State::Retired));
+    let named = marks.get(place)?.holds(handle, retired_too);
     // SAFETY: `place` is a slot made, which has a row.
     named.then(|| unsafe { rows.row(marks.at, place, stride) })
 }
@@ -1343,19 +1395,24 @@ fn next_in_slots<L: RowLayout>(
     cursor: &mut usize,
     state: State,
 ) -> Option<(NonZeroU32, NonNull<u8>)> {
-    while let Some(slot) = marks.get(*cursor) {
-        let at = *cursor;
-        *cursor = at.saturating_add(1);
+    let mut next = *cursor;
+    let found = loop {
+        let at = next;
+        let Some(slot) = marks.get(at) else {
+            break None;
+        };
+        next = at.saturating_add(1);
         if slot.state != state {
             continue;
         }
         if let Some(handle) = RawHandle::in_walk(at, slot.named()) {
             // SAFETY: `at` is a slot made, which has a row (a slot is added to the rows' column
             // first).
-            return Some((handle.to_bits(), unsafe { rows.row(marks.at, at, stride) }));
+            break Some((handle.to_bits(), unsafe { rows.row(marks.at, at, stride) }));
         }
-    }
-    None
+    };
+    *cursor = next;
+    found
 }
 
 /// A table's slots and the places of its rows, apart from its rows' type: the bodies every table
@@ -1421,8 +1478,7 @@ impl<L: RowLayout> RawSlots<'_, L> {
     /// when it is pinned, retired. `None` when it names no live row.
     #[inline(never)]
     pub fn remove(&mut self, handle: RawHandle) -> Option<RawRemoval> {
-        let at = Core::find(self.marks.read(), handle, false)?;
-        match self.core.retire_at(self.marks.reborrow(), at)? {
+        match self.core.retire(self.marks.reborrow(), handle)? {
             // SAFETY: `at` is a slot made, as in `take`.
             Retired::Now(at) => Some(RawRemoval::Freed(unsafe {
                 self.rows.row(self.marks.at, at, self.stride)
@@ -2224,9 +2280,9 @@ impl SpanCols {
     }
 
     /// [`SlotColumns::find`] of every table whose set lends it its rows, whatever their type: one
-    /// body, which takes the slots, `stride` bytes each, from the set's handle and ends in the one
-    /// lookup every table shares ([`find_row`]), so a lookup of such a table inlined in its caller is
-    /// that call alone.
+    /// body, which takes the slots, `stride` bytes each, from the set's handle and looks the row up in
+    /// one frame ([`find_in_slots`]), so a lookup of such a table inlined in its caller is that call
+    /// alone.
     #[inline(never)]
     fn find(
         &self,
@@ -2238,12 +2294,13 @@ impl SpanCols {
         let at = self.marks(lend, stride)?;
         // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
         let marks = unsafe { Marks::over(at) };
-        find_row(marks, InSlot, stride, handle, retired_too)
+        find_in_slots(marks, InSlot, stride, handle, retired_too)
     }
 
     /// [`SlotColumns::next`] of every table whose set lends it its rows, whatever their type: one
-    /// body, as [`Self::find`] is, which takes the slots from the set's handle and ends in the one
-    /// step every walk shares ([`next_row`]), so a walk inlined in its caller is that call alone.
+    /// body, as [`Self::find`] is, which takes the slots from the set's handle and steps in one frame
+    /// ([`next_in_slots`]), so a walk inlined in its caller is that call alone. Past the slots made,
+    /// as a walk of an empty table is at once, it reads the count alone.
     #[inline(never)]
     fn next(
         &self,
@@ -2252,10 +2309,13 @@ impl SpanCols {
         cursor: &mut usize,
         retired: bool,
     ) -> Option<(NonZeroU32, NonNull<u8>)> {
+        if *cursor >= usize::from(self.slots) {
+            return None;
+        }
         let at = self.marks(lend, stride)?;
         // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
         let marks = unsafe { Marks::over(at) };
-        next_row(marks, InSlot, stride, cursor, State::walked(retired))
+        next_in_slots(marks, InSlot, stride, cursor, State::walked(retired))
     }
 }
 
@@ -2357,6 +2417,9 @@ impl<C, const N: usize> SlotColumns<C> for SpanSlots<C, N> {
     }
 
     unsafe fn drop_lent_rows(&mut self, lend: SetHandle) {
+        if self.cols.slots == 0 {
+            return;
+        }
         let Some(marks) = self.cols.marks(lend, Self::SLOT) else {
             return;
         };
