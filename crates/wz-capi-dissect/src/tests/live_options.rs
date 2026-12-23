@@ -584,3 +584,32 @@ fn what_arrived_since_the_last_step_is_readable_up_to_the_ceiling() {
     );
     unsafe { wz_dissect_live_close(handle) };
 }
+
+/// A MESSAGE JOINED OUT OF FRAGMENTS IS HANDED BACK WHILE ITS FRAGMENTS' BYTES
+/// ARE HELD, and answers that they are gone once the ceiling took them: which is
+/// not the answer of a record that completed no message.
+#[test]
+fn a_joined_message_is_handed_back_until_the_ceiling_takes_its_fragments() {
+    const PAYLOAD: usize = 200_000;
+    let handle = open_with(&WzDissectLiveOptions {
+        chain_bytes: 1 << 20,
+        stream_bytes_total: 5 * PAYLOAD as u64 / 2,
+        ..options(WZ_DISSECT_LIMITS_NONE)
+    })
+    .expect("the ceilings open");
+    read_file(
+        handle,
+        &wz_capture::fixtures::large_message_stream_capture(5, PAYLOAD),
+    );
+    let joined: Vec<Result<usize, c_int>> = drain_all(handle)
+        .iter()
+        .map(|record| live_reassembled(handle, record).map(|bytes| bytes.len()))
+        .filter(|answer| *answer != Err(WZ_DISSECT_ERR_NOT_REASSEMBLED))
+        .collect();
+    assert_eq!(joined.len(), 5, "one record completes each: {joined:?}");
+    assert_eq!(joined[..3], [Err(WZ_DISSECT_ERR_BYTES_RETIRED); 3]);
+    for answer in &joined[3..] {
+        assert!(answer.is_ok_and(|len| len > PAYLOAD), "{joined:?}");
+    }
+    unsafe { wz_dissect_live_close(handle) };
+}

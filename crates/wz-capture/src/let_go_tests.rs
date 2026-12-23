@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use crate::datagram_tests::{push, sender_space};
-use crate::e2e_row_tests::{Link, Wire, LINKS};
+use crate::e2e_row_tests::{self, Link, Wire, LINKS};
 use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
 use crate::fields_json::fields_json_where_coordinated;
 use crate::filter::Filter;
@@ -277,6 +277,42 @@ fn a_question_the_row_can_answer_is_decided_without_its_body() {
             );
             assert_eq!(words(&doc, "selected")[0], "yes", "{link:?} {selector}");
             assert!(!doc.contains("undecided_by"), "{link:?} {selector}: {doc}");
+        }
+    }
+}
+
+/// Whether a sample was a sound frame is in its body: once that is gone a rule
+/// that covers its key leaves the question open, and a rule that covers another
+/// key still says it is none.
+#[test]
+fn an_end_to_end_term_is_undecided_only_where_a_rule_covers_the_key() {
+    for link in LINKS {
+        let mut tap = Tap::new(link, Some(CEILING));
+        for n in 0..MESSAGES as u64 {
+            let ns = Some(n * 1_000_000);
+            tap.wire
+                .put(true, ns, KEY, &e2e_row_tests::frame(n, &[7u8; BIG]));
+            tap.numbering.drain(&tap.wire.d);
+        }
+        let gone = tap.let_go();
+        assert!(gone[0] && !gone[MESSAGES - 1], "{link:?}: {gone:?}");
+        for (covered, selector) in [("demo/**", "e2e != none"), ("other/**", "e2e == none")] {
+            let text = e2e_row_tests::rules(&format!("{covered}=prof\n"));
+            let mut map = FormatMap::new();
+            map.declare_all(&text).expect("the rules install");
+            let doc = selection_json_where_coordinated(
+                &tap.wire.d,
+                &Filter::parse(selector).expect("parses"),
+                Some(&map),
+                &tap.numbering,
+            );
+            let covers = covered == "demo/**";
+            let want: Vec<&str> = gone
+                .iter()
+                .map(|gone| if covers && *gone { "undecided" } else { "yes" })
+                .collect();
+            assert_eq!(words(&doc, "selected"), want, "{link:?} {covered}: {doc}");
+            assert_eq!(doc.contains("undecided_by"), covers, "{link:?}: {doc}");
         }
     }
 }
