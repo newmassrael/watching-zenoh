@@ -13496,9 +13496,15 @@ mod datagram_tests {
     /// resolve in the arm between them, which is the same shape as `ChainLoss`
     /// two screens up.
     pub(crate) fn tcp_packet_reverse(seq: u32, payload: &[u8]) -> Vec<u8> {
+        tcp_packet_reverse_on(1111, seq, payload)
+    }
+
+    /// The same packet towards a CHOSEN port: the other direction of
+    /// [`tcp_packet_on`]'s flow.
+    pub(crate) fn tcp_packet_reverse_on(dport: u16, seq: u32, payload: &[u8]) -> Vec<u8> {
         let mut tcp = Vec::new();
         tcp.extend_from_slice(&7447u16.to_be_bytes());
-        tcp.extend_from_slice(&1111u16.to_be_bytes());
+        tcp.extend_from_slice(&dport.to_be_bytes());
         tcp.extend_from_slice(&seq.to_be_bytes());
         tcp.extend_from_slice(&0u32.to_be_bytes());
         tcp.push(5 << 4);

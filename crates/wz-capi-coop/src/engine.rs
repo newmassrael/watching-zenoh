@@ -864,6 +864,11 @@ pub struct CoopConfig {
     /// the open of a session that listens refuses more (`listen`). How long a handshake may take
     /// is `timeouts.accepting_inactivity_ms`.
     pub accept_pending: usize,
+    /// What each port of `listen` shares its budget of handshakes with: in a build with
+    /// `listen-set`, a listener entry of several ports, and a budget the entry states in place of
+    /// `accept_pending`; the default, and every build without it, has every port take from
+    /// `accept_pending`. No byte in a build without `listen-set`.
+    pub listen_shares: crate::ListenShares,
     /// How many faces the session holds besides the dial role's, one still in its handshake among
     /// them; an inbound link that arrives past it is closed unread. At most the session's
     /// `MAX_FACES` (zenoh's `transport/unicast/max_sessions`), which
