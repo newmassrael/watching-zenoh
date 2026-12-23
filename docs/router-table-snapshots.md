@@ -331,10 +331,10 @@ Section 6.3 left a subscription and an interest each costing as much as the face
 values. Two walks made it so, and neither was the sharing's:
 
 - **The future interests.** A subscription tried every face's interests for one that meets its key,
-  and an interest every face's subscriptions. Every interest is now held under its target, every
-  pushed reply under its keyexpr and every key a client subscribes to under itself in
-  `KeyexprIndex` (`crates/wz-router-core/src/keyexpr_index.rs`), a tree of the chunks of a
-  keyexpr (`crates/wz-router-core/src/key_tree.rs`) whose nodes and members are rows, copied by the
+  and an interest every face's subscriptions. Every interest now stands on its target, every
+  pushed reply on its keyexpr and every key a client subscribes to on itself, as the rows of
+  `DeclaredRows` (`crates/wz-router-core/src/declared_rows.rs`) under a tree of the chunks of a
+  keyexpr (`crates/wz-router-core/src/key_tree.rs`) whose nodes are rows too, copied by the
   leaf (`crates/wz-router-core/src/rows.rs`). A question walks only the branches its
   keyexpr can meet, with `*`, `**` and `$*` on either side, and each candidate is then decided by
   the exact matcher the scan used: filter and refine (Orenstein 1986), so the answer is the scan's.

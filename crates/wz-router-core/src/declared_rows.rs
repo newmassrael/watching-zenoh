@@ -180,10 +180,22 @@ impl<V> DeclaredRows<V> {
         })
     }
 
+    /// Whether `face` holds any declaration.
+    pub fn declares(&self, face: FaceId) -> bool {
+        self.by_face.contains_key(&face)
+    }
+
+    /// The key and the value of each declaration of `face`, a key it declares under two ids twice.
+    pub fn of_face(&self, face: FaceId) -> impl Iterator<Item = (&HeldKey, &V)> + '_ {
+        self.rows_of(face).map(|at| {
+            let held = &self.declarations[at];
+            (self.keys.key(held.node), &held.value)
+        })
+    }
+
     /// The key of each declaration of `face`, a key it declares under two ids twice.
     pub fn keys_of(&self, face: FaceId) -> impl Iterator<Item = &HeldKey> + '_ {
-        self.rows_of(face)
-            .map(|at| self.keys.key(self.declarations[at].node))
+        self.of_face(face).map(|(key, _)| key)
     }
 
     fn hash_of(&self, face: FaceId, id: u64) -> u32 {
@@ -242,6 +254,26 @@ impl<V> DeclaredRows<V> {
 }
 
 impl<V: Held> DeclaredRows<V> {
+    /// The value `face` holds on exactly `keyexpr`: the merge of its ids on it, `None` when it holds
+    /// none.
+    pub fn face_value(&self, face: FaceId, keyexpr: &str) -> Option<V> {
+        let node = self.keys.find(keyexpr)?;
+        core::iter::successors(self.first_on(face, node), |at| {
+            self.declarations[*at].on_key.after
+        })
+        .map(|at| &self.declarations[at])
+        .take_while(|held| held.face == face)
+        .map(|held| held.value.clone())
+        .reduce(Held::merge)
+    }
+
+    /// The value every face together holds on exactly `keyexpr`, `None` when none holds it.
+    pub fn key_value(&self, keyexpr: &str) -> Option<V> {
+        self.holders(keyexpr)?.value(None)
+    }
+}
+
+impl<V: Clone> DeclaredRows<V> {
     /// How many declarations the store holds, counting each id of each face.
     pub fn declarations(&self) -> usize {
         self.declarations.len()
@@ -277,24 +309,6 @@ impl<V: Held> DeclaredRows<V> {
         self.keys
             .find(keyexpr)
             .is_some_and(|node| self.first_on(face, node).is_some())
-    }
-
-    /// The value `face` holds on exactly `keyexpr`: the merge of its ids on it, `None` when it holds
-    /// none.
-    pub fn face_value(&self, face: FaceId, keyexpr: &str) -> Option<V> {
-        let node = self.keys.find(keyexpr)?;
-        core::iter::successors(self.first_on(face, node), |at| {
-            self.declarations[*at].on_key.after
-        })
-        .map(|at| &self.declarations[at])
-        .take_while(|held| held.face == face)
-        .map(|held| held.value.clone())
-        .reduce(Held::merge)
-    }
-
-    /// The value every face together holds on exactly `keyexpr`, `None` when none holds it.
-    pub fn key_value(&self, keyexpr: &str) -> Option<V> {
-        self.holders(keyexpr)?.value(None)
     }
 
     /// Declare `id` of `face` on `keyexpr` with `value`, returning that key as it is held, and the
@@ -393,6 +407,33 @@ impl<V: Held> DeclaredRows<V> {
             self.declarations.at_mut(after).on_key.before = on_key.before;
         }
         self.keys.head(node, first, faces);
+    }
+
+    /// What `face` holds on `keyexpr`, of an owner that keeps one declaration a face and key
+    /// ([`set_only`](Self::set_only)).
+    pub(crate) fn only(&self, face: FaceId, keyexpr: &str) -> Option<&V> {
+        let node = self.keys.find(keyexpr)?;
+        let at = self.place_of(face, node.number())?;
+        Some(&self.declarations[at].value)
+    }
+
+    /// Say what `face` holds on `keyexpr`, in place of what it held there. Such a declaration has
+    /// no id of its own: it goes under the number of its key's place, which is that key's while
+    /// anything stands on it. An owner that calls this numbers none of its declarations.
+    pub(crate) fn set_only(&mut self, face: FaceId, keyexpr: &str, value: V) {
+        let node = self.keys.make(keyexpr);
+        match self.place_of(face, node.number()) {
+            Some(at) => self.declarations.at_mut(at).value = value,
+            None => self.add(face, node.number(), node, value),
+        }
+    }
+
+    /// Withdraw what `face` holds on `keyexpr` ([`set_only`](Self::set_only)), returning it.
+    pub(crate) fn remove_only(&mut self, face: FaceId, keyexpr: &str) -> Option<V> {
+        let id = self.keys.find(keyexpr)?.number();
+        let value = self.declarations[self.place_of(face, id)?].value.clone();
+        self.remove_id(face, id);
+        Some(value)
     }
 
     /// Withdraw `id` of `face`, returning the key it named.
@@ -548,6 +589,31 @@ mod tests {
         assert_eq!(held.remove_id(a, 7).as_deref(), Some("demo"));
         assert!(!held.names_key("demo"));
         assert_eq!(held.faces().collect::<Vec<_>>(), [b]);
+    }
+
+    /// Turned red by a declaration set again that is held twice, by one of another face's or
+    /// another key's found for it, and by a key's number that names the declaration of a key
+    /// that had it before.
+    #[test]
+    fn a_face_holds_one_declaration_on_a_key_when_set_by_key() {
+        let mut held: DeclaredRows<u8> = DeclaredRows::new(RemoteKeyHasher::new(3, 5));
+        let (a, b) = (FaceId(1), FaceId(2));
+        held.set_only(a, "demo/a", 1);
+        held.set_only(a, "demo", 2);
+        held.set_only(b, "demo/a", 3);
+        held.set_only(a, "demo/a", 4);
+        assert_eq!(held.declarations(), 3);
+        assert_eq!(held.only(a, "demo/a"), Some(&4));
+        assert_eq!(held.only(a, "demo"), Some(&2));
+        assert_eq!(held.only(b, "demo"), None);
+        assert_eq!(held.remove_only(b, "demo"), None);
+        assert_eq!(held.remove_only(b, "demo/a"), Some(3));
+        assert_eq!(held.remove_only(a, "demo/a"), Some(4));
+        assert_eq!(held.only(a, "demo/a"), None);
+        held.set_only(a, "demo/b", 5);
+        assert_eq!(held.only(a, "demo/a"), None);
+        assert_eq!(held.only(a, "demo/b"), Some(&5));
+        assert_eq!(held.of_face(a).count(), 2);
     }
 
     /// Turned red by a face going down that leaves a row of its own, takes one of another face's,

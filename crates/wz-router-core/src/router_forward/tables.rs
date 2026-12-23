@@ -70,11 +70,9 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// (the `RouterFaceState.tier` says which net), so the flood can scope to a
     /// single net by filtering this map.
     ///
-    /// Each face behind an `Arc` of its own, so that a clone of the tables copies the map's
-    /// entries and not the faces' alias tables; a write to one face goes through
-    /// [`face_mut`](Self::face_mut). Held by id and by tier in a [`FaceTable`], persistent, so a
-    /// fan-out into one tier visits that tier's faces and a write of one face under `snapshot`
-    /// copies the path to it (`router_forward/face_table.rs`).
+    /// Held by id and by tier in a [`FaceTable`], persistent, so a fan-out into one tier visits
+    /// that tier's faces and a write of one face under `snapshot`, which goes through
+    /// [`face_mut`](Self::face_mut), copies the path to it (`router_forward/face_table.rs`).
     pub(super) faces: FaceTable<F, L>,
     /// `resource-snapshot` — what the receive paths of the faces that have gone had counted when
     /// they went, retired in the step that removes the face, so the router's reading
