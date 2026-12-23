@@ -36,7 +36,9 @@ exclusive borrow of it. A right that held its socket would be two types, one for
 word in each link; this one costs the path of a read nothing.
 
 A listener's `AcceptEx` is posted over the same structure and is not under the right: one thread
-accepts on a listener, and no close of a link reaches it.
+accepts on a listener, and no close of a link reaches it. The lines whose reads end in their call (a
+socket of another family, a pair of pipes, a serial line) keep a read of `&self` too: none leaves a
+receive standing.
 
 ## 3. A close that reads nothing of the socket
 
@@ -112,6 +114,7 @@ reader. The path of a receive gains no atomic. The marks' packets are bounded al
   socket, a reader's turn and a link's drop that read the peer out, and a reader past its due; every
   order of a close and a stand-up, in the model checker beside `engine/seat.rs`; a program that uses a
   right twice, which does not compile.
-- On Windows, one bounded run: two sockets, one port, a fixed small count of closes beside a read, no
-  loop that waits for a race, each thread ended by a flag a panic sets too, stopping at the first
-  second post.
+- On Windows, one bounded run: 4 closes one after another, each over a listener and a connection's two
+  ends, one port and one thread, at most 200 looks of the reader and one receive standing on the
+  socket. No loop waits for a race, a flag a panic sets too ends the thread, and the run stops at the
+  first second reach of a receive, which is refused before Winsock is called.
