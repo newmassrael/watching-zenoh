@@ -6032,10 +6032,9 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A Request rejoined from its fragments is lent apart from the walk of its message, as a
-    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink that hands
-    /// Requests apart is handed the query with no walk of records under the hand and the put
-    /// within the walk of its `Frame`. The CONTROL is a sink that hands none apart, handed the
-    /// query within the walk of the rejoined message. Turned red by a rejoined message walked with
+    /// `Frame`'s is, once, and the `Frame` after its chain is walked after it: a sink is handed the
+    /// query with no walk of records under the hand and the put, the CONTROL, within the walk of
+    /// its `Frame`. Turned red by a rejoined message walked with
     /// its Request handed in the walk, by a Request lent twice or not at all, and by a lend that
     /// loses the `Frame` after the chain.
     #[cfg(all(
@@ -6058,10 +6057,9 @@ mod chain_cut_without_a_stop_fragment {
 
         const CAP: usize = 1 << 13;
 
-        /// A host that hands Requests apart while `apart`, and notes each record it is handed
-        /// with whether a walk of records was under the hand.
+        /// A host that notes each record it is handed with whether a walk of records was under the
+        /// hand.
         struct Rejoined {
-            apart: bool,
             walking: bool,
             handed: Vec<(RecordKind, bool)>,
         }
@@ -6073,13 +6071,9 @@ mod chain_cut_without_a_stop_fragment {
                 self.handed.push((record.kind(), self.walking));
             }
 
-            fn hands_requests_apart(&self) -> bool {
-                self.apart
-            }
-
             fn walk_lent(
                 &mut self,
-                walk: crate::driver_loop::LentWalk<'_>,
+                walk: &mut crate::driver_loop::LentWalk<'_>,
             ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
                 self.walking = true;
                 let walked = crate::driver_loop::walk_lent_payload(walk, self);
@@ -6113,7 +6107,7 @@ mod chain_cut_without_a_stop_fragment {
         let sent = link.sent.lock().expect("the sends").clone();
         assert!(sent.len() > 2, "CONTROL: the query is of two fragments");
 
-        let read = |apart: bool| {
+        let read = || {
             let (peer, mut engine) = open_peer(&actions);
             let cells =
                 crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
@@ -6122,7 +6116,6 @@ mod chain_cut_without_a_stop_fragment {
             );
             let mut reader = crate::drive::DatagramReader::new();
             let mut host = Rejoined {
-                apart,
                 walking: false,
                 handed: Vec::new(),
             };
@@ -6140,14 +6133,9 @@ mod chain_cut_without_a_stop_fragment {
             host.handed
         };
         assert_eq!(
-            read(true),
+            read(),
             [(RecordKind::Request, false), (RecordKind::Push, true)],
             "the query lent apart from the walk, once, then the put"
-        );
-        assert_eq!(
-            read(false),
-            [(RecordKind::Request, true), (RecordKind::Push, true)],
-            "CONTROL: a host that hands none apart is handed the query in the walk"
         );
     }
 
@@ -12523,8 +12511,8 @@ mod unicast_transport {
         );
     }
 
-    /// A Request of a link's `Frame` whose sink hands Requests apart is lent once the walk of its
-    /// frame has returned, and the walk goes on after it. The walk's stop before a Request does not
+    /// A Request of a link's `Frame` is lent once the walk of its frame has returned, and the walk
+    /// goes on after it. The walk's stop before a Request does not
     /// end the frame's records: they end (`EventSink::end_records`) once the Request is lent, as
     /// after a walk, so the Request ends a run of Pushes before it as a record of its frame does.
     /// Of a Frame of a Push, a Request and a Push, the three are handed in wire order, the Request
@@ -12532,8 +12520,7 @@ mod unicast_transport {
     /// its Frame is followed by the datagram's next Frame, admitted and walked. A datagram the link
     /// keeps whose sink leaves Requests (`EventSink::leaves_request`) ends its records before the
     /// Request and lends it on the step that takes it; one the link lets go of is lent whatever
-    /// the sink leaves. The CONTROL is a sink that hands none apart, handed the three within one
-    /// walk. Turned red by a walk that hands a Request itself (no end right after it), by a walk
+    /// the sink leaves. Turned red by a walk that hands a Request itself (no end right after it), by a walk
     /// that ends its records at the stop before a Request, by a lend that reads past its Request
     /// or loses what follows it, by a walk that does not go on after the lent Request, or by a
     /// Request lent that its sink left in a kept datagram.
@@ -12560,10 +12547,9 @@ mod unicast_transport {
         }
         use Told::{End, Record};
 
-        /// A host that hands Requests apart while `apart`, leaves them while `leaves`, and notes
-        /// what it is told and the bytes of each Request it is handed.
+        /// A host that leaves Requests while `leaves`, and notes what it is told and the bytes of
+        /// each Request it is handed.
         struct Apart {
-            apart: bool,
             leaves: bool,
             told: Vec<Told>,
             requests: Vec<Vec<u8>>,
@@ -12587,10 +12573,6 @@ mod unicast_transport {
                 self.leaves
             }
 
-            fn hands_requests_apart(&self) -> bool {
-                self.apart
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12604,9 +12586,9 @@ mod unicast_transport {
         let between = [&head(1)[..], &push, &seven, &push].concat();
         let two = [&head(1)[..], &seven, &eight].concat();
         let last = [&head(1)[..], &seven, &head(2)[..], &push].concat();
-        // Each lend of `datagram` over one transport to a host of `(apart, leaves)`: what the
+        // Each lend of `datagram` over one transport to a host that leaves Requests or not: what the
         // host was told, the Requests it was handed, and whether the link is to keep the datagram.
-        let lends = |datagram: &[u8], kept: bool, hosts: &[(bool, bool)]| {
+        let lends = |datagram: &[u8], kept: bool, hosts: &[bool]| {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -12617,9 +12599,8 @@ mod unicast_transport {
                 .expect("built");
             hosts
                 .iter()
-                .map(|&(apart, leaves)| {
+                .map(|&leaves| {
                     let mut host = Apart {
-                        apart,
                         leaves,
                         told: Vec::new(),
                         requests: Vec::new(),
@@ -12638,7 +12619,7 @@ mod unicast_transport {
         };
         for kept in [true, false] {
             assert_eq!(
-                lends(&between, kept, &[(true, false)]),
+                lends(&between, kept, &[false]),
                 [(
                     alloc::vec![
                         Record(RecordKind::Push),
@@ -12654,7 +12635,7 @@ mod unicast_transport {
             );
         }
         assert_eq!(
-            lends(&two, true, &[(true, false)]),
+            lends(&two, true, &[false]),
             [(
                 alloc::vec![
                     Record(RecordKind::Request),
@@ -12668,7 +12649,7 @@ mod unicast_transport {
             "two Requests in a row are each lent, in order"
         );
         assert_eq!(
-            lends(&last, true, &[(true, false)]),
+            lends(&last, true, &[false]),
             [(
                 alloc::vec![
                     Record(RecordKind::Request),
@@ -12682,7 +12663,7 @@ mod unicast_transport {
             "the Frame after a lent Request is admitted and walked"
         );
         assert_eq!(
-            lends(&between, true, &[(true, true), (true, false)]),
+            lends(&between, true, &[true, false]),
             [
                 (
                     alloc::vec![Record(RecordKind::Push), End],
@@ -12703,7 +12684,7 @@ mod unicast_transport {
             "a Request left in a kept datagram is lent on the step that takes it"
         );
         assert_eq!(
-            lends(&between, false, &[(true, true)]),
+            lends(&between, false, &[true]),
             [(
                 alloc::vec![
                     Record(RecordKind::Push),
@@ -12716,20 +12697,6 @@ mod unicast_transport {
                 false
             )],
             "a Request of a datagram the link lets go of is lent whatever the host leaves"
-        );
-        assert_eq!(
-            lends(&between, true, &[(false, false)]),
-            [(
-                alloc::vec![
-                    Record(RecordKind::Push),
-                    Record(RecordKind::Request),
-                    Record(RecordKind::Push),
-                    End
-                ],
-                alloc::vec![seven.clone()],
-                false
-            )],
-            "CONTROL: a host that hands none apart is handed the three within one walk"
         );
     }
 
