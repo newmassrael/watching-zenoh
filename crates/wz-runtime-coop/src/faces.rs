@@ -8274,6 +8274,10 @@ mod tests {
             CloseTurn::Ended
         }
 
+        fn fact_read_out_turn(&self, _now_us: u64, _waits: bool) -> CloseTurn {
+            CloseTurn::Ended
+        }
+
         #[cfg(wz_link_steps)]
         fn fact_step_due_ms(&self) -> Option<u64> {
             None

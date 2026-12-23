@@ -2384,7 +2384,7 @@ mod tests {
             HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
         );
         queued(&port.socket, SYN);
-        let peer = UdpPort::take_fresh(&port)
+        let mut peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
         let mut buf = [0u8; 64];
@@ -2437,7 +2437,7 @@ mod tests {
         );
         assert_eq!((port.cut(), port.strays()), (1, 0));
         queued(&port.socket, SYN);
-        let peer = UdpPort::take_fresh(&port)
+        let mut peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came whole");
         let mut buf = [0u8; 64];
@@ -2468,14 +2468,14 @@ mod tests {
     #[test]
     fn a_link_socket_of_its_own_posts_as_its_platform_socket_and_a_share_does_not() {
         const { assert!(<LinkSocket<PostingUdp> as DatagramSocket>::COMPLETES_INTO_BUFFER) };
-        let own = LinkSocket::<PostingUdp>::Own(PostingUdp::default());
-        let LinkSocket::Own(platform) = &own else {
-            unreachable!("made as its own");
-        };
+        let mut own = LinkSocket::<PostingUdp>::Own(PostingUdp::default());
         let mut buf = [0u8; 16];
         // SAFETY: the same buffer at each call, untouched between them, outliving the socket.
         assert_eq!(unsafe { own.recv_posted(&mut buf) }, Ok(None), "CONTROL");
         assert_eq!(own.posted_read(), PostedRead::Pending);
+        let LinkSocket::Own(platform) = &own else {
+            unreachable!("made as its own");
+        };
         platform
             .inbound
             .borrow_mut()
@@ -2494,7 +2494,7 @@ mod tests {
             HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
         );
         queued(&port.socket, SYN);
-        let share = LinkSocket::Port(
+        let mut share = LinkSocket::Port(
             UdpPort::take_fresh(&port)
                 .expect("the socket reads")
                 .expect("the share of the peer whose InitSyn came"),
@@ -2621,7 +2621,7 @@ mod tests {
             HeapPort::new(Loop::default(), HeapPorts::sized(1, 2, 64)).expect("the heap has room"),
         );
         queued(&own.socket, SYN);
-        let peer = UdpPort::take_fresh(&own)
+        let mut peer = UdpPort::take_fresh(&own)
             .expect("the socket reads")
             .expect("the share of the peer");
         assert_eq!(
@@ -2647,7 +2647,7 @@ mod tests {
         let lent = shared(LentPort::in_book(Loop::default(), &book).expect("a slot to read into"));
         assert_eq!(table.in_use(), 1, "the slot read into");
         queued(&lent.socket, SYN);
-        let peer = UdpPort::take_fresh(&lent)
+        let mut peer = UdpPort::take_fresh(&lent)
             .expect("the socket reads")
             .expect("the share of the peer");
         assert_eq!(
@@ -2705,7 +2705,7 @@ mod tests {
             HeapPort::new(Loop::default(), HeapPorts::sized(2, 2, 64)).expect("the heap has room"),
         );
         queued(&port.socket, SYN);
-        let first = UdpPort::take_fresh(&port)
+        let mut first = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the first peer");
         assert_eq!(
@@ -2713,7 +2713,7 @@ mod tests {
             Ok(Some(Received::whole(SYN.len(), PEER)))
         );
         queued_from(&port.socket, SYN, Sender::Stranger);
-        let second = UdpPort::take_fresh(&port)
+        let mut second = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the second peer");
         assert_eq!(
@@ -2894,7 +2894,7 @@ mod tests {
 
         let mut buf = [0u8; 64];
         queued(&port.socket, SYN);
-        let peer = UdpPort::take_fresh(port)
+        let mut peer = UdpPort::take_fresh(port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
         assert_eq!(
@@ -2965,7 +2965,7 @@ mod tests {
         let mut buf = [0u8; 64];
 
         queued(&first.socket, SYN);
-        let peer = UdpPort::take_fresh(&first)
+        let mut peer = UdpPort::take_fresh(&first)
             .expect("the socket reads")
             .expect("the one peer the rows hold");
         queued_from(&second.socket, SYN, Sender::Stranger);
@@ -3031,7 +3031,7 @@ mod tests {
         );
         assert!(!port.holds_fresh(), "nothing sorted yet");
         queued(&port.socket, SYN);
-        let peer = UdpPort::take_fresh(&port)
+        let mut peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
         assert!(
@@ -3110,8 +3110,8 @@ mod tests {
                 .expect("the socket reads")
                 .expect("the share of the source")
         };
-        let peer = take(PEER);
-        let stranger = take(STRANGER);
+        let mut peer = take(PEER);
+        let mut stranger = take(STRANGER);
         let mut buf = [0u8; 64];
         let wakes = std::sync::Arc::new(Wakes::default());
         let waker = core::task::Waker::from(wakes.clone());

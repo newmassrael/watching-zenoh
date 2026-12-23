@@ -2973,7 +2973,7 @@ mod tests {
         let (script, transport) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
         let waits = AppWaits::new(transport.clone());
-        let stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+        let mut stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
         let handle = stream.held.handle;
         let outside = WaitOn::AppLink(handle);
         const { assert!(<AppStreamSocket as StreamSocket>::WRITES_NOW) };
@@ -3008,7 +3008,7 @@ mod tests {
     fn a_stream_reads_what_the_program_hands_in_and_ends_when_it_closes() {
         use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
-        let stream = AppStreamSocket::dial(
+        let mut stream = AppStreamSocket::dial(
             &session(&transport, 64),
             &AppWaits::new(transport.clone()),
             PEER,
@@ -3039,7 +3039,7 @@ mod tests {
     fn a_stream_the_program_failed_ends_with_the_cause_it_said() {
         use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
-        let stream = AppStreamSocket::dial(
+        let mut stream = AppStreamSocket::dial(
             &session(&transport, 64),
             &AppWaits::new(transport.clone()),
             PEER,
@@ -3085,7 +3085,7 @@ mod tests {
     /// What the stream link's loss is told as when its read meets the end, read as
     /// `StreamFlow`'s receive reads it: the stream's own end as the peer's close, an error by
     /// its cause.
-    fn told_by_read(stream: &AppStreamSocket) -> LostCause {
+    fn told_by_read(stream: &mut AppStreamSocket) -> LostCause {
         let mut buf = [0u8; 8];
         match stream.try_read(&mut buf) {
             Ok(Some(0)) => LostCause::PeerClosed,
@@ -3116,7 +3116,7 @@ mod tests {
         ] {
             for write_first in [true, false] {
                 let (script, transport) = transport();
-                let stream = AppStreamSocket::dial(
+                let mut stream = AppStreamSocket::dial(
                     &session(&transport, 64),
                     &AppWaits::new(transport.clone()),
                     PEER,
@@ -3142,9 +3142,9 @@ mod tests {
                     }
                 }
                 let (first, second) = if write_first {
-                    (told_by_write(&stream), told_by_read(&stream))
+                    (told_by_write(&stream), told_by_read(&mut stream))
                 } else {
-                    (told_by_read(&stream), told_by_write(&stream))
+                    (told_by_read(&mut stream), told_by_write(&stream))
                 };
                 assert_eq!(first, told, "{end:?}, {order}: the first reach");
                 assert_eq!(second, told, "{end:?}, {order}: the second reach");
@@ -3247,7 +3247,7 @@ mod tests {
     #[test]
     fn a_datagram_goes_whole_or_is_dropped() {
         let (script, transport) = transport();
-        let socket = AppDatagramSocket::dial(
+        let mut socket = AppDatagramSocket::dial(
             &session(&transport, 64),
             &AppWaits::new(transport.clone()),
             PEER,
@@ -3324,7 +3324,7 @@ mod tests {
         let (_script, transport) = transport();
         let cause = LinkCause::new(LinkCauseKind::Unreachable, 113);
         for stated in [Some(cause), None] {
-            let socket = AppDatagramSocket::dial(
+            let mut socket = AppDatagramSocket::dial(
                 &session(&transport, 64),
                 &AppWaits::new(transport.clone()),
                 PEER,
@@ -4014,7 +4014,7 @@ mod tests {
             panic!("the accepted source waits on the listener");
         };
         let held = Held::accepted(&transport, &wait::Waits::heap(), handle);
-        let socket = AppDatagramSocket {
+        let mut socket = AppDatagramSocket {
             held,
             peer,
             reads_sources: false,
@@ -4036,7 +4036,7 @@ mod tests {
         );
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
         // A dialled link reads the source the program names.
-        let dialled = AppDatagramSocket::dial(
+        let mut dialled = AppDatagramSocket::dial(
             &session(&transport, 64),
             &AppWaits::new(transport.clone()),
             PEER,
@@ -5026,7 +5026,7 @@ mod tests {
     #[test]
     fn a_stream_tells_what_it_holds_by_its_row_s_mark() {
         let (_script, transport) = bindable();
-        let stream = dialled(&transport);
+        let mut stream = dialled(&transport);
         assert!(stream.holds_unread(), "the answer that it is up marks it");
         let mut buf = [0u8; 8];
         assert!(

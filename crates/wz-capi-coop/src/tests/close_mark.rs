@@ -78,6 +78,12 @@ fn a_reader_up_between_the_close_mark_and_its_release_leaves_the_rows_to_the_clo
     });
 }
 
+/// A session of one link over a stream, whose end its peer tells: a datagram link has none.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn over_tcp() -> super::Stated {
+    super::client_config().dial(vec![format!("tcp/{}", super::sim::STAND_IN_AT)])
+}
+
 /// A close whose link's peer has not ended its stream leaves the peer to the reader another thread
 /// found in the seat, waits for that reader for the time it was given and no longer, and returns
 /// with the link held still: a reader in a callback of the program's bounds nothing. The reader,
@@ -90,8 +96,8 @@ fn a_reader_up_between_the_close_mark_and_its_release_leaves_the_rows_to_the_clo
 #[test]
 fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
     let sim = Sim::new(super::sim::SEEDS[0]);
-    let _router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let _router = sim.tcp_stand_in(super::sim::STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip(over_tcp());
     sim.turns_to_rest();
     sim.break_every_stream();
     let mut waited = 0;
@@ -125,8 +131,8 @@ fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
 #[test]
 fn a_close_that_sits_down_waits_for_its_peers_end() {
     let sim = Sim::new(super::sim::SEEDS[0]);
-    let _router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let _router = sim.tcp_stand_in(super::sim::STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip(over_tcp());
     sim.turns_to_rest();
     sim.break_every_stream();
     let waited = sim.waits_on_one_stream();
