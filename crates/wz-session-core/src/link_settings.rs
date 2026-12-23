@@ -741,12 +741,14 @@ impl LinkSettings {
     /// the statement's value, and a value the open refused states nothing.
     pub fn with_endpoint_config(self, endpoint: &str) -> Self {
         use crate::locator_grammar::{endpoint_config, read_link_words, PairRule};
+        let config = endpoint_config(endpoint);
+        if config.is_empty() {
+            return self;
+        }
         // The words of the keys read alone: the frame of a link's open holds no room for the
         // reading of every key of the build.
-        let words = read_link_words::<ENDPOINT_BITS, ENDPOINT_WORDS>(
-            endpoint_config(endpoint),
-            PairRule::OF_THE_BUILD,
-        );
+        let words =
+            read_link_words::<ENDPOINT_BITS, ENDPOINT_WORDS>(config, PairRule::OF_THE_BUILD);
         let (written, _) = words.rows();
         let read_batch = self
             .with_batch_size(self.batch_size().or(written.batch))
@@ -779,6 +781,9 @@ impl LinkSettings {
             endpoint_config, read_link_config, BadStreamBuffer, LinkKey, PairRule, BATCH_SIZE_KEY,
         };
         let config = endpoint_config(endpoint);
+        if config.is_empty() {
+            return Ok(());
+        }
         let read = read_link_config(config, Self::ENDPOINT_KEYS, PairRule::OF_THE_BUILD);
         if let Some(bad) = read.bad {
             return Err(bad);

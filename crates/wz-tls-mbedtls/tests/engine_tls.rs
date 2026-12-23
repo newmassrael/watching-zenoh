@@ -25,7 +25,7 @@ use common::{library, Authority, End};
 use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, AllocatorMemory, OpenStorage, PlanFrom,
 };
-use wz_capi_coop::open_source::{Counted, OpenInput};
+use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::EngineHold;
 use wz_capi_coop::{CoopConfig, OpenError, OpenKeyIds, Session};
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
@@ -132,6 +132,8 @@ fn open(
     endpoints: &[&str],
     listen: &[&str],
 ) -> Result<EngineHold<Engine>, OpenError> {
+    let endpoints: Vec<_> = endpoints.iter().map(|text| RowText::of(text)).collect();
+    let listen: Vec<_> = listen.iter().map(|text| RowText::of(text)).collect();
     Engine::assemble(
         IpLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
@@ -144,8 +146,8 @@ fn open(
         OpenInput::of(
             config,
             &wz_session_core::limits::SessionLimits::defaults(),
-            endpoints,
-            listen,
+            &endpoints,
+            &listen,
         ),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),

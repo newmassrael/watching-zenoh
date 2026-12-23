@@ -35,7 +35,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 use super::sim::{each_seed, DialEngine, DialPlan, Dials, Sim, StandIn};
 use super::{client_config, CatchAll, Command, LOOPBACK};
 use crate::arena::AllocatorMemory;
-use crate::open_source::{OpenInput, OpenSource};
+use crate::open_source::{OpenInput, OpenSource, RowText};
 use crate::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
 
 thread_local! {
@@ -748,7 +748,13 @@ struct Written {
 impl OpenSource for Written {
     fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R {
         let limits = wz_session_core::limits::SessionLimits::defaults();
-        open(OpenInput::of(self.config, &limits, self.dial, &[]))
+        // The rows' texts lie on the stack: what the open takes of the heap is counted.
+        let mut rows = [RowText::of(""); 4];
+        let rows = &mut rows[..self.dial.len()];
+        for (row, text) in rows.iter_mut().zip(self.dial) {
+            *row = RowText::of(text);
+        }
+        open(OpenInput::of(self.config, &limits, rows, &[]))
     }
 }
 

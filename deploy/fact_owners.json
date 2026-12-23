@@ -539,6 +539,7 @@
         "wz-capi-pico::message_catalog",
         "wz-capi-pico::scout",
         "wz-capi-pico::session::OpenReading",
+        "wz-capi-pico::session::ReadEndpoints",
         "wz-capi-pico::session::PresetOpen",
         "wz-capi-pico::session::PRESET_REGIONS",
         "wz-capi-pico::session::PRESET_APP_REGIONS",

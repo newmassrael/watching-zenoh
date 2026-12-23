@@ -22,7 +22,7 @@ use super::arena::plan_over;
 use super::{host_links, Engine, HostLinks, LOOPBACK};
 use crate::arena::{AllocatorMemory, ArenaMemory, OpenStorage, PlanFrom};
 use crate::open_plan::{CoopBuild, CoopChoices, PlannedOpen};
-use crate::open_source::OpenInput;
+use crate::open_source::{OpenInput, RowText};
 use crate::OpenKeyIds;
 
 /// zenoh's document as the parity run's peers state it: a peer that scouts no multicast group.
@@ -199,7 +199,7 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            OpenInput::of(config, &limits, &[], &listen),
+            OpenInput::of(config, &limits, &[], &listen.map(RowText::of)),
             policy,
             OpenKeyIds::none(),
             OpenStorage {

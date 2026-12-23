@@ -30,7 +30,6 @@ use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::{bind_refused, dial_bind, DatagramSocket, LinkSocket};
 use wz_runtime_coop::ClockSource;
-use wz_session_core::endpoint::{read_endpoint, Scheme};
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Psk, TlsError};
 pub use wz_tls_mbedtls::datagram::{DtlsPort, DtlsSocket, PortMemory};
@@ -96,7 +95,7 @@ where
 /// Whether the text `endpoint` names a `dtls/` link: its material is a `dtls/` link's alone,
 /// and never a `tls/` link's of the same address.
 pub(crate) fn is_dtls(endpoint: &str) -> bool {
-    read_endpoint(endpoint).scheme == Scheme::Dtls
+    endpoint.starts_with("dtls/")
 }
 
 /// The key of one endpoint the session dials, by its row among those and its text.

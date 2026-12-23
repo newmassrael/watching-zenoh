@@ -184,8 +184,9 @@ impl core::ops::DerefMut for Stated {
 
 impl crate::open_source::OpenSource for Stated {
     fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
-        let dial: Vec<&str> = self.dial.iter().map(String::as_str).collect();
-        let listen: Vec<&str> = self.listen.iter().map(String::as_str).collect();
+        use crate::open_source::RowText;
+        let dial: Vec<_> = self.dial.iter().map(|text| RowText::of(text)).collect();
+        let listen: Vec<_> = self.listen.iter().map(|text| RowText::of(text)).collect();
         let groups: Vec<GroupJoin<&str>> = self
             .groups
             .iter()
