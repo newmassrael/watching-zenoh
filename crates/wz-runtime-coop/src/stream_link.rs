@@ -4153,8 +4153,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
     // heap profile's link sends through its own type's slot entries instead
-    // (`LinkBody::send_blocking`).
-    #[cfg(any(test, not(all(feature = "alloc", not(feature = "session-slot")))))]
+    // (`LinkBody::send_prioritized`).
+    #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+    pub(crate) fn send_prioritized(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        crate::link_storage::send_copied(self, bytes, reliability, priority)
+    }
+
+    #[cfg(test)]
     pub(crate) fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }

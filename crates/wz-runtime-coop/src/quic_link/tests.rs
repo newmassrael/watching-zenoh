@@ -447,6 +447,34 @@ fn each_frame_is_written_at_the_priority_it_was_sent_at() {
     assert_eq!(lanes, [(Priority::Control, b'c'), (Priority::Data, b'd')]);
 }
 
+/// A message handed over as bytes, as the session hands its handshake over, goes where its priority
+/// goes: `Control` on the control stream, the one an upstream peer reads until the session is
+/// established. Turned red by a link that answers `send_prioritized` as the trait's own form does,
+/// which sends every message at the default priority (`LinkBody`).
+#[test]
+fn a_message_handed_over_as_bytes_is_written_at_its_priority() {
+    let open = TestOpen::default();
+    let dialled = dialled_with(&open, QuicStreamChoice::Disabled);
+    for (lane, message) in [
+        (Priority::Control, b"open"),
+        (Priority::Background, b"last"),
+    ] {
+        assert_eq!(
+            dialled
+                .sink()
+                .send_prioritized(message, Reliability::Reliable, lane),
+            LinkSendOutcome::Sent
+        );
+    }
+    assert_eq!(
+        open.0.written.borrow().as_slice(),
+        [
+            (Priority::Control, b"\x04\x00open".to_vec()),
+            (Priority::Background, b"\x04\x00last".to_vec())
+        ]
+    );
+}
+
 /// A dial whose handshake the peer refused is refused, and no link is made. Turned red by a dial
 /// that reads a failed handshake as one still under way.
 #[test]

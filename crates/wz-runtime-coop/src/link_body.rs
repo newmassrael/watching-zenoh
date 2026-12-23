@@ -195,21 +195,37 @@ pub(crate) unsafe fn write_tagged<E, V>(
 impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static>
     BoxedLinkDriver for LinkBody<P, C, X>
 {
+    fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+        self.send_prioritized(bytes, reliability, Priority::DEFAULT)
+    }
+
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
     // flow's: the ring's entries are reached as this type's, and no table of a flow is built for
-    // the send. A link the set adds sends as it sends itself.
+    // the send. A link the set adds sends as it sends itself. The trait's own form would send every
+    // frame at the default priority: the handshake's on a QUIC link's data stream, where a peer
+    // that has not established the session does not read.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[inline(never)]
-    fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+    fn send_prioritized(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
         if let LinkBody::Added(link) = self {
-            return link.send_blocking(bytes, reliability);
+            return link.send_prioritized(bytes, reliability, priority);
         }
-        crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
+        crate::link_storage::send_copied(self, bytes, reliability, priority)
     }
 
     #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-    fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        on_flow!(self, flow => flow.send_blocking(bytes, reliability))
+    fn send_prioritized(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        on_flow!(self, flow => flow.send_prioritized(bytes, reliability, priority))
     }
 
     // Forwarded, or every session over this link would find room on a stream that has none.
