@@ -301,7 +301,7 @@ the row's send half.
 
 **Completion proof.** Read from `size-verdict` and from size-explain of `47f3dcb01f` (api and
 client; pdef is no case of the explain and ship has no explain path). The cases are nostd
-(pico-client-coop-nostd), pdef (pico-default), api (pico-api-coop-nostd) and ship (the release
+(pico-client-coop-nostd), pdef (pico-default), api (pico-api-coop-nostd) and ship (the all-doors
 DLL); a body inlined into another has no symbol of its own and is read by its lines where the
 explain names them.
 

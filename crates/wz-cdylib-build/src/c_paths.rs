@@ -3,7 +3,7 @@
 
 //! The directories of the build in the C a library compiles: the Rust of the library is compiled
 //! with its paths remapped (`--remap-path-prefix`, in its flags or in an argument file they name, as
-//! the ship rule of `scripts/lib/build_normalization.py` writes it), and its C is compiled with the
+//! the packaging rule of `scripts/lib/build_normalization.py` writes it), its C compiled with the
 //! directories of that map as the C compiler's own, so the C's debug information, which the linker
 //! copies into the library's symbols, names them by the tokens the Rust's does. The map is the Rust
 //! flags' one decision; the C follows it.

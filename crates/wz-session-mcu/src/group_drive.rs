@@ -131,7 +131,7 @@
 //!
 //! It is a READ, not a predicate parameter: a `FnMut() -> bool` would have made
 //! the arm reachable only for a deploy that already knew its link state and
-//! bothered to say so, and every shipped MCU host in this tree would have
+//! bothered to say so, and every MCU host in this tree would have
 //! passed `|| false` — an arm with a witness and no user.
 
 // `Rc` backs the heap reply queue; the session task is generic over what carries

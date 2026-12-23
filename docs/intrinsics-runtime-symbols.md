@@ -431,7 +431,7 @@ The trait shape itself is **MCU-class** per RFC §5.J.4 (it bottoms
 out on cooperative-scheduler / cycle-counter primitives that have
 no Cpp/Kotlin/Go/Python equivalent). The `(rust, *)` and `(c11,
 bare_metal)` 3-tuples that consume it are exactly the 3-tuples the
-statechart `no_std` variant ships on.
+statechart `no_std` variant is built for.
 
 ### §5.3 Why this trait sits in `sce_intrinsics_runtime`, not in `sce_link_runtime_*`
 
@@ -459,7 +459,7 @@ crate; this document specifies its API contents.
 | 1. Static-first, dynamic-opt-in | ✓ Every symbol declared has a static linkage; no runtime symbol resolution; HAL trait is generic over a deploy-fixed `H` |
 | 2. Link drivers extensible (open set) | ✓ Indirect — this doc covers intrinsics, not link drivers. But §2.6/§2.7 target-plugin extensibility *is* the same pattern applied to non-link primitives |
 | 3. Kinds are additive | ✓ The §5.J.2 HAL trait + the symbol whitelist are additive over the existing `sce_forge_runtime` baseline (which is `no_std` already, RFC §4). MVP whitelist is small; future Phase additions extend without changing the existing rows |
-| 4. Generated code exports as library | ✓ `sce_intrinsics_runtime_c` ships as static library (`libsce_intrinsics_runtime_c.a`) on MCU; `sce_intrinsics_runtime_rust` ships as `rlib` on AP |
+| 4. Generated code exports as library | ✓ `sce_intrinsics_runtime_c` is built as a static library (`libsce_intrinsics_runtime_c.a`) on MCU; `sce_intrinsics_runtime_rust` is built as an `rlib` on AP |
 | 5. Platform gating only when necessary | ✓ §2 categories with platform-class differences (§2.3 cache maintenance, §2.4 IRQ control) are *body-elided* per `platform.has_dcache` / cooperative-scheduler mode, not symbol-elided. Symbol surface is identical across platforms; Tom Pratt's "same shape, different body" pattern preserved |
 | 6. `out/` is SSoT-downstream | ✓ This doc is `docs/`, not `out/` |
 
@@ -475,7 +475,7 @@ emitters):
    no-op for non-D-Cache cores) + §5.J.2 HAL trait body
    for cooperative-scheduler MCU.
 2. `sce_intrinsics_runtime_rust` crate skeleton — same symbol
-   surface; bodies are `core::sync::atomic` + linux no-op cache. Ships at Phase D.1 entry.
+   surface; bodies are `core::sync::atomic` + linux no-op cache. Lands at Phase D.1 entry.
 3. `configs/target_extensions_stm32h747.yaml` Phase A skeleton
    declares §2.5 RNG, §2.6 HMAC backed by `stm32h7_cryp_hmac_sha256`
    and §2.7 HW-sem

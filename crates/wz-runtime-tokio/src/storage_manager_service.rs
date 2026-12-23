@@ -1702,7 +1702,7 @@ mod tests {
     // the manager's live state — it proves the parse→spawn→despawn→builder chain, not the
     // answer_admin_query reply path. That path IS covered, by Layer E6h against a foreign
     // pico client on the `--storage-host` demo mode; R311y828 corrected the parenthetical
-    // here, which claimed no shipping host fed a live slice.
+    // here, which claimed no in-tree host fed a live slice.
     #[cfg(feature = "adminspace-config-hotreload")]
     // R311y503 — a live storage now starts its periodic garbage collector
     // (`tokio::spawn`), so a test that hosts one must run inside a runtime,

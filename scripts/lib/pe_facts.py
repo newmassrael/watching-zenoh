@@ -6,7 +6,7 @@ tool of the toolchain's.
 
 The one reader of a PE image's section table for the tools of scripts/lib, in the standard library
 only, as `elf_facts.py` is for an ELF: the Windows package's sizes and tables
-(`pico_windows_package.pe_sections`, `pe_directories`) read the same rows. The check of a shipped
+(`pico_windows_package.pe_sections`, `pe_directories`) read the same rows. The check of a packaged
 file's names (`shipped_names.pe_code_spans`) reads the table itself, beside the data directories
 it holds a code section to.
 

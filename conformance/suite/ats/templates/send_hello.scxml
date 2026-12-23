@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester's hello, which opens the test management protocol (tmp.toml): its version and
+  the suite it runs.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_hello"
+       sce:type="record:TmpLower">
+  <sce:import kind="codec" src="../../tmp/tmp_lower.scxml" as="TmpLower"/>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="hello">
+      <sce:record-match>
+        <sce:specific field="tmp_version" value="2"/>
+        <sce:specific field="suite" value="zenoh"/>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

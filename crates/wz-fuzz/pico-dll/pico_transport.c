@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * The libFuzzer target of a peer's bytes into the release library itself: the DLL as the
- * release links it, built under AddressSanitizer with the fuzzer's coverage
+ * The libFuzzer target of a peer's bytes into the package library itself: the DLL as the
+ * package build links it, built under AddressSanitizer with the fuzzer's coverage
  * (scripts/lib/pico_windows_fuzz.py), driven by a C program as a C program drives it.
  * A session dials over a transport this program supplies (zext_transport_*); a far end
  * this program plays answers the handshake from inside the program's send, as a stack

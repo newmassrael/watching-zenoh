@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- form coverage: every arm a feature of a local crate gates is
-compiled by a declared build, and every shipped image is built in exactly its form.
+compiled by a declared build, and every packaged image is built in exactly its form.
 
     form_coverage_gate.py --check [--rev REV]
     form_coverage_gate.py --gaps [--rev REV]
@@ -48,13 +48,13 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
 * **The images**: each image `scripts/size-verdict.sh` judges a landing by (its `ACTION` table) is
   made by the bx product action it names, whose `run` (bx.toml) builds that image with
   `scripts/lib/size_image.py`; and each image that program builds as a case of that gate (its
-  `IMAGES`) is a case, so it is built in exactly its form by the lane that runs it. The release DLL
-  (its `SHIP`) is no case: Layer C1pd links it.
-* **The shipped libraries** (`alone_findings`): each member of the tree's workspace whose library is
+  `IMAGES`) is a case, so it is built in exactly its form by the lane that runs it. The all-doors
+  DLL (its `SHIP`) is no case: Layer C1pd links it.
+* **The package libraries** (`alone_findings`): each member of the tree's workspace whose library is
   a `cdylib` or a `staticlib` (its manifest's `crate-type`) is built by the program that links it
   with `-p <member>` alone: its library target, its default features, no dev-dependency. A test
   build compiles the member's dev-dependencies, and cargo unifies what they ask of a dependency into
-  the library, so a member every lane tests can still ship a library no lane compiled
+  the library, so a member every lane tests can still package a library no lane compiled
   (2026-12-17: the dissection library, twice). A form of a presubmit lane (`lanes.toml`'s `tier`)
   must resolve every package that build compiles with that build's features; Layer C1bf's
   `library` configuration is one. A workspace of its own is built alone by whoever builds it.
@@ -65,9 +65,9 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
 
 ## The verdict
 
-A shipped library no presubmit form builds alone (`ALONE <dir>`) and a declared consumer shape no
+A packaged library no presubmit form builds alone (`ALONE <dir>`) and a declared consumer shape no
 presubmit form builds (`SHAPE <dir> <name>`) fail, and no list holds them: a landing they let
-through ships a build no one compiled. A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
+through has a build no one compiled. A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
 (`<dir> <feature> on|off`), a program that spawns cargo from an argv list no reader names
 (`spawner <program>`, unless `READ_SPAWNERS` reads its forms another way or `FORMLESS_SPAWNERS` says
 why no lane builds one of its), or a lane's or a hosted job's call whose features are computed (`unnamed <lane> <subcommand> <package>`): what those build
@@ -130,7 +130,7 @@ PLAN_LANE, PLAN_ROOT = "C1bf", ""
 #: `LIBRARY_LABEL` of tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs).
 SHIPPED_CRATE_TYPES = frozenset({"cdylib", "staticlib"})
 LIBRARY_LABEL = "library"
-#: What the program that links a shipped library asks of its package: the library target, the
+#: What the program that links a packaged library asks of its package: the library target, the
 #: default features, no dev-dependency.
 CONSUMER_ASK = lane_graph.Ask(frozenset(), True, frozenset({"lib"}), False)
 #: The prefix of the label of a shape a manifest declares a consumer builds its package in
@@ -508,7 +508,7 @@ def declared_package(name: str, manifest: dict) -> dict:
 def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], list[str]]:
     """(`<package> <label>`, the cargo call) of each configuration Layer C1bf clippies, as its
     planner deals them (`allfeat_clippy_plan`): each declared set of each member, and the member as
-    it builds alone where it declares a feature, its library alone where it ships one
+    it builds alone where it declares a feature, its library alone where it builds one
     (`ships_a_library`), and each shape its manifest declares a consumer builds it in, built
     (`consumer_shapes`). A manifest whose sets or shapes do not read is unread."""
     import doc_feature_sets as sets
@@ -553,7 +553,7 @@ def _resolves_as(tree, ws: lane_graph.Workspace, form: Form, want: dict) -> bool
 
 
 def consumer_findings(tree, ws: lane_graph.Workspace, forms: Iterable[Form], tiers: dict[str, str]) -> list[str]:
-    """`ALONE <dir>` for each member of `ws` that ships a library (`ships_a_library`) and no form
+    """`ALONE <dir>` for each member of `ws` that builds a library (`ships_a_library`) and no form
     of a presubmit lane builds as the program that links it does, and `SHAPE <dir> <name>` for each
     shape its manifest declares a consumer builds it in (`consumer_shapes`) that no such form
     builds: a form that resolves each package that build compiles with the features the build
@@ -901,7 +901,7 @@ def selftest() -> int:
 
     # Red if a member that declares sets is taken for one every feature holds in, if an optional
     # dependency's own feature is in no set, if a member with no feature is planned twice, or if a
-    # shipped library is not planned alone, or an rlib is.
+    # packaged library is not planned alone, or an rlib is.
     check("the plan's calls are each member's declared sets and the member alone",
           not unread and calls == {
               "bare all": "cargo clippy -p bare --all-targets --all-features -- -D warnings",
@@ -934,8 +934,8 @@ def selftest() -> int:
     tiers = {"T": "presubmit", "P": "postsubmit"}
     alone = consumer_findings(shipping, sws, [tested, shaped], tiers)
     # Red if a test build, whose dev-dependency turns `extra` on, is taken for the library's own
-    # build, or if a member that ships no library is held to one.
-    check("a shipped library that only its tests build is a finding, and an rlib is none",
+    # build, or if a member that builds no library is held to one.
+    check("a packaged library that only its tests build is a finding, and an rlib is none",
           len(alone) == 1 and alone[0].startswith("ALONE w/lib: no presubmit lane builds lib's library"), alone)
     check("a presubmit build of the library alone and of its shape holds both",
           consumer_findings(shipping, sws, [tested, linked, shaped], tiers) == [],

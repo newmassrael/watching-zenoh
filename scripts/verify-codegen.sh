@@ -216,7 +216,7 @@ emit() {
     # formatter is an input to the bytes. The runner this layer runs on is
     # ubuntu-22.04, which has no clang-format 19 to install, so every one of
     # the sixty-six stems failed its cpp emit on a tool this layer does not
-    # judge: wz ships no C++, and what is compared here is that the six
+    # judge: wz builds no C++, and what is compared here is that the six
     # backends emit and that the input emits what the upstream fixture does,
     # both sides through the same templates. `--no-format` is SCE's own
     # opt-out ("emit C++ exactly as the templates produce it"), and it holds

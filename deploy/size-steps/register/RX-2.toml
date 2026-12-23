@@ -1,0 +1,16 @@
+title = "a link whose last read filled its room reads again before it waits"
+design = "docs/size/steps/rx-path.md"
+section = "4.2"
+status = "branch"
+branch = "rx-s2-1223"
+change = "I667fb4986ac9f4cd63b171a2b1d257fbe2a06f08"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-1222"
+after = ["RX"]
+# Judged on the receiving thread's waits a receive (poll and recvfrom a message, rx-path.md
+# section 4.1c) and kernel cycles a message; the mark it keeps adds no field. Read in 4.2a: where
+# the receiver lags, one poll in 1,226 receives and its thread's Ir a message 147.4 -> 141.6 at
+# 8 B and 205.9 -> 176.5 at 64 B. Its bytes are the landing's record.
+estimate = [-32, 16]
+deletes = []

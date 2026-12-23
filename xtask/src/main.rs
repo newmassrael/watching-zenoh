@@ -652,7 +652,7 @@ fn mkdir(p: &Path) {
 /// process CWD instead — which is what R311y22e's CWD pin was built against.
 /// That pin is still necessary (relative paths must resolve) but it is no
 /// longer SUFFICIENT, and the y510 pin bump silently reverted every `// From:`
-/// line to an absolute path. Two consequences, both shipped: the author's home
+/// line to an absolute path. Two consequences, both landed: the author's home
 /// directory was committed into 8 generated files, and Layer B2 (committed
 /// `out/**` == regenerated) went permanently red on any checkout whose path
 /// differs from the one that last regenerated — i.e. every hosted CI run.

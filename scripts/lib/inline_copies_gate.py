@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4619 (debt-pico-host-size-ceiling) -- the inline copies of the pico C ABI's release library:
+"""R4619 (debt-pico-host-size-ceiling) -- the inline copies of the pico C ABI's package library:
 per inlined function, how many copies of it the build holds and how many bytes they take outside
 its own body, each family over a threshold held by a ratchet in deploy/inline_copies.json
 (docs/c-abi-migration/base-sessions.md section 6).
@@ -24,7 +24,7 @@ themselves, so a family that comes back is refused in the commit that brings it,
 ## What is read
 
 Each case of capability_cost_gate.py the table names (`cases`), from the build that keeps its
-debug sections (the cost gate's case target, whose code the shipped file carries unchanged). Its
+debug sections (the cost gate's case target, whose code the packaged file carries unchanged). Its
 frames are the size ledger's: that gate reads each case's `.debug_info` once, for its areas
 (`dwarf_reading`, the one reader of a build's inline trees), and writes what it read as the
 case's frames record (`frames_path`, `frames_bytes`), with the sha256 of the library it read.
@@ -38,7 +38,7 @@ DW_AT_abstract_origin and DW_AT_specification, else its DW_AT_name) and its plac
 (`placed_frames`): the file it is written in and the first line of it the copy holds.
 
 The case builds are built with line tables only (`wz_package.SHIP_DEBUG`, the one build the
-shipped file is stripped from), and such a build states no linkage name, no namespace and no
+packaged file is stripped from), and such a build states no linkage name, no namespace and no
 declared file of a Rust function: its entry is a DW_AT_name (`get<u8, 4>`, `{closure#0}<T>`).
 So a function's place is read from the line table: the file the rows of its own bytes name, or
 the file its own inlined calls are written in.
