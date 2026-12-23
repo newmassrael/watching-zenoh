@@ -11,7 +11,7 @@
 //! The connections are `std`'s: a build with this links it, and an image has none of it.
 
 use wz_platform::tls_material::CapiTlsConfig;
-use wz_tls_rustls::{Identity, MaterialError, Roots, RustlsError, RustlsTrust, WALL_CLOCK};
+use wz_tls_rustls::{MaterialError, Roots, RustlsError, RustlsTrust, SharedIdentity, WALL_CLOCK};
 
 use crate::tls::{HostChannel, HostTlsError, RustlsTls};
 
@@ -134,7 +134,7 @@ fn listen_trust(
 /// The trust of a role that presents `identity` and verifies its peer against `roots`, on the
 /// host's wall clock.
 fn trust(
-    identity: Option<&'static Identity>,
+    identity: Option<SharedIdentity>,
     roots: Option<&'static Roots>,
     mutual: bool,
     verify_name: bool,

@@ -72,7 +72,7 @@ const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 fn keyed(key: &[u8]) -> CapiTlsConfig {
     CapiTlsConfig {
         psk: PskMaterial::of(TlsPsk {
-            key: key.to_vec(),
+            key: key.to_vec().into(),
             identity: b"wz-node".to_vec(),
         }),
         ..CapiTlsConfig::default()

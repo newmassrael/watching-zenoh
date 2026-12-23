@@ -39,6 +39,7 @@
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_codecs::whatami::WhatAmIMatcher;
 use wz_node_time::node_clock::TimestampingEnabled;
+use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 use wz_platform::tls_material::{CapiTlsConfig, TlsRole};
 use wz_router_core::gossip::SCOUTING_DELAY_MS;
 use wz_session_core::ext_member;
@@ -66,6 +67,7 @@ use crate::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS, INTERESTS_TIMEO
 use crate::node_role::NodeRole;
 use crate::policy_statement::PolicyStatement;
 use crate::scouting_plan::ScoutingPlan;
+use crate::secret_text::{shown_document, EndpointTexts};
 use crate::session_defaults::{
     PromotedMessages, PublicationDefaults, PublicationQos, SessionDefaults, ShmInit, ShmPromotion,
 };
@@ -574,7 +576,7 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
             role,
             StatedEndpoints {
                 connect,
-                listen: Vec::new(),
+                listen: EndpointTexts::default(),
             },
             Some(document),
             Original::Zenoh,
@@ -813,9 +815,9 @@ pub fn is_section_of_keys_with_a_state(path: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatedEndpoints {
     /// `connect/endpoints`, in the order stated: each is dialled on its own schedule.
-    pub connect: Vec<String>,
+    pub connect: EndpointTexts,
     /// `listen/endpoints`, in the order stated, or empty when the caller read none.
-    pub listen: Vec<String>,
+    pub listen: EndpointTexts,
 }
 
 /// Why a document cannot be opened. Each refusal names the key that caused it, and none is a
@@ -1155,10 +1157,10 @@ fn session_offer(node: &ZenohNodeConfig) -> Result<SessionOffer, OpenRefusal> {
 /// and wz bound only the first). A key stated as a mode table is the row for this node's role,
 /// which the reader resolved; a table with no row for it states nothing for it.
 fn listen_endpoints(
-    stated: Vec<String>,
+    stated: EndpointTexts,
     ingest: Option<&ZenohConfigIngest>,
     whatami: WhatAmI,
-) -> Vec<String> {
+) -> EndpointTexts {
     if !stated.is_empty() {
         return stated;
     }
@@ -1167,7 +1169,7 @@ fn listen_endpoints(
             return ingest.config.listen.clone();
         }
         if ingest.stated_for_other_modes.contains(&"listen/endpoints") {
-            return Vec::new();
+            return EndpointTexts::default();
         }
     }
     default_listen_endpoint(whatami)
@@ -1387,7 +1389,8 @@ fn tls_of<E: EngineBuild>(
         connect_key_pem: read(
             node.tls_connect_private_key.as_ref(),
             &mut unread.connect_private_key,
-        )?,
+        )?
+        .map(SecretBytes::from),
         listen_cert_pem: read(
             node.tls_listen_certificate.as_ref(),
             &mut unread.listen_certificate,
@@ -1395,7 +1398,8 @@ fn tls_of<E: EngineBuild>(
         listen_key_pem: read(
             node.tls_listen_private_key.as_ref(),
             &mut unread.listen_private_key,
-        )?,
+        )?
+        .map(SecretBytes::from),
         require_client_auth: node.tls_enable_mtls.unwrap_or(false),
         // The session's policy, not the document's material: the open states it over this.
         refuse_empty_roots: false,
@@ -1489,25 +1493,45 @@ fn endpoint_tls_keys(endpoint: &str) -> std::io::Result<Option<LinkTlsMaterial>>
     Ok((!keys.is_empty()).then_some(keys))
 }
 
-/// The PEM `source` gives: its text, its base64 decoded, or its file read as [`tls_of`] reads the
-/// session's, at the open, or where `at_link`, kept unread in `kept` with why it was not.
-fn pem_of_source(
-    source: &PemSource,
+/// The PEM `source` gives in place of the session's `held`: its text, its base64 decoded, or its
+/// file read as [`tls_of`] reads the session's, at the open, or where `at_link`, kept unread in
+/// `kept` with why it was not. A material the endpoint leaves out keeps what the session's is, and
+/// a file it names is added to `files`. The bytes are wiped where the caller takes none.
+fn lay_source<Pem: From<Vec<u8>>>(
+    source: Option<&PemSource>,
     at_link: bool,
+    held: &mut Option<Pem>,
     kept: &mut Option<TlsFileUnread>,
-) -> std::io::Result<Option<Vec<u8>>> {
-    match source {
-        PemSource::Raw(pem) => Ok(Some(pem.clone().into_bytes())),
-        PemSource::Base64(token) => wz_tls_pem::decode_base64_pem(token).map(Some),
-        PemSource::File(path) if at_link => match read_at_link(path) {
-            Ok(pem) => Ok(Some(pem)),
-            Err(why) => {
-                *kept = Some(why);
-                Ok(None)
+    files: &mut Vec<String>,
+) -> std::io::Result<()> {
+    let Some(source) = source else {
+        return Ok(());
+    };
+    *kept = None;
+    let pem = match source {
+        PemSource::Raw(pem) => Some(pem.as_bytes().to_vec()),
+        PemSource::Base64(token) => {
+            let mut pem = WipedBytes::default();
+            wz_tls_pem::decode_base64_pem_into(token, &mut pem)?;
+            Some(std::mem::take(&mut *pem))
+        }
+        PemSource::File(path) => {
+            files.push(path.clone());
+            if at_link {
+                match read_at_link(path) {
+                    Ok(pem) => Some(pem),
+                    Err(why) => {
+                        *kept = Some(why);
+                        None
+                    }
+                }
+            } else {
+                Some(read_pem_file(path)?)
             }
-        },
-        PemSource::File(path) => read_pem_file(path).map(Some),
-    }
+        }
+    };
+    *held = pem.map(Pem::from);
+    Ok(())
 }
 
 /// The material of each endpoint of `connect` and `listen` whose `#` config states TLS keys of its
@@ -1552,14 +1576,18 @@ fn endpoint_material_of<E: EngineBuild>(
                     &mut own.unread.listen_certificate,
                 ),
                 (
-                    &keys.listen_private_key,
-                    &mut own.tls.listen_key_pem,
-                    &mut own.unread.listen_private_key,
-                ),
-                (
                     &keys.connect_certificate,
                     &mut own.tls.connect_cert_pem,
                     &mut own.unread.connect_certificate,
+                ),
+            ] {
+                lay_source(source.as_ref(), at_link, pem, kept, &mut files)?;
+            }
+            for (source, pem, kept) in [
+                (
+                    &keys.listen_private_key,
+                    &mut own.tls.listen_key_pem,
+                    &mut own.unread.listen_private_key,
                 ),
                 (
                     &keys.connect_private_key,
@@ -1567,14 +1595,7 @@ fn endpoint_material_of<E: EngineBuild>(
                     &mut own.unread.connect_private_key,
                 ),
             ] {
-                let Some(source) = source else {
-                    continue;
-                };
-                if let PemSource::File(path) = source {
-                    files.push(path.clone());
-                }
-                *kept = None;
-                *pem = pem_of_source(source, at_link, kept)?;
+                lay_source(source.as_ref(), at_link, pem, kept, &mut files)?;
             }
             if let Some(mtls) = keys.enable_mtls {
                 own.tls.require_client_auth = mtls;
@@ -1726,9 +1747,9 @@ pub struct OpenPlan {
     /// as, what it describes) answer for the same engine.
     pub carries: EngineCarries,
     /// The unicast endpoints dialled, each on its own schedule.
-    pub connect: Vec<String>,
+    pub connect: EndpointTexts,
     /// The unicast endpoints bound.
-    pub listen: Vec<String>,
+    pub listen: EndpointTexts,
     /// The multicast groups joined, each one face to every member beside the unicast ones.
     pub groups: Vec<GroupJoin>,
     /// How the dial keeps trying.
@@ -1888,7 +1909,7 @@ pub struct OpenPlan {
 /// What an admin space is opened under, read off the document that enables it: what upstream's
 /// runtime reads off its configuration when it starts one (`zenoh/src/net/runtime/mod.rs` @
 /// `let start_admin_space = *config.adminspace.enabled();`) and at each query.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AdminSpaceStatement {
     /// `adminspace/permissions/read`: whether a query is answered at all.
     pub read: bool,
@@ -1897,8 +1918,34 @@ pub struct AdminSpaceStatement {
     /// The document's `metadata` as JSON, `null` when it states none, which the root document
     /// of the space reports.
     pub metadata_json: String,
-    /// The document as JSON, which the space's `config` leg reports.
+    /// The document as JSON without its secrets ([`shown_document`]), which the space's `config`
+    /// leg reports.
     pub config_json: String,
+    /// The document as it was read, its secrets among it: what a write under `config/**` changes.
+    pub document: Json5Value,
+}
+
+/// The document is shown by the length of what a query is answered with, and nothing of the one
+/// that holds its secrets.
+impl std::fmt::Debug for AdminSpaceStatement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            read,
+            write,
+            metadata_json,
+            config_json,
+            document: _,
+        } = self;
+        f.debug_struct("AdminSpaceStatement")
+            .field("read", read)
+            .field("write", write)
+            .field("metadata_json", metadata_json)
+            .field(
+                "config_json",
+                &format_args!("<{} bytes>", config_json.len()),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl AdminSpaceStatement {
@@ -1911,14 +1958,16 @@ impl AdminSpaceStatement {
         }
         let node = &ingest.config;
         let permissions = node.adminspace?;
-        let config_json = document
+        // A statement of no document is the empty one.
+        let document = document
             .and_then(|text| wz_session_core::json5::parse(text).ok())
-            .map_or_else(|| String::from("{}"), |value| value.to_json_text());
+            .unwrap_or_else(|| Json5Value::Object(Vec::new()));
         Some(Self {
             read: permissions.read,
             write: permissions.write,
             metadata_json: metadata_json_of(node),
-            config_json,
+            config_json: shown_document(&document).to_json_text(),
+            document,
         })
     }
 
@@ -1928,13 +1977,14 @@ impl AdminSpaceStatement {
     /// whatever the document says of `adminspace/enabled`, which upstream reads only when the
     /// runtime starts (`zenoh/src/net/runtime/mod.rs` @
     /// `let start_admin_space = *config.adminspace.enabled();`) and never again.
-    pub fn of_written(document: &Json5Value) -> Result<Self, ConfigIngestError> {
+    pub fn of_written(document: Json5Value) -> Result<Self, ConfigIngestError> {
         let ingest = ZenohNodeConfig::from_json5(&document.to_json5_text())?;
         Ok(Self {
             read: ingest.adminspace_permissions.read,
             write: ingest.adminspace_permissions.write,
             metadata_json: metadata_json_of(&ingest.config),
-            config_json: document.to_json_text(),
+            config_json: shown_document(&document).to_json_text(),
+            document,
         })
     }
 }
@@ -2378,9 +2428,9 @@ impl OpenPlan {
                             _ => Some(Err(OpenRefusal::GroupInConnect)),
                         }
                     })
-                    .collect::<Result<Vec<String>, OpenRefusal>>()?
+                    .collect::<Result<EndpointTexts, OpenRefusal>>()?
             } else {
-                let dialable: Vec<String> = connect
+                let dialable: EndpointTexts = connect
                     .into_iter()
                     .filter(|endpoint| !names_a_group(endpoint))
                     .collect();
@@ -2492,7 +2542,7 @@ impl OpenPlan {
             role,
             carries: E::CARRIES,
             connect,
-            listen,
+            listen: listen.into(),
             groups,
             dial,
             listen_phase,
@@ -3161,18 +3211,36 @@ mod tests {
             r#"{ adminspace: { enabled: false, permissions: { read: false, write: true } },
                  metadata: { name: "n2" } }"#,
         );
-        let space = AdminSpaceStatement::of_written(&written).expect("the reader takes it");
+        let space = AdminSpaceStatement::of_written(written.clone()).expect("the reader takes it");
         assert!(!space.read);
         assert!(space.write);
         assert_eq!(space.metadata_json, r#"{"name":"n2"}"#);
         assert_eq!(space.config_json, written.to_json_text());
+        assert_eq!(space.document, written);
         // Unstated permissions are upstream's, read on and write off; unstated metadata is null.
-        let plain = AdminSpaceStatement::of_written(&parsed("{}")).expect("an empty document");
+        // The document is the reporter's to read and no print's.
+        assert!(
+            !format!("{space:?}").contains(space.config_json.as_str()),
+            "{space:?}"
+        );
+
+        // A secret is held for the next write and reported to no query. Turned red by a
+        // `config_json` of the document as it was read.
+        let keyed = parsed(r#"{ connect: { endpoints: ["tls/h:1#psk=0badc0de"] } }"#);
+        let space = AdminSpaceStatement::of_written(keyed.clone()).expect("the reader takes it");
+        assert_eq!(
+            space.config_json,
+            r#"{"connect":{"endpoints":["tls/h:1#psk=<8 bytes>"]}}"#
+        );
+        assert_eq!(space.document, keyed);
+        assert!(!format!("{space:?}").contains("0badc0de"), "{space:?}");
+
+        let plain = AdminSpaceStatement::of_written(parsed("{}")).expect("an empty document");
         assert!(plain.read);
         assert!(!plain.write);
         assert_eq!(plain.metadata_json, "null");
         assert!(matches!(
-            AdminSpaceStatement::of_written(&parsed("{ no_such: { key: 1 } }")),
+            AdminSpaceStatement::of_written(parsed("{ no_such: { key: 1 } }")),
             Err(ConfigIngestError::UnknownKey { .. })
         ));
     }
@@ -4250,7 +4318,10 @@ mod tests {
             let slots = [
                 ("root_ca_certificate", tls.root_ca_pem),
                 ("listen_certificate", tls.listen_cert_pem),
-                ("listen_private_key", tls.listen_key_pem),
+                (
+                    "listen_private_key",
+                    tls.listen_key_pem.map(|key| key.to_vec()),
+                ),
             ];
             for (slot, value) in slots {
                 if slot == key {
@@ -4463,8 +4534,8 @@ mod tests {
             let opened = OpenPlan::resolve::<Everything>(
                 WhatAmI::Client,
                 StatedEndpoints {
-                    connect: vec![DIAL.to_owned()],
-                    listen: Vec::new(),
+                    connect: vec![DIAL.to_owned()].into(),
+                    listen: EndpointTexts::default(),
                 },
                 Some(document.as_str()),
                 original,
@@ -4508,8 +4579,8 @@ mod tests {
             let plan = OpenPlan::resolve::<Everything>(
                 WhatAmI::Client,
                 StatedEndpoints {
-                    connect: vec![DIAL.to_owned()],
-                    listen: Vec::new(),
+                    connect: vec![DIAL.to_owned()].into(),
+                    listen: EndpointTexts::default(),
                 },
                 Some("{}"),
                 original,
