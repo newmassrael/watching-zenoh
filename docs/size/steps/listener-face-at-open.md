@@ -710,7 +710,7 @@ the first row an estimate:
 | cell | takes | owner |
 |------|------:|-------|
 | a further dialling session now (read) | 76 | |
-| the engine's fields the open leaves zero gathered at its end (pages 8-13, `AO-engine-tail`) | -12 to -16 | proposed to the open's lane |
+| the engine's fields the open leaves zero gathered at its end (pages 8-13, `AO-engine-tail`) | -12 to -16 | AO |
 | `AO-block-rows` (pages 629-631 and 864) | -8 | the open's lane |
 | `AO-link-page` (pages 642 and 643) | -4 | the open's lane |
 | `AO-rx-stack`, 3 pages to 2 | -4 | AO |
@@ -718,6 +718,7 @@ the first row an estimate:
 | the state's written bytes and the engine's in one run (`AO-image-hot`, section 8.15) | -4 to -8 | AO |
 | left after them | 36 | |
 | zenoh-pico | 36 | |
+| candidate to go under it: the arena's rows an open writes ending the image's run, 5 pages to 4 (section 8.15) | -4 | AO, no step yet |
 
 A listener's private memory after its declarations is a cell of its own: d9 read 208 KiB at
 `a6e2a7ef28c`, where `8a91d32cad9` held 180. The rows a declaration writes make it, not the open.
@@ -1001,8 +1002,8 @@ and not 10 to 13 at the open.
 
 **Two things to settle before it is built.** Laying the plan again for the report puts a plan in the
 asking thread's stack, whose bytes are not read here. And the file's order is the open's lane's:
-`AO-block-rows` and the first rows of the tables move the same fields, so the step stands on their
-tip.
+`AO-block-rows` and the first rows of the tables move the same fields, so the step starts once they
+have landed and lays its rows by that lane's one body, which that lane reads before it is submitted.
 
 **The 4 to 8 KiB no step took.** After every step above it, a further dialling session stands at 40
 KiB with the engine in two pages and at 44 with it in three. What is left of it over zenoh-pico's 36
@@ -1015,7 +1016,11 @@ there the open's lane built (`AfterArena`, on its branch), and the engine right 
 written fields. It takes 4 KiB after an engine of two pages and 8 after one of three: 36 either way,
 even with zenoh-pico and with no page to spare. The arena's rows an open writes would then follow
 that run on its third page, which has about 1,500 B left, so `AO-block-rows` may take a page more;
-that is not counted. Which arrays of the region stand past byte 6,670 is not read yet, and is the
-step's first task. The head's length sets where in a page the arena starts, and so which pages a
+that is not counted. The same seam is the candidate to go under zenoh-pico and not only even with
+it: the run's three pages and the two `AO-block-rows` leaves come to four where the rows an open
+writes are at most 5,604 B (16,384 less 10,780). They are 3,232 B for a dialler in pdef's form; the
+twin's are not read yet, and decide it.
+
+Which arrays of the region stand past byte 6,670 is not read yet, and is the step's first task. The head's length sets where in a page the arena starts, and so which pages a
 face's row and its link's buffers cross, which `AO-link-page` settles: this step is built after that
 one, and the pages of both are read again then.

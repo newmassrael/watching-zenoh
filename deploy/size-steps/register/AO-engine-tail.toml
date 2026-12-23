@@ -4,8 +4,9 @@ section = "8.15"
 status = "not-started"
 families = ["open-close"]
 cases = ["*"]
-owner = "alloc-open-1223"
-# Designed by AO, proposed to the open's lane: "not-started" is the register's word for it.
+owner = "ao-tail-1224"
+# Built by AO on the open's lane's landed tip, its rows laid by that lane's one body, and read by
+# that lane before it is submitted.
 # The engine lies on pages 8 to 13 of a session's block (release, the twin's features and limits):
 # 26,536 B, of which the open writes 1,293 that are not zero. The plans (6,512 B), what was
 # published (3,320), the answers owed (2,224) and the periodic jobs (1,176) lie among the fields,
