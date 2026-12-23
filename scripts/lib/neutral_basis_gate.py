@@ -114,7 +114,13 @@ DEPLOYMENT_SHAPES = (
     ("a node's id", re.compile(r"\b[0-9a-f]{16,32}\b")),
 )
 #: What each arm that builds nothing reads of the tree (changed_gate_selftests.py).
-ARM_READS = {"--check": (DECL, OWED, "crates/**/Cargo.toml")}
+ARM_READS = {
+    "--check": (
+        "deploy/wz-config.toml",
+        "deploy/neutral-basis-owed.toml",
+        "crates/**/Cargo.toml",
+    )
+}
 
 HEADER = (
     "# The items of wz that have no basis yet (docs/design/neutral-basis.md): a row table\n"
