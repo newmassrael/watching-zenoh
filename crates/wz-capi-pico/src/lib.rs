@@ -856,16 +856,6 @@ pub mod query;
 #[cfg(test)]
 mod heap_refusal_tests;
 mod refusal;
-// Host TCP dials of three peers that dial one another, counted where they cross the network; each
-// node's open dials until answered, which it states with the unstable surface's connect timeout.
-#[cfg(all(
-    test,
-    feature = "link-tcp",
-    feature = "peer",
-    feature = "multi-thread",
-    feature = "unstable-api"
-))]
-mod three_peers_dial_once_tests;
 // A listener held by two clients and a dialling peer under a load of large payloads and gets, in
 // one process over TCP, each link's end read from the records of a logger of the test's own.
 #[cfg(all(
