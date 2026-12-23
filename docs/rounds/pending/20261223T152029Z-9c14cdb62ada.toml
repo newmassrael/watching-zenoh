@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The clock of the FreeRTOS profile read the kernel's 32-bit tick count alone, so at 1 kHz it went back to 0 after 49.7 days. A session keeps its time from its own start and holds it at 0 while the clock reads less, so from there no keepalive, lease or reconnect came due: a silent line stayed silent and a lost peer was never seen gone. The clock now reads the kernel's own count of overflows with the tick, both taken by vTaskSetTimeOutState in one critical section, and is 64 bits wide with no state kept in wz. The kernel counts an overflow in tickless idle too, and the count holds 2^32 of them. A kernel configured with a tick of another width is refused when it is compiled. The other clocks of the same contract were read and none has the defect.
+'''
+changes = '''
+- crates/wz-runtime-freertos/src/lib.rs: FreertosClock::now_us reads the overflow count with the tick; ticks_to_us; three tests, one of a session's keepalive and lease across the overflow
+- crates/freertos-sys/src/lib.rs: TimeOut_t and vTaskSetTimeOutState
+- crates/freertos-sys/abi_check.c, build.rs: the widths and the layout the declarations rest on, asserted against the kernel's own headers
+- crates/wz-runtime-freertos/Cargo.toml: the session features the tests need, for the tests alone
+- docs/design/coop-os-lwip-port.md, docs/zenoh-logic-as-sce-kinds/S9.md: the lines cited, moved
+'''
+verification = '''
+- The two new tests of the overflow over the clock as it was (a scratch commit, not to land): 2 failed of 2, and the conversion test beside them passed; the session's keepalive stayed WithinInterval at its deadline, and the clock's difference across the overflow went below 0
+- cargo test -p wz-runtime-freertos --lib, by name, at 9c14cdb62ad: 3 passed
+- cargo clippy -p wz-runtime-freertos at 9c14cdb62ad and -p freertos-sys before the last rebase, default and --all-features, --all-targets, -D warnings: exit 0
+- cargo check -p wz-runtime-freertos for thumbv7m-none-eabi with the reference FreeRTOSConfig.h, which compiles the kernel and abi_check.c: exit 0
+- abi_check.c by the ARM compiler with a 16-bit tick configured: refused, naming TickType_t
+- The static gates and the wz-verify gates: exit 0, but fact_owner_gate --entities, red on main before this change and naming nothing of it
+- size-verdict at 9c14cdb62ad against bd712704361, exit 0, flash and RAM: nostd +0 and +0, pdef +0 and +0, api +0 and +0, ship +0 and +0
+'''
+carry = '''
+- Debt: the tick rate can disagree with the kernel's. The lwIP host in crates/wz-capi-pico/src/coop_host.rs states 1000, and nothing reads configTICK_RATE_HZ, where the Zephyr host reads its rate from the build. A board of another rate has every deadline scaled by the ratio. This is G8 of docs/design/coop-os-lwip-port.md.
+- The check owed: the rate read from the kernel's configuration, or a build refused where the two differ, as abi_check.c refuses a tick of another width. It must turn red on a config of 100 Hz.
+- z_clock_now stays the 32-bit tick of zenoh-pico. Its elapsed time differs from zenoh-pico's only across the overflow, where wz measures on and zenoh-pico answers 0.
+- No board or emulator ran the clock past an overflow: the tests put a stub in the kernel's place, and the real kernel was compiled and not run.
+'''

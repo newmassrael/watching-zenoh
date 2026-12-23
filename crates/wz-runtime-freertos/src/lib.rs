@@ -11,8 +11,8 @@
 //! `Z_FEATURE_MULTI_THREAD=0` single-thread mode), so this crate supplies only
 //! the two FreeRTOS-specific SEAMS:
 //!
-//! 1. [`FreertosClock`] — a [`ClockSource`] over the kernel tick counter
-//!    (`xTaskGetTickCount`), const-generic over `configTICK_RATE_HZ`.
+//! 1. [`FreertosClock`] — a [`ClockSource`] over the kernel tick counter and its
+//!    overflows (`vTaskSetTimeOutState`), const-generic over `configTICK_RATE_HZ`.
 //! 2. [`FreertosAllocator`] — a [`GlobalAlloc`] over the FreeRTOS heap_4
 //!    allocator (`pvPortMalloc`/`vPortFree`). The deploy binary declares it as
 //!    its `#[global_allocator]`.
@@ -39,7 +39,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_void;
 use core::mem::size_of;
 
-use freertos_sys::{pvPortMalloc, vPortFree, xTaskGetTickCount};
+use freertos_sys::{pvPortMalloc, vPortFree, vTaskSetTimeOutState, TimeOut_t};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
 
 /// Monotonic [`ClockSource`] reading the FreeRTOS kernel tick counter.
@@ -54,14 +54,29 @@ pub struct FreertosClock<const TICK_HZ: u32>;
 
 impl<const TICK_HZ: u32> ClockSource for FreertosClock<TICK_HZ> {
     fn now_us(&self) -> u64 {
-        // `ticks * 1_000_000` cannot overflow u64 (ticks is u32, so the product
-        // is < 2^52), and multiply-before-divide keeps the conversion exact for
-        // any TICK_HZ. Returns 0 before `vTaskStartScheduler` (tick count is 0),
-        // which is a valid monotonic epoch.
-        // SAFETY: `xTaskGetTickCount` reads the kernel tick counter and has no
-        // preconditions; it is safe to call from task context at any time.
-        let ticks = unsafe { xTaskGetTickCount() } as u64;
-        ticks * 1_000_000 / TICK_HZ as u64
+        // The tick count alone returns to 0 every 2^32 ticks, 49.7 days at 1 kHz, and every
+        // deadline set before that would never come. The kernel counts those returns itself, so
+        // no state is kept here and a clock left unread for longer than one still reads right.
+        let mut now = TimeOut_t::default();
+        // SAFETY: `now` is a live local the kernel fills in a critical section of its own; the
+        // executor's one task calls this, never an interrupt.
+        unsafe { vTaskSetTimeOutState(&mut now) };
+        // The kernel counts overflows in a signed word; its bits are the count.
+        let ticks = (u64::from(now.xOverflowCount as u32) << 32) | u64::from(now.xTimeOnEntering);
+        ticks_to_us::<TICK_HZ>(ticks)
+    }
+}
+
+/// `ticks` at `TICK_HZ` in microseconds, exact but for the last one's fraction. A rate that
+/// divides a million (100, 1000) is one multiplication by a constant; any other takes the whole
+/// seconds apart from the rest, so no product passes 64 bits before the time itself does.
+#[inline(always)]
+const fn ticks_to_us<const TICK_HZ: u32>(ticks: u64) -> u64 {
+    let hz = TICK_HZ as u64;
+    if 1_000_000 % hz == 0 {
+        ticks * (1_000_000 / hz)
+    } else {
+        ticks / hz * 1_000_000 + ticks % hz * 1_000_000 / hz
     }
 }
 
@@ -208,18 +223,49 @@ unsafe impl GlobalAlloc for FreertosAllocator {
 
 /// R2914 — host witnesses for the profile's seams. On the host `freertos-sys`
 /// builds no kernel, so each symbol a seam calls is DEFINED here, answering from
-/// a static the test sets: the kernel tick for [`FreertosClock`], and the two
+/// a static the test sets: the kernel's tick count for [`FreertosClock`], and the two
 /// board hooks for [`FreertosEntropy`] and [`FreertosEpoch`]. What is under test
 /// is the seam's own arithmetic and failure handling, which is the same code the
 /// QEMU image runs against the real kernel and board.
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use core::cell::Cell;
     use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+    use wz_runtime_coop::link_cells::{CellOwner, CellRc};
+    use wz_runtime_coop::session_drive::DynSink;
+    use wz_runtime_coop::session_runtime::SessionEntropy;
+    use wz_runtime_coop::sync::Shared;
+    use wz_runtime_coop::CoopTime;
+    use wz_session_core::drive::{
+        check_keepalive_deadline, check_lease_deadline, keepalive_wake_deadline,
+        lease_wake_deadline, new_session_engine, step_session,
+    };
+    use wz_session_core::driver_loop::Unread;
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
     use wz_session_core::epoch::{EpochSource, EpochUnavailable, SinceEpoch};
+    use wz_session_core::lease::{KeepAliveCheckOutcome, LeaseCheckOutcome};
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::link::{BoxedLinkDriver, CloseWait, LinkSendOutcome};
+    use wz_session_core::policy::{SessionPolicy, SnResolution};
+    use wz_session_core::reliability::Reliability;
+    use wz_session_core::session_fsm_unicast::{
+        SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+    };
+    use wz_session_core::session_init_params::{
+        cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
+    };
+    use wz_session_core::signing_key::SigningKey;
 
-    static TICKS: AtomicU32 = AtomicU32::new(0);
+    std::thread_local! {
+        /// The ticks the kernel counted since it started, of which it keeps the low 32 bits in
+        /// its tick count and the rest in its overflow count. One kernel a test's thread.
+        static KERNEL_TICKS: Cell<u64> = const { Cell::new(0) };
+    }
+    /// The tick the kernel's count returns to 0 at.
+    const WRAP: u64 = 1 << 32;
     static NEXT_RANDOM: AtomicU32 = AtomicU32::new(0);
     static RANDOM_RC: AtomicI32 = AtomicI32::new(1);
     static EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
@@ -227,8 +273,15 @@ mod tests {
     static EPOCH_RC: AtomicI32 = AtomicI32::new(1);
 
     #[no_mangle]
-    extern "C" fn xTaskGetTickCount() -> freertos_sys::TickType_t {
-        TICKS.load(Ordering::SeqCst)
+    extern "C" fn vTaskSetTimeOutState(px_time_out: *mut freertos_sys::TimeOut_t) {
+        let ticks = KERNEL_TICKS.get();
+        // SAFETY: the clock passes a pointer to a live local.
+        unsafe {
+            *px_time_out = freertos_sys::TimeOut_t {
+                xOverflowCount: (ticks >> 32) as freertos_sys::BaseType_t,
+                xTimeOnEntering: ticks as freertos_sys::TickType_t,
+            }
+        }
     }
 
     #[no_mangle]
@@ -253,15 +306,168 @@ mod tests {
 
     #[test]
     fn the_clock_converts_kernel_ticks_to_microseconds_at_the_tick_rate() {
-        TICKS.store(1234, Ordering::SeqCst);
+        KERNEL_TICKS.set(1234);
         assert_eq!(FreertosClock::<1000>.now_us(), 1_234_000);
         assert_eq!(FreertosClock::<100>.now_us(), 12_340_000);
-        TICKS.store(u32::MAX, Ordering::SeqCst);
-        assert_eq!(
-            FreertosClock::<1000>.now_us(),
-            u32::MAX as u64 * 1000,
-            "a full-width tick count converts without overflow"
+        // A rate a million does not divide by: the whole seconds are exact, the rest truncated.
+        KERNEL_TICKS.set(3 * 1024 + 1);
+        assert_eq!(FreertosClock::<1024>.now_us(), 3_000_976);
+    }
+
+    /// The kernel's tick count returns to 0 every 2^32 ticks, 49.7 days at 1 kHz, and the clock
+    /// goes on across each return by one tick's time. Turned red by a clock that reads the tick
+    /// count alone.
+    #[test]
+    fn the_clock_goes_on_where_the_kernels_tick_count_returns_to_zero() {
+        fn at(ticks: u64) -> (u64, u64) {
+            KERNEL_TICKS.set(ticks);
+            (
+                FreertosClock::<1000>.now_us(),
+                FreertosClock::<1024>.now_us(),
+            )
+        }
+        for overflows in 1..=3 {
+            let wrap = overflows * WRAP;
+            let before = at(wrap - 1);
+            let after = at(wrap);
+            assert_eq!(
+                after.0 - before.0,
+                1_000,
+                "one tick of 1 kHz across overflow {overflows}"
+            );
+            assert_eq!(after.0, wrap * 1_000);
+            assert_eq!(
+                after.1 - before.1,
+                977,
+                "one tick of 1024 Hz, 976.56 us, across overflow {overflows}"
+            );
+        }
+    }
+
+    /// A link that takes whatever is sent.
+    struct Null;
+    impl BoxedLinkDriver for Null {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {}
+        fn close(&self, _: CloseWait) {}
+    }
+
+    /// The source of a dialling session, which draws nothing a test reads.
+    struct Fixed;
+    impl EntropySource for Fixed {
+        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            buf.fill(0x5A);
+            Ok(())
+        }
+    }
+
+    fn params() -> SessionInitParams {
+        SessionInitParams {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: [0x0A, 0x0B, 0x0C, 0x0D].into(),
+            seq_num_res: SnResolution::Bits32,
+            req_id_res: 2,
+            batch_size: 1024,
+            lease_ms: 10_000,
+            keep_alive: KeepAliveConf::PICO,
+            initial_sn: 0,
+            cookie: cookie_bytes([0u8; 16]),
+            tx_queue: TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD),
+            link_rx: LinkRxConf::default(),
+            policy: SessionPolicy::defaults(),
+            limits: SessionLimits::BUILD,
+            cookie_signing_key: SigningKey::new(std::vec![7u8; 32])
+                .expect(">=32-byte key")
+                .into(),
+            region: None,
+        }
+    }
+
+    /// A session established just before the kernel's tick count returns to 0 owes its keepalive
+    /// and ends at its lease on the far side of it, each at its deadline and not a millisecond
+    /// before. Turned red by a clock that goes back at the overflow, whose time never reaches a
+    /// deadline set before it: the node falls silent and never sees its peer gone.
+    #[test]
+    fn a_sessions_keepalive_and_lease_come_due_across_the_tick_counts_return() {
+        type Clock = FreertosClock<1000>;
+        // The session's time starts a second before the overflow; at 1 kHz a tick is a millisecond.
+        const BEFORE_WRAP: u64 = 1_000;
+        let at = |session_ms: u64| KERNEL_TICKS.set(WRAP - BEFORE_WRAP + session_ms);
+        at(0);
+        let runtime = FreertosRuntime::<1000>::try_new(FreertosClock).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let time = clock.clone();
+        let now_ms = || time.ms_at(FreertosClock::<1000>.now_us());
+        let link = CellRc::try_boxed(Null).expect("the heap has room");
+        let Ok(owner) = CellOwner::of_only(link) else {
+            panic!("a cell made just now has one handle");
+        };
+        let (actions, _hold, _key) = wz_runtime_coop::owned_session::held_actions::<
+            Clock,
+            dyn BoxedLinkDriver,
+            Shared,
+        >(Null::owner_into_dyn_sink(owner), params(), clock)
+        .expect("the heap has room");
+        let entropy = SessionEntropy::try_new(Fixed).expect("the heap has room");
+        let mut engine = new_session_engine::<
+            CoopRuntime<Clock, dyn BoxedLinkDriver, Shared>,
+            CoopTime<Clock>,
+        >(&actions, entropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in [
+            E::OutboundStart,
+            E::LinkOpened,
+            E::InitAckReceived,
+            E::OpenAckReceived,
+        ] {
+            step_session(&mut engine, event, &mut Unread);
+        }
+        assert!(engine.get_current_state() == S::Established);
+        // The worker's first tick ends at the establishment, before the overflow.
+        let first = keepalive_wake_deadline(&actions).expect("the keepalive runs");
+        assert_eq!(first, 0, "CONTROL: before the overflow");
+        assert_ne!(
+            check_keepalive_deadline(&actions, now_ms()),
+            KeepAliveCheckOutcome::Inactive,
+            "CONTROL: the transport is open"
         );
+
+        let due = keepalive_wake_deadline(&actions).expect("the keepalive runs");
+        assert!(
+            due > BEFORE_WRAP,
+            "CONTROL: the tick ends past the overflow, at {due}"
+        );
+        at(due - 1);
+        assert_eq!(
+            check_keepalive_deadline(&actions, now_ms()),
+            KeepAliveCheckOutcome::WithinInterval
+        );
+        at(due);
+        assert_eq!(
+            check_keepalive_deadline(&actions, now_ms()),
+            KeepAliveCheckOutcome::Emitted,
+            "a silent line speaks at the end of its tick"
+        );
+
+        let lost = lease_wake_deadline(&actions).expect("the lease monitor runs");
+        assert!(
+            lost > BEFORE_WRAP,
+            "CONTROL: the lease ends past the overflow"
+        );
+        at(lost - 1);
+        assert_eq!(
+            check_lease_deadline(&actions, &mut engine, now_ms()),
+            LeaseCheckOutcome::WithinLease
+        );
+        at(lost);
+        assert_eq!(
+            check_lease_deadline(&actions, &mut engine, now_ms()),
+            LeaseCheckOutcome::Expired,
+            "a peer silent for its lease is gone"
+        );
+        assert!(engine.get_current_state() != S::Established);
     }
 
     /// The entropy seam draws 32 bits per hook call, little-endian, and a short

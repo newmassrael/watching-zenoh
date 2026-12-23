@@ -29,7 +29,22 @@ pub type BaseType_t = i32;
 /// FreeRTOS `UBaseType_t` — `unsigned long` on the ARMv7-M port (32-bit).
 pub type UBaseType_t = u32;
 /// FreeRTOS `TickType_t` — 32-bit per `configTICK_TYPE_WIDTH_IN_BITS = 32`.
+///
+/// A `WZ_FREERTOS_CONFIG` with another width does not build: `abi_check.c` holds these widths
+/// against the kernel's headers.
 pub type TickType_t = u32;
+
+/// The kernel's tick count at 64 bits, as [`vTaskSetTimeOutState`] fills it. The two fields are
+/// the vendored kernel's own (`include/task.h`), whose layout `abi_check.c` holds.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(non_snake_case)]
+pub struct TimeOut_t {
+    /// How many times the tick count overflowed since the kernel started.
+    pub xOverflowCount: BaseType_t,
+    /// The tick count.
+    pub xTimeOnEntering: TickType_t,
+}
 /// Opaque `TaskHandle_t` (pointer to the kernel's TCB).
 pub type TaskHandle_t = *mut c_void;
 /// Task entry point: `void (*)(void *)`.
@@ -69,9 +84,15 @@ extern "C" {
     /// Delete a task (`NULL` = the calling task).
     pub fn vTaskDelete(x_task_to_delete: TaskHandle_t);
 
-    /// Ticks since `vTaskStartScheduler` — the cooperative profile's
-    /// `ClockSource` (monotonic, `configTICK_RATE_HZ`-resolution).
+    /// Ticks since `vTaskStartScheduler`, returning to 0 when they pass the width of
+    /// [`TickType_t`]: a count to take differences of. A clock that never goes back reads
+    /// [`vTaskSetTimeOutState`].
     pub fn xTaskGetTickCount() -> TickType_t;
+
+    /// The tick count and the number of times it overflowed, read together in one critical
+    /// section, so a tick between the two reads cannot pair one side's count with the other's.
+    /// For a task, never an interrupt: the section is the task-level one.
+    pub fn vTaskSetTimeOutState(px_time_out: *mut TimeOut_t);
 
     /// heap_4 allocator (the `#[global_allocator]` for the FreeRTOS profile
     /// bridges to these).
