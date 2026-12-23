@@ -17,6 +17,10 @@ use crate::test_heap::kept_by;
 /// largest shows what one more costs.
 const COUNTS: [u64; 4] = [1, 8, 64, 512];
 
+/// The most blocks a client face takes beside the first of its region: its facts, its session's
+/// state, its marks and its places in the maps.
+const FACE_BLOCKS: i64 = 6;
+
 /// The number of the client whose tables are read, and of the client that publishes to it.
 const DECLARING: FaceId = FaceId(0);
 const PUBLISHING: FaceId = FaceId(1);
@@ -131,7 +135,7 @@ fn the_bytes_of_each_record_of_the_tables() {
 /// [`COUNTS`], and for a route its memo keeps. The CONTROL is a Put on a key whose route is kept,
 /// which keeps nothing more: what a declaration or a first Put keeps is the tables', and not the
 /// frame's or the link's. Turned red by a table that takes a block for a message it already
-/// holds the route of.
+/// holds the route of, or by a mark of a face in a block of its own.
 #[test]
 fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
     let (node, kept) = kept_by(|| RouterForwarder::peer(zid(0x05)));
@@ -142,6 +146,11 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
         let ((), kept) = kept_by(|| node.register(FaceId(u64::from(n)), &actions));
         println!("client face {n}: {} blocks, {} bytes", kept.0, kept.1);
         assert!(kept.0 > 0, "a face is held in blocks of its own");
+        assert!(
+            n == 0 || kept.0 <= FACE_BLOCKS,
+            "face {n} takes {} blocks: what outlives it is in one",
+            kept.0
+        );
     }
 
     for count in COUNTS {

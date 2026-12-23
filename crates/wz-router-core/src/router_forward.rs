@@ -494,6 +494,7 @@ mod egress_tests;
 mod face_key_form;
 #[cfg(all(test, feature = "shared-key-ids"))]
 mod face_key_form_tests;
+mod face_marks;
 mod face_runtime;
 // Each face's rate limits, which the shared chains cannot hold.
 #[cfg(feature = "access-downsampling")]
@@ -18022,7 +18023,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         self.tell_face_events();
     }
 
-    fn read_gate(&self, id: FaceId) -> Option<Arc<L::Wake>> {
+    fn read_gate(&self, id: FaceId) -> Option<crate::router_inbound::FaceGate<L::Wake>> {
         if self.no_face_gated() {
             return None;
         }

@@ -735,6 +735,10 @@ pub enum AcceptEvent {
     },
 }
 
+/// What a gated face's drive holds while it waits ([`FaceForwarder::read_gate`]): the wake its
+/// forwarder rings, kept however long the forwarder keeps the face.
+pub type GateWake = Arc<dyn AsRef<tokio::sync::Notify> + Send + Sync>;
+
 /// The forwarding seam the [`accept_loop`] threads its held faces through —
 /// the data-plane injection point that keeps the loop itself
 /// forwarding-AGNOSTIC (its job is accept-and-hold; whether held faces route
@@ -1072,8 +1076,8 @@ pub trait FaceForwarder {
     ///
     /// The default is `None`: a forwarder that never holds a message back never gates a face.
     /// The answer is read on the loop's own thread with the same borrow discipline as the other
-    /// hooks, and the `Arc` is what makes the wait `Send`, as [`Self::deadline_revised`]'s is.
-    fn read_gate(&self, _id: FaceId) -> Option<Arc<tokio::sync::Notify>> {
+    /// hooks, and the gate holds its wake, so the wait borrows nothing of the forwarder.
+    fn read_gate(&self, _id: FaceId) -> Option<GateWake> {
         None
     }
 
@@ -2050,11 +2054,11 @@ impl<F: FaceForwarder + ?Sized> RecordIntake for FaceIntake<'_, F> {
 /// The forwarder's credit gate: a face that fed a destination with no room left stops reading
 /// until the destination drains, and nothing else stops.
 async fn read_gate_wait<F: FaceForwarder + ?Sized>(forwarder: &F, id: FaceId) {
-    while let Some(wake) = forwarder.read_gate(id) {
+    while let Some(gate) = forwarder.read_gate(id) {
         // Registered as a waiter BEFORE the gate is asked again, so a notice
         // raised between the two is not lost: either the second answer sees
         // the room, or the notice finds this waiter.
-        let notified = wake.notified();
+        let notified = (*gate).as_ref().notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
         if forwarder.read_gate(id).is_none() {

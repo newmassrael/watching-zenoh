@@ -97,7 +97,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_session_core::encoded_push::{EncodedPush, PushHead, SplicedPush};
@@ -106,6 +106,7 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 
+use super::face_marks::FaceMarks;
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
@@ -114,6 +115,7 @@ use crate::face::FaceId;
 use crate::face_io::FaceIo;
 use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
 use crate::router_engine::RouterEngine;
+use crate::router_inbound::FaceGate;
 use crate::router_locks::RouterLocks;
 use crate::tables_hold::TablesHold;
 
@@ -429,7 +431,7 @@ impl Lane {
         }
     }
 
-    /// The lane's place in a destination's per-lane state (`FaceRuntime::chain_in_flight`).
+    /// The lane's place in a destination's per-lane state (`FaceMarks::chain_goes`).
     fn index(self) -> usize {
         match self {
             Self::Data => 0,
@@ -443,8 +445,7 @@ impl Lane {
 /// predecessors would put one source's messages out of order. The lane is read without its lock
 /// ([`LaneQueue::holds_nothing`]): every message to every destination asks this.
 fn behind_held<F: FaceIo, L: RouterEngine>(face: SendFace<'_, F, L>, lane: Lane) -> bool {
-    !face.runtime.held.lane(lane).holds_nothing()
-        || face.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst)
+    !face.runtime.held.lane(lane).holds_nothing() || face.runtime.marks.chain_goes(lane.index())
 }
 
 /// One lane of a destination: its queue, and how many messages the queue holds, readable without
@@ -512,11 +513,10 @@ impl<L: RouterLocks> Drop for LaneGuard<'_, L> {
 pub(super) struct Queues<L: RouterLocks> {
     data: LaneQueue<L>,
     control: LaneQueue<L>,
-    /// Raised by the destination's link when it has room again, from the hold that began what the
-    /// destination holds; taken by the next message routed to it ([`OnTables::offered_room`]).
-    room: Arc<AtomicBool>,
-    /// What the destination's link is handed to tell that room: [`Self::room`] raised and the
-    /// loop woken. Made at the destination's first hold, the first time the loop's wake is at hand.
+    /// What the destination's link is handed to tell of room: the room marked on the face
+    /// (`FaceMarks::tell_room`), which the next message routed to it takes
+    /// ([`OnTables::offered_room`]), and the loop woken. Made at the destination's first hold, the
+    /// first time the loop's wake is at hand.
     room_waker: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -525,7 +525,6 @@ impl<L: RouterLocks> Default for Queues<L> {
         Self {
             data: LaneQueue::default(),
             control: LaneQueue::default(),
-            room: Arc::new(AtomicBool::new(false)),
             room_waker: std::sync::OnceLock::new(),
         }
     }
@@ -1080,21 +1079,21 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     ) {
         /// Takes the mark away and wakes the loop however the send ends, including a send that
         /// never starts because its thread could not.
-        struct Gone {
-            in_flight: Arc<[std::sync::atomic::AtomicBool; 2]>,
+        struct Gone<W> {
+            marks: Arc<FaceMarks<W>>,
             lane: usize,
             wake: Arc<dyn Fn() + Send + Sync>,
         }
-        impl Drop for Gone {
+        impl<W> Drop for Gone<W> {
             fn drop(&mut self) {
-                self.in_flight[self.lane].store(false, Ordering::SeqCst);
+                self.marks.set_chain(self.lane, false);
                 (self.wake)();
             }
         }
         let lane = Lane::of(&msg).index();
-        runtime.chain_in_flight[lane].store(true, Ordering::SeqCst);
+        runtime.marks.set_chain(lane, true);
         let gone = Gone {
-            in_flight: Arc::clone(&runtime.chain_in_flight),
+            marks: Arc::clone(&runtime.marks),
             lane,
             wake: Arc::clone(&self.credit.room_waker),
         };
@@ -1166,13 +1165,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 // The link tells the router when it has room, for as long as it holds something.
                 // Room may have been made between the probe that found none and this call, which
                 // the link cannot have told it of, so the loop is woken once to look.
-                let held = &face.runtime.held;
-                held.room.store(false, Ordering::SeqCst);
-                let waker = held.room_waker.get_or_init(|| {
-                    let room = Arc::clone(&held.room);
+                // What the link told before this hold is of a room already used.
+                let _ = face.runtime.marks.take_room();
+                let waker = face.runtime.held.room_waker.get_or_init(|| {
+                    let marks = Arc::clone(&face.runtime.marks);
                     let wake = Arc::clone(&self.credit.room_waker);
                     Arc::new(move || {
-                        room.store(true, Ordering::SeqCst);
+                        marks.tell_room();
                         wake();
                     })
                 });
@@ -1280,7 +1279,7 @@ impl<
     /// moment, where waiting for the loop's pass would hold every message the face being routed
     /// carries until its frame ends, and gate it.
     fn offered_room(&self, dest: FaceId, face: SendFace<'_, F, L>, lane: Lane) -> bool {
-        if !face.runtime.held.room.swap(false, Ordering::SeqCst) {
+        if !face.runtime.marks.take_room() {
             return false;
         }
         if self.drain_destination(dest, face) {
@@ -1325,7 +1324,7 @@ impl<
     /// waits behind the chain, and the chain's end wakes the loop for it.
     fn drain_queue(&self, face: SendFace<'_, F, L>, lane: Lane, queue: &mut EgressQueue) -> bool {
         let mut lessened = false;
-        if face.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst) {
+        if face.runtime.marks.chain_goes(lane.index()) {
             return lessened;
         }
         while let Some(held) = queue.pop_front() {
@@ -1486,7 +1485,7 @@ impl<
     /// when the pool is down to half, the faces gated on it; and wake each face released, once.
     ///
     /// The wake is the face's own
-    /// ([`FaceRuntime::gate_wake`](super::face_runtime::FaceRuntime::gate_wake)) and carries a
+    /// ([`FaceMarks::gate`](super::face_marks::FaceMarks::gate)) and carries a
     /// permit, so a face whose drive has not started to wait yet finds it when it does. A face
     /// still gated is not woken: a notice that a destination it does not wait on drained, or that
     /// a link made room the loop has not offered yet, would only have it ask again and wait again.
@@ -1544,7 +1543,7 @@ impl<
     fn wake_released(&self, released: &[FaceId]) {
         for face in released {
             if let Some(state) = self.tables.faces.get(face) {
-                L::wake(&state.runtime.gate_wake);
+                L::wake(state.runtime.marks.gate());
             }
         }
     }
@@ -1555,14 +1554,14 @@ impl<
     /// the pass that releases a face wakes it. A face that drained them itself here, as every
     /// gated face did when one task drove them all, would repeat that pass once for each gated face
     /// on every notice, each under the queues' locks.
-    pub(super) fn gate_of(&self, id: FaceId) -> Option<Arc<L::Wake>> {
+    pub(super) fn gate_of(&self, id: FaceId) -> Option<FaceGate<L::Wake>> {
         if self.credit.gated.none() || !self.credit.gated.guard().contains_key(&id) {
             return None;
         }
-        self.tables
-            .faces
-            .get(&id)
-            .map(|state| Arc::clone(&state.runtime.gate_wake))
+        self.tables.faces.get(&id).map(|state| {
+            let marks: Arc<FaceMarks<L::Wake>> = Arc::clone(&state.runtime.marks);
+            FaceGate::new(marks)
+        })
     }
 
     /// Face `id`, already taken out of the table, left: drop what it held, and release and wake

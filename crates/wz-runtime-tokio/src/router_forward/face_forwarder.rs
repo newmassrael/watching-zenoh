@@ -22,7 +22,7 @@ use wz_session_core::wire::{PushOwned, RequestOwned};
 use wz_router_core::router_inbound::RouterInbound;
 
 use super::{TokioFace, TokioRouter};
-use crate::accept_loop::{FaceForwarder, FaceId};
+use crate::accept_loop::{FaceForwarder, FaceId, GateWake};
 use crate::session_glue::SessionLinkActions;
 
 impl FaceForwarder for TokioRouter {
@@ -49,8 +49,8 @@ impl FaceForwarder for TokioRouter {
         Some(Arc::new(self.tables_contention()))
     }
 
-    fn read_gate(&self, id: FaceId) -> Option<Arc<tokio::sync::Notify>> {
-        RouterInbound::read_gate(self, id)
+    fn read_gate(&self, id: FaceId) -> Option<GateWake> {
+        RouterInbound::read_gate(self, id).map(|gate| gate.into_kept())
     }
 
     fn wake_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
