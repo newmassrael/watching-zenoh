@@ -3399,7 +3399,7 @@ pub struct Session<
     ))]
     followers: AtomicBool,
     zid: SessionZid,
-    closed: AtomicBool,
+    closed: CloseMark,
     /// Whether the program's close has begun: a declaration or a get made from then on is refused
     /// as one on a closed session, while the close may still wait for the read task to stop
     /// before it marks the session closed (`closed`), which ends what the session reads.
@@ -3493,6 +3493,49 @@ pub(crate) mod seams {
         fn drop(&mut self) {
             GROUP_JOIN_ANSWERED.with(|held| *held.borrow_mut() = None);
         }
+    }
+}
+
+/// How far the session's close came, in one word a reader reads whole: open, closed (what the
+/// session reads ends there), then released by the close (its rows close whole from there). A
+/// reader that stands up hands the rows' close over on the last alone
+/// (`direct::Session::hand_over_close`): one that read the session closed before the close
+/// released it would close no row whole, and the close could find it still in the seat. The mark
+/// only rises, whoever marks it closed first.
+struct CloseMark(crate::atomic::portable::AtomicU8);
+
+impl CloseMark {
+    const OPEN: u8 = 0;
+    const CLOSED: u8 = 1;
+    #[cfg(feature = "threads")]
+    const RELEASED: u8 = 2;
+
+    fn new() -> Self {
+        Self(crate::atomic::portable::AtomicU8::new(Self::OPEN))
+    }
+
+    /// Whether the session is closed: by its close, or ended by its links.
+    #[inline]
+    fn load(&self, order: Ordering) -> bool {
+        self.0.load(order) != Self::OPEN
+    }
+
+    /// Mark the session closed.
+    fn mark(&self) {
+        self.0.fetch_max(Self::CLOSED, Ordering::Release);
+    }
+
+    /// Mark the session released by its close, its lock let go of: a row closed from here closes
+    /// whole.
+    #[cfg(feature = "threads")]
+    fn release(&self) {
+        self.0.fetch_max(Self::RELEASED, Ordering::Release);
+    }
+
+    /// Whether the close released the session ([`Self::release`]).
+    #[cfg(feature = "threads")]
+    fn released(&self, order: Ordering) -> bool {
+        self.0.load(order) == Self::RELEASED
     }
 }
 
@@ -16130,7 +16173,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 node_clock,
             ));
             addr_of_mut!((*at).longest_key).write(longest_key);
-            addr_of_mut!((*at).closed).write(AtomicBool::new(false));
+            addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
@@ -16820,7 +16863,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn end_with_links(&self) {
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
-        self.closed.store(true, Ordering::Release);
+        self.closed.mark();
         #[cfg(wz_push_runs)]
         self.cut_runs();
         #[cfg(wz_owners)]
@@ -24404,7 +24447,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The close waits as long as the task takes, what a stop that gave up left too.
         #[cfg(feature = "task-deadlines")]
         let _ = self.stop_reader(None);
-        self.closed.store(true, Ordering::Release);
+        self.closed.mark();
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self
             .takes
@@ -24480,6 +24523,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(guard);
         #[cfg(all(wz_send_lock, wz_in_place))]
         drop(send);
+        // A reader that stands up from here closes the rows where this close finds the seat taken
+        // (`Self::let_go_link`): the session is released, so a row it closes closes whole.
+        #[cfg(feature = "threads")]
+        self.closed.release();
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self
             .takes

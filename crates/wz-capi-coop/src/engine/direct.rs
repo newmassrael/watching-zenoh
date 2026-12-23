@@ -18552,17 +18552,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a reader does once it stood up from the seat, with nothing of the session held: on a
-    /// closed session, the rows are closed here (`Self::let_go_link`). The close marks the session
-    /// closed and then tries the seat, and a reader clears the seat's mark and then reads that
-    /// word, a fence between the two on either side: so either the close found the seat free, or
-    /// this reader reads the session closed. A read, a driven reader's wait and a wait's due stand up
-    /// through it; the read task stops before the close tries the seat, and a close from inside
-    /// a read is that read's to finish (`Self::read_ends`). A row closed already is closed again
-    /// to no effect, as a read's end on a closed session closes it again.
+    /// session its close released, the rows are closed here (`Self::let_go_link`). The close marks
+    /// the session released and then tries the seat, and a reader clears the seat's mark and then
+    /// reads that word, a fence between the two on either side: so either the close found the seat
+    /// free, or this reader reads the session released. A session closed and not released yet is
+    /// left to its close, which tries the seat after; one ended by its links and not closed is
+    /// left to the read that ended it (`Self::read_ends`). A read, a driven reader's wait and a
+    /// wait's due stand up through it; the read task stops before the close tries the seat, and a
+    /// close from inside a read is that read's to finish (`Self::read_ends`). A row closed already
+    /// is closed again to no effect, as a read's end on a closed session closes it again.
     #[cfg(feature = "threads")]
     #[inline]
     pub(super) fn hand_over_close(&self) {
-        if self.closed.load(Ordering::Acquire) {
+        if self.closed.released(Ordering::Acquire) {
             self.let_go_link();
         }
     }
