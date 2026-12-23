@@ -166,7 +166,9 @@ owner = "link-pick-1221"
 # On the main it lands over (fb88eedcfc1 against 4b5e47a8740): nostd -112, pdef -280, api +136, ship
 #   -584, RAM 0 in each. The api's +136 is +40 of text and +96 of .rodata. By symbol its text is
 #   SessionState::look, +233 there and -102 in the pdef, over what the push's one body gave back;
-#   its .rodata has no named symbol that came, went or changed size, as in the images above.
+#   its .rodata is two jump tables of 48 B, which no symbol names: Leg::send_on reads eight where it
+#   read four, and the two of LinkLeg::send_as went with that body, laid in Leg::send_on now. The
+#   pdef's +96 is the same two. Owed: the replacement is not finished while they stand.
 # What the 7c-6 tip reaches of the 8 B cells (rate 0.73, processor a message 1.20; the sending
 #   thread's 573 cycles against 306, 361 stores against 193, 10.8 locked RMW against 6.0, counted
 #   on fc4d44604c0): not met, by the bodies it holds. Locked RMW: the conduit's pair goes (3b), so
