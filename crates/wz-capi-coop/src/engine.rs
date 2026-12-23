@@ -4029,6 +4029,9 @@ pub(crate) struct Takes {
     /// The steps that asked their links' stack what it holds (`direct`, `Session::step_asks`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) links_asked: core::sync::atomic::AtomicUsize,
+    /// The walks of the rows made for their dues alone (`direct`, `Session::rows_due_us`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) dues_walked: core::sync::atomic::AtomicUsize,
     /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
     /// `Session::face_entries`).
     pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,

@@ -32,8 +32,8 @@ use crate::link_cells::CountKind;
 #[cfg(feature = "link-settings")]
 use crate::session_drive::LOOK_US;
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkBody, LinkListener, LinkWait, LinkWaits, LinksShape, Locator,
-    PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
+    BodyPlace, DialBegun, LinkBody, LinkHolds, LinkListener, LinkWait, LinkWaits, LinksShape,
+    Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
 };
 use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -513,14 +513,14 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
     const TELLS: bool = V::TELLS || W::TELLS;
 
     // Each link by the stack it is a link of, as its room is waited on.
-    fn holds_nothing(&self, on: WaitOn) -> bool {
+    fn holds(&self, on: WaitOn) -> LinkHolds {
         match (&self.0, on) {
-            (Sides::System(system), _) => system.holds_nothing(on),
-            (Sides::Program(program), _) => program.holds_nothing(on),
+            (Sides::System(system), _) => system.holds(on),
+            (Sides::Program(program), _) => program.holds(on),
             #[cfg(feature = "link-settings")]
-            (Sides::Both(_, program), WaitOn::AppLink(_)) => program.waits.holds_nothing(on),
+            (Sides::Both(_, program), WaitOn::AppLink(_)) => program.waits.holds(on),
             #[cfg(feature = "link-settings")]
-            (Sides::Both(system, _), _) => system.holds_nothing(on),
+            (Sides::Both(system, _), _) => system.holds(on),
         }
     }
 
@@ -1557,35 +1557,34 @@ mod tests {
             true
         }
         const TELLS: bool = true;
-        fn holds_nothing(&self, _on: WaitOn) -> bool {
-            true
+        fn holds(&self, _on: WaitOn) -> LinkHolds {
+            LinkHolds::Nothing
         }
     }
 
-    /// Whether an entry holds nothing is its own stack's to tell, and a session over two stacks
-    /// may ask where either of them tells it. The CONTROL is a session over stacks that tell
-    /// nothing. Turned red by an entry asked of the other stack, which answers for a socket it
+    /// What an entry holds is its own stack's to tell, and a session over two stacks may ask where
+    /// either of them tells it. The CONTROL is a session over stacks that tell nothing. Turned red by an entry asked of the other stack, which answers for a socket it
     /// does not hold.
     #[test]
-    fn what_holds_nothing_is_told_by_the_stack_of_the_entry() {
+    fn what_an_entry_holds_is_told_by_the_stack_of_the_entry() {
         type Mute = Room<true>;
         let (link, socket) = (WaitOn::AppLink(5), WaitOn::Socket(5));
         let mute: JoinedWaits<Mute, Mute> = JoinedWaits::program(Room);
-        assert!(!mute.holds_nothing(link), "CONTROL: it cannot tell");
+        assert_eq!(mute.holds(link), LinkHolds::Untold, "CONTROL");
         const {
             assert!(!<JoinedWaits<Mute, Mute> as LinkWaits>::TELLS);
             assert!(<JoinedWaits<Mute, Tells> as LinkWaits>::TELLS);
             assert!(<JoinedWaits<Tells, Mute> as LinkWaits>::TELLS);
         }
         let system: JoinedWaits<Mute, Tells> = JoinedWaits::system(Room);
-        assert!(!system.holds_nothing(socket), "the system's alone");
+        assert_eq!(system.holds(socket), LinkHolds::Untold, "the system's");
         let program: JoinedWaits<Mute, Tells> = JoinedWaits::program(Tells);
-        assert!(program.holds_nothing(link), "the program's alone");
+        assert_eq!(program.holds(link), LinkHolds::Nothing, "the program's");
         #[cfg(feature = "link-settings")]
         {
             let joined: JoinedWaits<Mute, Tells> = JoinedWaits::joined(Room, Tells);
-            assert!(joined.holds_nothing(link), "a program's link");
-            assert!(!joined.holds_nothing(socket), "a socket of the system's");
+            assert_eq!(joined.holds(link), LinkHolds::Nothing, "a program's link");
+            assert_eq!(joined.holds(socket), LinkHolds::Untold, "a socket");
         }
     }
 

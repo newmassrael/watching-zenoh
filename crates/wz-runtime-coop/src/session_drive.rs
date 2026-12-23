@@ -769,6 +769,20 @@ pub fn wait_ms(timeout_us: u64) -> u32 {
     u32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(u32::MAX)
 }
 
+/// What an entry holds to read, as its stack tells it without a wait ([`LinkWaits::holds`]). An
+/// entry its stack has no word on is no entry that holds something: read so, a session over the
+/// system's sockets would turn each row and make each receive call at every step.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkHolds {
+    /// Nothing to read.
+    Nothing,
+    /// Something to read, which the next read of the link takes.
+    Something,
+    /// The stack keeps no word of it: only a wait finds out.
+    Untold,
+}
+
 /// The waits of one stack's links, made by a thread that does not drive them and with nothing of
 /// the session held: one value for the stack, taken once when the session opens
 /// ([`SessionLinks::waits`]), that waits on the handles its links name ([`WaitOn`]) and holds
@@ -878,19 +892,19 @@ pub trait LinkWaits: Send + Sync {
         true
     }
 
-    /// Whether this stack ever answers [`Self::holds_nothing`]: a session over one that never does
-    /// leaves the asking out of its build. The provided form never does.
+    /// Whether this stack ever tells what an entry holds ([`Self::holds`]): a session over one
+    /// that never does leaves the asking out of its build. The provided form never does.
     const TELLS: bool = false;
 
-    /// Whether `on`, a link, a port or an opening of this stack's, holds nothing to read now, told
-    /// with no lock, no call of the system's and no wake kept. What came to it before the look is
-    /// seen by it, and stays to be seen until a read left `on` with nothing, so a session that
-    /// looks at every step misses nothing that comes between two looks. `false` where something may
-    /// be there and for an entry the stack cannot tell of, which a wait is to find; the provided
-    /// form's answer.
-    fn holds_nothing(&self, on: WaitOn) -> bool {
+    /// What `on`, a link, a port or an opening of this stack's, holds to read now, told with no
+    /// lock, no call of the system's and no wake kept. What came to it before the look is seen by
+    /// it, and stays to be seen until a read left `on` with nothing, so a session that looks at
+    /// every step misses nothing that comes between two looks. [`LinkHolds::Untold`] for an entry
+    /// the stack has no word of its own on, which only a wait finds out; the provided form's
+    /// answer, and one a stack gives an entry for as long as it stands.
+    fn holds(&self, on: WaitOn) -> LinkHolds {
         let _ = on;
-        false
+        LinkHolds::Untold
     }
 
     /// A readiness set of this stack's, made for one thread that owns some of a session's links

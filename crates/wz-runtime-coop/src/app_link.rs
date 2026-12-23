@@ -79,9 +79,9 @@ use crate::kept::KeptHold;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxRegion};
 use crate::session_drive::{
-    BodyPlace, DialBegun, IpLocator, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits,
-    Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
-    LOOK_US,
+    BodyPlace, DialBegun, IpLocator, LentRows, LinkHolds, LinkListener, LinkProto, LinkWait,
+    LinkWaits, Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn,
+    LONGEST_LOCATOR_LEN, LOOK_US,
 };
 use crate::session_runtime::{LinksEntropy, NoEntropy};
 use crate::stream_link::{Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
@@ -1454,10 +1454,11 @@ impl LinkWaits for AppWaits {
 
     // By the link's mark, which its input, a link accepted on it, the answer to its open and its
     // end raise and only a read that leaves it with none lowers (`AppTransport::marked`).
-    fn holds_nothing(&self, on: WaitOn) -> bool {
+    fn holds(&self, on: WaitOn) -> LinkHolds {
         match on {
-            WaitOn::AppLink(handle) => !self.transport.marked(handle),
-            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => false,
+            WaitOn::AppLink(handle) if self.transport.marked(handle) => LinkHolds::Something,
+            WaitOn::AppLink(_) => LinkHolds::Nothing,
+            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => LinkHolds::Untold,
         }
     }
 
@@ -5015,27 +5016,27 @@ mod tests {
         assert!(!stream.holds_unread(), "the read that took them lowered it");
     }
 
-    /// The stack's waits tell a link that holds nothing by its mark: not while bytes wait on it,
-    /// and again once a read took them; and tell nothing of what is no link of the transport's.
+    /// The stack's waits tell what a link holds by its mark: something while bytes wait on it, and
+    /// nothing again once a read took them; and tell nothing of what is no link of the transport's.
     /// The CONTROL is the read that takes the bytes. Turned red by an answer that does not read the
     /// link's own mark, or one that answers for another stack's entry, whose input a step would
     /// then never look for.
     #[test]
-    fn the_waits_tell_a_link_that_holds_nothing_by_its_mark() {
+    fn the_waits_tell_what_a_link_holds_by_its_mark() {
         let (_script, transport) = bindable();
         let (stream, waits) = (dialled(&transport), AppWaits::new(transport.clone()));
         let on = WaitOn::AppLink(stream.held.handle);
         let mut buf = [0u8; 8];
         assert!(matches!(stream.try_read(&mut buf), Ok(None)));
-        assert!(waits.holds_nothing(on), "a read left it with nothing");
+        assert_eq!(waits.holds(on), LinkHolds::Nothing, "a read left it so");
         transport
             .received(stream.held.handle, b"abc", None)
             .expect("taken");
-        assert!(!waits.holds_nothing(on), "bytes wait on it");
+        assert_eq!(waits.holds(on), LinkHolds::Something, "bytes wait on it");
         assert!(matches!(stream.try_read(&mut buf), Ok(Some(3))), "CONTROL");
-        assert!(waits.holds_nothing(on), "the read took them");
+        assert_eq!(waits.holds(on), LinkHolds::Nothing, "the read took them");
         for other in [WaitOn::Socket(3), WaitOn::Event(3), WaitOn::Wake(0)] {
-            assert!(!waits.holds_nothing(other), "{other:?} is not its to tell");
+            assert_eq!(waits.holds(other), LinkHolds::Untold, "{other:?}");
         }
     }
 

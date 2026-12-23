@@ -967,13 +967,15 @@ mod two_stacks {
     }
 
     /// What [`IDLE_STEPS`] steps of `engine` with nothing to do came to: the rows its passes
-    /// walked, the reads of the world's streams, and the steps that asked its links' stack.
-    fn idle(sim: &Sim, engine: &Engine) -> [usize; 3] {
+    /// walked, the reads of the world's streams, the steps that asked its links' stack, and the
+    /// walks of its rows for their dues alone, which a report makes where its step left it none.
+    fn idle(sim: &Sim, engine: &Engine) -> [usize; 4] {
         let read = || {
             [
                 engine.takes.face_passes.load(Ordering::SeqCst),
                 sim.stream_reads(),
                 engine.takes.links_asked.load(Ordering::SeqCst),
+                engine.takes.dues_walked.load(Ordering::SeqCst),
             ]
         };
         // The wait that names what the session waits on is gathered, and its links asked, once.
@@ -993,7 +995,8 @@ mod two_stacks {
     /// with several. The CONTROL is the put each peer sends after, which the listener's steps read
     /// off its socket and hand out. Turned red by a stack that cannot tell read as one that holds
     /// input (`LinkHolds::Untold` read as `LinkHolds::Something` in `Session::step_asks`), whose
-    /// every step reads every socket, and by a session that asks at each step.
+    /// every step reads every socket, by a session that asks at each step (`ReaderOwn::untold`),
+    /// and by a look that leaves the report to read the rows' dues again (`StepRead::left_us`).
     #[test]
     fn an_idle_step_over_sockets_turns_no_row_and_reads_no_socket() {
         for faces in [1_u8, 4] {
@@ -1014,8 +1017,8 @@ mod two_stacks {
             for (who, engine) in [("listens", all[0]), ("dialled", all[1])] {
                 assert_eq!(
                     idle(&sim, engine),
-                    [0; 3],
-                    "{who}, {faces} peers: rows, reads and asks in {IDLE_STEPS} steps"
+                    [0; 4],
+                    "{who}, {faces} peers: rows, reads, asks and dues in {IDLE_STEPS} steps"
                 );
             }
             let reads = sim.stream_reads();
@@ -1176,8 +1179,8 @@ mod two_stacks {
         );
         assert_eq!(
             idle(&sim, &subject),
-            [0; 3],
-            "rows, reads and asks in {IDLE_STEPS} steps"
+            [0; 4],
+            "rows, reads, asks and dues in {IDLE_STEPS} steps"
         );
         near.put(&[1]);
         settles(&[&subject, &far], Some(&near), "the program's put", || {
