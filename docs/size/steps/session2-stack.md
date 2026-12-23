@@ -501,7 +501,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-1g | every walk of every sink stops before each Request, and one loop for each sink lends them (`walk_lending_requests`), for a link's `Frame`, a member's, a rejoined message, a lean batch, a frame stepped over and a kept Request; a `Frame` is walked first and enters the loop only at a Request (`walk_frame`); a full room's last id out of line | `lend_left_request`, `lend_member_request`, `UnitReader` with its two readers, `EventSink::hands_requests_apart` and the walk that lent in place | nostd -608, pdef -1,216, api -1,152, ship -1,760 **M** over main `4b5e47a8740`; session 2 9,176 to 8,968 **M** |
 | S2Q-2a | ST-8g: the pin's room a chunk of 8, no more than the most rows of a kind; a walk that fills it fenced at the last entity id handed out then, so its later pins reach the rows its first pin saw, as zenoh-pico's list taken under its lock; an aggregate's holders pinned a room at a time | the room of every row of a kind in each delivery's frame (808 to 80 B); `hand_routed_sample`'s one room for every holder | stack about -726 **E**, images +16 to +64 **E** |
 | S2Q-2b | the key read where the lent record holds it | the key's room in `DirectSink::request` | stack about -210 **E** |
-| S2Q-3 | ST-8h, as section 9.1 has it: a get's call, the reply to the session's own get, the query's one record, the walk's hand kept where it is made | a get's call in `call_pinned`; the own get's reply in `send_reply`; `run_peer_queryable`'s copy of the record with its link's peer; the walk's hand moved out of `walk_beside` | -900 **E** |
+| S2Q-3 | ST-8h, as section 9.1 has it: a get's call, the reply to the session's own get, the query's one record, the walk's hand kept where it is made | a get's call in `call_pinned`; the own get's reply in `send_reply`; `run_peer_queryable`'s copy of the record with its link's peer; the walk's hand moved out of `walk_beside` | session 2 8,968 to 7,864 **M**, the images not measured yet |
 | S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry: the join, the dial's bound, the bring-up | open -2,432, recovery -2,392 **M** |
 | S2Q-5 | a dial hands the program its endpoint's own text, as zenoh-pico's open takes its locator's | the address written again under the dial (`begin_at`'s text for a dial, with the host library's `inet_ntop` under it) | about -2,328 |
 
@@ -641,3 +641,14 @@ lies whole in the frame or in the peer's table needs none, so a body with the ro
 that is joined or is the session's own alias, would lower the frame for the others. It would leave
 the joined key's chain as deep as now, and a call deeper: it lowers what the scene reads, not the
 bound. S2Q-2b is decided on that ground, with the reading of S2Q-3 in hand.
+
+Read at `c3009ee8b0d` against main `4b5e47a8740` **M**, S2Q-1g, S2Q-4 and the receive note's rxs-W3 in it:
+session 2's peak is 7,864 B, 1,104 under the 8,968 of S2Q-4 and 1,036 under the target; session 1's is
+6,440 as it was. The target of the stack is met without S2Q-2b, whose one ground left is the
+bytes of `lend_view` of a Request in nostd (section 4.0.1): it is decided with the four images of
+this step, which are not measured yet.
+
+A receive reads +29 instructions at each of its three sizes. rxs-W3 with one-read's step 4a costs
+it 116 at 8 bytes (`rx-session.md` section 2.4), S2Q-1g gives 11 back and S2Q-4 moves none, so S2Q-3 is left
+about 76 under them. That is a difference of readings made at other tips and not a reading of
+S2Q-3 alone. The 116 are owed by IDLE-1, whose step gathers no wait where its link holds input.
