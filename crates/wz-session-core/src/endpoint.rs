@@ -425,7 +425,7 @@ impl core::fmt::Display for ShownEndpoint<'_> {
             let Some(at) = rest.find(['?', '#', ';']) else {
                 return f.write_str(rest);
             };
-            let (shown, after) = rest.split_at(at + 1);
+            let (shown, after) = rest.split_at(at.saturating_add(1));
             f.write_str(shown)?;
             rest = after;
         }

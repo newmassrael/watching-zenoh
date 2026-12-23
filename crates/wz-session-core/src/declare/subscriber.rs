@@ -1569,13 +1569,19 @@ mod tests {
         );
         assert_eq!(*ids.lock().unwrap(), vec![8, 7], "CONTROL: the bare id");
 
-        // An entity declared under two ids is told gone under the first, with its key.
+        // An entity declared under two ids is told gone under the first, with its key, where the
+        // build tells one entity once; without `declaration-repeats-once` each id is an entity of
+        // its own, as zenoh-pico's session holds a declaration by its id, told gone under it.
         told.lock().unwrap().clear();
         reg.dispatch_declare(&declare(1, "home/door"), &HashMap::new());
         reg.dispatch_declare(&declare(2, "home/door"), &HashMap::new());
         reg.dispatch_declare(&undeclare(2), &HashMap::new());
         reg.dispatch_declare(&undeclare(1), &HashMap::new());
-        assert_eq!(*told.lock().unwrap(), vec![(1, "home/door".to_string())]);
+        #[cfg(feature = "declaration-repeats-once")]
+        let gone = vec![(1, "home/door".to_string())];
+        #[cfg(not(feature = "declaration-repeats-once"))]
+        let gone = vec![(2, "home/door".to_string()), (1, "home/door".to_string())];
+        assert_eq!(*told.lock().unwrap(), gone);
     }
 
     /// The same keyexpr under another id after a withdrawal is news again.
