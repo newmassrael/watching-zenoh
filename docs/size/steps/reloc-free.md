@@ -289,7 +289,7 @@ written one, member by member.
 Deleted: the walk's `&'static [Member]` and `&'static Member`, and every `Member` and `&str` the
 image held for it.
 
-#### 3.4.2 The names left (RL-4b)
+#### 3.4.2 The names left (RL-4b, RL-4c)
 
 Read on the shared library of main `8a91d32cad`, 272 B of `.data.rel.ro` in four places.
 
@@ -298,6 +298,9 @@ Read on the shared library of main `8a91d32cad`, 272 B of `.data.rel.ro` in four
   of a constant. The reader takes the row's fields. A `WordKey` is read the same way, and its words
   are one text.
 - **The path tasks** (48 B). Each kind's name is handed where the tasks of that kind are made.
+- **The profiles** (416 B on `95561a512da`, RL-4c). `PROFILES` held each profile's id by its address beside its
+  values. A profile holds its place in the table and its values, and `Profile::id` reads the ids'
+  one text by that place.
 - **Two lent texts** (32 B). A `&str` constant lent to a log line is a constant holding an address:
   one is formatted, the other copied to a local first.
 - **Deleted.** `Role::ALL`, the table `KINDS`, the readers that took a key's row by its address,
@@ -317,9 +320,28 @@ Read on the shared library of main `f296cfbac0f`: 18 records of the pico doors (
 - **The pools.** A kind's `RowShape` held the address of its drop. The drop is `RowKind::DROP`,
   handed by the typed table to the three operations that drop rows; the shape is plain values, and
   still says in its layout word whether the item is dropped.
-- **The option defaults** (`*_DEFAULTS`) are in no table of that library: their one writer takes a
-  row's fields by value there. They are left as they are.
+- **The option defaults** (`*_DEFAULTS`) are read by RL-20 (3.5.1). They were taken to be in no
+  table of that library; a count by symbol and relocation finds 24 there.
 - **Deleted.** `AskOf` with its two function fields, the reference in `Declare::Entity`, the function in `Declare::Written`, `RowShape::drop` and `row_pool::drop_item`.
+
+#### 3.5.1 The option defaults (RL-20)
+
+Read on the shared library of `95561a512da` by symbol and relocation: 24 rows of 40 B in
+`.data.rel.ro`, 960 B, each with one relocation, 576 B of `.rela.dyn`. A row held the struct's size,
+its least size and a slice of its bytes, so the address of bytes that lay in `.rodata`.
+
+The three lengths are 16 bits each and the bytes follow them in the same constant (`Laid`). A door
+hands the writer the row's place, which the code makes, and the writer reads the length of the bytes
+from the row. The writer is one body still, and it is handed one word as before.
+
+| | `.data.rel.ro` | `.rela.dyn` | `.rodata` |
+|---|---:|---:|---:|
+| estimate | -960 | -576 | +144 |
+
+Eleven of the rows are in the cell both libraries are judged in, 440 B of it. Not measured yet.
+
+**Deleted.** `Defaults` with its slice, `Defaults::of`, `Defaults::sized` and the `image!` the doors
+wrapped their sets in: a row is made by `defaults!` alone.
 
 ### 3.6 Many-method traits (RL-8)
 
@@ -464,6 +486,26 @@ Read on a disassembly of the shared library at `5ebc` and its `.data.rel.ro` at 
 generator writes it. The ask to the generator's owner: lay both inline in the admission (the
 identities are at most a few, the rules one per chain), so the generated static holds no address.
 No wz body changes for it here.
+
+#### 3.7.1 The site of a chain as a number
+
+A chain's site holds two names, its codec's and its field's, so its table holds their addresses:
+1,424 B of `.data.rel.ro` in 30 tables and their rules. The generator's next form holds a site as one
+32-bit digest of the two names and keeps the names in a text an image holds only where it asks
+for them (`site_names`). What changes here with the pin that carries it:
+
+| shape | places | what the place becomes |
+|---|---|---|
+| `ChainSite { codec, field }` written by hand | none; the 32 files that write one are generated | generated again |
+| `site.codec`, `site.field` read | `ext_admit/chain.rs` `carrier_of`, which matches `site.codec` against thirteen names | a match of `site` against the generated constant of each codec, `PUSH_EXTENSIONS_SITE` and so on, each arm under its codec's feature |
+| `ChainSiteRule::new(&site, ..)`, a `ChainTables` or a `SetBody` by hand | none | |
+| a site taken and passed on | `ext_admit/chain.rs` `show`, `refuses`, `take`, two `ChainHook::entry`; `wz-codecs` `Observer` | nothing: a site is taken by value already |
+
+Each of the thirteen codecs has one chain, `extensions`, so a match on the site says what the match
+on the codec's name says. No place writes a site's names for a reader, so no image asks for them and
+the text of the names is in none: `carrier_of` is in the packaged library (`ext-body-rules`), and it
+compares numbers. The views it is shown are read apart from one another, so the sites it tells apart
+are held apart beside it by `chains_apart`, over the `_CHAINS_MET` of each codec it names.
 
 ### 3.8 Process-wide state (RL-6)
 

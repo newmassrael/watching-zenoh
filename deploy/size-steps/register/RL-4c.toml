@@ -1,0 +1,16 @@
+title = "a profile by its place in the table, its id in one text"
+design = "docs/size/steps/reloc-free.md"
+section = "3.4.2"
+status = "branch"
+branch = "rl20-1224"
+change = "I6d2a5fcba0c43055691eaa5124aed08ff221b478"
+families = ["rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library of 95561a512da, .data.rel.ro. Not measured yet, the four images
+# neither.
+estimate = [0, 416]
+deletes = [
+    "Profile::id as a field, the address of a text",
+]
+after = ["RL-4b"]
