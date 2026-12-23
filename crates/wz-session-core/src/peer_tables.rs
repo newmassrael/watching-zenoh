@@ -840,7 +840,7 @@ pub const fn first_pool_bytes(rounds: u16) -> usize {
             if let Some(shape) = peer_shape(place) {
                 bytes = bytes.saturating_add(shape.first_bytes(rounds, first_of(place)));
             }
-            place += 1;
+            place = place.saturating_add(1);
         }
         bytes
     }

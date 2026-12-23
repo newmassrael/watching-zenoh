@@ -230,9 +230,10 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
 }
 
 /// The application's rows lie at the end of the block, past every row of the arena, and the open
-/// writes none of them, so what it writes lies together ahead of them; a declaration then writes a
-/// row there. Turned red by an open that lends the application's half its rows anywhere else, that
-/// writes among them, or that zeroes them.
+/// writes none of them, so what it writes lies together ahead of them; the declarations write their
+/// rows there, past the first ones of a build that lays those together in the arena. Turned red by an
+/// open that lends the application's half its rows anywhere else, that writes among them, or that
+/// zeroes them, and by a first declaration that writes a page of its table's own.
 #[test]
 fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
     use super::CatchAll;
@@ -271,9 +272,19 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
     };
     assert_eq!(written(), 0, "the open wrote among the application's rows");
     let dropped = Arc::new(AtomicUsize::new(0));
-    super::entity_tables::declare_subscriber(&engine, "demo/a", &dropped)
-        .expect("a free row for the subscriber");
+    let declare = |key: &str| {
+        super::entity_tables::declare_subscriber(&engine, key, &dropped)
+            .expect("a free row for the subscriber");
+    };
+    declare("demo/a");
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    assert_eq!(written(), 0, "the first row lies with the other tables'");
+    #[cfg(not(all(feature = "host-pages", not(wz_on_use))))]
     assert!(written() > 0, "the declaration's row lies there");
+    for key in ["demo/b", "demo/c", "demo/d", "demo/e"] {
+        declare(key);
+    }
+    assert!(written() > 0, "the later rows lie there");
 }
 
 /// The rows a session reports of its memory are the parts of the block its open took: they add up to
