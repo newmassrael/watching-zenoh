@@ -1,0 +1,11 @@
+title = "the faces a get reaches kept ahead, written where routes change, walked by the get"
+design = "docs/size/steps/get.md"
+section = "10.2.2"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+# Step of GET for the register: faces_reached is 71 Ir a get (asking side), 43 of them the walk
+# of the up wires judged against the reach at each get; the set moves only with a declaration or
+# a face, so it is written there and the get reads it, at most 30, a set of one face walked once.
+deletes = ["faces_reached's walk of every up wire at each get"]

@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R5033 (no register item) -- the DLL lanes of a commit: the lanes of ci.yml that build a crate or
 judge a file the shipped Windows DLL compiles, and what this clone's own runs judged of them
-(docs/design/capi-library-shipping.md section 8).
+(docs/design/capi-library-build.md section 8).
 
 A repository that pins wz and ships its DLL moves its pin to a commit whose DLL lanes hold fewer
 reds than the pinned commit's, a lane not judged counted as a red; all green is where that ends. Which lanes are the DLL's is not

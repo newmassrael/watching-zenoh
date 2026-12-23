@@ -1799,7 +1799,7 @@ fn issue_get<E: SubscriberHost>(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(query),
+            wz_capi_port::GetOf::Query(*query),
         ),
         None,
         callback,

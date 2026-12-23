@@ -1108,6 +1108,32 @@ impl LinkKeys {
     pub const fn has(self, key: LinkKey) -> bool {
         self.0 & (1 << key as u64) != 0
     }
+
+    /// The set as its bits, the form a type keeps it in ([`PickedWords`]).
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// How many keys the set holds.
+    pub const fn count(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// How many keys of the set come before `key`: its row among them ([`PickedWords`]).
+    pub const fn rank(self, key: LinkKey) -> usize {
+        (self.0 & (1u64 << key as u64).wrapping_sub(1)).count_ones() as usize
+    }
+
+    /// Every key the build reads ([`LinkKey::TABLE`]).
+    pub const BUILT: Self = {
+        let mut keys = Self::NONE;
+        let mut rows: &[LinkKey] = &LinkKey::TABLE;
+        while let [key, rest @ ..] = rows {
+            keys = keys.with(*key);
+            rows = rest;
+        }
+        keys
+    };
 }
 
 /// The keys a link's statement reads of its endpoint (`link-settings`): its batch and whether it
@@ -1323,24 +1349,124 @@ impl crate::policy::EndpointPairRule {
     }
 }
 
-/// The raw value the walk took of each key read, as written: a reader that reads a key by rules of
-/// its own (a group's `join` list, its `bind` address) reads it from here.
+/// The raw value a walk took of each key of the set `KEYS` (the bits of a [`LinkKeys`]), as
+/// written, each at its row among the keys of the set ([`LinkKeys::rank`]); `N` is the count of
+/// the set. A reader that reads a key by rules of its own (a group's `join` list, its `bind`
+/// address) reads it from here. A reading of every key keeps the set of every key the build
+/// reads ([`LinkWords`]); a reader of a few keys keeps those alone ([`read_link_words`]), so its
+/// frame holds room for those alone. The set is a constant of the type, so a key's row is one too
+/// where the key is: a read of a word is a load. Either is written by the one walk
+/// ([`walk_pairs`]) and its rows read by one body (`rows_of`), each given the set and the words
+/// as a run of any length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkWords<'a>([Option<&'a str>; LinkKey::BUILT]);
+pub struct PickedWords<'a, const KEYS: u64, const N: usize> {
+    words: [Option<&'a str>; N],
+}
 
-impl Default for LinkWords<'_> {
+/// The words of every key the build reads: what a reading of every key keeps
+/// ([`LinkConfigRead::words`]).
+pub type LinkWords<'a> = PickedWords<'a, { LinkKeys::BUILT.bits() }, { LinkKey::BUILT }>;
+
+impl<const KEYS: u64, const N: usize> Default for PickedWords<'_, KEYS, N> {
     fn default() -> Self {
-        Self([None; LinkKey::BUILT])
+        Self::new()
     }
 }
 
-impl<'a> LinkWords<'a> {
-    /// The value taken of `key`, `None` where the span states none, `key` was not read, or the
-    /// build reads no such key.
+impl<'a, const KEYS: u64, const N: usize> PickedWords<'a, KEYS, N> {
+    /// The set of the keys kept.
+    const KEPT: LinkKeys = LinkKeys(KEYS);
+
+    /// No word yet of any key of the set.
+    #[inline]
+    pub const fn new() -> Self {
+        const { assert!(Self::KEPT.count() == N, "a row for each key kept") };
+        Self { words: [None; N] }
+    }
+
+    /// The value taken of `key`, `None` where the span states none, `key` was not read or not
+    /// kept, or the build reads no such key.
     #[inline]
     pub fn get(&self, key: LinkKey) -> Option<&'a str> {
-        LinkKey::slot(key).and_then(|at| self.0.get(at).copied().flatten())
+        if !Self::KEPT.has(key) {
+            return None;
+        }
+        self.words.get(Self::KEPT.rank(key)).copied().flatten()
     }
+
+    /// The values of the keys kept that have a row ([`LinkConfigRead::row`]), and the first
+    /// value, in the table's order, that its row refuses ([`LinkConfigRead::bad`]), which states
+    /// nothing in the row.
+    #[inline]
+    pub fn rows(&self) -> (LinkConfigRow, Option<BadStreamBuffer<'a>>) {
+        rows_of(Self::KEPT, &self.words)
+    }
+
+    /// Where a walk writes the words it takes of the kept keys.
+    #[inline]
+    fn at(&mut self) -> WordsAt<'_, 'a> {
+        WordsAt {
+            keys: Self::KEPT,
+            words: &mut self.words,
+        }
+    }
+}
+
+/// The keys that have a row (`LinkKey::read_into`), in the table's order ([`LinkKey::DECLARED`]),
+/// which is the order the first refusal among them is told in.
+const ROW_KEYS: [LinkKey; 4] = [
+    LinkKey::SoSndbuf,
+    LinkKey::SoRcvbuf,
+    LinkKey::BatchSize,
+    LinkKey::Batching,
+];
+
+/// [`PickedWords::rows`] of the words `words` of the keys `keys`, each at its row among them:
+/// one body for every set kept, which reads the keys that have a row alone.
+#[inline(never)]
+fn rows_of<'a>(
+    keys: LinkKeys,
+    words: &[Option<&'a str>],
+) -> (LinkConfigRow, Option<BadStreamBuffer<'a>>) {
+    let mut row = LinkConfigRow::default();
+    let mut bad = None;
+    for key in ROW_KEYS {
+        let word = if keys.has(key) {
+            words.get(keys.rank(key)).copied().flatten()
+        } else {
+            None
+        };
+        if let Some(Err(refused)) = word.and_then(|value| key.read_into(&mut row, value)) {
+            bad.get_or_insert(refused);
+        }
+    }
+    (row, bad)
+}
+
+/// The one walk of [`read_link_config`] over `config`, keeping the words of the set `KEYS` alone,
+/// each at its row among them, where `N` is their count: for a reader of a few keys of an
+/// endpoint (a link's statement of it), whose frame then holds those and not the reading of
+/// every key.
+#[inline]
+pub fn read_link_words<const KEYS: u64, const N: usize>(
+    config: &str,
+    rule: PairRule,
+) -> PickedWords<'_, KEYS, N> {
+    let mut picked = PickedWords::new();
+    walk_pairs(
+        config,
+        PickedWords::<KEYS, N>::KEPT,
+        rule,
+        Some(picked.at()),
+    );
+    picked
+}
+
+/// Where a walk writes the words it takes ([`walk_pairs`]): each kept key's at its row among
+/// the kept keys, of any count.
+struct WordsAt<'w, 'a> {
+    keys: LinkKeys,
+    words: &'w mut [Option<&'a str>],
 }
 
 /// What [`read_link_config`] read of a span.
@@ -1371,19 +1497,33 @@ pub struct LinkConfigRead<'a> {
 /// pair walked once by `rule`, the value it takes of each key of `keys` kept as written and then
 /// read into the key's member, so a value `rule` does not take is not judged. A pair of a key
 /// outside `keys` is told as left, and a value a key's row refuses as bad, so a caller reads the
-/// whole span by one walk whatever it asks of it. Out of line: one body for every caller.
+/// whole span by one walk whatever it asks of it. Out of line, as the reading it hands back is
+/// made in [`read_link_config_in`]: inlined, each caller would hold the place and its copy, and
+/// the reading's start, in its own frame and its own code. A caller that keeps the reading where
+/// it reads it calls [`read_link_config_in`] itself.
 #[inline(never)]
 pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkConfigRead<'_> {
-    let mut read = LinkConfigRead::default();
-    let extent = walk_pairs(config, keys, rule, Some(&mut read.words));
+    let mut place = core::mem::MaybeUninit::uninit();
+    *read_link_config_in(config, keys, rule, &mut place)
+}
+
+/// [`read_link_config`] of `config` written into `place`, where its caller keeps it: every field
+/// of it the reading's. Out of line, one body for every caller, so no frame of the reading holds
+/// one of its own to hand back.
+#[inline(never)]
+pub fn read_link_config_in<'a, 'p>(
+    config: &'a str,
+    keys: LinkKeys,
+    rule: PairRule,
+    place: &'p mut core::mem::MaybeUninit<LinkConfigRead<'a>>,
+) -> &'p mut LinkConfigRead<'a> {
+    // A reading of every key: the walk keeps the words of every key the build reads.
+    let read = place.write(LinkConfigRead::default());
+    let extent = walk_pairs(config, keys, rule, Some(read.words.at()));
     read.left = extent.left;
     read.malformed = extent.malformed;
     read.taken = extent.taken;
-    for (row, word) in LinkKey::TABLE.iter().zip(&read.words.0) {
-        if let Some(Err(bad)) = word.and_then(|value| row.read_into(&mut read.row, value)) {
-            read.bad.get_or_insert(bad);
-        }
-    }
+    (read.row, read.bad) = read.words.rows();
     read
 }
 
@@ -1408,14 +1548,14 @@ pub fn config_extent(config: &str, keys: LinkKeys, rule: PairRule) -> ConfigExte
 }
 
 /// The one walk of a span's pairs by `rule`, the value taken of each key of `keys` written into
-/// `words` where there are any. Out of line: one body for the reader of the values and the reader
-/// of the extent alike.
+/// `words` where there are any. Out of line: one body for the readers of the values and the
+/// reader of the extent alike.
 #[inline(never)]
 fn walk_pairs<'a>(
     config: &'a str,
     keys: LinkKeys,
     rule: PairRule,
-    mut words: Option<&mut LinkWords<'a>>,
+    mut words: Option<WordsAt<'_, 'a>>,
 ) -> ConfigExtent {
     let mut extent = ConfigExtent::default();
     let stops = rule.unknown == UnknownKey::Stop;
@@ -1460,10 +1600,13 @@ fn walk_pairs<'a>(
             }
             continue;
         };
-        if let Some(word) = words
-            .as_deref_mut()
-            .and_then(|words| words.0.get_mut(at))
-            .filter(|word| word.is_none() || rule.repeated == RepeatedKey::Last)
+        let slot = match (words.as_mut(), LinkKey::TABLE.get(at)) {
+            (Some(kept), Some(key)) if kept.keys.has(*key) => {
+                kept.words.get_mut(kept.keys.rank(*key))
+            }
+            _ => None,
+        };
+        if let Some(word) = slot.filter(|word| word.is_none() || rule.repeated == RepeatedKey::Last)
         {
             *word = Some(value);
         }
@@ -1778,6 +1921,30 @@ mod tests {
         );
         assert_eq!(StreamBuffers::NONE.over(kind), kind);
         assert_eq!(own.over(StreamBuffers::NONE), own);
+    }
+
+    /// A reading written where its caller keeps it is the span's alone, whatever the place held:
+    /// a batch, a refusal and the bytes taken of an earlier span leave nothing behind. Turned red
+    /// by a reading that keeps a value, a refusal or a word of what its place held.
+    #[test]
+    #[cfg(feature = "link-settings")]
+    fn a_reading_written_in_place_is_the_span_s_alone() {
+        use super::{read_link_config, read_link_config_in, LinkKey, PairRule, BATCH_KEYS};
+        use core::mem::MaybeUninit;
+        let earlier = read_link_config("batch_size=x;batching=off", BATCH_KEYS, PairRule::ZENOH);
+        assert!(earlier.bad.is_some());
+        assert!(earlier.row.unbatched);
+        let mut place = MaybeUninit::new(earlier);
+        let read = *read_link_config_in("batch_size=512", BATCH_KEYS, PairRule::ZENOH, &mut place);
+        assert_eq!((read.row.batch, read.row.unbatched), (Some(512), false));
+        assert_eq!(read.bad, None);
+        assert_eq!(read.words.get(LinkKey::Batching), None);
+        assert_eq!(read.words.get(LinkKey::BatchSize), Some("512"));
+        assert_eq!((read.left, read.malformed, read.taken), (false, false, 14));
+        assert_eq!(
+            read,
+            read_link_config("batch_size=512", BATCH_KEYS, PairRule::ZENOH)
+        );
     }
 
     /// A link's span is read in one walk by upstream's rule: the first value of each key of the set
@@ -2286,6 +2453,45 @@ mod tests {
     /// The reader takes the path, the first `file_mask` of the config span (never of the
     /// metadata) and the metadata apart. Turned red by a reader that reads the mask out of the
     /// metadata, takes the last of two, or keeps a separator in the path.
+    /// A reading of a few keys keeps the word of each at its row among them, as a reading of every
+    /// key takes it (the last of a key given twice where the rule takes the last), none of a key
+    /// it was not asked for, and reads their row alike. Turned red by a word written at its key's
+    /// row of the build's table rather than at its row among the keys kept (`walk_pairs`), which the
+    /// few rows have no room for.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_reading_of_a_few_keys_keeps_their_words_alone() {
+        use super::{read_link_config, read_link_words, LinkKey, PairRule, BATCH_KEYS, RETRY_KEYS};
+        const KEYS: u64 = BATCH_KEYS.and(RETRY_KEYS).bits();
+        let keys = BATCH_KEYS.and(RETRY_KEYS);
+        let config =
+            "batch_size=512;retry_period_max_ms=9;retry_period_init_ms=5;batching=off;batch_size=1024";
+        for rule in [PairRule::PICO, PairRule::ZENOH] {
+            let picked = read_link_words::<KEYS, 5>(config, rule);
+            let whole = read_link_config(config, keys, rule);
+            for key in [
+                LinkKey::BatchSize,
+                LinkKey::Batching,
+                LinkKey::RetryPeriodInitMs,
+                LinkKey::RetryPeriodMaxMs,
+                LinkKey::RetryPeriodIncreaseFactor,
+            ] {
+                assert_eq!(picked.get(key), whole.words.get(key), "{key:?}");
+            }
+            assert_eq!(picked.get(LinkKey::SoSndbuf), None, "a key not asked for");
+            assert_eq!(picked.rows(), (whole.row, whole.bad));
+        }
+        let picked = read_link_words::<KEYS, 5>(config, PairRule::PICO);
+        assert_eq!(
+            (
+                picked.get(LinkKey::BatchSize),
+                picked.get(LinkKey::RetryPeriodInitMs)
+            ),
+            (Some("1024"), Some("5")),
+            "CONTROL: the words were taken, the last of a key given twice"
+        );
+    }
+
     #[test]
     fn the_unixpipe_reader_takes_the_path_mask_and_metadata_apart() {
         assert_eq!(

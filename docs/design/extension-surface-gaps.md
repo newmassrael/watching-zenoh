@@ -34,7 +34,7 @@ lost counts): every file of `docs/design/`, `docs/c-abi-*.md`, `docs/c-abi-migra
 | D dispatcher event and callback capacity, refuse and count | (2) | no: `link-dispatch` not in the profile | `dispatch.rs:151` fixes `Block` | `link-paths.md` 4 | under `link-dispatch` | small-medium, ABI +1 |
 | E1 publisher's admission retry of a BLOCK put, microsecond interval | (1) | yes (`publish-retry`) | `zext_retry_t` (`publication.h:370-396`) | `zext-publication-options.md` | none | none |
 | E2 per-link history gate of a publisher, drop while closed | (1) | yes (`link-history-gate`) | `memory.h:813`, `link_gate.rs:15`, `engine/history_gates.rs` | `entity-link-sets.md` 4 (188-195) | none | a test (groups not gated) |
-| F locality ANY in entity and publisher settings | (1) in wz | no: `local-subscriber`, `local-queryable`, `entity-settings` not in the profile | `entity_settings.rs:142-143`, `publisher_settings.rs:219` | `behaviour-capabilities-as-policies.md` Q2, `release-proof-pico-windows.md` 9.1 | none; owner ruling needed | profile lines + size; code small |
+| F locality ANY in entity and publisher settings | (1) in wz | no: `local-subscriber`, `local-queryable`, `entity-settings` not in the profile | `entity_settings.rs:142-143`, `publisher_settings.rs:219` | `behaviour-capabilities-as-policies.md` Q2, `pico-windows-proof.md` 9.1 | none; owner ruling needed | profile lines + size; code small |
 | G metadata member off without erasing it | (2) | yes (`publisher-metadata`) | `publication.h:792` | `entity-settings-between-declarations.md` 2 | under `publisher-metadata` | small, ABI +1 |
 | H1 group as a write target | (1) | yes | link set slot 32 + k (`links.h:91-100`), `ZEXT_WRITE_FALLBACK_GROUP` (`publication.h:288`) | `entity-link-sets.md` 4.2, `entity-node-sets.md` F4 | none | none |
 | H2 send to the reachable part of a set | (1) | yes | `ZEXT_TARGETS_REACHED` (`publication.h:299`) | `zext-publication-options.md` 8.1 | none | none |
@@ -181,7 +181,7 @@ them the door answers `ZEXT_ERR_UNSUPPORTED`
 (`crates/wz-capi-pico/src/entity_settings.rs:89`, `:142-143`;
 `crates/wz-capi-pico/src/publisher_settings.rs:219`). The host profile turns on none of
 `local-subscriber`, `local-queryable` and `entity-settings`: the first two by the owner's
-delegated ruling of 2026-12-03 (`docs/release-proof-pico-windows.md` section 9.1, rows
+delegated ruling of 2026-12-03 (`docs/pico-windows-proof.md` section 9.1, rows
 `local-queryable` and `local-subscriber`), because pico's switch of the same name adds
 `allowed_origin` / `allowed_destination` to option structs a program allocates.
 

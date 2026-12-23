@@ -364,7 +364,7 @@ at C6a's measured tip; AX-2b starts after C6a and after C8's record walk, whose 
 
 `docs/c-abi-migration/arch-api-mcast.md` (2026-12-09) read this plane by body (wz 61,452 against
 13,010) and gave MC-1 to MC-3; `docs/design/api-one-body-per-job.md` 3.4 gives S-D D1 to D5 and
-`docs/design/d2-multicast-one-transport.md` the transport common. This reading adds two things to those:
+`docs/design/multicast-one-transport.md` the transport common. This reading adds two things to those:
 11,048 B of the plane's increment lie in the session job (the group's look, step and join in the
 engine), and the group's arms inside the turn bodies of section 4.1 are counted under AX-1, not
 here; AX-1a's lines move 2,778 B of the turn bodies' growth into this plane. No new step.
@@ -475,7 +475,7 @@ keeps beyond it, and none is large.
    door's marshal again in the call of its queryable (`call_pinned`'s growth, 3,923 B), and copied
    once more when kept (`keep_copy`, `RowCall::keep`), where zenoh-pico's one `_z_query_t` is
    lent to the callback and moved by a take (`vendor/zenoh-pico/src/session/queryable.c` @
-   `z_result_t _z_trigger_queryables(`). A2's record hand and `docs/design/d3-one-call-path.md` 2.6's door
+   `z_result_t _z_trigger_queryables(`). A2's record hand and `docs/design/one-call-path.md` 2.6's door
    (the door's copies were 7,203 B in D3's reading).
 3. *The get's life in several holders*, +20,388 B. The row made and its legs written (`get_on`,
    `hold_leg`, 12,072 B), its replies admitted, held and handed out after the lock (`admit_to`,
@@ -576,7 +576,7 @@ subscriber's two machines first, then the publisher's second door, then the cach
 | AX-2a' | `engine::owed`, `engine::parked`, `RowSend::refused`, the `Unsent` Final | nr-tests-1209b, nrt-read-on, nrt-size-head (owed, parked, kept), redc1cc-1209 and opcost-1209 (engine) | those three nr lanes landed, then a reading of their tip |
 | AX-2b | `lent_request`, `lent_response`, `network_message`, `query::in_place`, `reply::in_place` | codecone-k3a (one layout for every message), m2b2-1209 (lent_response, network_message, the reply's marshal), handlegen2-1209 (get and query doors) | codecone-k3a and m2b2-1209 landed |
 | (A4, H3) | `get_on`, `hold_leg`, `hand_ended_gets`, `retire_gets_by`, `admit_to`, `HeldReply` (section 4.5 (c) 3) | U6 | as `docs/design/api-one-body-per-job.md` states |
-| (A2, D3 2.5 and 2.6) | `DirectSink::request` and `response`, `call_pinned`, the doors' `keep_copy`, `QueryMarshal`, `QueryResponder` (section 4.5 (c) 2 and 4) | D3, handlegen2-1209 (get and query doors) | as `docs/design/d3-one-call-path.md` states |
+| (A2, D3 2.5 and 2.6) | `DirectSink::request` and `response`, `call_pinned`, the doors' `keep_copy`, `QueryMarshal`, `QueryResponder` (section 4.5 (c) 2 and 4) | D3, handlegen2-1209 (get and query doors) | as `docs/design/one-call-path.md` states |
 | AX-2c | `reply_row`, `stage_reply`, `Session::answer`, `SessionLinkActions::send_reply_parts`, `MulticastReplySink`, `StageReplies` | D3 (its reply door), the AX-2a' lanes (the Final's order) | D3 2.6 landed |
 | (MC, S-D, D2) | the group's open, walk, look and send | mcumem-s2-1209 (group), demand-1209 (group), nr-c1bzr2-1209 and winscout-1209 (the POSIX group socket) | as those notes state |
 | AX-4 | `fan_out_unheld`'s after-take legs (`legs_after_take`, `fan_out_after_take`, `waiting_on`), the send lock's keep (`kept.rs`) | nrt-size-head (the keep's one body), opcost-1209 (send place, put), S3-1 of this lane | nrt-size-head and S3-1 landed |

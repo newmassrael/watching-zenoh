@@ -55,7 +55,7 @@ fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetFate)> {
 }
 
 /// A standing query asked for the owner `owner` names, its row filled as an engine fills one
-/// (`GetSlot::asked_for`), its callback `owner` too.
+/// (`GetSlot::fill`), its callback `owner` too.
 fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
     tables
         .reserve_get(PendingGetAsk {
@@ -66,8 +66,13 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
             told: DeadlineTold::Reply,
         })
         .unwrap()
-        .asked_for(Some(GetsOwner::of_filter(owner)))
-        .fill(owner, false)
+        .fill(
+            owner,
+            false,
+            Some(GetsOwner::of_filter(owner)),
+            #[cfg(feature = "pubsub-ts-stack")]
+            None,
+        )
         .0
         .handle
 }
@@ -4245,7 +4250,13 @@ fn a_filled_get_is_the_row_its_request_finds() {
         })
         .unwrap();
     let reserved = slot.begun();
-    let (begun, row) = slot.fill(7, false);
+    let (begun, row) = slot.fill(
+        7,
+        false,
+        None,
+        #[cfg(feature = "pubsub-ts-stack")]
+        None,
+    );
     assert_eq!(begun, reserved, "the get is what its reservation named");
     let handed: *const _ = row;
     let (found, kept) = tables.pending_get(begun.request()).unwrap();

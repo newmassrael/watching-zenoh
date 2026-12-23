@@ -223,7 +223,7 @@ under `handshake-cookie = fixed`, zenoh-pico's acceptor, and `concurrent-reads` 
 multi-threaded arm alone, which it implies. Because the profile has `config-policy` and
 `config-document`, rule 3 does not turn them on. It leaves out `face-send-places`, a choice of the
 build; and `local-subscriber`, `local-queryable` and `multicast-declarations`, which
-map switches of zenoh-pico's that the generated `config.h` states (`docs/release-proof-pico-windows.md`
+map switches of zenoh-pico's that the generated `config.h` states (`docs/pico-windows-proof.md`
 section 9.1 gives each reason).
 
 A new profile `extended` states every policy of section 3 on and every other policy as

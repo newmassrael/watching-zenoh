@@ -901,7 +901,7 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # Layer C1pl, in a job of its own: a repository that pins wz builds the pico C library under its
-  # own name by reference to wz's build (examples/pinned-library, docs/design/capi-library-shipping.md
+  # own name by reference to wz's build (examples/pinned-library, docs/design/capi-library-build.md
   # section 5.6). Four release builds of the library (wz's own, the fixture's from a path pin and from
   # a git source, and the fixture checked out in another directory, held to the bytes of the first),
   # which the capability-cost shards, each near its budget, have no room for. The

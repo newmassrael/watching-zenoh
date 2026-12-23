@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The callbacks an ABI hands its session, typed by the ABI (`docs/design/d3-one-call-path.md`,
+//! The callbacks an ABI hands its session, typed by the ABI (`docs/design/one-call-path.md`,
 //! section 6.3). A row of the session's tables holds the ABI's own callback, and a delivery calls
 //! it as a function item: the one call through a pointer left is the program's own function, as in
 //! zenoh-pico (`vendor/zenoh-pico/src/session/subscription.c` @

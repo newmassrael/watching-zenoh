@@ -3,7 +3,7 @@
 Status: in progress, 2026-12-07.
 
 The typed copies of the session's tables made one untyped body each: step 3 of `plan.md` section
-5.2's U1 and K of `docs/design/u1-one-session-core.md`, in the session core's storage files
+5.2's U1 and K of `docs/design/one-session-core.md`, in the session core's storage files
 (`bounded.rs`, `slot_map.rs`, `row_pool.rs`, `id_map.rs`, `key_arena.rs`). The figures of each
 family are the size gate's, `deploy/inline_copies.json` (case `pico-api-coop-nostd`).
 
@@ -75,7 +75,7 @@ fall.
 What is not a step here: the per-policy forms of the peers' id tables (`FixedIdMap` in a region,
 `CountedIdMap` on use) onto the chain table is rowstore's RS4 and RS5, which rowstore read as adding pool
 code to the client that links none; and the entity tables' merge into one store with the kind as data
-is entity-machine's E3. Both are named in `docs/design/u1-one-session-core.md` section 6.
+is entity-machine's E3. Both are named in `docs/design/one-session-core.md` section 6.
 
 Not a step either: erasing the cooperative engine's link type at the link boundary, so that its job
 bodies are made once. A build of the C API links one engine type: read on 2026-12-06, every engine

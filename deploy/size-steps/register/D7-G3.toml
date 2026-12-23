@@ -1,5 +1,5 @@
 title = "the interest and the response final laid out from their parts"
-design = "docs/design/d7-one-body-helpers.md"
+design = "docs/design/one-body-helpers.md"
 section = "12.8"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]

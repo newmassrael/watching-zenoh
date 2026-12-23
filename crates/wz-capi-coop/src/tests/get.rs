@@ -204,7 +204,7 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&opts.ask()),
+            wz_capi_port::GetOf::Query(opts.ask()),
         ),
         token,
         callback,
@@ -301,7 +301,7 @@ fn a_get_is_answered_and_ends_with_its_final() {
             &wz_capi_port::GetOrder::plain(
                 "demo/g/a",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&remote_get().ask()),
+                wz_capi_port::GetOf::Query(remote_get().ask()),
             ),
             None, // SAFETY: the context is leaked, and the session it names outlives the leg's calls.
             unsafe { ReplyCallback::raw(read_inside, context, Some(inside_ended)) },
@@ -488,7 +488,7 @@ fn an_order_is_refused_by_the_life_of_its_session() {
         let order = wz_capi_port::GetOrder {
             keyexpr: "demo/g/a",
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&query),
+            of: wz_capi_port::GetOf::Query(query),
             links: wz_session_core::link_restriction::LinkRestriction::Any,
             filter: None,
         };
@@ -1555,7 +1555,7 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&query),
+            wz_capi_port::GetOf::Query(query),
         ),
         None,
         callback,
@@ -2051,7 +2051,7 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
                 &wz_capi_port::GetOrder::plain(
                     "demo/g/a",
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&opts.ask()),
+                    wz_capi_port::GetOf::Query(opts.ask()),
                 ),
                 // SAFETY: the token outlives the get, whose link its cancel waits for below.
                 Some(unsafe { TokenRef::placed(&token) }),
@@ -2103,7 +2103,7 @@ fn a_get_that_accepts_any_key_allocates_nothing() {
                 &wz_capi_port::GetOrder::plain(
                     "demo/g/a",
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&opts.ask()),
+                    wz_capi_port::GetOf::Query(opts.ask()),
                 ),
                 None, // SAFETY: the counter is a static, which outlives every get.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
@@ -2777,7 +2777,7 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&opts.ask()),
+            wz_capi_port::GetOf::Query(opts.ask()),
         ),
         token,
         callback,

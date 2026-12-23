@@ -13,7 +13,7 @@ The owner's release criteria of 2026-11-23 for the Windows DLL (no_std, no heap 
 os-host, the one library of the package profile host-peer-ext-admin, and its single-threaded arm
 host-peer-ext-admin-st, the release's second library) ask for a run of every zenoh-pico
 feature on that DLL and production evidence for every door zenoh-pico does not have.
-`docs/release-proof-pico-windows.md` is the ledger of that evidence: for every public function,
+`docs/pico-windows-proof.md` is the ledger of that evidence: for every public function,
 build switch, example and test of zenoh-pico at the pin, and every `zext_*` door, the lanes that
 run it and whether one of them runs the release form. This gate keeps the ledger from saying more
 than the tree does:
@@ -76,7 +76,7 @@ import upstream_switch_map as usm  # noqa: E402  the one reader of zenoh-pico's 
 import wz_config  # noqa: E402  the declaration, whose rows say which switches Windows' port has not
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LEDGER = ROOT / "docs" / "release-proof-pico-windows.md"
+LEDGER = ROOT / "docs" / "pico-windows-proof.md"
 PICO = ROOT / "vendor" / "zenoh-pico"
 EXT = ROOT / "crates" / "wz-capi-core" / "include" / "zext.h"
 # The headers beside zext.h that declare doors a release library exports too, which zext.h does not
