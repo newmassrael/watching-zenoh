@@ -19583,6 +19583,13 @@ layer_c2_cargo_clippy() {
     _runci_leg clippy-session-core-token-group -- \
         _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --quiet -- -D warnings
     _runci_leg zephyr-images-clippy -- _c2_zephyr_images
+    # The fixed-memory node as a member of a group, a form no other lane builds.
+    _runci_leg host-slot-node-group-clippy -- cargo clippy --locked --quiet \
+        --manifest-path deploy/host-slot-node/Cargo.toml --features multicast -- -D warnings
+    # The Windows serial line and its tests, which no Linux build compiles. A lint links nothing, so
+    # it needs the target's standard library alone, which rust-toolchain.toml names.
+    _runci_leg windows-serial-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --features serial --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
