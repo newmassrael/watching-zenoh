@@ -47,6 +47,6 @@ fn a_document_read_and_dropped_leaves_no_secret() {
 #[test]
 fn a_list_taken_apart_keeps_its_texts() {
     let texts = EndpointTexts::from(vec![String::from("tcp/h:1"), String::from("udp/h:2")]);
-    assert_eq!(texts.clone().into_iter().collect::<Vec<_>>(), texts);
+    assert_eq!(texts, texts.clone().into_iter().collect::<Vec<_>>());
     assert_eq!(Vec::<String>::from(texts), ["tcp/h:1", "udp/h:2"]);
 }

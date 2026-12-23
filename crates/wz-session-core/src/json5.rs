@@ -809,7 +809,7 @@ mod tests {
     /// escape that spells more bytes than it is written in, or a text that is given no room first.
     #[test]
     fn a_decoded_text_never_outgrows_its_room() {
-        for raw in [r"\n\n\n\n\n\n\n\n\n\n", r"\u00e9\u20ac\x41\0", "a\\\nb", ""] {
+        for raw in [r"\n\n\n\n\n\n\n\n\n\n", r"\u00e9\u20ac\t\\", "a\\\nb", ""] {
             let read = parse(&alloc::format!("\"{raw}\"")).unwrap();
             let Json5Value::String(text) = read else {
                 panic!("a string")

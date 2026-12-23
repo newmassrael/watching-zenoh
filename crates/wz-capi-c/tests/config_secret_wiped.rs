@@ -23,6 +23,12 @@ static GLOBAL: FreedSecrets = FreedSecrets;
 
 const SECRETS: &[&[u8]] = &[b"0badc0de-key", b"0badc0de-word"];
 
+/// A place no config is written in yet.
+fn place() -> z_owned_config_t {
+    // SAFETY: a config's place is plain bytes, and all zeros is one of no config.
+    unsafe { std::mem::zeroed() }
+}
+
 fn insert(config: &mut z_owned_config_t, key: &CStr, value: &CStr) {
     // SAFETY: a live config, and two NUL-terminated texts.
     let code =
@@ -40,7 +46,7 @@ fn end(mut config: z_owned_config_t) {
 #[test]
 fn a_config_leaves_no_secret() {
     let left = left_by(SECRETS, || {
-        let mut config = z_owned_config_t::null_value();
+        let mut config = place();
         // SAFETY: a place for one config.
         assert_eq!(unsafe { z_config_default(&mut config) }, Z_OK);
         let connect = c"connect/endpoints";
@@ -51,7 +57,7 @@ fn a_config_leaves_no_secret() {
         );
         let password = c"{ user: 'u', password: '0badc0de-word' }";
         insert(&mut config, c"transport/auth/usrpwd", password);
-        let mut copy = z_owned_config_t::null_value();
+        let mut copy = place();
         // SAFETY: a place for one config, and a live one.
         unsafe { z_config_clone(&mut copy, z_config_loan(&config)) };
         insert(&mut config, connect, c"['tcp/h:2']");

@@ -219,6 +219,48 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
     pub const fn as_of(&self) -> u64 {
         self.as_of
     }
+
+    /// The same places, read at the table's mark `as_of`: a set kept across takes, handed to the
+    /// one take that reads it as of that take.
+    pub fn stamped(self, as_of: u64) -> Self {
+        Self { as_of, ..self }
+    }
+}
+
+/// The places of a session's faces whose link is up, kept as of the count of the changes of the
+/// faces' links it was read at: what each take of a write or a get reads the faces it goes to
+/// from, read off the faces again only once a change of their links moved the count. A count that
+/// never moved reads no face up, as no link has come up at the open.
+pub struct FacesUp<const WORDS: usize>(Cell<FaceSlots<WORDS>>);
+
+impl<const WORDS: usize> FacesUp<WORDS> {
+    /// No face up, as of the first count.
+    pub const fn new() -> Self {
+        Self(Cell::new(FaceSlots::none(0)))
+    }
+
+    /// The faces up as of the count `generation`: the set kept where it was read at that count,
+    /// else the set `read` writes into an empty set marked with it, kept for the takes after.
+    pub fn at(
+        &self,
+        generation: u64,
+        read: impl FnOnce(&mut FaceSlots<WORDS>),
+    ) -> FaceSlots<WORDS> {
+        let kept = self.0.get();
+        if kept.as_of() == generation {
+            return kept;
+        }
+        let mut up = FaceSlots::none(generation);
+        read(&mut up);
+        self.0.set(up);
+        up
+    }
+}
+
+impl<const WORDS: usize> Default for FacesUp<WORDS> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<const WORDS: usize> PartialEq for FaceSlots<WORDS> {
@@ -700,6 +742,51 @@ mod tests {
     use core::ptr::NonNull;
 
     const WORDS: usize = 2;
+
+    /// A set stamped at another mark names the same places as of that mark, and the set it was
+    /// stamped from keeps its own. Turned red by a stamp that drops a place or keeps the old mark.
+    #[test]
+    fn a_stamped_set_names_its_places_as_of_the_new_mark() {
+        let mut kept = FaceSlots::<WORDS>::none(3);
+        kept.insert(1);
+        kept.insert(70);
+        let taken = kept.stamped(9);
+        assert_eq!(taken.as_of(), 9);
+        assert!(taken.contains(1) && taken.contains(70) && !taken.contains(2));
+        assert!(taken.names(1, 9) && !taken.names(1, 10));
+        assert!(!kept.names(1, 9), "the kept set reads as of its own mark");
+        assert_eq!(taken.len(), 2);
+    }
+
+    /// The faces up are read once for each count of the links' changes: a take under the same
+    /// count reads the kept set and no face, one under a new count reads them again, and the first
+    /// count reads no face up. Turned red by a set read at every take or kept past a change.
+    #[test]
+    fn the_faces_up_are_read_once_for_each_change_of_the_links() {
+        let up = FacesUp::<WORDS>::new();
+        let mut reads = 0;
+        assert!(
+            up.at(0, |_| reads += 1).is_empty(),
+            "no face is up at the open"
+        );
+        let first = up.at(4, |set| {
+            reads += 1;
+            set.insert(3);
+        });
+        let again = up.at(4, |set| {
+            reads += 1;
+            set.insert(9);
+        });
+        assert_eq!(reads, 1);
+        assert!(again == first && again.contains(3) && !again.contains(9));
+        let moved = up.at(5, |set| {
+            reads += 1;
+            set.insert(9);
+        });
+        assert_eq!(reads, 2);
+        assert!(moved.contains(9) && !moved.contains(3));
+        assert_eq!(moved.as_of(), 5);
+    }
 
     /// An arena of `bytes` the test never gives back.
     fn arena(bytes: usize) -> Arena {
