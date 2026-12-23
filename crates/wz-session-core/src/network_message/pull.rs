@@ -350,36 +350,48 @@ trait LentView<'f>: Sized {
     }
 }
 
-/// A record whose view is read whole from the frame's reader (`read_into`, the codec's read into a
-/// place), its chains judged as a message of kind `envelope` in the read's one walk: read in the frame
-/// it is handed from. A read that returns the view has the whole of it copied out to be handed.
+/// A record whose view is read whole from the frame's reader, its chains judged as a message of kind
+/// `envelope` in the read's one walk: `lend` reads the view in its own frame and hands it from there
+/// ([`hand_read`]).
 #[cfg(any(
     all(feature = "codec-response-final", feature = "rx-response"),
     feature = "rx-control"
 ))]
 #[inline]
-fn lend_where_read<'f, V: Default>(
+fn lend_where_read<'f>(
     rules: crate::ext_admit::ChainRules,
     envelope: crate::ext_admit::NetworkEnvelope,
     cursor: &mut SceCursor<'f>,
-    read_into: impl FnOnce(&mut SceReader<'f>, &mut V, &mut crate::ext_admit::ChainAdmission<'f>),
-    hand: impl FnOnce(&mut V) -> Result<(), crate::parse_error::InboundParseError>,
+    lend: impl FnOnce(
+        &mut SceReader<'f>,
+        &mut crate::ext_admit::ChainAdmission<'f>,
+    ) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(envelope));
     hook.judged(cursor, |cursor, hook| {
-        cursor.read_frame(|reader| {
-            let mut view = V::default();
-            read_into(reader, &mut view, hook);
-            // The frame's own refusal is the answer, which the cursor gives, the entry a chain
-            // refused named by the hook.
-            if !reader.clean() {
-                return Ok(());
-            }
-            hand(&mut view)
-        })
+        cursor.read_frame(|reader| lend(reader, hook))
     })
     .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
+}
+
+/// Hand the `view` a record of [`lend_where_read`] was read as, where its frame was read clean.
+#[cfg(any(
+    all(feature = "codec-response-final", feature = "rx-response"),
+    feature = "rx-control"
+))]
+#[inline]
+fn hand_read<V>(
+    reader: &SceReader<'_>,
+    view: &mut V,
+    hand: impl FnOnce(&mut V) -> Result<(), crate::parse_error::InboundParseError>,
+) -> Result<(), crate::parse_error::InboundParseError> {
+    // The frame's own refusal is the answer, which the cursor gives, the entry a chain refused named
+    // by the hook.
+    if !reader.clean() {
+        return Ok(());
+    }
+    hand(view)
 }
 
 #[cfg(all(feature = "codec-push", feature = "rx-push"))]
@@ -489,8 +501,11 @@ impl<'f> LentView<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::ResponseFinal,
             cursor,
-            Self::read_into_with,
-            hand,
+            |reader, hook| {
+                let mut view = Self::default();
+                Self::read_into_with(reader, &mut view, hook);
+                hand_read(reader, &mut view, hand)
+            },
         )
     }
 
@@ -510,8 +525,11 @@ impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Declare,
             cursor,
-            Self::read_into_with,
-            hand,
+            |reader, hook| {
+                let mut view = Self::default();
+                Self::read_into_with(reader, &mut view, hook);
+                hand_read(reader, &mut view, hand)
+            },
         )
     }
 
@@ -550,10 +568,12 @@ impl<'f> LentView<'f> for wz_codecs::interest::InterestView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Interest,
             cursor,
-            // Returned and set, which writes it once: read in place, a refused Interest leaves the
-            // default of the view behind it, and that is one more way to fill the whole view.
-            |reader, view, hook| *view = Self::read_with(reader, hook),
-            hand,
+            // Returned, not read into a default of the view: a refused Interest leaves the default
+            // behind it, so a place made first is the whole view filled once more.
+            |reader, hook| {
+                let mut view = Self::read_with(reader, hook);
+                hand_read(reader, &mut view, hand)
+            },
         )
     }
 
@@ -578,8 +598,11 @@ impl<'f> LentView<'f> for wz_codecs::oam::OamView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Oam,
             cursor,
-            Self::read_into_with,
-            hand,
+            |reader, hook| {
+                let mut view = Self::default();
+                Self::read_into_with(reader, &mut view, hook);
+                hand_read(reader, &mut view, hand)
+            },
         )
     }
 
