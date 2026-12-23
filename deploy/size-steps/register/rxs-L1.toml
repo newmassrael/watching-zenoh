@@ -8,6 +8,4 @@ owner = "rx-session-1223"
 # Instructions of the link read, the application link's: receive/8 1,247 to about 700 (note 3.3),
 # estimated. The ring stays for bytes handed while a batch is lent, and for datagrams.
 estimate = [-600, 300]
-# Owes back what rxs-W3 cost a receive, beside its own target: 116 instructions and 28 L1 misses of
-# receive/8, 25 of a receive of 1,024 B (note rx-session.md 2.4). Judged from 5,186 and 242.25.
 deletes = ["RxRing push and take_into for a stream link with room"]
