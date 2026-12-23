@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The shared C library holds fewer constants the loader writes at every load: a name is a value and not an address, a borrowed callee is its code address and not a table, and a trait with one implementor is that type. Eight steps of the replacement RL land together: RL-3b, RL-4b, RL-5, RL-8b, RL-8c, RL-9b, RL-9c and RL-14. The library's written data goes from 5,808 bytes to 4,728. The replacement is judged when it is finished, at a target under 3,072.
+'''
+changes = '''
+- RL-8b, RL-8c: seven traits are lent through a thin callee, a key is composed through an enum of its places, and the face table, a link's admission and the scout's record are read by type
+- RL-9b, RL-9c: every borrowed closure that made a table is lent as the closure's address and one function
+- RL-4b, RL-5: the runtime roles, locator keys and task names, the doors' rows and the pools' shapes are plain values
+- RL-3b, RL-14: the scout's port is one function of its type, and seven doors are entered by an inner function where they called an exported name of their own
+- a thread's boxed body is its address and one function, and a dropped answer's log line takes formatted arguments
+- deleted: trait OtherSets with BesideSets and NoOtherSets, FaceSets and FaceNodes as trait objects, the placed trait object of a link's admission, the scout port's call table, Role::ALL, the path tasks' name table, AskOf's function fields, RowShape's drop, OwedLinkAnswer
+- wz-capi-coop: an Interest's answer hands on a key expression's row only in a build with a group, whose member alone is told it
+- rows of the eight steps, row RL-8d for the tables left, and docs/size/steps/reloc-free.md
+'''
+verification = '''
+- named tests, every one passed: wz-capi-coop 441 and wz-capi-pico 141, wz-session-core 100, wz-tls-mbedtls 21, wz-link-lwip 19, wz-host-sync 14
+- at the landed tip: the 142 Interest tests of wz-capi-coop with all features passed, 1 ignored
+- not run again after the last merge of main: the runtimes' named tests, 122, 136 and 9 before it
+- clippy with warnings denied, every target, exit 0 for each crate changed here but wz-node-time and wz-router-core, not run
+- at the landed tip, clippy exit 0 on wz-capi-coop answering links with no group, with a group and no link's answer, and with neither, and on wz-session-core with no group
+- the narrow forms of wz-runtime-coop and wz-capi-pico with a link's answer and no group were not run
+- measured on the packaged library, one commit of code before the tip: .data.rel.ro -1,024 bytes, .got -56, .text +704
+- of the four images the bare one alone was measured, flash -492 and RAM +0; the others are not
+- instructions: a put +0, a receive +2, a get over one link +0, eight gets over two links +96, eight declarations -124 and -104
+- an open is +211 instructions over one link and +164 over two, and a link reopened +6,920: a debt, not a pass
+- At the merge with the landing it stands on, 15aab59d20b: the registry tests of wz-capi-coop, all features, 9 passed; clippy and the other crates were not run on the merge
+'''
+carry = '''
+- an open costs 211 and 164 instructions more: memcpy 89, a closure 87, declare_row 42, subscriber_on 38 and assemble_unpublished 25 are brought to zero or less before the replacement ends
+- a link reopened costs 6,920 instructions more, two a call of publish_verdicts_at and three a call of serve_session; its cause is not read yet
+- the tables left are row RL-8d, 488 bytes of them to take, and the message names, 1,424 bytes, wait for the code generator's pin
+- step 1 of RL-3 costs a received message 35 instructions, which the receive replacement's third step pays back
+'''
