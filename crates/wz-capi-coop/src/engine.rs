@@ -1646,7 +1646,7 @@ pub struct GossipAsk {
 
 #[cfg(feature = "gossip")]
 impl GossipAsk {
-    /// `policy`, its open waiting `scouting/delay`'s shipped default for the nodes the gossip
+    /// `policy`, its open waiting `scouting/delay`'s default for the nodes the gossip
     /// names ([`wz_router_core::gossip::SCOUTING_DELAY_MS`]): what an ABI that states no delay
     /// asks.
     pub const fn of(policy: wz_router_core::gossip::GossipPolicy) -> Self {
