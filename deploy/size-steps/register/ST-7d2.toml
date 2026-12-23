@@ -1,0 +1,25 @@
+title = "each endpoint's text written in its row where it lies"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7d"
+change = "Idd8b26b2a32cb9e642e1bae8b10c5250e787bd05"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Step 2 of ST-7d, on ST-7d1's 7,352 B. d9's reading at cf266c99258: EndpointTexts::write held
+# the row made at its frame (280 B) and the push's result holding it again (288 B), and the
+# write's closure held write_text's made text (280 B). The texts' branch about 6,500 B
+# estimated; s1 is then the plan's branch, 7,320 B, until ST-7d3.
+# Measured by d9 at 18cf09001c5 on cf266c99258: the write's 624 B and its closure's 336 B gone,
+# three frames of 48 B in their place; s1 7,352 to 7,336 (-16), the peak moved to the link's
+# branch (place_link_session 3,808), hidden at 7,336 since ST-7d1. MT .text +80, .eh_frame +64.
+estimate = [-64, 64]
+deletes = [
+    "EndpointTexts::write's row made at its frame and the push's result that held it",
+    "write_text's made text in the write's closure",
+    "BoundedVec's two push_in_place bodies, of the lent and the on-use tables",
+    "row_text, a second body making a row's text beside the one that writes it into the row",
+]
+adds = ["SeqGrow::push_in_place", "EndpointTexts::write_made", "row_text_into"]
+after = ["ST-7d1"]

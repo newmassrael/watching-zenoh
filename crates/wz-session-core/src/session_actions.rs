@@ -3787,52 +3787,6 @@ impl<R: SessionRuntime, T: TimeSource> LivelinessGetPrune for SessionLinkActions
     }
 }
 
-/// Writes the fields of a struct into the memory at a raw pointer, one statement for each, from
-/// the `name: expr` list a struct literal takes (attributes included).
-///
-/// A struct literal of this size is built as a value and then moved to where it is kept, and the
-/// value is a copy in the frame of whoever builds it; the fields made here are made one after the
-/// other, each in a block of its own, so no two of them are alive together and the compiler can
-/// give them one stack slot. The list is also destructured, without `..`, in a closure that is
-/// never called: a field left out of the list does not compile, as it would not in a literal.
-///
-/// A field whose value is itself large goes in the `in_place` list: it is given the address of
-/// its field and writes it there, in a function of its own (`name => |field| write(field)`), so
-/// that what it holds while it does is released before the next field is made. Two values made
-/// in one function were two slots of its frame, however the statements were cut.
-macro_rules! write_fields {
-    (
-        $at:expr, $ty:ident {
-            $( $(#[$m:meta])* $f:ident : $e:expr ),* $(,)?
-        } in_place {
-            $( $(#[$pm:meta])* $g:ident => $init:expr ),* $(,)?
-        }
-    ) => {{
-        let at = $at;
-        $(
-            $(#[$m])*
-            {
-                let value = $e;
-                // SAFETY: `at` is valid for writes of the whole struct and holds no live value
-                // (the caller's contract); each field is written once, and none is read.
-                unsafe { core::ptr::addr_of_mut!((*at).$f).write(value) };
-            }
-        )*
-        $(
-            $(#[$pm])*
-            {
-                // SAFETY: as above; the function is given the address of the field to write.
-                let field = unsafe { core::ptr::addr_of_mut!((*at).$g) };
-                ($init)(field);
-            }
-        )*
-        let _every_field_is_listed = || {
-            // SAFETY: never called; the pattern is only type-checked.
-            let $ty { $( $(#[$m])* $f: _, )* $( $(#[$pm])* $g: _, )* } = unsafe { &*at };
-        };
-    }};
-}
-
 /// What opening a link in the session's stats partition leaves for the two halves of the bundle:
 /// the partition's metrics for the kernel and the link's slot in them for the link, neither where
 /// the session's host keeps no registry ([`MadeIn::unregistered`]). Empty without

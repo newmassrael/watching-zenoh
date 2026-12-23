@@ -912,41 +912,42 @@ struct Link {
 }
 
 impl Link {
-    /// A link with no handle yet, whose storage of the heap takes `rx` bytes for what the
-    /// program hands in.
-    fn with_storage(rx: usize) -> Self {
-        Self::over(RxRing::with_capacity(rx))
-    }
-
-    /// A link with no handle yet over the storage `rx`.
+    /// A link with no handle yet over the storage `rx`, written at `at` field by field: no frame
+    /// holds a copy of the whole link, which its locator makes hundreds of bytes.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Link` and holds no live value.
     #[inline(never)]
-    fn over(rx: RxRing) -> Self {
-        Self {
-            kind: AppLinkKind::StreamDial,
-            machine: new_machine(),
-            rx,
-            queued: 0,
-            accepted_by: 0,
-            accepted_order: 0,
-            remote: Locator::EMPTY,
-            remote_named: false,
-            reader: None,
-            writer: None,
-            opener: None,
-            writable_since_send: false,
-            calls_out: 0,
-            released: false,
-            refused_full: false,
-            queue: Quota::at_most(0),
-            close_due: false,
-            drained_due: false,
-            wake_due: Wakes::default(),
-            cause: None,
-            ended: None,
-            aimed_at: String::new(),
-            iface: String::new(),
-            rows_of: None,
-        }
+    unsafe fn write_over(at: *mut Self, rx: RxRing) {
+        write_fields!(
+            at,
+            Link {
+                kind: AppLinkKind::StreamDial,
+                machine: new_machine(),
+                rx: rx,
+                queued: 0,
+                accepted_by: 0,
+                accepted_order: 0,
+                remote: Locator::EMPTY,
+                remote_named: false,
+                reader: None,
+                writer: None,
+                opener: None,
+                writable_since_send: false,
+                calls_out: 0,
+                released: false,
+                refused_full: false,
+                queue: Quota::at_most(0),
+                close_due: false,
+                drained_due: false,
+                wake_due: Wakes::default(),
+                cause: None,
+                ended: None,
+                aimed_at: String::new(),
+                iface: String::new(),
+                rows_of: None,
+            } in_place {}
+        );
     }
 
     /// Take of `memory` the block of the queue a link of `kind` held to `queue` takes, as the
@@ -1528,12 +1529,15 @@ impl LentQueues {
         }))
     }
 
-    /// The link of row `at`: over its queue, or holding none for a row of no queue.
-    fn link(&self, at: usize) -> Link {
-        match self.row(at) {
-            Some(rx) => Link::over(rx),
-            None => Link::with_storage(0),
-        }
+    /// Write row `at` at `row`, free: its link over its queue, or holding none for a row of no
+    /// queue.
+    ///
+    /// # Safety
+    /// `row` is valid for writes of a `Row` and holds no live value.
+    unsafe fn write_row(&self, at: usize, row: *mut Row) {
+        let rx = self.row(at).unwrap_or_else(|| RxRing::with_capacity(0));
+        // SAFETY: the caller's.
+        unsafe { Row::write_over(row, rx) }
     }
 }
 
@@ -1641,6 +1645,23 @@ impl Drop for TestSpan {
 struct Row {
     handle: LinkHandle,
     link: Link,
+}
+
+impl Row {
+    /// A free row whose link is a new one over the storage `rx`, written at `at` as
+    /// [`Link::write_over`] writes the link.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Row` and holds no live value.
+    unsafe fn write_over(at: *mut Self, rx: RxRing) {
+        write_fields!(
+            at,
+            Row { handle: 0 } in_place {
+                // SAFETY: the row's link field, as valid for writes as the row and as unwritten.
+                link => |link| unsafe { Link::write_over(link, rx) },
+            }
+        );
+    }
 }
 
 /// The links of one transport. The transport may carry the links of several sessions, so each
@@ -1753,14 +1774,16 @@ impl AppLinkTable {
         queues: LentQueues,
         keep: impl FnOnce() -> Option<RunKeep>,
     ) -> Option<Lender> {
+        let write = |at: usize, row: *mut Row| {
+            // SAFETY: `Rows::lend` hands each row's place once, unwritten.
+            unsafe { queues.write_row(at, row) }
+        };
         // SAFETY: as `LentQueues::over` states, the storage is aligned to an arena's span and
         // reaches the head and the rows before the queues, which `LentQueues::row` lends apart;
         // what `keep` hands over keeps it.
         unsafe {
             self.rows
-                .lend(queues.base, queues.slots(), queues.per_link, keep, |at| {
-                    queues.link(at)
-                })
+                .lend(queues.base, queues.slots(), queues.per_link, keep, write)
         }
     }
 
@@ -1968,9 +1991,10 @@ impl AppLinkTable {
         let (place, row) = match free {
             Some((index, row)) => (Place::at(tag, index), row),
             None if lender.is_some() => return None,
-            None => self.rows.push(Row {
-                handle: 0,
-                link: Link::with_storage(rx_capacity(kind, queue)),
+            None => self.rows.push_with(|row| {
+                let rx = RxRing::with_capacity(rx_capacity(kind, queue));
+                // SAFETY: `Rows::push_with` hands the new row's place once, unwritten.
+                unsafe { Row::write_over(row, rx) }
             })?,
         };
         if let Some(memory) = per_link {
@@ -4289,6 +4313,68 @@ mod tests {
     /// The rows the table holds, free or not.
     fn rows(table: &AppLinkTable) -> usize {
         table.rows.iter().count()
+    }
+
+    /// A row written in its place over memory that held other bytes is a free row of a new link,
+    /// over the storage it was handed: no field keeps what the memory held.
+    #[test]
+    fn a_row_written_in_its_place_is_a_free_row_of_a_new_link() {
+        let mut place = core::mem::MaybeUninit::<Row>::uninit();
+        // SAFETY: the place's bytes, none of them a live value.
+        unsafe {
+            place
+                .as_mut_ptr()
+                .cast::<u8>()
+                .write_bytes(0xA5, core::mem::size_of::<Row>());
+        }
+        // SAFETY: the place is a `Row`'s, valid for writes, holding no live value.
+        unsafe { Row::write_over(place.as_mut_ptr(), RxRing::with_capacity(48)) };
+        // SAFETY: written whole above.
+        let row = unsafe { place.assume_init() };
+        assert_eq!(row.handle, 0, "the row is free");
+        let link = &row.link;
+        assert_eq!(link.kind, AppLinkKind::StreamDial);
+        assert_eq!(link.rx.capacity(), 48, "over the storage it was handed");
+        assert!(link.rx.is_empty());
+        assert_eq!(
+            (link.queued, link.accepted_by, link.accepted_order),
+            (0, 0, 0)
+        );
+        assert_eq!(link.remote.as_str(), "");
+        assert!(!link.remote_named);
+        assert!(link.reader.is_none() && link.writer.is_none() && link.opener.is_none());
+        assert!(!link.writable_since_send && !link.released && !link.refused_full);
+        assert_eq!(link.calls_out, 0);
+        assert_eq!(link.queue, Quota::at_most(0));
+        assert!(!link.close_due && !link.drained_due);
+        assert!(link.wake_due.held.iter().all(Option::is_none) && link.wake_due.spill.is_empty());
+        assert!(link.cause.is_none() && link.ended.is_none());
+        assert!(link.aimed_at.is_empty() && link.iface.is_empty());
+        assert!(link.rows_of.is_none());
+    }
+
+    /// A lent row of queues is written over its queue in the storage, and a row of no queue
+    /// over none.
+    #[test]
+    fn a_lent_row_is_written_over_its_queue_or_none() {
+        let queue = Quota::at_most(64);
+        let (_span, lent) = TestSpan::lend(1, 1, queue);
+        let mut place = core::mem::MaybeUninit::<Row>::uninit();
+        // SAFETY: the place is a `Row`'s, valid for writes, holding no live value.
+        unsafe { lent.write_row(0, place.as_mut_ptr()) };
+        // SAFETY: written whole above; read out once, and the place written again before the next.
+        let queued = unsafe { place.assume_init_read() };
+        assert_eq!(queued.link.rx.capacity(), LentQueues::row_bytes(queue));
+        assert!(
+            matches!(queued.link.rx.buf, Store::Lent { .. }),
+            "in the storage"
+        );
+        // SAFETY: as above.
+        unsafe { lent.write_row(1, place.as_mut_ptr()) };
+        // SAFETY: written whole above.
+        let bare = unsafe { place.assume_init_read() };
+        assert_eq!(bare.link.rx.capacity(), 0, "a row of no queue holds none");
+        assert_eq!((queued.handle, bare.handle), (0, 0));
     }
 
     /// What a test's storage stands by: a count of the keeps given back, which goes up as this

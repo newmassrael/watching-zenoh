@@ -545,7 +545,7 @@ gossip = [
     "wz-router-core/gossip",
     "wz-session-core/codec-linkstate",
 ]
-# `router`: the router role (docs/design/t5-router-on-coop.md, R6): `wz-router-core`'s router,
+# `router`: the router role (docs/design/router-on-coop-engine.md, R6): `wz-router-core`'s router,
 # owned by the engine, over the session's faces, each reached through its own send place, on the
 # host's engine family (`wz-router-core`'s `host_router`). A host's, as the router is: it takes
 # `std`, the faces beside the dial role's (`listen`) and a read task beside the program's calls

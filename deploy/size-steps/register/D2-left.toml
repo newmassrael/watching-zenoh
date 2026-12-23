@@ -1,5 +1,5 @@
 title = "multicast the session's one transport: the steps its design's state still leaves"
-design = "docs/design/d2-multicast-one-transport.md"
+design = "docs/design/multicast-one-transport.md"
 section = "8.3"
 status = "branch"
 branch = "sized-d2-1210"

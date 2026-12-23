@@ -367,7 +367,7 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
             &wz_capi_port::GetOrder::plain(
                 "demo/g/*",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&remote_get().ask()),
+                wz_capi_port::GetOf::Query(remote_get().ask()),
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {

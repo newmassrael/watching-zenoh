@@ -48,7 +48,7 @@ Whole bodies (every area, `nm`; a body is counted whole wherever its bytes are p
 - **Dispatch.** The release build reaches the engine as its own type
   (`crates/wz-capi-pico/src/session.rs` @ `pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>;`),
   so no call goes through a table and the trait's methods are statically resolved. Deleting the trait alone
-  removes zero bytes (`docs/design/u1-one-session-core.md` 5.8, read on the twin and the client).
+  removes zero bytes (`docs/design/one-session-core.md` 5.8, read on the twin and the client).
   "The port as a runtime layer" is therefore not the trait: it is the port's **vocabulary** (values a door
   builds and an engine reads back: `DeclareRequest`, `EntityOrder`, `WireKey`, `KeyHold`, `KeyView`,
   `Declared`, `GetAsk`, the sinks, `LetGo`), its **stores** (tables that hold a fact L3 holds too:
@@ -78,7 +78,7 @@ structure therefore has to remove crossings, not shrink the values that cross.
 
 The report estimates S3 at -25 to -45 KB (api) and -8 to -15 KB (client). That figure includes the
 cooperative engine's per-face ledgers (`Core::dues`, `next_face_on`, `face_link_at`, `next_peer`), which
-are the face row of lane U1 (`u1-one-session-core.md` 2, the face row's columns); they are an interlock of
+are the face row of lane U1 (`one-session-core.md` 2, the face row's columns); they are an interlock of
 this lane, not its step, and are not counted below. Bottom-up from section 1.1, D3's own prediction is
 in section 7.4.
 
@@ -814,7 +814,7 @@ are the logic itself).
 | same | P10 | `Refusal` is one byte with no payload | 3.8 |
 | same | P11 | its parenthetical on zenoh-pico reads the pin: the undeclaration waits on the entity's callback-drop group (K1); the self case is kept in every build, known by the threading arm's cheapest mark (K5) | the pin read and the ruling of 12-02 (11.2) |
 | `docs/c-abi-migration/arch-l4-facade.md` | 3.5, 4.7 | F7 is carried as D3-3, F8 as D3-4/D3-5, F10 as D3-2/D3-8, F11 as D3-9 | one owner per step |
-| `docs/design/u1-one-session-core.md` | 3.5 | the door's receiver is `SessionApi` over the cooperative session (D3-8), not a naming question | 3.2 |
+| `docs/design/one-session-core.md` | 3.5 | the door's receiver is `SessionApi` over the cooperative session (D3-8), not a naming question | 3.2 |
 | `docs/design/doors-as-data.md` | 2, row "the port's per-door forwarding" | goes by D3-8 | one owner |
 | `docs/c-abi-migration/contract-switches.md` | 4 | the join and the self case recorded as kept in every build, with the pin's evidence (K1, K5); no row of section 3, since neither is a switch | the ruling of 12-02 (11.2) |
 
@@ -1141,7 +1141,7 @@ reads no byte of it in either image; P5 (D3-9) then leaves it one implementor.
 Each step is read on both cases by 7.1 and does not land where either image rises. The cooperative
 engine's type stays the type `SessionApi` is implemented by: whether `Core` and `CoreLock` become
 one (U1 S3b) and whether the engine's face record's `replay` and `facts` become columns of the core's
-face place are read again at D3-8g against its tree (`u1-one-session-core.md` 5.13).
+face place are read again at D3-8g against its tree (`one-session-core.md` 5.13).
 
 ### 11.12 What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
 

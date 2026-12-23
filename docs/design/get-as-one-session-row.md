@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-17.
 
-A get is one row of L3 with its legs, issued and ended through one door. Lane `sz-get`, step L3-5 of `docs/design/l3-sessions-1215.md` (fact F5). The coordinator handed
+A get is one row of L3 with its legs, issued and ended through one door. Lane `sz-get`, step L3-5 of `docs/design/l3-session-owners.md` (fact F5). The coordinator handed
 the step over on 2026-12-15 with this target: the query family of the api case below zenoh-pico's
 query family. This note fixes the reading, the cause, the structure, and each step's acceptance
 before any of their code is written. A step is one replacement. It deletes a whole old path on

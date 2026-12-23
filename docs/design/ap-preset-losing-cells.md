@@ -7,7 +7,7 @@ figure is READ from a committed table or test (named where it is used), COUNTED 
 tree and of upstream zenoh at `UPSTREAM_VERSION` (1.10.2, the tree `upstream_root()` resolves), or an
 ESTIMATE named as one. It prices, cell by cell, the target that `docs/design/ap-target-architecture.md` states as
 layers, and it fits that target to the one sans-I/O session core of lane U1
-(`docs/design/u1-one-session-core.md` on the branch `u1-core-1130`), where K4c to K4e make every send
+(`docs/design/one-session-core.md` on the branch `u1-core-1130`), where K4c to K4e make every send
 resolve its row's link and the tokio profile holds its link in an `OwnedRow`.
 
 ## 1. The losing cells

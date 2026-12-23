@@ -335,8 +335,8 @@ the stand-in once, a write before it is refused and counted and never sent) and
 
 The application-driven step is `SessionDrive::step_once` of the cooperative engine, unchanged: the
 same `read_within` the read task's loop reaches, with the application's bound. No second session
-loop is written. On U1's one-session-core shape (`docs/design/u1-one-session-core.md` at
-`2877f0eddd`, and `docs/design/u1-table-core.md`: the step split by lock into
+loop is written. On U1's one-session-core shape (`docs/design/one-session-core.md` at
+`2877f0eddd`, and `docs/design/session-table-core.md`: the step split by lock into
 `SessionState::look` and
 `FaceRead::walk`) the two drivers stay two callers of that one
 step: the read task's loop and the door.

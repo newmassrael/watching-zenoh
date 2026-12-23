@@ -15,7 +15,7 @@ replacement is measured against, not results.
   (client), the system job of `deploy/size_ledger.json` (`jobs.wz`, the row whose rule begins
   `wz_host_sync|^wz_platform(::|$)|plane_lock`), every earlier job's rule taken out first as
   the ledger does.
-- Base B: lane D7's tip `754b260462` (branch codec-size-1201, `docs/design/d7-one-body-helpers.md`),
+- Base B: lane D7's tip `754b260462` (branch codec-size-1201, `docs/design/one-body-helpers.md`),
   not on main: the lock's take and release in one body each (`54e94102f2`, `404cac7846`),
   one guard for the called take (`4853beb16f`), the session's lock in one body
   (`ce8cb6bc53`, `de3e25d85d`, `5831fd37c9`). D6 is written to land after D7; its
@@ -118,7 +118,7 @@ Sources:
    Monitors in Mesa", CACM 1980). One lock keeps the session's state; a thread that must wait for a
    state waits on a condition of that lock, which lets the lock go while it waits and takes it again
    before it returns (Mesa semantics: the waiter tests its predicate again). Inside the lock a thread
-   only tries; it never blocks on another lock or on I/O (U1's discipline, `docs/design/u1-one-session-core.md` 3.8 (b)).
+   only tries; it never blocks on another lock or on I/O (U1's discipline, `docs/design/one-session-core.md` 3.8 (b)).
 2. **The raw lock and the typed shell** (Rust's `lock_api`: `RawMutex` beside `Mutex<R, T>`; the
    standard library's `sys::sync` futex mutex). One non-generic body takes and releases a word;
    a thin generic shell types the value and its guard.

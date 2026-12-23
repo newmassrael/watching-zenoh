@@ -25,7 +25,7 @@ client 182,125 B; zenoh-pico `6a881c21dad1` in the same reports) or from the led
 Inputs, read whole: closure 2 and its body table (each wz body's bytes split by the ledger's job rules,
 each body given to at most one step group); `doors-as-data.md` (branch u2-doors-1130);
 `edge-parity.md` (edge-parity-1130); `advanced-group-kinds.md` (u456-design-1130);
-`u3-closed-link-set.md` (u3-links-1130); `u1-one-session-core.md` (u1-core-1130); zenoh-pico's sources at
+`closed-link-set.md` (u3-links-1130); `one-session-core.md` (u1-core-1130); zenoh-pico's sources at
 the pin (`vendor/zenoh-pico`).
 
 ## 0. Why the designed steps stop above the budget
@@ -181,7 +181,7 @@ over the get row), U2 A1.
 
 Owners (coordinator, 2026-12-03): the query half (a query lent to a queryable a view of its row, a kept
 query a count of it, `QueryMarshal::reply`, `send_reply`, the reply doors' bodies, `keep_copy`) is carried by
-D3-4 (`d3-one-call-path.md` 6.2). The get half (the reply's `call`, `flush_one`'s marshal for a get,
+D3-4 (`one-call-path.md` 6.2). The get half (the reply's `call`, `flush_one`'s marshal for a get,
 `keep_reply_copy`) is open, with no lane, and stays named here.
 
 **DR3, the filtered entities (replaces U2 D2).** The publisher, the querier and the matching listener are
@@ -639,7 +639,7 @@ door's: the session core's canonizer walk (`CanonWalk::next` 2,630 B against zen
 
 ### 8.8 DR2, the reply's half
 
-The query's half is D3-4's (`d3-one-call-path.md` 6.2), whose rest is D3-left. This lane holds the
+The query's half is D3-4's (`one-call-path.md` 6.2), whose rest is D3-left. This lane holds the
 get's half, which no lane holds.
 
 Read again before the first stage: the plan's premise that the lent reply copies is stale. A reply

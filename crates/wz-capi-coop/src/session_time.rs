@@ -135,6 +135,34 @@ where
     }
 }
 
+/// The parts of a session's links and the time base their clock reads, whose word the engine's
+/// assembly asks of them ([`LinksAt::word`]) where it makes the session's watch.
+#[cfg(feature = "time-base")]
+struct TimedParts<'p, 't, C, M: MakeLinks<C>> {
+    parts: PartsAt<'p, C, M>,
+    word: Option<&'t TimeBaseHold>,
+}
+
+// SAFETY: the parts' own, whose links these are.
+#[cfg(feature = "time-base")]
+unsafe impl<C, M: MakeLinks<C>> LinksAt<M::Links, C> for TimedParts<'_, '_, C, M>
+where
+    M::Parts: LinksOf<M::Links>,
+{
+    fn shape(&self) -> LinksShape {
+        self.parts.shape()
+    }
+
+    #[inline(always)]
+    fn make_at(self, clock: &C, place: &mut MaybeUninit<M::Links>) {
+        self.parts.make_at(clock, place);
+    }
+
+    fn word(&self) -> Option<crate::ClockMovesWord> {
+        crate::time_base::clock_moves(self.word)
+    }
+}
+
 /// The time a session's links are made on: the program's time base its open hands, or the host's
 /// clock where it hands none, and what makes the links over that clock. Nothing is made of it
 /// until its clock is ([`Self::clocked`]), for the engine's assembly
@@ -241,8 +269,9 @@ where
     Abi: EngineCallbacks,
 {
     /// [`Self::assemble_at`] on the session's `clocked` time: the links made of their parts where
-    /// the engine keeps them, and the config given the word. The one way a session of any C ABI is
-    /// assembled; the answer is the engine's own.
+    /// the engine keeps them, and the time base's word handed beside the input, which the open's
+    /// frames hand on where it lies. The one way a session of any C ABI is assembled; the answer is
+    /// the engine's own.
     // Inlined into its one caller per ABI: a body of its own would only hand its arguments on, a
     // copy of the open's input among them.
     #[inline(always)]
@@ -263,13 +292,14 @@ where
             clock,
             parts,
         } = clocked;
-        // The word goes into the config the ABI built; a build without `time-base` has none to give.
+        // The word goes with the links, whose clock reads it, rather than into the input's
+        // config: setting a field of the input here would move it into a frame of its own. A
+        // build without `time-base` has none to give.
         #[cfg(feature = "time-base")]
-        let mut input = input;
-        #[cfg(feature = "time-base")]
-        {
-            input.config.clock_moves = crate::time_base::clock_moves(time_base);
-        }
+        let parts = TimedParts {
+            parts,
+            word: time_base,
+        };
         #[cfg(not(feature = "time-base"))]
         let _ = time_base;
         Self::assemble_at(parts, clock, entropy, input, policy, key_ids, storage)
@@ -343,6 +373,72 @@ mod tests {
         fn links(parts: Self, _clock: &C, _place: &mut MaybeUninit<()>) {
             core::mem::forget(parts);
         }
+    }
+
+    // The test's parts make no links whose shape a plan reads.
+    impl LinksOf<()> for Counted<'_> {
+        fn shape(&self) -> LinksShape {
+            unreachable!("no plan reads the test's parts")
+        }
+    }
+
+    /// The parts a timed assembly hands the engine answer the word of the time base their clock
+    /// reads, a hold of its own, and parts on the host's clock none: the engine makes the
+    /// session's watch of it (`Session::assemble_unpublished`), as the config the ABI built holds
+    /// none. Turned red by `TimedParts::word` answering none, or by the parts handed no word.
+    #[cfg(feature = "time-base")]
+    #[test]
+    fn timed_parts_answer_the_word_of_their_time_base() {
+        unsafe extern "C" fn now(_context: *mut core::ffi::c_void) -> u64 {
+            7
+        }
+        // SAFETY: the time base reads no context, and its storage is never taken back.
+        let time_base = unsafe {
+            wz_node_time::time_base::over_calls(
+                Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+                core::ptr::null_mut(),
+                now,
+                None,
+            )
+        }
+        .expect("a storage of its own");
+        let dropped = Cell::new(0);
+        let mut place = MaybeUninit::uninit();
+        let Clocked {
+            time_base: on,
+            parts,
+            ..
+        } = TimedLinks {
+            time_base: Some(&time_base),
+            host: Host(5),
+            links: Counted { dropped: &dropped },
+        }
+        .clocked(&mut place)
+        .expect("parts that are never refused");
+        let timed = TimedParts { parts, word: on };
+        assert!(
+            LinksAt::<(), _>::word(&timed).is_some(),
+            "the parts answer their time base's word"
+        );
+        drop(timed);
+        let mut place = MaybeUninit::uninit();
+        let Clocked {
+            time_base: on,
+            parts,
+            ..
+        } = TimedLinks {
+            time_base: None,
+            host: Host(5),
+            links: Counted { dropped: &dropped },
+        }
+        .clocked(&mut place)
+        .expect("parts that are never refused");
+        assert!(on.is_none(), "CONTROL: a session on the host's clock");
+        let timed = TimedParts { parts, word: on };
+        assert!(
+            LinksAt::<(), _>::word(&timed).is_none(),
+            "parts on the host's clock answer no word"
+        );
     }
 
     /// Parts made where the caller keeps them are let go of there once when no links are made of

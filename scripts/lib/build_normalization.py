@@ -95,7 +95,7 @@ A library a deployer receives carries no path of the build at all, not even one 
 every source file the library is compiled from becomes a neutral name of its own (`SHIP_TO` and a
 digest of its package and its path there, `ship_name`), so a location that survives in the file
 names neither the host, nor the package, nor the file (owner, 2026-12-01;
-docs/design/capi-library-shipping.md section 3.2). The names differ file by file because the
+docs/design/capi-library-build.md section 3.2). The names differ file by file because the
 compiler's source map knows a file by the name it maps to: one name for every file had it read a
 crate's modules as one file. The list is made from `cargo
 metadata` of the build: every `.rs` file of every package the library reaches, under each
