@@ -11,14 +11,12 @@ use std::ffi::{CStr, CString};
 mod freed_secret;
 
 use freed_secret::{left_by, FreedSecrets};
-use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_string_t};
+use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t};
 use wz_capi_c::config::{
     z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
     zc_config_from_file, zc_config_insert_json5,
 };
-use wz_capi_c::config_verdict::wz_capi_c_config_validate;
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::string::z_string_drop;
 
 #[global_allocator]
 static GLOBAL: FreedSecrets = FreedSecrets;
@@ -59,12 +57,17 @@ fn a_config_read_whole_leaves_no_secret() {
             unsafe { zc_config_from_file(&mut config, named.as_ptr()) },
             Z_OK
         );
-        // SAFETY: a string's place is plain bytes, and all zeros is one of no string.
-        let mut defects: z_owned_string_t = unsafe { std::mem::zeroed() };
-        // SAFETY: a live config, and a place for one string.
-        let _ = unsafe { wz_capi_c_config_validate(z_config_loan(&config), &mut defects) };
-        // SAFETY: a string this test owns, dropped once.
-        unsafe { z_string_drop((&mut defects as *mut z_owned_string_t).cast()) };
+        #[cfg(feature = "config-verdict")]
+        {
+            use wz_capi_c::config_verdict::wz_capi_c_config_validate;
+            use wz_capi_c::{abi::z_owned_string_t, string::z_string_drop};
+            // SAFETY: a string's place is plain bytes, and all zeros is one of no string.
+            let mut defects: z_owned_string_t = unsafe { std::mem::zeroed() };
+            // SAFETY: a live config, and a place for one string.
+            let _ = unsafe { wz_capi_c_config_validate(z_config_loan(&config), &mut defects) };
+            // SAFETY: a string this test owns, dropped once.
+            unsafe { z_string_drop((&mut defects as *mut z_owned_string_t).cast()) };
+        }
         end(config);
     });
     std::fs::remove_file(&path).expect("the file is this test's");

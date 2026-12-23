@@ -10,7 +10,9 @@ it is gone.
 
 ## The types
 
-- `wz_host_sync::wipe` and `wipe_room`: the one body that overwrites (volatile stores).
+- `wz_host_sync::wipe` and `wipe_room`: overwrite bytes (volatile stores). Text of a document is
+  overwritten by the `zeroize` crate, through `wz_session_core::bounded::wipe_text`: that crate was
+  already linked there, and builds with no host have no `wz-host-sync`.
 - `wz_platform::secret_bytes::WipedBytes`: a buffer a secret is written in, wiped with its room.
 - `wz_platform::secret_bytes::SecretBytes`: counted bytes. A clone is a count, not a copy.
 - `wz_open_plan::secret_text::SecretText` and `EndpointTexts`: the same for text a document states.
