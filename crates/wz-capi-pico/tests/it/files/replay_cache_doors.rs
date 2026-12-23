@@ -646,10 +646,11 @@ enum Told {
 }
 
 /// The network messages of the batches `bytes` carries, each batch behind its length in two
-/// bytes, little-endian; a batch of no frame (the handshake's, a keep-alive's) carries none.
+/// bytes, little-endian, in one frame or several; a batch of no frame (the handshake's, a
+/// keep-alive's) carries none.
 #[cfg(all(feature = "link-tcp", feature = "config-policy"))]
 fn messages_in(bytes: &[u8]) -> Vec<wz_session_core::network_message::NetworkMessage> {
-    use wz_session_core::network_message::parse_frame_payload;
+    use wz_session_core::network_message::parse_frame_payload_best_effort;
     /// What follows the zenoh int at the start of `bytes`, and its value.
     fn zint(bytes: &[u8]) -> (usize, &[u8]) {
         let mut value = 0usize;
@@ -667,26 +668,30 @@ fn messages_in(bytes: &[u8]) -> Vec<wz_session_core::network_message::NetworkMes
         let length = usize::from(u16::from_le_bytes([*low, *high]));
         let (batch, after) = tail.split_at(length.min(tail.len()));
         rest = after;
-        let Some((&header, body)) = batch.split_first() else {
-            continue;
-        };
-        if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
-            continue;
+        let mut unit = batch;
+        while let Some((&header, body)) = unit.split_first() {
+            if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
+                break;
+            }
+            let mut payload = zint(body).1;
+            let mut more = header & 0x80 != 0;
+            while let (true, [extension, after @ ..]) = (more, payload) {
+                payload = match (extension >> 5) & 0x3 {
+                    1 => zint(after).1,
+                    2 => {
+                        let (len, body) = zint(after);
+                        &body[len.min(body.len())..]
+                    }
+                    _ => after,
+                };
+                more = extension & 0x80 != 0;
+            }
+            let walk = parse_frame_payload_best_effort(payload);
+            assert!(walk.halt.is_none(), "a frame the session wrote");
+            messages.extend(walk.messages);
+            // The batch's next frame begins where this one's records end.
+            unit = walk.next_message_at.map_or(&[], |at| &payload[at..]);
         }
-        let mut payload = zint(body).1;
-        let mut more = header & 0x80 != 0;
-        while let (true, [extension, after @ ..]) = (more, payload) {
-            payload = match (extension >> 5) & 0x3 {
-                1 => zint(after).1,
-                2 => {
-                    let (len, body) = zint(after);
-                    &body[len.min(body.len())..]
-                }
-                _ => after,
-            };
-            more = extension & 0x80 != 0;
-        }
-        messages.extend(parse_frame_payload(payload).expect("a frame the session wrote"));
     }
     messages
 }
