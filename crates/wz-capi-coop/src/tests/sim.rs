@@ -3682,7 +3682,7 @@ impl Sim {
     pub(super) fn hand(&self, engine: EngineHold<IpEngine>) -> HandedSession {
         HandedSession {
             turned: Some(self.beside(&engine)),
-            engine,
+            engine: core::mem::ManuallyDrop::new(engine),
         }
     }
 
@@ -5015,7 +5015,8 @@ impl Drop for Sim {
     wz_initial_final
 ))]
 pub(super) struct HandedSession {
-    engine: EngineHold<IpEngine>,
+    /// Dropped by the session's drop, and left where the thread unwinds (`Drop` below).
+    engine: core::mem::ManuallyDrop<EngineHold<IpEngine>>,
     /// The world's hold, let go of before the close, `None` from then on.
     turned: Option<Beside>,
 }
@@ -5079,10 +5080,15 @@ impl core::ops::Deref for HandedSession {
 impl Drop for HandedSession {
     fn drop(&mut self) {
         drop(self.turned.take());
-        // A panic may have been raised under the session's lock, which the close would wait for.
-        if !std::thread::panicking() {
-            SessionDrive::close(&*self.engine);
+        // A panic may have been raised under the session's lock, or between a row's call begun
+        // and its end, which the close of the engine's last hold waits for: a session let go of
+        // as its thread unwinds is left, hold and all, so the test ends with what it said.
+        if std::thread::panicking() {
+            return;
         }
+        SessionDrive::close(&**self.engine);
+        // SAFETY: dropped once, here, and the session is not reached after its drop.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.engine) };
     }
 }
 

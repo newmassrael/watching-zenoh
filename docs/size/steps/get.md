@@ -822,18 +822,26 @@ Deleted: the walk of every placed face and its four judgements at each get and e
 Step S4a, the faces up. The links' generation (`LinkSupervisor::generation`) already counts every
 change that can move a face's up state: a link put in, brought up or ended, and a face placed or
 let go. The put's verdicts and prepared puts stand on the same count. The session core keeps the set
-of faces whose link is up, marked with the generation it was read at (`handed::FacesUp`, read by
-`FaceWires::faces_up`), in the layer that owns which faces a publish goes to. A take
+of faces whose link is up, marked with the generation it was read at (`handed::FacesUp`), in the
+layer that owns which faces a publish goes to. A take
 under the same generation reads the set and walks no face. The first take after a change reads the
 faces once and keeps the set again, so the walk runs once per route change, not once per get. A
 test build checks the kept set against a fresh read at every take whose generation stands.
 `faces_reached` copies the set, stamped with the take's number (`FaceSlots::stamped`). For a
 reach that takes every face up (`Reach::takes_every_face`: no set, no filter, no node, no gate),
-that copy is the answer. A reach that states one of them judges only the faces in the set, with the
-one judgement every walk of the faces up shares (`FaceWires::reaches_face`). Deleted in S4a: the
-walk of every placed face and its up judgement at each get and each put. The link-slot, filter and
-node judgements stay per up face for a reach that states them, until the steps after S4a keep
-their sets as the table above says. The measured get states none of them.
+that copy is the answer. Deleted in S4a: the walk of every placed face and its up judgement at each
+get and each put that states none of them. The link-slot, filter and node judgements stay per face
+for a reach that states them, until the steps after S4a keep their sets as the table above says. The
+measured get states none of them.
+
+Step S4c, S4a's image paid back. S4a left three walks in `faces_reached`: the refill of the kept set
+(`FacesUp::at`), and the walk that judged a reach over it, which the compiler made twice, once for
+each answer of its every-face test. The body was out of line and called, not copied to its callers.
+Now one walk of the placed faces (`up_wires_on`) serves both: a reach of every face whose generation
+has moved fills the set by it and keeps it, and a reach that states a set, a filter, a node or a gate
+judges the placed faces by it, as before S4a. That reach gives up the kept set, which saved it only
+the up judgement of the faces placed and not up. Deleted: `FacesUp::at`, `FaceWires::faces_up`,
+`FaceWires::reaches_face`.
 
 S4 is complete when a get's op side costs no more than zenoh-pico's in the same run, and when no
 judged image is larger than at its base. S1 measured the op side at 11,255 Ir against 10,553
@@ -877,7 +885,7 @@ drops, and the bodies that take a value and lend it (`Moved::taken`, `Moved::len
 each, out of line, run by a get that carries one. A get that carries none states no value, or its
 querier's encoding over no bytes. The closure is adopted in the door. `write_query` and `issue` are
 one body each, called by the doors that need them: every get completes its query and is issued.
-The entry of this form is not measured yet; it is to stay under S4a's 495.
+The entry of this form is 459.1 at `101af0bce23` (section 10.8), under S4a's 495.
 
 The images of S4a, S4b and S2 together (HEAD 032a8fc196 against merge base cd00a9bd7d): nostd +16,
 pdef +1,200, api +464, ship +548, RAM 0 in each. By symbol, bytes:
@@ -915,7 +923,8 @@ What section 10.2 lists and this step keeps, and why:
 - `PendingGetAsk` as a type: it is what the reservation judges.
 
 Compiled, `ask_legs` was already inlined into `issue_order`, so this step is not expected to close the
-register's gap by itself. Its images are in 10.2.3, with S4's; its Ir is not measured yet.
+register's gap by itself. Its images are in 10.2.3, with S4's. Its Ir is counted only together with S4a, S4b and
+S4c (section 10.8).
 
 ### 10.3 The executor: a wake runs the row its wait found
 
@@ -1019,6 +1028,7 @@ written in `deploy/size-steps/register/GET.toml`. Judged when finished: the four
 | GET-S3 | the get's options defaults written as stores where they are fewer bytes than the image | entry | GET-S1 |
 | GET-S4 | the faces a get reaches kept ahead, written where routes change; the get walks that set alone | register | the walk's lines by line |
 | GET-X | the wake runs the row its wait found: `l3-W2` and `RD-1-P2` finished, then `settle_pass` and `end_pass` off a wake of one row | executor | the coordinator's word on those rows' owners |
+| GET-S5 | the door's F lines that are left in `get_on_session` (section 10.2.1) | entry | GET-S1b |
 | GET-T | the get's Request, Reply and Final sent by `send_on_place` | send | LC-7 |
 
 ### 10.7 What this section does not know
@@ -1030,3 +1040,40 @@ written in `deploy/size-steps/register/GET.toml`. Judged when finished: the four
   reply-encode, as zenoh-pico's `_z_wbuf_write_bytes` is.
 - LC-7's `send_on_place`: its design is not in this clone.
 - zenoh-pico's bytes in the package's own build.
+
+### 10.8 What is left, by cell and by step
+
+Counted at `101af0bce23` against its base `f296cfbac0f` (opcount, host-peer-admin, tcp, 8 B, zenoh-pico
+1.10.2; both trees with the measuring lane's uncommitted change of `op_probe.c`). The base holds none of
+S4a, S4b, S2 and S4c, so the asking side's 11,297.9 to 11,106.9 is the four together, and S4c alone is
+not told apart. zenoh-pico is at 10,553.2 asking and 8,970.2 answering; wz at 11,106.9 and 9,488.8.
+
+| cell | zenoh-pico | wz | over | step | takes | whose |
+|---|---:|---:|---:|---|---:|---|
+| entry, asking | 258.0 | 459.1 | +201 | GET-S1b: the key as text, its wire form and the session's handle made in the engine's hold | 19, moved to the register | GET |
+| | | | | GET-S3: `write_defaults` 71 as stores, zenoh-pico's 21 | 50 | GET |
+| | | | | GET-S5: what is left of the door's F lines in `get_on_session` (225) | 132, all of them | GET |
+| executor, asking | 173.5 | 391.4 | +218 | `l3-W2`: `Session::pump` 214 | with the next row, to at most 165 (10.3) | l3-W2 |
+| | | | | `PC-4`: `Session::row_turn` 177 | | PC-4 |
+| decode, asking | 1,434.0 | 2,233.7 | +800 | the straight read of a chain | 528, measured on the spike S0 | DEC, SCE |
+| | | | | the responder's second read; the record's place and hand | 40; 98, a target | DEC, wz |
+| | | | | the fields, the key, the Reply, the Put | 213, targets | DEC, SCE |
+| decode, answering | 861.0 | 1,824.0 | +963 | the straight read of a chain; the Query read in place | 446, on S0; 154, an older tree | DEC, SCE |
+| | | | | `read_request` and `lend_view`, their own | at most 214 | DEC, wz |
+| | | | | no step yet | 149 | DEC |
+| send, answering | 945.0 | 1,807.0 | +862 | no loss: read with reply-encode, below | | GET-T through LC-7 |
+
+- **The entry's three steps are exactly its excess**: 19, 50 and 132 are 201. The refusal of enum values
+  (`stated_by`, 46) stays by the owner's ruling, and the parameters' search under zenoh-pico's pays it.
+  The 132 is by subtraction from section 10.2.1's S, R and B lines, not a reading of the landed door.
+- **The send is read with reply-encode, as one cell.** The two stages do one work, writing a message
+  and sending it, and the rules cut it at different places: zenoh-pico's write of a message's bytes
+  (`_z_wbuf_write_bytes` 795, `_z_wbuf_write` 198) is counted in reply-encode, and wz's
+  (`PlaceState::write_message` 136 and the place's push) in send. A stage alone compares two
+  different works. Together they are 3,359.0 (945.0 + 2,414.0) against 2,802.0 (1,807.0 + 995.0):
+  wz is 557 under. LC-7's step 7c takes more off the layers a put and a reply both send through.
+- **The executor is two rows' target, split by body**: `pump` (214) goes with `l3-W2`'s waits, and
+  `row_turn` (177) with `PC-4`'s one turn. The two together are to end at most at 165; how the 165
+  divides is theirs. `RD-1-P2`'s first step (`e37bec855c3`) is in both trees counted, so the +218 is
+  what is left with it in. GET-X is their result and no body of its own.
+- **The decode's steps**, and which are measured, are `dec.md` 8.2's.
