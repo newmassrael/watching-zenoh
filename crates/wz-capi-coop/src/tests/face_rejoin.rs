@@ -160,7 +160,7 @@ fn a_links_messages_rejoin_in_its_own_buffers_each_whole_once() {
 /// `REASSEMBLY_CHAINS` says, as zenoh-pico allocates each peer's at a message's first fragment,
 /// so the message reaches the subscriber whole, no first fragment finds the table empty and no
 /// session is closed. The CONTROL is the fragments read in place: the message crossed in
-/// fragments. Turned red by a table laid out at the stated count (`arena::reassembly_pool`),
+/// fragments. Turned red by a table laid out at the stated count (`arena::chain_table`),
 /// where the first fragment finds no buffer and its session is closed
 /// (`Rejoin::NoBuffer` in `drive::fragment_in_face`). A build whose chains grow with its peers
 /// lends none at open, and the count bounds nothing there either.
@@ -209,7 +209,7 @@ fn a_session_that_states_no_chain_buffer_still_rejoins_in_each_links_own() {
 /// that the faces' messages outnumber the stated count, so a table held to it would have closed
 /// a session: the faces rejoin at once, as zenoh-pico's peers each rejoin in their own buffers.
 /// Turned red by a table laid out at the stated count, or at fewer than every link's pair
-/// (`arena::reassembly_pool`, `arena::chains_claimed`).
+/// (`arena::chain_table`, `arena::chains_claimed`).
 #[test]
 fn five_faces_each_rejoin_their_messages_at_once_and_none_is_closed() {
     /// The faces: the dial role's and those attached beside it.

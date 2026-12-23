@@ -102,7 +102,7 @@ is named.
   allocates it there. A first fragment that finds none free ends the link, of either reliability,
   as zenoh-pico drops a peer whose buffer it cannot allocate. The memory the arena reserves does not
   change; the per-face quota of chains goes, a peer holding two at most by the shape. (Superseded
-  2026-12-22 by `reassembly-pool.md` section 9: the table holds every link's pair, so a first
+  2026-12-22 by `reassembly-pool.md` section 8: the table holds every link's pair, so a first
   fragment never finds none free for want of a shared buffer.)
 - A group's member row holds its own `FaceRejoin`, as zenoh-pico's member entry holds its two
   buffers; the member's read stages through it.

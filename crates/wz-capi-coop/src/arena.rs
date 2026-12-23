@@ -2772,24 +2772,12 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // The session's table of chains, which every link's stage and every group's member rows
         // claim from: every chain they claim at once, so no claim of a link's own buffers finds it
         // empty, and the part of it a session whose faces rejoin in Routers lends them.
-        let claimed = chains_claimed(links, shape.groups);
-        let pool = match reassembly_pool(claimed, limits) {
-            Ok(pool) => {
-                // Every claim of a link's or a member's own buffers is a buffer of the table, so
-                // none of them is refused one at a message's first fragment.
-                #[cfg(not(feature = "grow-with-peers"))]
-                debug_assert!(matches!(claimed, Some(claimed) if claimed == pool.table));
-                pool
-            }
-            Err(refused) => {
-                self.refuse(refused);
-                ChainPool::NONE
-            }
-        };
-        self.transport.reassembly_chains = pool.table;
+        let stated = self.lent_asked(reassembly_chains_limit(limits));
+        let table = self.sized(chain_table(stated, chains_claimed(links, shape.groups)));
+        self.transport.reassembly_chains = table;
         #[cfg(feature = "reassembly-router")]
         {
-            self.transport.routed_chains = pool.routed;
+            self.transport.routed_chains = least(stated, table);
         }
         // The links' receive buffers, as `link_buffers` reads them.
         #[cfg(wz_links_lent)]
@@ -3727,7 +3715,7 @@ pub const fn link_buffers(
     let room = tried!(link_capacity(batch, HANDSHAKE_MESSAGE_MAX_BYTES, limits));
     let slot = slot_bytes(room, streams, batch, HANDSHAKE_MESSAGE_MAX_BYTES);
     let receive = tried!(receive_buffers(links, limits));
-    let chains = tried!(reassembly_pool(chains_claimed(links, 0), limits)).table;
+    let chains = tried!(reassembly_pool(chains_claimed(links, 0), limits));
     Ok(LinkBuffers {
         receive,
         transmit: links,
@@ -3738,64 +3726,53 @@ pub const fn link_buffers(
     })
 }
 
-/// The chain buffers of a session: the table its open lays out, and the part of it a session whose
-/// faces rejoin in Routers lends them.
-#[derive(Clone, Copy)]
-struct ChainPool {
-    /// Every chain the session's claimants hold at once.
-    table: usize,
-    /// The session's `REASSEMBLY_CHAINS`, up to the table.
-    #[cfg(feature = "reassembly-router")]
-    routed: usize,
-}
-
-impl ChainPool {
-    /// No buffer: a refused plan's.
-    const NONE: Self = Self {
-        table: 0,
-        #[cfg(feature = "reassembly-router")]
-        routed: 0,
-    };
-}
-
-/// The chain buffers of a session under `limits` whose links and groups claim `claimed` at once
-/// ([`chains_claimed`]). The table is every claim, so a link that rejoins in its own buffers takes
-/// one for each reliability at a message's first fragment and never finds the table empty, as
-/// zenoh-pico allocates a peer's buffer at that fragment and fails only where the allocator does
-/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-/// `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`); the faces of a session read at once each
-/// rejoin a message whatever their number. A claim past the address space is refused, the table
-/// never falling short of it. Its `REASSEMBLY_CHAINS`, held under the build's value, which a
-/// session lowers and never raises, so a value over it is refused under its own name, is the part
-/// a session whose faces rejoin in Routers shares among them. Where chains grow
-/// (`grow-with-peers`) the allocator gives each chain its buffer, the claims are not counted, and
-/// no table is laid out.
+/// The buffers of the chain table a report reads for `claimed` chains under `limits`, as the plan
+/// lays them out: the table [`chain_table`] answers, a value over the build's refused under its own
+/// name and a claim past the address space refused, the table never falling short of it.
 const fn reassembly_pool(
     claimed: Option<usize>,
     limits: &SessionLimits,
-) -> Result<ChainPool, ArenaRefused> {
-    let stated = tried!(lent::<{ caps::REASSEMBLY_CHAINS }>(
+) -> Result<usize, ArenaRefused> {
+    let (limit, value, ceiling) = reassembly_chains_limit(limits);
+    let stated = tried!(lent_under(limit, value, ceiling));
+    match chain_table(stated, claimed) {
+        Some(table) => Ok(table),
+        None => Err(ArenaRefused::TooLarge),
+    }
+}
+
+/// The limit the session's chains are lent under, the session's value of it and the build's, which
+/// a session lowers and never raises.
+const fn reassembly_chains_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+    (
         ArenaLimit::ReassemblyChains,
-        limits.reassembly_chains()
-    ));
-    #[cfg(not(feature = "grow-with-peers"))]
-    let table = match claimed {
-        Some(claimed) => claimed,
-        None => return Err(ArenaRefused::TooLarge),
-    };
-    // Where chains grow no table is laid out: the count is the session's, which bounds what one
-    // face holds open at once.
-    #[cfg(feature = "grow-with-peers")]
-    let table = match claimed {
+        limits.reassembly_chains(),
+        caps::REASSEMBLY_CHAINS,
+    )
+}
+
+/// The chain buffers of a session whose links and groups claim `claimed` at once
+/// ([`chains_claimed`]), `None` past the address space. The table is every claim, so a link that
+/// rejoins in its own buffers takes one for each reliability at a message's first fragment and
+/// never finds the table empty, as zenoh-pico allocates a peer's buffer at that fragment and fails
+/// only where the allocator does (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+/// `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`); the faces of a session read at once each
+/// rejoin a message whatever their number. The session's `REASSEMBLY_CHAINS` (`stated`) is the
+/// part of the table a session whose faces rejoin in Routers shares among them.
+#[cfg(not(feature = "grow-with-peers"))]
+const fn chain_table(stated: usize, claimed: Option<usize>) -> Option<usize> {
+    let _ = stated;
+    claimed
+}
+
+/// The chain count of a session whose chains grow: the allocator gives each chain its buffer and no
+/// table is laid out, so the count is the session's `REASSEMBLY_CHAINS` (`stated`), up to what its
+/// links claim where they claim a bound, which bounds what one face holds open at once.
+#[cfg(feature = "grow-with-peers")]
+const fn chain_table(stated: usize, claimed: Option<usize>) -> Option<usize> {
+    Some(match claimed {
         Some(claimed) => least(stated, claimed),
         None => stated,
-    };
-    #[cfg(not(any(feature = "reassembly-router", feature = "grow-with-peers")))]
-    let _ = stated;
-    Ok(ChainPool {
-        table,
-        #[cfg(feature = "reassembly-router")]
-        routed: least(stated, table),
     })
 }
 

@@ -2069,7 +2069,7 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
 /// one for each reliability whatever the count states, and the count is the part a session whose
 /// faces rejoin in Routers is lent of it; the length a session lowers is its buffers', and a value
 /// of either over the build's refuses the plan under its own name. A report reads the same count
-/// (`link_buffers`). Turned red by a table laid out at the stated count (`reassembly_pool`), which
+/// (`link_buffers`). Turned red by a table laid out at the stated count (`chain_table`), which
 /// closes a session whose faces outnumber it at a first fragment. A session whose tables take
 /// their memory on use is lent no table, each chain taking a buffer of its own (`tests::on_use`),
 /// nor one whose chains grow (`an_arena_of_growing_chains_lays_out_no_reassembly_buffer`).
