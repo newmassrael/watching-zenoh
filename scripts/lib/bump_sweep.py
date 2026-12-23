@@ -419,8 +419,8 @@ def selftest() -> int:
     live_rs = census_source().read_text(encoding="utf-8")
     live_pin = zca.installer_pin()
     ok, details, graded = census_version_probe(live_rs, live_pin)
-    case("the shipped tree passes this probe", ok and not details)
-    case("the shipped tree has MORE THAN ONE lane-reached row, so two can be "
+    case("the committed tree passes this probe", ok and not details)
+    case("the committed tree has MORE THAN ONE lane-reached row, so two can be "
          "staled at all", graded >= 2)
 
     # The damage is DERIVED from the live pin, never spelled: a fixture that

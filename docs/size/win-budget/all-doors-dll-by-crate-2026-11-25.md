@@ -1,21 +1,21 @@
-# The release DLL by crate and feature, and its first step, 2026-11-25
+# The all-doors DLL by crate and feature, and its first step, 2026-11-25
 
-How the shipped Windows DLL's bytes were read function by function without building, what they
+How the all-doors Windows DLL's bytes were read function by function without building, what they
 showed by crate and by feature, the step that lane committed and the one it left.
 
-## 1. Reading the shipped DLL without a build
+## 1. Reading the all-doors DLL without a build
 
-A hosted Platform run's Windows package artifact holds the release DLL's PDB with full debug
+A hosted Platform run's Windows package artifact holds the all-doors DLL's PDB with full debug
 information. Its procedures' code sizes, read with `llvm-pdbutil dump --symbols` (each
 `S_GPROC32` and `S_LPROC32` once by address), sum to the DLL's .text. The hosted run uploaded the
-std package only; the shipped no_std package differs from it in std's own share (about -340 KB)
+std package only; the no_std package differs from it in std's own share (about -340 KB)
 and holds the same wz code. Linux and Windows text agree within 1.5% for one case
 (`pico-client-coop-nostd`: 334,821 against 339,744), so a Linux build of the same features is a
 second reading (`nm -S --size-sort -C` of the `capi-nostd` build with the `host-peer-ext` features,
 which `wz_config.py --resolve-features pico configs/profiles/host-peer-ext.conf` gives); a door's
 net cost is that build less the same build without the door's feature.
 
-## 2. The x64 std release DLL (.text 2,305,544 B, 5,110 procedures)
+## 2. The x64 std all-doors DLL (.text 2,305,544 B, 5,110 procedures)
 
 | crate | bytes |
 |---|---:|

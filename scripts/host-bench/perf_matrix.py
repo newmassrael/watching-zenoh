@@ -11,8 +11,8 @@ committed rows.
 
     perf_matrix.py bench-stdlib [STDLIB]
         the standard library arm W is built with: STDLIB (std or nostd, PICO_CMP_STDLIB) when given, to
-        compare the two forms, else the one form the pico C ABI's release ships
-        (`pico_windows_package.RELEASE_STDLIBS`), so a run reads what ships unless told another
+        compare the two forms, else the one form of the pico C ABI's package
+        (`pico_windows_package.RELEASE_STDLIBS`), so a run reads the package form unless told another
     perf_matrix.py reference --out DIR --engine ENGINE --stdlib STDLIB [--frame-pointers]
         zenoh-pico built as the same build as wz-capi-pico for zenoh-pico's preset
         (configs/zenoh-pico_defconfig, `wz_config.preset_features`) on ENGINE (coop, what
@@ -197,7 +197,7 @@ committed rows.
     perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT [BASE BASE_UDP]
         the plan of a run on Windows (scripts/host-bench/windows/perf_matrix.ps1), written to OUT: arm W is
         the library of the Windows package PACKAGE (the zip pico_windows_package.py builds, without `std`
-        as a release ships it unless built otherwise; its manifest's `stdlib` is recorded as the Linux
+        in the package form unless built otherwise; its manifest's `stdlib` is recorded as the Linux
         reference records its own), verified against its manifest, and arm P zenoh-pico built as the
         same build, its switches derived from the package's features as `reference` derives them from the
         bench's build; arm W is planned as zenoh-pico's preset when the package's manifest says it is
@@ -803,7 +803,7 @@ def frame_pointer_refusal(builds: Mapping[str, object] | None, heap_sites: bool)
     record (`reference`'s reference.json; None when the run names none) and `heap_sites` whether the blocks
     are named by site. A site is the chain of frame pointers, which only arms built with them keep
     (`reference` and `wz-arm --frame-pointers`); arms built so are a build for that reading alone, whose code
-    is neither the code that ships nor the code timed and sized, so nothing else reads them."""
+    is neither the packaged code nor the code timed and sized, so nothing else reads them."""
     kept = bool(builds) and builds.get("frame_pointers") is True
     if heap_sites and not kept:
         return ("the heap's blocks are named by site by the chain of frame pointers, and the arms were not built "
@@ -811,7 +811,7 @@ def frame_pointer_refusal(builds: Mapping[str, object] | None, heap_sites: bool)
                 "builds a run with sites)")
     if kept and not heap_sites:
         return ("the arms were built with frame pointers, a build for naming the heap's blocks by site alone "
-                "(--heap-sites): their code is not the code that ships, timed or sized")
+                "(--heap-sites): their code is not the code packaged, timed or sized")
     return None
 
 
@@ -2529,16 +2529,16 @@ def shape_name(engine: str, stdlib: str) -> str:
 
 def bench_stdlib(stated: str, released: tuple[str, ...]) -> str:
     """The standard library a run builds arm W with: `stated` when the caller names one (PICO_CMP_STDLIB), to
-    compare the two forms, else the one form the pico C ABI's release ships (`released`,
-    `pico_windows_package.RELEASE_STDLIBS`, the one declaration of it), so a table filled by default reads what
-    ships. A name that is no standard library, and a release of no form or of more than one with none named,
+    compare the two forms, else the one form of the pico C ABI's package (`released`,
+    `pico_windows_package.RELEASE_STDLIBS`, the one declaration of it), so a table filled by default reads the
+    package form. A name that is no standard library, and a package of no form or of more than one with none named,
     are refused (Refused)."""
     if stated:
         if stated not in STDLIBS:
             raise Refused(f"`{stated}` is no standard library arm W is built with; one of {', '.join(STDLIBS)}")
         return stated
     if len(released) != 1 or released[0] not in STDLIBS:
-        raise Refused(f"the release ships {', '.join(released) or 'no form'}, so a run names the standard library "
+        raise Refused(f"the package is built in {', '.join(released) or 'no form'}, so a run names the standard library "
                       f"it measures (PICO_CMP_STDLIB, one of {', '.join(STDLIBS)})")
     return released[0]
 
@@ -3200,7 +3200,7 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
     (`wz_config.configuration_of`), with `stdlib`, built as the size gate builds the case of that form
     (`bench_case`, `capability_cost_gate.case_build` in the gate's `build_env`), and so under the limits and
     policies of that same configuration (`capability_cost_gate.case_limits`, `wz_config.build_of`), so the
-    parity's size and memory cells read the library a release ships unless told another form; its library copied
+    parity's size and memory cells read the library of the package form unless told another form; its library copied
     to OUT/lib-W and its build's log to OUT/build-wz.log. The two lines it prints are the run record's.
     With `turn_on`, each of those capabilities is turned on over the configuration
     (`wz_config.with_capabilities`), one it cannot turn on refused unbuilt, and the first line names them.
@@ -5720,7 +5720,7 @@ def cmd_selftest() -> int:
            turn_on_list("a,b") == ["a", "b"] and turn_on_list("") == []
            and refused_call(lambda: turn_on_list("a,,b")) and refused_call(lambda: turn_on_list("a,a"))
            and refused_call(lambda: turn_on_list(",")))
-    # A ship rule of the selftest's own: reading a real one runs cargo metadata.
+    # A packaging rule of the selftest's own: reading a real one runs cargo metadata.
     ship = cost.ShipRule(cost.SHIP_ARGS_DIR / "selftest.args", ())
     bare_plan = cost.case_build(bare, {}, "x86_64-unknown-linux-gnu",
                                 {"unix", 'target_os="linux"', 'target_env="gnu"', 'target_family="unix"'},
@@ -5735,10 +5735,10 @@ def cmd_selftest() -> int:
            set(cost.capi_library_build.no_unwind_cflags()) <= set(nostd_reference[1])
            and cost.PACKED_RELOCS_LINK in nostd_reference[0] and cost.GNU_LD in nostd_reference[0])
     # -- the standard library ---------------------------------------------------------------------------
-    expect("a run builds the standard library it is told, else the one form the release ships",
+    expect("a run builds the standard library it is told, else the one form of the package",
            bench_stdlib("std", ("nostd",)) == "std" and bench_stdlib("", ("nostd",)) == "nostd"
            and bench_stdlib("", ("std",)) == "std")
-    expect("a name that is no standard library, or a release of two forms with none named, is refused",
+    expect("a name that is no standard library, or a package of two forms with none named, is refused",
            refused_call(lambda: bench_stdlib("alloc", ("nostd",)))
            and refused_call(lambda: bench_stdlib("", ("std", "nostd")))
            and refused_call(lambda: bench_stdlib("", ())))

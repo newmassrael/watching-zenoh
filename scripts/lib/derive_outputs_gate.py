@@ -26,7 +26,7 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
       the pending records it files and deletes (abi_register.PENDING), each family's register,
       the files generated from it (abi_register.generated) and the pico baselines
       `capi_abi_baseline_gate.py --write` writes (baseline_path). It writes no source: a note's
-      token names its record, and the revision is written into a shipped copy alone
+      token names its record, and the revision is written into a package copy alone
       (capi_headers.py).
   python3 -I scripts/lib/test_sets.py --file-pending <dir>
       each layer's record and its timing rows (test_sets.RECORD_DIR, test_sets.TIMES_DIR), the

@@ -216,14 +216,14 @@ reasons (ratified 2026-05-01):
    and costs zero implementation.
 3. **Reversibility asymmetry.** Adding `passive` later (additive
    enum row, additive deploy fields, additive SCXML region) is
-   strictly cheaper than removing a shipped passive mode from a
+   strictly cheaper than removing a landed passive mode from a
    deployed schema. RFC review #14 already established the
    "pre-release forward-namespace 0" policy (`cookie_hmac_v2`
    reserved-state removal, `unix_socket`/`qnx_msg` namespace
    removal); `passive` follows the same discipline.
 
 `mode` enum in MVP: **`{active, static}`**. `passive` lands when
-a Phase D customer-driven need surfaces, alongside the broader
+a Phase D need surfaces, alongside the broader
 operator-ergonomics work (rolling deploys for AP fleets being a
 Phase D AP-platform concern, not an MCU parity concern).
 
@@ -465,7 +465,7 @@ distinct from OQ-W23 (passive mode).
    zenoh-pico-equivalent pattern; documenting it as the
    recommended workaround pre-Phase-D is honest and zero-cost.
 3. **Reversibility.** Adding `passive` later is additive (enum row
-   + deploy fields + SCXML region). Removing a shipped passive
+   + deploy fields + SCXML region). Removing a landed passive
    mode would be a breaking schema change. Per RFC review #14
    "pre-release forward-namespace 0" policy, we land features
    when wired, not pre-reserve them.
@@ -477,7 +477,7 @@ Opening` retry path is unchanged; the scouting FSM stays
 `mode: active` and gets re-triggered. This is the same pattern
 zenoh-pico applications use today.
 
-**Phase D+ scope (when this section lands).** When passive ships,
+**Phase D+ scope (when this section lands).** When passive lands,
 the body would be: identical to Active §2.4.1 except triggered by
 `passive_period.elapsed` instead of `session_open.requested`,
 followed by a `Cooldown` state (`scout_retry_interval_ms - scouting
@@ -1167,7 +1167,7 @@ the design-gap section enumerates remaining holes.
   rationale: MVP = zenoh-pico parity (ARCHITECTURE §2.0); passive
   has no zenoh-pico equivalent; application-layer `z_scout()` retry
   is the parity-aligned workaround; reversibility asymmetry favors
-  defer-then-add over ship-then-remove. The proposed (b) defaults
+  defer-then-add over land-then-remove. The proposed (b) defaults
   (`30000` / `25` / `5 × interval`) are preserved in the OQ-W23
   entry of `docs/rfc-open-questions-log.md` for re-opening at Phase
   D+ entry. No remaining authoring blocker on the scouting side

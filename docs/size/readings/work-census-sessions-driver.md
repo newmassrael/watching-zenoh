@@ -85,7 +85,7 @@ do is the no-heap form itself (M): the arena and its plan (`arena` 3,033, `open:
 `image` 464), the tables in it (`slot_map` 6,343, `row_pool` 2,691, `key_arena` 1,796,
 `chunks` 485), the link's regions (`link_region` 1,717, `link_storage` 628) and the sieve its
 fixed buffers need (988). Peer total about 19.5 KB. Each is the C library's contract (owner
-2026-11-23: the library ships no_std and no-heap; `os-host`'s note in
+2026-11-23: the library is built no_std and no-heap; `os-host`'s note in
 `crates/wz-capi-pico/Cargo.toml`), not wz's choice of the preset: leaving any of them off is the
 owner's decision, which this note does not take. One row is a seam defect inside it:
 

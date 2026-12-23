@@ -128,7 +128,7 @@ const WITH_TEST_HOOKS: Build = Build {
 ///   and nothing reads it back.
 ///
 /// `scripts/lib/pico_upstream_programs.py` reads this list from this file for its run of the same
-/// program on the release library, so each pair stays two raw strings (`lane_corrections` there
+/// program on the all-doors library, so each pair stays two raw strings (`lane_corrections` there
 /// refuses any other form).
 const CLIENT_TEST_PUBLIC_API: Build = Build {
     extra_sources: &[],
@@ -319,7 +319,7 @@ size_t qles2_len = 0;"#,
 ///   config.
 ///
 /// `scripts/lib/pico_upstream_programs.py` reads this list from this file for its run of the same
-/// program on the release library, so each pair stays two raw strings.
+/// program on the all-doors library, so each pair stays two raw strings.
 const OPEN_TEST_PUBLIC_API: Build = Build {
     extra_sources: &[],
     defines: &[],

@@ -3136,9 +3136,15 @@ pub(crate) mod block_tests {
         let layout = std::alloc::Layout::from_size_align(bytes, 16).expect("a span's layout");
         // SAFETY: a layout of some bytes.
         let span = NonNull::new(unsafe { std::alloc::alloc(layout) }).expect("the test's heap");
-        // SAFETY: the span is this arena's alone until it is given back below, after the arena.
-        let arena = unsafe { crate::process_pool::PayloadArena::new(span, bytes) }
-            .expect("the bytes hold the control and a block");
+        let control = crate::process_pool::PayloadArena::control_bytes(bytes);
+        let area = bytes
+            .checked_sub(control)
+            .expect("the bytes hold the control");
+        // SAFETY: the span is this arena's alone until it is given back below, after the arena:
+        // its control at its start, its blocks after it.
+        let arena =
+            unsafe { crate::process_pool::PayloadArena::new(span, span.add(control), area) }
+                .expect("the bytes hold the control and a block");
         let room = arena.area_bytes() - HEAD;
         ARENA.set(Some(OwnArena {
             arena,

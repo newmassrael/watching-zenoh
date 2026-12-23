@@ -13,8 +13,8 @@ A gate of scripts/lib reads the checkout it stands in (its ROOT, two directories
 commit hook grades what a commit carries, the tree of its index, and a commit made of some paths
 (`git commit -- PATHS`) carries neither the checkout's other edits nor its untracked files. So a
 gate written for the checkout could be asked before a commit only of the wrong files, and was left
-to Layer C0, after the landing: on 2026-12-15 three public types of the shipped headers landed with
-no comment, and the reference export a package makes of them failed on main.
+to Layer C0, after the landing: on 2026-12-15 three public types of the package's headers landed
+with no comment, and the reference export a package makes of them failed on main.
 
 ## The rule
 

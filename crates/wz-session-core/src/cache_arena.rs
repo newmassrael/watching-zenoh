@@ -5,11 +5,32 @@
 //! hold theirs back in, sized once: an arena over one span ([`CacheTable`]), in which a kept sample
 //! is one block, a cache's queue one, and a subscriber's share one, an arena of its own.
 
+use core::ptr::NonNull;
+
 use wz_heap::tlsf::{Tlsf, GRANULE, LEAST_BLOCK};
 
 /// An arena of kept samples: a session's, a subscriber's share of it, or one over bytes a program
 /// lent a cache or a subscriber of its own. The payloads' arena is of the same form.
 pub type CacheTable = Tlsf<2, 1>;
+
+/// The arena over the span of `bytes` bytes at `span`, its control on the span's first granule and
+/// its blocks after it, none of them written: the form an arena of kept samples takes over a span
+/// of its own. `None` where the span holds no control and least block.
+///
+/// # Safety
+/// The span is valid for reads and writes, reached by nothing else while the arena lives, and
+/// outlives it and every block taken from it.
+pub unsafe fn table_over(span: NonNull<u8>, bytes: usize) -> Option<CacheTable> {
+    let skip = span.as_ptr().align_offset(GRANULE);
+    let bytes = bytes.checked_sub(skip)?;
+    let control = CacheTable::control_bytes(bytes);
+    let area = bytes.checked_sub(control)?;
+    // SAFETY: the caller's: the control and the blocks after it lie in the span, apart.
+    unsafe {
+        let at = span.add(skip);
+        CacheTable::new(at, at.add(control), area)
+    }
+}
 
 /// What the span of an arena a program lends is laid on. A block of it lies on a [`GRANULE`],
 /// which the arena skips to.
@@ -71,5 +92,39 @@ mod tests {
             let alone = session_bytes(0, 2);
             assert!(alone >= 2 * HOLD_BACK_BYTES + CacheTable::control_bytes(alone));
         }
+    }
+
+    /// An arena over a span lays its control on the span's first granule and its blocks right
+    /// after it, all of them free, and refuses a span with no room for a least block past the
+    /// control. Turned red by a control laid off the granule, blocks laid apart from it, or a span
+    /// of too few bytes taken.
+    #[test]
+    fn an_arena_over_a_span_lays_its_control_first_and_its_blocks_after() {
+        let mut memory = [0u128; 64];
+        let start = NonNull::new(memory.as_mut_ptr().cast::<u8>()).expect("an array");
+        // SAFETY: a word into the array, which holds the span past it.
+        let span = unsafe { start.add(ALIGN) };
+        // SAFETY: the span lies in the array, used by nothing else while the arena lives.
+        let table = unsafe { table_over(span, 1024 - ALIGN) }.expect("an arena");
+        let control = CacheTable::control_bytes(1024 - GRANULE);
+        // SAFETY: as above.
+        assert_eq!(
+            table.base(),
+            unsafe { start.add(GRANULE) },
+            "the first granule"
+        );
+        // SAFETY: as above.
+        assert_eq!(table.area(), unsafe { start.add(GRANULE + control) });
+        assert_eq!(table.area_bytes(), 1024 - GRANULE - control);
+        assert_eq!(table.free_bytes(), table.area_bytes());
+        let least = CacheTable::control_bytes(GRANULE) + LEAST_BLOCK;
+        assert_eq!(
+            CacheTable::control_bytes(least),
+            CacheTable::control_bytes(GRANULE)
+        );
+        // SAFETY: as above.
+        assert!(unsafe { table_over(start, least - 1) }.is_none());
+        // SAFETY: as above.
+        assert!(unsafe { table_over(start, least) }.is_some());
     }
 }

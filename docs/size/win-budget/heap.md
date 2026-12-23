@@ -1,7 +1,7 @@
-# Winning the heap: the shipped preset's open against zenoh-pico
+# Winning the heap: the package preset's open against zenoh-pico
 
 Status: design, lane "heap" of the win budget (owner, 2026-11-26: "design all of it"). Nothing in
-this file is built yet. It covers the heap a pico C ABI program holds through wz in the shipped
+this file is built yet. It covers the heap a pico C ABI program holds through wz in the package
 form (no_std, no heap after open, `configs/zenoh-pico_defconfig`); the std-and-heap form's own
 heap is `docs/size/win-budget/std-heap.md`, and the read path that removes the round is
 `docs/c-abi-architecture.md` section 8, on which several rows below depend.
@@ -306,7 +306,7 @@ static are what count there, and section 5's targets are the bound. Cell M8 read
 
 ## 8. Refusals and tests
 
-Each lane lands with tests that assert, for the shipped preset and for a build without the kind's
+Each lane lands with tests that assert, for the package preset and for a build without the kind's
 feature:
 
 - a config that states no count opens with exactly the defaults' plan (bytes equal to the plan's
@@ -369,7 +369,7 @@ delivery rows and the 7,568 B `LinkSupervisor` allocation by itself.
 ## 11. Measurement cells
 
 - **M1**: the row report of an open at the preset's own feature set (the W arm's features), the
-  listener's and the dialer's, so the "current" column reads the shipped build's rows.
+  listener's and the dialer's, so the "current" column reads the package build's rows.
 - **M2**: the counts each of pico's examples holds at once (subscribers, publishers, queryables,
   gets, tokens, keys, faces), the basis of D2.
 - **M3**: pico's massif peak by allocation site for z_sub and z_put: its own bytes apart from the

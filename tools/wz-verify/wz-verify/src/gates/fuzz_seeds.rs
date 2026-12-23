@@ -12,7 +12,7 @@
 //!
 //! The port of `scripts/lib/fuzz_seeds.py`'s `--selftest` only. The script is the fuzz lane's
 //! seed generator: it writes each target's seeds into a directory (`write`), and
-//! `--features-of` resolves the release profile through `verify_plan`. Those stay the
+//! `--features-of` resolves the host profile through `verify_plan`. Those stay the
 //! script's, to become a declared bx action; the selftest writes nothing and imports nothing,
 //! so it is a gate of the tree. Its output is the script's selftest output, byte for byte.
 //!

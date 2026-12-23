@@ -5092,7 +5092,7 @@ mod derived_initial_sn_tests {
     };
 
     /// The packed `sn_res` the crafted peer advertises: `seq_num_res = 2`
-    /// (the 28-bit ring `mask_from_res(2)`), `req_id_res = 2` — the shipped
+    /// (the 28-bit ring `mask_from_res(2)`), `req_id_res = 2` — the default
     /// demo / capi advertisement, so the ring under test is the one
     /// production negotiates rather than the fixture's degenerate 7-bit one.
     const SN_RES_SEQ2_REQ2: u8 = 0x0A;

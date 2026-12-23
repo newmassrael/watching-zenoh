@@ -148,7 +148,7 @@ machines:
 
       tcp_session:
         # Optional unicast TCP session link. MCU lwIP TCP. Phase B+
-        # (RFC §7 Phase B, §5.C link-class table). Skeleton ships a
+        # (RFC §7 Phase B, §5.C link-class table). Skeleton carries a
         # commented-out block; uncomment when authoring TCP-bearing
         # SCXML.
         # bind: "0.0.0.0:7447"

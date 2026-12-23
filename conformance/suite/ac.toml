@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The adapter control port of the lower tester of the zenoh conformance test suite
+# (docs/design/conformance-adapter-control.md). A lower tester component uses it to ask its own
+# system adapter for something on its test link, and the adapter uses it to tell the component
+# what happened to the link, in the cases where no message on the link says so. It is not the
+# test management protocol (tmp.toml): the upper tester never sees it, and the implementation
+# under test sees only what the adapter does on the link. crates/wz-conformance-suite defines
+# every field and holds the file to it.
+#
+# A message crosses the system adapter as its value, an event schema, and never leaves the lower
+# tester's process, so it has no codec. Its documents in conformance/suite/ac/ are generated from
+# this file by crates/wz-conformance-suite, which holds the committed documents to their
+# generation.
+#
+# The fields:
+#   * `from` is `lower` for a message a component sends, and `adapter` for one the adapter
+#     delivers;
+#   * a name is lower-case words joined by hyphens, none spelled as a word TTCN-3 reserves;
+#   * a field's type is an unsigned integer of 8, 16, 32 or 64 bits, or an enum of the values it
+#     lists, numbered from 0 in their order.
+
+format = "wz-conformance-ac"
+format_version = 1
+
+[[message]]
+name = "split-next-write"
+from = "lower"
+summary = "Write the next message sent on the link as two writes: its first `first-octets` octets, counted from the first octet of its length, then the rest `gap-us` microseconds later. A split whose first or second write would hold no octet sends nothing and is an error of the test case."
+fields = [
+    { name = "first-octets", type = "uint16" },
+    { name = "gap-us", type = "uint32" },
+]
+
+[[message]]
+name = "link-closed"
+from = "adapter"
+summary = "The implementation ended the link. `eof`: a read found the end of the stream, inside a message or between two. `reset`: the stack ended the connection abnormally, by a reset or by any other error a read gave. Nothing follows it on the link, and a later send on the link is an error of the test case."
+fields = [{ name = "how", type = "enum", values = ["eof", "reset"] }]

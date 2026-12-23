@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """The boots of a host parity run (docs/upstream-parity.md section 5b): upstream's own example programs,
 built once against the original (arm P), once against the wz preset that stands in for it (arm W) and
-once against each other wz build a family ships in that place (an --arm, such as C), run on one host in
+once against each other wz build a family has in that place (an --arm, such as C), run on one host in
 boots that take turns. It writes a run directory of the shape the verdict module reads
 (`scripts/lib/kit_compare.py --run <dir>`), the shape the kit lane's compare runs have:
 

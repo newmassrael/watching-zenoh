@@ -21,7 +21,7 @@
 //!
 //! The family goes out whole (poll, one-shot listener, background listener,
 //! the closure constructors, the listener ownership family) rather than just
-//! the two `z_pub.c` needs. Shipping only what a witness exercises is what
+//! the two `z_pub.c` needs. Exporting only what a witness exercises is what
 //! produced this crate's `z_put_options_default`-absent-while-`z_get_options_default`-present
 //! asymmetry, and an asymmetric family fails to link for the NEXT program
 //! instead of this one.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-"""R3521 (no register item) -- the ABI stamp of every shipped artifact, read from the BUILT artifact
+"""R3521 (no register item) -- the ABI stamp of every built C library, read from the BUILT artifact
 and held to a pin.
 
 `docs/target-build-contract.md` T6: each artifact carries `{family, revision, layout}` as an ELF
@@ -40,7 +40,7 @@ read here through `capi_c_abi_pin.expected_revision`.
   `std` form, so no profile that unwinds builds it and its one profile is `capi-nostd`, for the
   host's own target (`target/<triple>/capi-nostd/`);
 * a stamp must survive `strip`, which the gate runs on a copy of each artifact: the note is what a
-  consumer reads from a binary it ships stripped;
+  tool reads from a binary that was stripped;
 * for `capi-c`, whose library has a door that reports the same number (`wz_capi_c_abi_version`),
   the stamp must equal the number the loaded library returns, so the two ways of asking cannot
   drift apart.

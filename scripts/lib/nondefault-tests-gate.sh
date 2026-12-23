@@ -716,7 +716,7 @@ fi
 # ─── --census (R2156, open-debt item 543) ───────────────────────────
 #
 # The LEGS table says what the hook RUNS. It does not say what the hook LEAVES,
-# and item 542 shipped with a single leg precisely because nobody had counted the
+# and item 542 landed with a single leg precisely because nobody had counted the
 # rest. This mode counts them, and then refuses the ones nothing claims.
 #
 # THE POPULATION IS DERIVED, not observed: per crate, the tests
