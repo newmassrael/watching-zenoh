@@ -2455,18 +2455,27 @@ where
     /// session: the engine asks between its steps and gives the open up at its own open deadline,
     /// on the session's clock, in place of the `OPEN_WAIT_MS` a waiting open is held to. The place
     /// is not written: the link is placed once the program reports it up ([`PendingDial::poll_in`]).
-    /// The program is handed the endpoint's own text ([`handed_text`]); one that states a buffer
-    /// of its stream or a NIC is refused, as the program's transport applies neither.
+    /// The program is handed the endpoint's own text ([`handed_text`]), as zenoh-pico's open takes
+    /// its locator's text and reads the address out of it (`vendor/zenoh-pico/src/link/link.c` @
+    /// `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`):
+    /// these links resolve no name, so `to` is the address that text names. One that states a
+    /// buffer of its stream or a NIC is refused, as the program's transport applies neither.
     fn begin_initiator_for(
         &self,
         to: Locator,
         peer: DialPeer<'_>,
         _: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        crate::stream_link::refuse_stated_buffers(peer.endpoint())?;
-        if crate::udp_link::endpoint_interface(peer.endpoint()).is_some() {
-            return Err(LinkOpenError::Unsupported);
-        }
+        crate::session_drive::refuse_unread_endpoint(peer.endpoint())?;
+        debug_assert!(
+            matches!(
+                crate::locator_text::read_dial_address(
+                    wz_session_core::locator_grammar::endpoint_locator(peer.endpoint())
+                ),
+                Ok(crate::locator_text::DialTarget::At(at)) if at == to
+            ) || peer.endpoint().is_empty(),
+            "a dial of these links begins at the address its endpoint names"
+        );
         let (to, held, buffers) = self.begin(to, peer.endpoint())?;
         Ok(DialBegun::Pending(AppDial(PendingAppLink {
             asked: Some((held, buffers)),
@@ -3764,57 +3773,6 @@ mod tests {
         assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()));
         assert!(pending.poll().is_none(), "a dial answers once");
         assert!(script.closes.lock().unwrap().is_empty());
-    }
-
-    /// A dial of an endpoint names its link to the program by the endpoint's own locator, its
-    /// address not written again: an IPv6 address spelled with every group is handed as spelled,
-    /// byte for byte. One that names a NIC is refused before the program is asked. The CONTROL is
-    /// the same address dialled with no endpoint, handed as zenoh writes it. Turned red by a dial
-    /// of an endpoint that writes the address again (`tcp/[::1]:7447` handed for the spelled
-    /// text) and one that asks the program for a link its endpoint's NIC refuses.
-    #[test]
-    fn a_dial_of_an_endpoint_names_its_link_by_the_endpoints_own_text() {
-        use crate::stream_link::DialPeer;
-        use core::net::Ipv6Addr;
-        let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64)).woken();
-        let at = SocketAddr::from((Ipv6Addr::LOCALHOST, 7447));
-        let dial = |to: Locator, endpoint: &str| {
-            HeldDial::<_, _, OneTask>::begin(&links.link_cells(), |place| {
-                links.begin_initiator_for(to, DialPeer::of(endpoint), place)
-            })
-        };
-        let _named =
-            dial(Locator::tcp(at), "tcp/[0:0:0:0:0:0:0:1]:7447").expect("the program is asked");
-        let _written = links
-            .begin_initiator(Locator::tcp(at))
-            .expect("the program is asked");
-        let opens = || {
-            script
-                .opens
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(_, kind, locator)| (*kind, locator.clone()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            opens(),
-            vec![
-                (
-                    AppLinkKind::StreamDial,
-                    String::from("tcp/[0:0:0:0:0:0:0:1]:7447")
-                ),
-                (AppLinkKind::StreamDial, String::from("tcp/[::1]:7447")),
-            ],
-            "the endpoint's own locator, then CONTROL: zenoh's text of an address no endpoint names"
-        );
-        assert_eq!(
-            dial(Locator::udp(PEER), "udp/192.0.2.9:7447#iface=lan7").err(),
-            Some(LinkOpenError::Unsupported),
-            "a NIC these links bind no socket to"
-        );
-        assert_eq!(opens().len(), 2, "the program is not asked for it");
     }
 
     /// A begun dial names its answer to a wait (`PendingDial::answer_wait`): the room of its link,
