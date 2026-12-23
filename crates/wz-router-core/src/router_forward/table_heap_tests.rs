@@ -159,7 +159,13 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
             println!("{count} {plane}: {} blocks, {} bytes", kept.0, kept.1);
             assert!(kept.0 > 0, "{plane}: a declaration is held in blocks");
             // A token is kept once more, among what the router told.
-            let most = if plane.starts_with("token") { 4 } else { 2 };
+            let most = if plane.starts_with("token") {
+                4
+            } else if plane.starts_with("future") {
+                16
+            } else {
+                2
+            };
             assert!(
                 count < 512 || kept.0 <= most * count as i64,
                 "{plane}: {} blocks for {count}: a declaration on a key of its own is its text and \
@@ -198,6 +204,21 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
                     mapping_id: 0,
                     suffix: Some(&key(n)),
                 })
+            }),
+        );
+        read(
+            "future interest(s)",
+            kept_by_declarations(count, |n| {
+                NetworkMessage::Interest(
+                    wz_session_core::interest_build::build_interest_subscribers(
+                        n + 1,
+                        false,
+                        true,
+                        0,
+                        Some(&key(n)),
+                    )
+                    .expect("build interest"),
+                )
             }),
         );
         read(
