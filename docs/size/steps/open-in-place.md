@@ -450,6 +450,41 @@ Tests: each refusal of the reading answered before anything is acted on, as befo
 tests of `session.rs`); an open's engine fields the same whether the clock's word is set before
 or by the assembly; each ABI's open tests unchanged.
 
+### 4.2 What the steps so far cost the images, and what pays it
+
+ST-8b2 to ST-8e1, by function, main at c2975fdaa81 against those steps merged onto it
+(3b3f20717f2) **M**. The sections' growth is the register's (nostd 803, pdef 839, api 727); the
+ship column is read off the DLL's link map and its sum was not checked against its sections. No
+image was kept of a step alone, so a row is given to its step by its functions' history.
+
+| where | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| ST-8b2, ST-8b4: `read_open` out of line, less what left `place_session` | +643 | +367 | +408 | +415 |
+| ST-8d1: `read_link_config`, `read_link_config_in`, `walk_pairs`, `rows_of` | +220 | +220 | +220 | +197 (`rows_of` not read) |
+| an endpoint's text written in its row (`EndpointTexts::write`, `write_made`, `write_text`) | -27 | +181 | +79 | +85 |
+| `endpoint::checked`, its callers and its body as they were | +124 | not listed | not listed | not listed |
+
+ST-8d adds `place_group_link` +311 (pdef), +330 (api), +348 (ship) and `init_core` +45 to +80.
+ST-8d2 takes nostd's text to 0 and leaves `.rodata` +144, by the machine code of 82ac9e00375 (the
+code of 299f3947c2c) `KIND_PLACES`, nine `Option<usize>` of 16 B: `place_session` knew the kind of
+its session as constants and folded the look-up, and reads the kind off the input now. pdef's
+`.rodata` +80 is not that table, as it lays out no region, and has no name yet.
+
+The steps left, in order. None of the four images has `runtime-plan` (`cargo tree` of each form),
+so no byte of ST-8a1 and ST-8a2 is in them: those delete an old body and take 504 B off the
+stack of a build that lays its plan out at the open.
+
+| step | deletes | pays |
+|---|---|---|
+| ST-8d3 | the run-time bit count of a kept set | about 150 to 250 B of each image **E** |
+| ST-8e2 | `KIND_PLACES`' rows of 16 B; the reading handed back by value and read again | `.rodata` 144 (nostd), the hand-over counted before it is built |
+| ST-8c | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables`, `EngineParts`, `LinkParts` | counted before it is built |
+| ST-8e, the rest | `WireMaking`, `WireBuilt`, `PlacedWire` | counted before it is built |
+| ST-8b3 | the readings inlined in the other ABIs' opens | none of the four |
+| ST-8a1, ST-8a2 | `laid_out`, `from_config`'s place, the lend's second judgement of rows | none of the four |
+| ST-8a3 | `HeldMemory`'s copy of the plan's rows | RAM of a reporting session |
+| ST-8b5, ST-8f | `read_open`'s place of a `LocatorTls`; what is left in `place_session` | s1, already won |
+
 ## 5. What the replacement deletes
 
 The reading inlined into `place_session` and the input's second move; `assemble_unpublished`'s
