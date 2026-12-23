@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4619 (debt-pico-host-size-ceiling) -- the size ledger of the pico C ABI's release library: its
+"""R4619 (debt-pico-host-size-ceiling) -- the size ledger of the pico C ABI's package library: its
 function bytes and zenoh-pico's, built as the same build, by AREA, each area's ratio held under a
 ratchet (docs/c-abi-architecture.md, principle P9 and step 1 of its migration).
 
@@ -12,22 +12,22 @@ debt is read area by area, and every row of its ledger is registered under it.
 
 The pico ceiling (deploy/pico_host_ceiling.json, read by capability_cost_gate.py) holds a case's
 whole text to a ratio of zenoh-pico's. A total does not say where the bytes are: on 2026-11-23 the
-release form read 2.22 times zenoh-pico in total while its areas read from 1.04 (the wire codec)
+package form read 2.22 times zenoh-pico in total while its areas read from 1.04 (the wire codec)
 to 4.56 (the C ABI doors), and a change that grows one area while another shrinks moves the total
 by their difference only. The architecture is judged area by area, so this gate is too: a change
 that grows an area is refused in that area.
 
 And one feature bundle does not say what the others cost. The ratio of a whole library grows with
-its features (by the ceiling's rows, the release client read 0.94 times zenoh-pico on 2026-11-25 and
+its features (by the ceiling's rows, the nostd client read 0.94 times zenoh-pico on 2026-11-25 and
 the cooperative peer 1.26 on 2026-11-26), so a ledger of the smallest client alone holds nothing of
 what a feature adds. Each case of the ledger is a feature bundle, every area of each is held, and
 `--per-feature` says what each feature adds to each area on both sides.
 
 ## What is read, and where it comes from
 
-Each case of capability_cost_gate.py the ledger names (`cases`): the client in its release form,
+Each case of capability_cost_gate.py the ledger names (`cases`): the client in its package form,
 the cooperative peer, each with its on-use form, and `pico-api-coop-nostd`, the Linux twin of the
-Windows release's like-for-like library, whose features that gate reads from the profile the
+Windows package's like-for-like library, whose features that gate reads from the profile the
 Windows lane builds the library from. The cases are defined there and only named here, and a case
 there says whether the ledger reads it (`Case.ledger`): the two lists are one, or the ledger is
 refused (`rule_findings`). Each with its zenoh-pico reference,
@@ -37,7 +37,7 @@ reference directory, so in Layer C1cs, after the cost gate built a case, neither
 time. A library that holds a build path, that another linker wrote, or
 whose strip moved its code (below) is no figure here, as it is no figure there.
 
-Each is ONE build with its line tables, as the shipping entry builds a release
+Each is ONE build with its line tables, as the packaging entry builds a package
 (`wz_package.ship_debug_env`; the reference with GCC's level 1, `LINE_TABLES_CFLAGS` of
 `reference_build`). The cost gate measures that build with its debug information taken off
 (`wz_package.strip_debug`), the file a deployer receives, and this gate reads the areas from the
@@ -318,7 +318,7 @@ named, and so is the area it costs it in. A feature zenoh-pico has no switch of 
 zenoh-pico, and says so. A step adds what the features before it make it cost, so the chain's
 order is the case's; a build that turns on the same features as a step of another chain is read
 once. It grades nothing, and the whole report goes to `size-ledger/per-feature-CASE.json` under the
-cost gate's target directory. A step's library is kept under the cost gate's shipped tree in a
+cost gate's target directory. A step's library is kept under the cost gate's `shipped` tree in a
 directory named by its id (`step_id`: the base case, the count of the features it builds and a
 digest of their list, so the name stays within one file name's limit however long the chain), and
 the list itself is in that directory's `features.txt`.
@@ -479,7 +479,7 @@ UNCLASSIFIED_NAMED = 12
 MEASURE = "python3 scripts/lib/size_ledger_gate.py --measure"
 # --per-feature: the report it keeps under the target directory, beside --explain's.
 PER_FEATURE_SCHEMA = 1
-# --per-feature: a step's id, which names its directory under the cost gate's shipped tree, is its
+# --per-feature: a step's id, which names its directory under the cost gate's `shipped` tree, is its
 # base case, how many features it builds and a digest of their list (`step_id`), since a name
 # joined from every feature passes the file system's limit on one name (`NAME_MAX`, 255 bytes
 # on the file systems the gate runs on) past about eighteen of them. The list itself is kept in
@@ -1261,8 +1261,8 @@ def _full_path(name: str, directory: str | None, base: str | None,
                names: build_normalization.ShipNames | None = None) -> str:
     """A table's file name made absolute where its directory and the unit's directory allow, with
     `..` resolved: an `include!` of `crates/x/../../out/y.rs` is `out/y.rs`. In a library built
-    by the ship rule (`names`, its inverse) a path the rule wrote whole (a file's name, a path under
-    a token) is joined to no directory, and the path is read back as the gate's rule writes it
+    by the packaging rule (`names`, its inverse) a path the rule wrote whole (a file's name, a path
+    under a token) is joined to no directory, and the path is read back as the gate's rule writes it
     before `..` is resolved, since a `..` after a token belongs to the token's directory; a name or
     a token the rule did not give refuses the reading."""
     def whole(path: str) -> bool:
@@ -1277,8 +1277,8 @@ def _full_path(name: str, directory: str | None, base: str | None,
         try:
             path = names.source(path)
         except build_normalization.NormalizationError as e:
-            raise DwarfError(f"a line table names {path!r}, which the library's ship rule does not "
-                             f"read back: {e}") from e
+            raise DwarfError(f"a line table names {path!r}, which the library's packaging rule "
+                             f"does not read back: {e}") from e
     return posixpath.normpath(path)
 
 
@@ -1298,8 +1298,8 @@ def line_table(data: bytes, at: int, little: bool, base: str | None,
     """The sequences of the line table at `at` of `.debug_line`, each its rows and the address it
     ends at, the offset of the next table, and the table's file names: a file index (a row's, or
     an inlined call's DW_AT_call_file) -> its path, None for an index the table has no file for.
-    `base` is the unit's compilation directory; `names` the inverse of the ship rule the library
-    was built by (`_full_path`), None for a build by the gate's rule."""
+    `base` is the unit's compilation directory; `names` the inverse of the packaging rule the
+    library was built by (`_full_path`), None for a build by the gate's rule."""
     cur = _Cursor(data, little, at)
     end, offsets = cur.unit()
     if end == cur.pos:
@@ -2003,7 +2003,7 @@ def dwarf_reading(dwarf: Mapping[str, bytes], little: bool, code: list[tuple[int
     (`to_frames`): inlined language runtime code goes to its caller's file and code of no source
     line to its frame's, on either side by the same rule; and the frames themselves, each placed
     in its source (`placed_frames`), which the inline copies gate reads (`frames_bytes`), so a
-    library's `.debug_info` and line tables are read once. A library built by the ship rule is
+    library's `.debug_info` and line tables are read once. A library built by the packaging rule is
     read through its inverse (`names`), so its paths are the ones a build by the gate's rule holds.
     With `lines` each span also carries its line (`Span.line`), so a span holds one line and the
     reading takes more spans for the same bytes: only `--lines` asks for it."""
@@ -2061,8 +2061,8 @@ def library_dwarf(lib: pathlib.Path) -> tuple[dict[str, bytes], bool, list[tuple
 def read_library(lib: pathlib.Path, names: build_normalization.ShipNames | None = None,
                  lines: bool = False) -> tuple[list[Span], list[Frame]]:
     """The line spans and the frames of a library's code (`dwarf_reading`, under `names` for a
-    library built by the ship rule, each with its line when `lines`), or a DwarfError saying why
-    none."""
+    library built by the packaging rule, each with its line when `lines`), or a DwarfError saying
+    why none."""
     return dwarf_reading(*library_dwarf(lib), names, lines)
 
 
@@ -2919,7 +2919,7 @@ def rule_findings(table: object, case_ids: Iterable[str],
     added to the cost gate to be read by area is refused until the ledger holds it."""
     where = LEDGER.relative_to(ROOT)
     if not isinstance(table, dict):
-        return [f"{where} is missing or is no object: the release library's areas are held there"]
+        return [f"{where} is missing or is no object: the package library's areas are held there"]
     if table.get("schema") != LEDGER_SCHEMA:
         return [f"{where} is not schema {LEDGER_SCHEMA}"]
     out = [f"{where} has the unknown key {key!r}" for key in sorted(set(table) - TABLE_KEYS)]
@@ -4009,6 +4009,15 @@ def _is_bound(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _moves(transition: object) -> object:
+    """A transition without its `about`: what it moves and the record of the move. A change that
+    rewords only the prose of a transition the base already holds moves no boundary, so it is not
+    judged as one."""
+    if not isinstance(transition, dict):
+        return transition
+    return {key: value for key, value in transition.items() if key != "about"}
+
+
 def moved_rows(before: object, table: object) -> list[str]:
     """Each area ratchet of `before` (the ledger a change starts from) that `table` raises beyond a
     boundary that moves (module doc, "A boundary that moves"): a ratchet only moves down, but with
@@ -4020,7 +4029,7 @@ def moved_rows(before: object, table: object) -> list[str]:
     transition = table.get("transition") if isinstance(table, dict) else None
     transition = transition if isinstance(transition, dict) else {}
     then = before.get("transition") if isinstance(before, dict) else None
-    if transition and transition != then and isinstance(before, dict):
+    if transition and _moves(transition) != _moves(then) and isinstance(before, dict):
         for side in SIDES:
             held = transition.get(side)
             if not isinstance(held, dict):
@@ -5042,7 +5051,7 @@ def read_case(case: cost.Case, env: Mapping[str, str],
                         f"zenoh-pico symbol has a source")
     spans: dict[str, list[Span]] = {}
     frames: dict[str, list[Frame]] = {}
-    # The case's library is built by the ship rule and read through its inverse; the reference
+    # The case's library is built by the packaging rule and read through its inverse; the reference
     # is built by the gate's rule alone.
     for side, subject, lib, names in (("wz", case.id, wz_lib, wz_plan.names),
                                       ("pico", reference, work / PICO_LIBRARY, None)):
@@ -5542,7 +5551,7 @@ _PATH_SEGMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def dll_cases() -> dict[str, str]:
-    """Each Windows case of the ceiling table -> its width: the release DLL's, the like-for-like
+    """Each Windows case of the ceiling table -> its width: the all-doors DLL's, the like-for-like
     library's and each door's over it (pico_windows_package.py)."""
     cases = dict(pico_windows_package.CEILING_CASES)
     cases.update({case: arch for case, (arch, _) in pico_windows_package.FEATURE_CASES.items()})
@@ -5562,7 +5571,7 @@ def dll_machine_finding(case_id: str, machine: int) -> str | None:
 
 def twin_case(case_id: str, ledger_ids: Iterable[str]) -> str | None:
     """The ledger case built on Linux from the profile the Windows case `case_id` is built from
-    (dll-explain.md 6): the like-for-like library of each width has one; the release DLL and a
+    (dll-explain.md 6): the like-for-like library of each width has one; the all-doors DLL and a
     door's row have none."""
     found = pico_windows_package.FEATURE_CASES.get(case_id)
     if found is None or found[1] is not None:
@@ -5571,7 +5580,7 @@ def twin_case(case_id: str, ledger_ids: Iterable[str]) -> str | None:
 
 
 def like_profile_case(ledger_ids: Iterable[str]) -> str | None:
-    """The one ledger case built on Linux from the profile the Windows release is built from
+    """The one ledger case built on Linux from the profile the Windows package is built from
     (`pico_windows_package.LIKE_PROFILE`), `None` where the ledger holds none or several: the
     API twin, whose jobs every landing reads."""
     ids = set(ledger_ids)
@@ -6866,7 +6875,7 @@ def dll_selftest(expect: Callable[[str, bool], None]) -> None:
            dll_machine_finding("pico-api-windows-x86", 0x8664) is not None
            and dll_machine_finding("pico-api-windows-x64", 0x8664) is None)
     ledger_ids = list(ledger_cases(load_ledger()))
-    expect("the like-for-like DLL's twin is the ledger case of its profile, and the release DLL "
+    expect("the like-for-like DLL's twin is the ledger case of its profile, and the all-doors DLL "
            "and a door's row have none",
            twin_case("pico-api-windows-x64", ledger_ids) == "pico-api-coop-nostd"
            and twin_case("pico-api-windows-x86", ledger_ids) == "pico-api-coop-nostd"
@@ -6990,7 +6999,7 @@ def cmd_selftest() -> int:
             return True
         return False
 
-    # The v0 reader, on names read from the release library of the case.
+    # The v0 reader, on names read from the package library of the case.
     expect("an item's owner is its path",
            owner("_RNvNtCs4aQLcTZGdSB_15wz_session_core16handshake_encode17encode_keep_alive")
            == ("wz_session_core", "handshake_encode", "encode_keep_alive"))
@@ -7156,7 +7165,7 @@ def cmd_selftest() -> int:
     cases = pico_case_ids()
     expect("the committed ledger is well formed and names pico cases of the cost gate",
            isinstance(committed, dict) and ledger_findings(committed, cases) == [])
-    expect("the committed ledger holds the release client and the cooperative peer, each with its "
+    expect("the committed ledger holds the nostd client and the cooperative peer, each with its "
            "on-use form, and the twin of the Windows like-for-like library, and steps from the "
            "client",
            {"pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop",
@@ -7405,8 +7414,8 @@ def cmd_selftest() -> int:
            == [(0x10, 0x20, "a"), (0x20, 0x28, "b")])
     expect("a line table of an unknown version is refused",
            _raises(lambda: line_sequences({".debug_line": struct.pack("<IH", 2, 9)}, True)))
-    # A library built by the ship rule: its unit's directory is the workspace's token, a member's
-    # file is its name, and a build script's file is under the target directory's token.
+    # A library built by the packaging rule: its unit's directory is the workspace's token, a
+    # member's file is its name, and a build script's file is under the target directory's token.
     lib_name = build_normalization.ship_name("a :src/lib.rs")
     ship_head = (shape + b"_target/gen\x00\x00"
                  + lib_name.encode() + b"\x00" + uleb(0) + b"\x00\x00"
@@ -7422,19 +7431,19 @@ def cmd_selftest() -> int:
                   ("/srv/tree/target", "_target")]
     ship_names = build_normalization.ShipNames(
         [*ship_roots, ("/srv/tree/crates/a/src/lib.rs", lib_name), ("a/src/lib.rs", lib_name)], ship_gate)
-    expect("a library built by the ship rule reads, through its inverse, as a build by the gate's "
-           "rule: a file's name as its file, a token's path under its directory",
+    expect("a library built by the packaging rule reads, through its inverse, as a build by the "
+           "gate's rule: a file's name as its file, a token's path under its directory",
            [(r.address, r.source, r.line) for r in line_sequences(ship_dwarf, True, ship_names)[0][0]]
            == [(0x1000, "/wz/crates/a/src/lib.rs", 1), (0x1004, "/wz/target/gen/out.rs", 2)]
            and [r.source for r in line_sequences(ship_dwarf, True)[0][0]]
            == [f"_workspace/{lib_name}", "_workspace/_target/gen/out.rs"])
     try:
         line_sequences(ship_dwarf, True, build_normalization.ShipNames(ship_roots, ship_gate))
-        expect("a file name the library's ship rule did not give refuses the reading", False)
+        expect("a file name the library's packaging rule did not give refuses the reading", False)
     except DwarfError as e:
-        expect("a file name the library's ship rule did not give refuses the reading, by name",
+        expect("a file name the library's packaging rule did not give refuses the reading, by name",
                lib_name in str(e))
-    expect("the frames and spans of a library built by the ship rule are read through its inverse",
+    expect("frames and spans of a library built by the packaging rule read through its inverse",
            {s.source for s in dwarf_spans(ship_dwarf, True, [(0x1000, 0x1100)], ship_names)}
            == {"/wz/crates/a/src/lib.rs", "/wz/target/gen/out.rs"})
     plain_text = b"line tables"
@@ -8587,6 +8596,13 @@ def cmd_selftest() -> int:
                    for f in ceilings_moved(
                        lambda t: t["transition"]["wz"].update({"a::faces": "sessions"}))))
 
+    landed = json.loads(json.dumps(move_after))
+    reworded = json.loads(json.dumps(landed))
+    reworded["transition"]["about"] = "the same move, its prose reworded"
+    expect("a later change that rewords only the prose of a transition its base already holds is "
+           "not judged as a boundary move",
+           moved_rows(landed, reworded) == [])
+
     # The jobs (module doc, "The jobs").
     jobs_table = {"jobs": {
         "ids": [{"id": "doors", "title": "d"}, {"id": "heap", "title": "h"}],
@@ -8773,7 +8789,7 @@ def cmd_selftest() -> int:
            and said_c_ == ["the wz job rows narrowed by name, the bytes each placed: "
                            "row 0 multicast 0"]
            and name_rows("c", "wz", narrowed_[1:], (9,)) == ([], []))
-    expect("the API twin is the one ledger case built from the release's profile",
+    expect("the API twin is the one ledger case built from the package's profile",
            like_profile_case(["pico-api-coop-nostd", "pico-client-coop-nostd"])
            == "pico-api-coop-nostd"
            and like_profile_case(["pico-client-coop-nostd"]) is None)
@@ -9058,7 +9074,7 @@ def cmd_selftest() -> int:
                and jobs_refused(lambda t: t["jobs"]["ceilings"][twin]["wz_at_most"].pop(JOB_OTHER),
                                 "state exactly every job"))
         held_ceilings = committed["jobs"]["ceilings"]
-        expect("the committed ledger holds the twin and the release client to a ceiling for every "
+        expect("the committed ledger holds the twin and the nostd client to a ceiling for every "
                "job, the doors' families unfilled until measured, and the twin's doors targets "
                "sum to zenoh-pico's doors as the design read them, with its open of a session",
                {twin, "pico-client-coop-nostd"} <= set(held_ceilings)

@@ -2865,7 +2865,7 @@ mod asked {
             &wz_capi_port::GetOrder::plain(
                 keyexpr,
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&opts.ask()),
+                wz_capi_port::GetOf::Query(opts.ask()),
             ),
             token,
             callback,
@@ -4753,7 +4753,7 @@ mod mapped {
             &wz_capi_port::GetOrder::plain(
                 "demo/mapped/q",
                 &WireKey::aliased(id, None),
-                wz_capi_port::GetOf::Query(&opts.ask()),
+                wz_capi_port::GetOf::Query(opts.ask()),
             ),
             None,
             ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
@@ -5368,7 +5368,7 @@ mod cut {
                 &wz_capi_port::GetOrder::plain(
                     keyexpr,
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&opts.ask()),
+                    wz_capi_port::GetOf::Query(opts.ask()),
                 ),
                 None,
                 ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),

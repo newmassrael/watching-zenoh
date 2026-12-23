@@ -201,7 +201,7 @@ pub enum AuthError {
 /// `Send` supertrait: an [`AuthDispatch`] lives in the session's
 /// [`SessionLinkActions`](crate::session_actions::SessionLinkActions) auth slot,
 /// behind the per-runtime `Mutex` whose `with_mutex_mut` requires `T: Send` for
-/// every runtime (the AP tokio profile shares it across tasks). The shipped
+/// every runtime (the AP tokio profile shares it across tasks). The in-tree
 /// methods (usrpwd; pubkey's `rsa` key material is `Send` too) are naturally
 /// `Send` (owned `Vec<u8>` credentials); the bound makes that an explicit,
 /// compiler-checked contract rather than an accidental property. It is a
@@ -765,7 +765,7 @@ mod tests {
 
     /// Drive the accept side's OpenSyn stage over `ids` and hand back what it
     /// authenticated, with the OpenSyn produced by a real peer dispatch rather
-    /// than hand-built — so the demux this exercises is the shipped one.
+    /// than hand-built — so the demux this exercises is the production one.
     fn accept_open_syn_of(
         accept_methods: Vec<Box<dyn AuthMethod>>,
         ids: &[u8],

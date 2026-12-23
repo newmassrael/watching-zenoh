@@ -21,7 +21,7 @@
 //! [`ActionTrace::clone_via_copy`]) exist only with the `action-trace` feature,
 //! which the test builds and the runners that report the counters name. A build
 //! without it holds no slot, and an action that would count itself takes no lock
-//! to do so: the counters are an instrument, and a library that ships carries
+//! to do so: the counters are an instrument, and a packaged library carries
 //! none of it. `wz-runtime-tokio`'s `session_glue.rs` keeps a `pub use`
 //! re-export of this type.
 

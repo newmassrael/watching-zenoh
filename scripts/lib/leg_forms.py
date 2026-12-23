@@ -834,14 +834,17 @@ def rustc(*args: str) -> str:
 
 def board_images(tip, host: str) -> dict[str, str]:
     """The packages that are only an image of another target than the host, by directory: each a
-    `staticlib` alone, so it has the program's panic handler, which no test of the host links."""
+    `staticlib` alone, or a program with no library at all, so it has the program's panic handler
+    and entry, which no build of the host links."""
     out: dict[str, str] = {}
     for row in lane_graph.read_toml(tip.text(LAYERS) or "").get("form") or ():
         manifest, target = row.get("manifest"), row.get("target")
         if manifest and target and target != host:
-            lib = lane_graph.read_toml(tip.text(manifest) or "").get("lib") or {}
-            if lib.get("crate-type") == ["staticlib"]:
-                out[posixpath.dirname(manifest)] = target
+            home = posixpath.dirname(manifest)
+            lib = lane_graph.read_toml(tip.text(manifest) or "").get("lib")
+            program = lib is None and tip.text(f"{home}/src/lib.rs") is None
+            if program or (lib or {}).get("crate-type") == ["staticlib"]:
+                out[home] = target
     return out
 
 
@@ -1045,13 +1048,18 @@ def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
 
 def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, Form, str]]:
     """The forms the run failed, each with its rank and the compiler's first error: a unit whose
-    results line exits other than 0 and other than the statuses it said measure nothing."""
+    results line exits other than 0 and other than the statuses it said measure nothing. A line with
+    no exit is a unit bx did not run (`"state": "not-measured"`, `"exit": null`: no machine started it
+    within the set's bound): it says nothing of the form, so it is no failure, and the set's status
+    leaves the landing unjudged."""
     import preflight_shapes  # noqa: PLC0415 -- as in `unit`
 
     out = []
     for rank, form, _ in chosen:
         row = ran.results.get(form.unit_id())
-        if row is None or row.get("exit") in (0, *preflight_shapes.UNMEASURED_STATUSES):
+        status = None if row is None else row.get("exit")
+        if not isinstance(status, int) or isinstance(status, bool) \
+                or status in (0, *preflight_shapes.UNMEASURED_STATUSES):
             continue
         out.append((rank, form, first_error(log_of(form.unit_id(), ran.logs))))
     return out
@@ -1276,6 +1284,14 @@ def selftest() -> None:
         report = forms(MemoryTree({**FIXTURE, **crate, **other}), before, line, legs)
         assert (taken(report) == []) == board and bool(report.boards) == board and not report.unplaced, report.lines()
         assert any(x.startswith("# BOARD deploy/f/rust: ") for x in report.lines()) == board, report.lines()
+    # A program of a board with no library is its image alone too.
+    program = {k: v for k, v in crate.items() if k != image}
+    program["deploy/f/rust/src/main.rs"] = "fn main() {}\n"
+    program["deploy/f/rust/Cargo.toml"] = ('[package]\nname = "f"\nversion = "0.1.0"\n\n[[bin]]\n'
+                                           'name = "f"\npath = "src/main.rs"\n\n[workspace]\n')
+    report = forms(MemoryTree({**FIXTURE, **program}), before,
+                   {"deploy/f/rust/src/main.rs": Change(frozenset(), frozenset({1}))}, legs)
+    assert taken(report) == [] and report.boards and not report.unplaced, report.lines()
 
     # The same of commits: the range starts where the tip left the base, so what the base gained
     # since is no change of the tip's; and a file's own lines, with no use of its items.
@@ -1347,6 +1363,10 @@ def selftest() -> None:
         assert judged(run_of({}, 0))[0] == 0
         assert judged(run_of({pair.unit_id(): 3}, 2))[0] == 2
         assert judged(run_of({}, 2))[0] == 2
+        # A unit no machine started (bx writes `"exit": null`) is not a failed form: the landing is
+        # left unjudged, to be judged again, and never returned. Red if it reads as a compile error.
+        status, text = judged(run_of({pair.unit_id(): None}, 2))
+        assert status == 2 and "FAIL form" not in text, text
         status, text = judged(run_of({}, 0), first=1)
         assert status == 0 and "past the first 1 compile right after the landing" in text, text
         with contextlib.redirect_stdout(io.StringIO()):

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- every function a program written against zenoh-pico's headers
-can make the dynamic linker resolve in zenoh-pico's release build, held to a table of the input
+can make the dynamic linker resolve in zenoh-pico's reference build, held to a table of the input
 classes of its parameters, each cell compared against zenoh-pico or exempt with a reason, the
 number of functions not yet compared held as a ratchet, and each such function wz does not export
 red as missing.
@@ -26,7 +26,7 @@ Design: docs/capi-pico-differential.md, sections 2, 3, 5 and 9.4 (the cell runne
 
 `REFERENCE` is drawn (`--draw`) from a tree `pico_upstream_programs.py --host-library
 host-peer-ext-admin --build-into TREE` built (Layer Zpu's `build` leg): zenoh-pico at the pin built
-as the same build as the release library, and that library. Its functions are the link closure of
+as the same build as the all-doors library, and that library. Its functions are the link closure of
 zenoh-pico's public headers in that build: a probe that includes `zenoh-pico.h` through the
 build's `config.h` and takes the address of every function those headers declare under a name a
 program may write (ISO C 7.1.3 reserves the names that begin with an underscore) is compiled by
@@ -310,7 +310,7 @@ def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
         if fn in rowed or fn in inputs.not_compared:
             continue
         if fn in inputs.lacks:
-            findings.append(f"MISSING: {fn} is a function zenoh-pico's release build exports and wz's does not: export "
+            findings.append(f"MISSING: {fn} is a function zenoh-pico's build exports and wz's does not: export "
                             f"it, or exempt its cell \"{fn} 0 {MISSING}\" in {CELLS} with a reason")
         else:
             findings.append(f"NEW: {fn} is exported and compared with zenoh-pico nowhere: give each of its cells a row "
@@ -478,7 +478,7 @@ def run_check(root: pathlib.Path) -> int:
         print(f"capi-pico-differential: {line}")
     total, lacked = len(inputs.inventory), len(inputs.lacks)
     exempt = sum(1 for fn in inputs.lacks if inputs.cells.get(f"{fn} 0 {MISSING}", "").startswith("exempt "))
-    print(f"capi-pico-differential: {total} functions zenoh-pico's release build lets a program bind; "
+    print(f"capi-pico-differential: {total} functions zenoh-pico's build lets a program bind; "
           f"{not_compared} of the {total - lacked} wz exports not compared with zenoh-pico "
           f"({sum(len(c) for fn, c in cells.items() if fn not in inputs.lacks)} cells, {len(inputs.cells)} rows); "
           f"{lacked} wz does not export ({exempt} exempt)")
@@ -530,9 +530,9 @@ def drawn_document(protos: dict[str, str], referenced: frozenset[str], exported:
 
 def held_refusals(decl: dict, enabled: set[str], on: frozenset[str]) -> list[str]:
     """Each switch a session's policy holds (`wz_config.policy_held_switches`) whose capability the
-    release library has (`enabled`) and the reference's header leaves off (`on`, the switches it
+    all-doors library has (`enabled`) and the reference's header leaves off (`on`, the switches it
     states on): the control a size reading builds leaves such a switch off, and the reference of
-    the surface leaves out no function the release carries."""
+    the surface leaves out no function that library carries."""
     import wz_config
 
     held = wz_config.policy_held_switches(decl)
@@ -540,7 +540,7 @@ def held_refusals(decl: dict, enabled: set[str], on: frozenset[str]) -> list[str
     for row in decl["switches"]:
         cap = row.get("anchor", "").removeprefix(wz_config.PICO_DROP_IN)
         if row["switch"] in held and cap in enabled and row["switch"] not in on:
-            out.append(f"{row['switch']}: the release carries {cap} and zenoh-pico was built without it")
+            out.append(f"{row['switch']}: the package carries {cap} and zenoh-pico was built without it")
     return out
 
 
@@ -554,7 +554,7 @@ def shared_object(library, name: str) -> pathlib.Path:
 
 def draw(top: pathlib.Path) -> dict:
     """The reference drawn from `top`, a tree `pico_upstream_programs.py --build-into` built of the
-    release profile from this checkout (`read_asked` refuses another): the headers of its zenoh-pico
+    package profile from this checkout (`read_asked` refuses another): the headers of its zenoh-pico
     read and probed by the pinned compiler, and the two shared libraries read."""
     import capi_abi_baseline_gate as abi
     import elf_facts
@@ -566,11 +566,11 @@ def draw(top: pathlib.Path) -> dict:
     release = wz_config.PACKAGE_PICO_PROFILE.stem
     profile = (manifest.get("inputs") or {}).get("profile")
     if profile != {"name": release}:
-        raise Refusal(f"{top} is a build of the profile {profile}, and the reference is the release's, {release}")
+        raise Refusal(f"{top} is a build of the profile {profile}, and the reference is the package's, {release}")
     library, reference = libs[pup.LIBRARY], libs[pup.REFERENCE]
     if library.instrumentation or reference.instrumentation:
         raise Refusal(f"{top} was built under {library.instrumentation.word or reference.instrumentation.word}, "
-                      "which exports what the release does not")
+                      "which exports what the package build does not")
     pin = tree_pin(ROOT)
     checked_out = _git(ROOT / PICO_PIN, "rev-parse", "HEAD").decode("utf-8").strip()
     if pin is None or checked_out != pin:
@@ -1286,7 +1286,7 @@ def selftest() -> int:
             "policies": [{"capability": "cap-x", "kind": "bool", "default": "off"}]}
     if (len(held_refusals(decl, {"cap-x"}, frozenset())) != 1 or held_refusals(decl, {"cap-x"}, frozenset({"Z_FEATURE_X"}))
             or held_refusals(decl, set(), frozenset())):
-        failures.append("a switch a policy holds is refused off only where the release carries its capability")
+        failures.append("a switch a policy holds is refused off only where the package carries its capability")
 
     # The cause of a line the list gains (--added).
     listed = {"z_old": NOT_COMPARED_VALUE}

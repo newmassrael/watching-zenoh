@@ -16,7 +16,7 @@
 //!   (NEEDED)  Shared library: [/home/…/target/release/libwz_capi_dissect.so]
 //! ```
 //!
-//! That consumer cannot ship what it built. An absolute `DT_NEEDED` is not a
+//! That program runs only where it was built. An absolute `DT_NEEDED` is not a
 //! search key: the dynamic linker OPENS it, so `RPATH`, `$ORIGIN` and
 //! `LD_LIBRARY_PATH` are never consulted, and the binary runs only on a machine
 //! that has this build tree at this path. Linking by path is not an exotic
@@ -62,7 +62,7 @@
 //!
 //! [`emit_version_resource`] hands the link of a DLL on an MSVC target its `VERSIONINFO`: the ABI
 //! major and revision, the product version the package gives it, and the file name the library
-//! ships under.
+//! is packaged under.
 //!
 //! # The unwind tables of the C a library compiles
 //!
@@ -178,8 +178,8 @@ pub const SONAME_TARGET_OS: &[&str] = &[
 ///
 /// If `lib_name` is empty, or contains a path separator, `"lib"`-prefix or
 /// `.so` suffix that says the caller passed a FILE NAME rather than a target
-/// name. A SONAME is baked into every consumer that links the artifact, so a
-/// malformed one is worth failing the build over rather than shipping.
+/// name. A SONAME is baked into every program that links the artifact, so a
+/// malformed one is worth failing the build over rather than packaging.
 pub fn emit_soname(lib_name: &str) {
     assert!(!lib_name.is_empty(), "wz-cdylib-build: empty lib name");
     assert!(

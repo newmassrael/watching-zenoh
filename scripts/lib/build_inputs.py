@@ -35,7 +35,7 @@ No list is kept by hand; each part is the build's own record of what it read.
     configuration and toolchain files cargo and rustup look for from the directory the command
     runs in up and in the cargo home (`cargo_files`);
   * what the program that drives the build opens and lists while it runs, measured by the
-    process's audit hook (`ReadLog`): the headers it stages, the texts it ships, the profile it
+    process's audit hook (`ReadLog`): the headers it stages, the texts it packages, the profile it
     resolves, the program itself;
   * each cargo command's line, which says the features, the profile and the flags no file holds;
   * the toolchain and the C compiler, as their caller states them (`tools`: `rustc -vV`, ...),
@@ -48,7 +48,7 @@ headers and libraries of the compiler, which its identity in `tools` stands for.
 ## Names, not places
 
 Every path is named by the directory of the build it lies under and the path below it
-(`Roots`): the ship rule's roles (`build_normalization.ship_prefixes`: `checkout`, `workspace`,
+(`Roots`): the packaging rule's roles (`build_normalization.ship_prefixes`: `checkout`, `workspace`,
 `cargo-home`, `sysroot`), so one tree built in two places, or on two hosts, has one digest. A
 path under a directory the build writes (the target directory, the artifact root, the output) is a
 product of another step whose inputs are counted, and no input. One under none of them is named
@@ -164,7 +164,7 @@ _VALUE_REST = r"""[^\s\x1f;,'"]*"""
 @dataclass(frozen=True)
 class Roots:
     """The directories of a build: each one its inputs lie under with its role, in the order the
-    ship rule gives them, and the ones it writes (`products`). Paths are compared as the host
+    packaging rule gives them, and the ones it writes (`products`). Paths are compared as the host
     compares them (`windows`: either separator, no case)."""
     inputs: tuple[tuple[str, str], ...]
     products: tuple[str, ...]
@@ -175,7 +175,7 @@ class Roots:
            windows: bool = os.name == "nt") -> Roots:
         """The roots of `build_normalization.ship_prefixes`' (role, directory) of every workspace of a
         build, and the directories `products` it also writes. A second directory of one role takes
-        an ordinal, as the ship rule's token does (`workspace2`)."""
+        an ordinal, as the packaging rule's token does (`workspace2`)."""
         inputs: list[tuple[str, str]] = []
         out: list[str] = []
         counts: dict[str, int] = {}

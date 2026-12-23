@@ -3701,7 +3701,7 @@ impl core::iter::FusedIterator for RowIter<'_> {}
 /// itself, borrowed with its bytes, and where they begin, so nothing is copied
 /// and nothing about how the list stores its rows leaks into the reader. Walked,
 /// and nothing else: that is all a reader of these records does, and an
-/// accessor no shipped surface asks is one `accessor_reach_census.py` would have
+/// accessor no packaged surface asks is one `accessor_reach_census.py` would have
 /// to carry.
 #[derive(Debug, Clone, Copy)]
 pub struct Rows<'a> {

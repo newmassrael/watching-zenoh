@@ -107,7 +107,7 @@ belong to the reduction list, not to the reference.
 
 The two builds are also built alike: zenoh-pico's `Release` is `-O3`
 (`vendor/zenoh-pico/CMakeLists.txt` @ `add_compile_options(-pipe -O3)`), and the gate builds wz
-with the shipping profile (`ship` in `crates/Cargo.toml`), `opt-level = 3` with fat LTO and one
+with the cargo profile (`ship` in `crates/Cargo.toml`), `opt-level = 3` with fat LTO and one
 codegen unit.
 
 ## 4. The planes of the tokio cases
@@ -210,7 +210,7 @@ code, as labelled.
   can follow only when the cooperative engine carries what that build needs (the multi-threaded
   arm, the advanced plane, liveliness, the multicast group's whole surface); until then the tokio
   build would stay, under its own name.
-- **Q2. `panic = "abort"` for the shipped host library.** Measured on the client: 4.99 to 4.08. A
+- **Q2. `panic = "abort"` for the packaged host library.** Measured on the client: 4.99 to 4.08. A
   panic in a door then ends the process where `ffi::guarded` returns an error code today; a panic
   on a tokio worker ends it where the runtime contains it today. On the cooperative cases the same
   share is an estimate (2.56 to about 2.1).
@@ -237,7 +237,7 @@ code, as labelled.
   engine it reads each endpoint with the engine's grammar (`facilities::device_requires_of`), so a
   cooperative build with the door links no `parse_any_locator`; the facility set itself stays.
 
-## 8. The release client's jobs over their 2026-11-30 ceilings
+## 8. The nostd client's jobs over their 2026-11-30 ceilings
 
 Measured: one reading of every case of the ledger by `size_ledger_gate.py`, 2026-12-07, on a
 tree that carries main at `993c3a0c18`. `pico-client-coop-nostd` still holds the job ceilings it was given on

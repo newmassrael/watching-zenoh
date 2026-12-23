@@ -204,7 +204,7 @@ the three, behind the U lane's K4. P4 and P6 were withdrawn once what they name 
 
 ### 4c. The tell's prerequisites (2026-12-08)
 
-U1 K4 was done (`link_driver` gone, `u1-one-session-core.md` 5.14) and L3 E1's first steps had
+U1 K4 was done (`link_driver` gone, `one-session-core.md` 5.14) and L3 E1's first steps had
 landed. CP-B1 as written had lost its premise: the tell is no longer one copy per send sink, and
 U3's one link body leaves one instance of each body in the api, so a `&mut dyn SendTo` deletes
 none of them. What P6 named was the plan path copying each change twice (`told_of` 3,295 B, a

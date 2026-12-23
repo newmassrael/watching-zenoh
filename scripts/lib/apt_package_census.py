@@ -204,7 +204,7 @@ _add("cmake", "Builds the cached native RocksDB engine via the local composite a
       "feature-gates-peel-4"])
 _add("strace", "Layer C1st's facility oracle reads each packaged artifact's runs through it "
      "(scripts/lib/facility_trace.py --judge).", ["capi-c-arms"])
-_add("gdb", "Layer C1uw walks a probe library of the release form to main with GDB, from its "
+_add("gdb", "Layer C1uw walks a probe library of the package form to main with GDB, from its "
      "debug file and, the control, without it (scripts/lib/unwind_debug_frame.py "
      "--prove-debugger).", ["capability-cost"])
 _add("bubblewrap", "Layer C1st's facility oracle runs a raw Ethernet group on a network of its own "
@@ -225,7 +225,7 @@ _add("valgrind", "Layer Zpu plays zenoh-pico's leak script (tests/memory_leak.py
 _add("valgrind", "Layers Irg, Irs and Ird count the instructions of the pico library's operations under "
      "its callgrind (scripts/pico-compare.sh opcount-pair), which measures nothing without it.",
      ["pico-opcount"])
-_add("valgrind", "Layers C1st and C1sp build the GNU/Linux C library a package ships laid out by the "
+_add("valgrind", "Layers C1st and C1sp build the GNU/Linux C library a package holds laid out by the "
      "plan of its own callgrind trace (wz_package.py, run_text.TEXT_TRACE_TOOL), which the package "
      "build refuses to make without it.", ["capi-c-arms"])
 
@@ -780,7 +780,7 @@ _add("clang", "the compiler driver bindgen's clang-sys resolves against; paired 
      "libclang-dev for the `ap-demo` bundle Layer C1ob builds.", ["offline-build"])
 _add("pkg-config", "kept on every job per R311y865 (see the row above); the sandbox Layer C1ob "
      "builds in does not put it on PATH, so no bundle depends on it.", ["offline-build"])
-# Layers Vasan and Vtsan play zenoh-pico's own tests against the C library built as the release is,
+# Layers Vasan and Vtsan play zenoh-pico's own tests against the C library built as the package is,
 # under each sanitizer (scripts/verify.sh upstream, scripts/lib/pico_upstream_programs.py): each
 # scenario in a namespace sandbox of its own, the ports and the groups its programs fix being its
 # alone, and the pico headers of the C programs built through zenoh-pico-sys, whose bindgen loads

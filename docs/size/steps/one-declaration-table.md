@@ -83,7 +83,7 @@ The family, not one kind's path, is the bar (section 4.3).
 ## 3. wz's same declaration, body by body
 
 Bytes nostd / pdef / api, receipts of main at `e54abad383` (this note's size verdict; the
-release DLL was not measured, its build failing on an input defect owned elsewhere).
+all-doors DLL was not measured, its build failing on an input defect owned elsewhere).
 
 | step | layer | body | where | bytes |
 |---|---|---|---|---:|
@@ -186,7 +186,7 @@ cut made again at each use (D6) and the declaration's answer moved by value thro
   tell a key declaration, tell an entity, tell a key's retraction, tell an entity's retraction, each
   answering whether a client's one link refused it. Its bodies are the engine's calls into the
   telling as they are now (`announce_key`, `announce_whole`, `retract`, `end_interest`); the inside
-  of the telling is the declaration writer's (decl-sync, `docs/design/l3-sessions-1215.md` section 4)
+  of the telling is the declaration writer's (decl-sync, `docs/design/l3-session-owners.md` section 4)
   and does not change.
 - **The engine keeps one door each.** Declare: the closing check (once, the take's `None`), the
   lock with its legs, `SessionTables::declare`, and after the lock the callback let go of on a

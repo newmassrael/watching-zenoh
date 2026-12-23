@@ -17874,6 +17874,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.leaves_request()
     }
 
+    // A Request the engine hands apart is lent to this hand once the walk has returned, and
+    // routed then as the walk would have routed it.
+    fn hands_requests_apart(&self) -> bool {
+        self.host.hands_requests_apart()
+    }
+
     fn reads_on(&self) -> bool {
         self.host.reads_on()
     }
@@ -37054,7 +37060,7 @@ mod tests {
     // implements that only the retired engine's C1x cases witnessed. Each is
     // ported here onto the hat, with its original name and scenario; retiring
     // the engine without them would have dropped the only proof of code the
-    // product runs.
+    // router runs.
 
     /// Every `Declare` a sink recorded, in order (frames that are not a Declare
     /// -- link-state, pushes -- are skipped).

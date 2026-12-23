@@ -3,7 +3,7 @@
 
 //! An operation's plan: what it decided to tell the faces under the session's lock, owned by the
 //! plan, and written to each face after that lock, under the face's own send place, one face at
-//! a time (`docs/design/u1-one-session-core.md`, 3.8.1). No lock is held across a face's write
+//! a time (`docs/design/one-session-core.md`, 3.8.1). No lock is held across a face's write
 //! but that face's own, so a face whose link has no room keeps no other face, and no other
 //! operation's decision, waiting.
 //!

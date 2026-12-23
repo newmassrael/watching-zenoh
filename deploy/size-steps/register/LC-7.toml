@@ -1,0 +1,85 @@
+title = "a kept plan sent on its face's place, with no walk and no leg layers"
+design = "docs/design/put-link-choice.md"
+section = "12.5"
+status = "branch"
+branch = "lc7c6-1223"
+change = "If1175a478ba464bc7a31cd993187552c81ab5b44"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# The put passes eleven frames from its door to its write; the compared stack passes four. In the
+# five shares (d9, f4deaa53ae1, 8 B): the layers above 803.5 against 165, encode 231.5 against
+# 253, locks 148.4 against 269, judgements 383.8 against 560, socket 2.3 (the sending thread
+# alone) against 55. Target a put 880 Ir at 8 B and 929 at 64 B: the layers above under 150,
+# every other share at or under what it is now, socket counted with the engine turn's flush.
+# Steps: 7a send_on_place and the kept plan of one face sent by it (1,150); 7b the session's one
+# send body, its form made at the keep (960); 7c the push one layer (880). Each step's measured
+# Ir and size verdict is written here as it lands; a step may grow an image for a while.
+# 7a (6156e43f0a1, 1571c69b85f): send_on_place, with its state PlaceWalk, is the one body a face
+#   of a pass is sent its leg by; walk_face_legs's loop calls it, and a kept plan whose take
+#   reached one face (DroppedOn::only) calls it with no set read (leg_unheld_at, leg_at_place).
+#   unheld_pass's closure is one body (leg_on_link) both call; the wait after a first pass one
+#   out-of-line body (legs_until_room); the whole judgement one body (judged_whole_first), and
+#   held_past_first reads no row for a set of one face. Deleted from a one-face put: the set's
+#   word walk, held_past_first's walk of every row. Kept: face_leg (the place half, also
+#   offer_face_legs's), send_alone, Leg::send_to, SendWait (7b). Tests: the new
+#   a_kept_put_to_one_face_takes_its_place_once_and_walks_no_set; face form `plain_put:: put`
+#   119 passed, group form 147 passed. Ir a put (d9, lc7a, against f4deaa53ae1 in one run):
+#   1,599.3/1,623.4 -> 1,514.3/1,538.4 (8 B/64 B, -85.0); the layers above 803.5 -> 738.5
+#   (the compared stack 165), judgements 383.9 -> 363.9, encode, locks and socket unchanged.
+#   The put chain's static frames 1,808 -> 1,344 B (legs_unheld and unheld_pass gone;
+#   publish_kept 352 -> 512 B, its 160 B grown are 7b's to delete). Four images: pending (c9).
+#   Out of line on the one-face branch and paid with it: FaceSlots::only 31, chain_sender 29,
+#   the leg's closure 77 (a frame of its own, 128 B).
+# 7b (1c6fde86fcd, 7ec0dcdf686): send_kept is a kept put's one session frame, put_written
+#   inlined in it and in put_by, KeptLeg::send_as inlined in the leg; TxRoute::push takes the
+#   sender's FrameEmit by reference and the place's pushes spend one PushDeadline through
+#   &mut, the held-conduit wait with no Cell copy. Deleted: KeptLeg::send_as and put_written as
+#   frames. Ir a put (d9, lc7b, against e5e2c50206d in one run): 1,514.2/1,538.4 ->
+#   1,479.1/1,503.4 (-35.0); the layers above 738.5 -> 717.5, judgements 363.9 -> 350.8,
+#   encode -1. Self: put_written -88, send_as -68, send_kept +74, Leg::send_to +65 (now a
+#   frame of its own), TxRoute::push -10 (frame 224 -> 144 B). Tests: session-core
+#   `send_place:: kept push_of probe` 63 passed, all features 188; capi-coop face form
+#   `plain_put:: put` 119; clippy session-core (default, all features), session-mcu and
+#   capi-coop face form rc 0. Four images: pending (c9).
+# 7b-3 (0504b7429bf): send_prepared's one-face branch deleted with leg_unheld_at and
+#   leg_at_place: every put's passes are legs_unheld, the passes' one frame, its first pass
+#   (unheld_pass) inlined in it and the wait's passes in legs_until_room; set_places is the one
+#   walk of a set, the pass's and held_past_first's, which reads the set's bits and no other
+#   row (one face, one turn). Test a_kept_put_to_one_face_reads_one_row_and_takes_its_place_once
+#   (rows_walked 1 a put, place_tries 1 a put); face form `plain_put:: put` 119 passed, group
+#   form 147; clippy default and face form rc 0. Ir against 7ec0dcdf686: pending (d9); the
+#   finish asks it at or under the one-face branch's.
+# 7c (design, section 12.6): one send place type, the link and the group told apart at the
+#   socket's write alone; steps 7c-1 (the leg's send in the pass) to 7c-5 (the link's layers).
+#   Complete also when 8 B puts go at least as fast as the compared stack's: the sending thread
+#   sets the batch's period (d9, main), so a message's cycles at most 306 (I_send / IPC), its
+#   stores at most 193 and its locked read-modify-writes at most 6 (now 573, 361 and 11).
+# 7c-1 (ea02a53eb4a, 27a95715da7, 647f4516a8e): Leg::send_to inlined; the pass's leg a type
+#   (PassLeg, FaceLeg::send inlined) where it was a closure left out of line (124 Ir, 160 B);
+#   UnheldLegs lent, one copy; a set's walk takes its first word at its start. Tests
+#   set_places_walk (three); face form `plain_put:: put set_places_walk` 122 passed, group form
+#   149 and one timing failure that passed alone; clippy default and face form rc 0. Ir: pending.
+# 7c-1 (746a8cd2884): a pass's no-room set lent to each face's send (FaceLeg::send's P), so the
+#   leg keeps no rows (fact_owner_gate). Face form 122 passed, group form 155; clippy rc 0.
+# 7c-2 (6912586d835): one numbers type, PlaceSn (section 12.6); TxNumbers, its three impls,
+#   as_numbers and ConduitTxSn deleted; a link conduit's numbers 24 B to 12 B where Sn is 32 bits.
+#   Ir: pending.
+# 7c-5 (5a26e91391f, 8b864ce04de): the link's lend, wait for room and hand-over one layer under
+#   the session's ask: LinkBody's and StreamFlow's entries that are a match or a branch and a
+#   call inlined (tx_lend, tx_slot_send, tx_offer, the room waits, tx_slot_abort), the flow's body
+#   the layer (lend_in, hand_over); the twelve heap cfg_attr of StreamFlow set by their callers.
+#   LinkBody's cold entries keep theirs. Clippy wz-runtime-coop (default, quic) rc 0; checks
+#   wz-capi-pico-lib, wz-session-mcu rc 0. Ir and four images: pending (d9).
+#   The send layers d9 read by line (get-lines3, Ir an op, compared stack in wz words): the put
+#   line's send 118 (wz dispatch_network_message_in 150 + push_within 115), append 65 (wz
+#   LinksLent 73 + TxRegion::lend 30 + tx_slot_send 120), encode+socket 53 (wz the write_face
+#   closure 64). 7a deletes none of these lines: dispatch's head is 7b's; push_within, LinksLent,
+#   TxRegion::lend and tx_slot_send 7c's, the last three one layer, so the send layers number
+#   under four as the compared stack's do.
+# Finished only when send_prepared's `reached.only()` branch is gone (by 7c's end): the walk of
+#   a set costs in the faces it reaches (one face, one turn and done), and held_past_first is
+#   read inside that walk, so no put has a fast path of its own.
+estimate = [800, 2400]
+deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers", "LinksLent, TxRegion::lend and tx_slot_send as three layers", "send_prepared's one-face branch (leg_unheld_at, leg_at_place)"]
+after = ["LC-6"]

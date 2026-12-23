@@ -13,7 +13,7 @@
 //! constructor existed, so no C program could build one to pass, and wiring an
 //! unbuildable field would have been untestable surface.
 //!
-//! `z_source_info_new` shipped in that same round. The reason expired with it,
+//! `z_source_info_new` landed in that same round. The reason expired with it,
 //! and the field stayed unread anyway. That is the class this workspace keeps
 //! paying for: a residual is a claim with a date on it, and the date had passed.
 //!

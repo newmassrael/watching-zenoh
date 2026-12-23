@@ -9,8 +9,8 @@ zenoh-pico's of `vendor/zenoh-pico` at 6a881c21dad.
 
 ## 1. The cell
 
-d9's reading (2026-12-22) of the twin: the pico C ABI's shared library, multi-thread, of the release
-build the package ships, at core 9224477a524, Linux, against the comparison target's library of the
+d9's reading (2026-12-22) of the twin: the pico C ABI's shared library, multi-thread, of the package
+build, at core 9224477a524, Linux, against the comparison target's library of the
 same form.
 
 | section | wz | comparison target |
@@ -135,7 +135,7 @@ The same-form share of `.bss` (1,393 B against 0) has as its floor the process-w
 section 2 that are no TLS library's: S5, S7, S8, S12, S13, the pool's shared words and the
 instruments' word and count, about 360 E with the pool at 2 places.
 
-The four images and the release DLL of the verdict (`pico-ship-dll`, no `tls-mbedtls`, no
+The four images and the all-doors DLL of the verdict (`pico-ship-dll`, no `tls-mbedtls`, no
 `read-team`): not read here; no growth at any step.
 
 ## 5. What each fact becomes, and the bodies deleted
@@ -144,7 +144,7 @@ The four images and the release DLL of the verdict (`pico-ship-dll`, no `tls-mbe
 
 PROCESS owners -1,036 E: (a), RL-6's (step 1 on main), by the ruling of 2026-12-22. The receive
 width is 2 by default; the capacity (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`, core default 16) is
-apart from the width, and a width past the capacity is refused at the open. The package's release
+apart from the width, and a width past the capacity is refused at the open. The package's host
 profile states a capacity of 2: that line is the package repository's, and RL-6 step 1, which it
 rests on, is on main. The pool stays a static; laying it in the library's context is not done. This replacement touches none of its body. Section 4 gives this note's reading of the bytes
 beside RL-6's.

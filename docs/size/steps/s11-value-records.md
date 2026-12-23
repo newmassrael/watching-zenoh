@@ -27,7 +27,7 @@ The readings (sections 1 to 4) answer it in four parts:
    11%, U1 8%, U2/D3 6%, the advanced, doors, text, D4 and scouting lanes 12%). What no lane owns is
    6,528 B in 300-odd bodies, none over 325 B (1.3).
 3. **The candidate's two halves are already designed elsewhere.** A callback as plain data with
-   one release is D8's (section 2.3 of `docs/design/d8-rust-residue.md` on its branch: the callback a
+   one release is D8's (section 2.3 of `docs/design/rust-only-residue.md` on its branch: the callback a
    `Copy` record, its release a step of the retraction). A row as an untyped core over
    `(base, stride, count)` with the kind a column is D7's section 5 and 10 and D9's relation. The
    two-layer handling of the tables is U1's (one session core). Section 5 states each boundary.

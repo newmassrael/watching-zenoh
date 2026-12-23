@@ -66,7 +66,7 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
                 "demo/g/a",
                 &WireKey::literal(),
                 wz_capi_port::GetOf::Query(
-                    &super::get::remote_get()
+                    super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
@@ -386,7 +386,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                 "demo/k/a",
                 &WireKey::literal(),
                 wz_capi_port::GetOf::Query(
-                    &super::get::remote_get()
+                    super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
@@ -526,7 +526,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 "demo/k/a",
                 &WireKey::literal(),
                 wz_capi_port::GetOf::Query(
-                    &super::get::remote_get()
+                    super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
@@ -643,7 +643,7 @@ fn each_lent_record_looks_its_face_up_once() {
                 "demo/k/a",
                 &WireKey::literal(),
                 wz_capi_port::GetOf::Query(
-                    &super::get::remote_get()
+                    super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),

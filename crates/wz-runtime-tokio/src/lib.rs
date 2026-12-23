@@ -801,7 +801,7 @@ fn compiled_plugin_ids() -> Vec<&'static str> {
 /// (`session/mod.rs`) and the routing-peer / router-hat demo hosts hold no storage
 /// manager, so they still — correctly — pass the STATIC [`compiled_plugins`] slice.
 ///
-/// (This note said "no SHIPPING admin host calls this yet" long after the storage
+/// (This note said no in-tree admin host called this yet, long after the storage
 /// host landed. R311y828 corrected it while wiring the status sub-tree through the
 /// same host; a stale "not wired" note reopens finished work exactly as the
 /// `Volume::create_storage` one did.)
@@ -2445,7 +2445,7 @@ pub mod peer_board;
 // (`RegionMap`, the `Auto` region set, the hat per region), ported before any
 // forwarder routes on it. Gated on `routing-accept`, the lowest routing atom,
 // because every node kind builds regions in the pin. The router core's
-// (docs/design/t5-router-on-coop.md, step R1), named here at its old path.
+// (docs/design/router-on-coop-engine.md, step R1), named here at its old path.
 #[cfg(feature = "routing-accept")]
 pub use wz_router_core::routing_region;
 
@@ -2583,7 +2583,7 @@ pub use wz_router_core::linkstate_interest;
 // mesh forwarders compute once and reuse until a table it was read from
 // changes, upstream's `Routes<T>` on the routing `Resource`. Gated on
 // `routing-peer`, with the tables it caches over. The router core's
-// (docs/design/t5-router-on-coop.md, step R2), over this engine's locks.
+// (docs/design/router-on-coop-engine.md, step R2), over this engine's locks.
 #[cfg(feature = "routing-peer")]
 pub mod route_cache {
     //! The router core's route memo ([`wz_router_core::route_cache`]) over this engine's locks

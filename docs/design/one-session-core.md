@@ -483,7 +483,7 @@ methods or the trait's is then a question of structure alone, answered here with
 pair, not by a step of its own; the bytes this section's deletions free are the lodge's (P2) and
 the drive's (S3).
 
-`docs/design/d3-one-call-path.md` settles the receiver. The door names the compile-time contract
+`docs/design/one-call-path.md` settles the receiver. The door names the compile-time contract
 `SessionApi` over L3's types, and the pico build instantiates it once with the cooperative session,
 whose methods forward inline to the core's inherent ones (D3-8). What crosses is L3's plain data, not
 the port's vocabulary. The door is thereby written once for both engines until P5, and the pico image
@@ -1750,7 +1750,7 @@ So S1 is closed. What its row and r3 named that S1 does not do:
   each fact has one holder. They become columns of the core's place with D3-8, which deletes the
   engine type whose cfgs (`wz_plans`) and port types (`FaceLinkRow`) the core cannot name (5.10,
   r3).
-- **S3b and S3's type deletion** are D3-8's (`d3-one-call-path.md` section 6), which waits on
+- **S3b and S3's type deletion** are D3-8's (`one-call-path.md` section 6), which waits on
   D3-2, D3-3, D3-5 and D3-6 (its section 11.8).
 - **S3t and T1's tokio half** are not built: they close by the tokio engine's deletion, T6 and T7
   (`tokio-engine-exit.md` section 4).
@@ -1775,7 +1775,7 @@ open when it is not built, withdrawn when it was closed without being built.
 | R1 | done | `ffd6992222`, `ac51facda9`, `b3d107eaf3`, `abac547319`, `b0dbc76e2f`, `65ac5d1322`, `3108c67864` | `region-open.md` 3.1: two policies, the region and on-use; no `LentHold`, `SessionLent`, `Registry::init_at`. The const fn is `ArenaRegion::of` (`crates/wz-capi-coop/src/arena.rs` @ `pub const fn of(shape: PlanShape, limits: SessionLimits)`); no `RegionPlan::of` was written. `lend_session`, `TableLender` and `lay_direct_faces` stand as what the region's fallback keeps | nothing |
 | P1 | withdrawn | | closed with no bytes (5.8) | |
 | L1 (5.8, the hub with one holder) | done | `e4d6e2b26c` | no `wz_capi_coop::lodging`, `lend_lodging`, `LodgingPlaces`, `HubWatch`, `with_lodgings` | nothing |
-| P2 (`advanced-group-kinds.md` U4-12) | partly | the lodge: `e4d6e2b26c` (L1), `c8000d1242` (U4-4) | advanced is on the rows (U4-1 to U4-11, u456 4.1). Of 5.8's three lodge holders the hub's is gone (L1), the advanced subscriber's part is counted by its place alone (U4-4), and the cancellation token's count stays, as 5.8 says. The row's wait is over: AS5 and AS6 landed and AS7 was taken back (`2fff97539a`) for the steps U4 then built | the host's bound: `wz-capi-port/src/engine.rs` @ `pub trait EngineHolder:` over `SessionApi` bounds the advanced and the group host of `wz-ext-pubsub`. `d3-one-call-path.md` keeps `SessionApi` as the doors' contract, so the forwarding impl is D3-8's, not a step of U1's |
+| P2 (`advanced-group-kinds.md` U4-12) | partly | the lodge: `e4d6e2b26c` (L1), `c8000d1242` (U4-4) | advanced is on the rows (U4-1 to U4-11, u456 4.1). Of 5.8's three lodge holders the hub's is gone (L1), the advanced subscriber's part is counted by its place alone (U4-4), and the cancellation token's count stays, as 5.8 says. The row's wait is over: AS5 and AS6 landed and AS7 was taken back (`2fff97539a`) for the steps U4 then built | the host's bound: `wz-capi-port/src/engine.rs` @ `pub trait EngineHolder:` over `SessionApi` bounds the advanced and the group host of `wz-ext-pubsub`. `one-call-path.md` keeps `SessionApi` as the doors' contract, so the forwarding impl is D3-8's, not a step of U1's |
 | S1 (S1a to S1h) | done | S1a `a72bc0eb78`, S1b `7665989d86`, S1c `2a3314ef27`, S1d `1051427537`, S1h `1705d10579`, `a7074761a3`; S1e to S1g in 5.7 | 5.13; `open_links` and `ArenaPart::DirectFaces` stand as the names of what replaced the bodies | nothing; `replay` and `facts` of the engine's face record become columns with D3-8 (5.13) |
 | S2 | done | `536d908d9a` | 5.11: no `step_group_row`, `poll_groups`, `read_groups`; `GroupHold` stays, for its reason there (`crates/wz-capi-coop/src/engine/direct.rs` @ `struct GroupHold<`); `AwaitedGroup` and `read_awaited` are the step's own run since (`crates/wz-session-core/src/group_step.rs` @ `pub trait RunReader {`) | nothing |
 | S3 | partly | S3a `bebde90bb7`; S3c `978bddff5c`, `7ff4fe7f7c`; the port traits' bodies `25dc1e1020`; the lock folded into the engine (S3b) `1aeedd37ca`; 5.15's (3a) `74c8caf662`, (3b) `ea37e0f9cd`, `edda12d00a`, (3c) `14dbc86155`; (2) the engine's type named `Session` | one sink trait (`wz-session-core/src/driver_loop.rs` @ `pub trait EventSink {`, `fn reads_on(&self) -> bool {` provided); the close ends its gets by an owner's cancel walk and takes its tokens by its one row walk; no `Core` or `CoreLock`: the lock is the engine's and confines the session's state (`EngineState`, 5.15), and the engine is `wz_capi_coop::Session` (3.5) | the port traits' impls for the engine (`SessionApi`, `SessionDrive`), each method a forward to the engine's inherent one: D3-8's (D3-8b to D3-8g1), and `SessionDrive` after T7 (D3-8g2) |

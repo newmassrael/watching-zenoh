@@ -1,6 +1,6 @@
 # A pinning repository's pico C library
 
-This directory is what a repository that pins wz writes to ship the pico C library under its own
+This directory is what a repository that pins wz writes to build the pico C library under its own
 name (`pinned_pico` here):
 
 ```
@@ -15,7 +15,7 @@ wz/                   wz, the repository's submodule (not carried in this tree)
 ```
 
 Everything else of the build is wz's and is read from the pinned checkout by path; nothing is
-copied (docs/design/capi-library-shipping.md, section 5).
+copied (docs/design/capi-library-build.md, section 5).
 
 Put wz under the workspace's root: cargo names a path dependency outside the root by its absolute
 path in every crate's `-C metadata`, so the library's bytes would differ with the directory it is
@@ -40,7 +40,7 @@ env $(tail -n +2 build.txt) sh -c "$(head -n 1 build.txt)"
 ```
 
 The first line of `build.txt` is the cargo command: wz's profile and flags
-(`crates/.cargo/capi-nostd.toml`), the ship rule that keeps every path of the build out of the
+(`crates/.cargo/capi-nostd.toml`), the packaging rule that keeps every path of the build out of the
 library, the target and the presets' features named through `abi/`. The other lines are the
 presets' limits and policies, which the build reads from its environment.
 
@@ -54,15 +54,15 @@ python "$wz/scripts/lib/pico_windows_package.py" --build OUT --profile host-peer
     --copyright "Copyright (c) 2026 the maker of Pinned Pico"
 ```
 
-The licence is the maker's to give: the packager ships the files `--license-file` names (one or
+The licence is the maker's to give: the packager carries the files `--license-file` names (one or
 more) and no licence of its own, writes the SPDX expression and the copyright line into the
-licence tags of every text it ships, and names the library in the notices as `--notice-name` says.
+licence tags of every text it carries, and names the library in the notices as `--notice-name` says.
 It makes no package without them.
 
 `--product-version` names the DLL by the library's own version, here `pinned_pico-0_1.dll`
 (`<name>-<major>.dll` from 1.0 on, `<name>-0_<minor>.dll` before it), and the DLL's version resource
 states that version; without it the DLL is named by wz's ABI major (`pinned_pico-1.dll`). It is the
-version in `Cargo.toml`, which the package's name and its release tag carry, and another is refused.
+version in `Cargo.toml`, which the package's name carries, and another is refused.
 The manifest states the ABI major and revision the library is of apart from it.
 
 ## What it may not hold

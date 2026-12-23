@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R311y856 — the payload format decoders this workspace SHIPS, beside the map
+//! R311y856 — the payload format decoders this workspace BUILDS IN, beside the map
 //! that selects them.
 //!
 //! ## Why they are here and not in the command line
@@ -14,7 +14,7 @@
 //! dependency at all.
 //!
 //! What the misplacement cost was MEASURED by `analysis_surface_parity.py`: the
-//! C ABI — the surface a product LINKS — could not decode a payload, because
+//! C ABI — the surface a program LINKS — could not decode a payload, because
 //! the registry it would have to name lived in a binary it must not depend on
 //! (`wz-analyze` pulls `wz-tls-record`, and through it `ring`). The seam it was
 //! told to reach, [`crate::payload::formats::FormatMap`], was public with

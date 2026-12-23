@@ -191,7 +191,7 @@ fn round_half_away(x: f64) -> u64 {
 ///
 /// It was four lines inside the replay tool's plan builder, and that is exactly as far as it could
 /// travel: a caller holding capture times but no samples (every consumer of the C ABI) had to write
-/// the walk again. A downstream product did, and reported it.
+/// the walk again. A caller did, and reported it.
 ///
 /// The walk is two coupled decisions, and the second is the one a second implementation gets
 /// wrong:
@@ -285,7 +285,7 @@ mod tests {
         }
     }
 
-    /// The vectors a downstream product holds for its wrapper of this walk.
+    /// The vectors a caller holds for its wrapper of this walk.
     #[test]
     fn the_downstream_vectors_hold() {
         let declared = Schedule {

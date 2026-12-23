@@ -18,7 +18,7 @@ Areas over their ratchet: sessions 50,359 -> 51,796 (+1,437), transport 20,289 -
 
 | job | over | owner bodies (bytes now, change) | cause | lane, commits | class | when it comes back |
 |---|---:|---|---|---|---|---|
-| session | +1,253 | `link_facts` 733 (new; 695 of it in `CoopEngine::place_link_session`); `face_read::walk` 286 (new); `capi_coop::engine` +287, `session_tables` +161, `arena` +148, `wireexpr_resolve` +87; against `registry` -439, `direct` -217, `region` -95 | the link's facts copied at placement (K4a); the read's turn split while both forms stand: `face_turn` 1,077 -> 3,653, `life_turn` 1,061, `carry_look` 535, `LinkRx::serve` 877 (new) against `pump_turn` -2,936, `hand_lent_push` -2,148 (now `hand_push` 2,359) | U1 K4a `7df5cd5d51`, `3baa8916c6`; S1d `1051427537`, S1f-1 `bed495856d`, S1g `77b53cada1`, `1a14496735`, `34666f8b35` | (a), with one (b) inside it (section 3, B1) | S1g's remaining commit deletes `face_turn`, `life_turn`, `DirectFaces`, `DirectSlot`; S3 deletes `CoopEngine` and `Core` (docs/design/u1-one-session-core.md 5.7, 5) |
+| session | +1,253 | `link_facts` 733 (new; 695 of it in `CoopEngine::place_link_session`); `face_read::walk` 286 (new); `capi_coop::engine` +287, `session_tables` +161, `arena` +148, `wireexpr_resolve` +87; against `registry` -439, `direct` -217, `region` -95 | the link's facts copied at placement (K4a); the read's turn split while both forms stand: `face_turn` 1,077 -> 3,653, `life_turn` 1,061, `carry_look` 535, `LinkRx::serve` 877 (new) against `pump_turn` -2,936, `hand_lent_push` -2,148 (now `hand_push` 2,359) | U1 K4a `7df5cd5d51`, `3baa8916c6`; S1d `1051427537`, S1f-1 `bed495856d`, S1g `77b53cada1`, `1a14496735`, `34666f8b35` | (a), with one (b) inside it (section 3, B1) | S1g's remaining commit deletes `face_turn`, `life_turn`, `DirectFaces`, `DirectSlot`; S3 deletes `CoopEngine` and `Core` (docs/design/one-session-core.md 5.7, 5) |
 | unicast | +1,243 | `session_actions` 5,296 (+1,003; 1,193 of it in `place_link_session`, 482 before); `session_core::link` 400 (new; 326 in `place_link_session`); `unicast_link` +131; `chain_staging` +100; `session_timeouts` +60 | the placement writes the link's half in place with its facts and its intents (K4b), resolves its place (K4c, K4e) and places the actions in the face row (S1e); the driver's defaults the facts read (`link.rs`); the link machine compiled by the SCE pin, its effects inlined into `process_event` (+398) where `sce_effect_*` and `sce_enter_5` were bodies (-679) | U1 K4b `a9b798cf36`, K4c `56f25258b2`, K4e `b8940155a2`, S1e `61edeaedc2`; SCE pin `08a844299f` | (a) and (m): the machine's bytes moved from the machines job (5,163 -> 760) | S1e's rest and S1g (the link session one column of the face row, `place_link_session`'s slot half gone); the `link.rs` share with B1 |
 | links | +339 | `link_ends` of `StreamDriver` 68, `UdpDriver` 62, `IpLink` 21 (new); `runtime_impl` +186 (`RuntimeTables::runtime` 66 -> 199); `link_storage` +109; `executor` +80 | the ends the placement copies (B1); the runtime's values written where they stay (H6b); the link held in its row by generation | U1 K4a; heap-parity H6b `53f10826ec`; U3 TL1a `9a5e2f5a92` | (b) for the 151 B of ends, (a) for the rest | B1's fix; H14 (tasks named by slot, `RuntimeInner`, `TaskStore`, `SetOwner` in the region) |
 | doors | +691 | `wz_capi_pico` (crate root) 1,160 in 60 bodies (new), of which `__rust_dealloc` 70 inlined calls 649 B; `os::no_std_host` 1,036 -> 185 | the host allocator's methods made one body each, so each site keeps the shim's call, whose lines named `lib.rs` (the macro) and so a door's family, `other` +566 | edge-parity Y1 `3a8aebcf76` | (m), fixed: `605f344e7d` | at once: the shim's lines are `os/no_std_host.rs`'s, the system job's, as before Y1 |
@@ -173,7 +173,7 @@ the first-parent points 0 18,299, 144 19,864, 192 20,312, 256 27,008, 337 27,588
 
 | points | change | owner bodies (change) | cause, commits | class |
 |---|---:|---|---|---|
-| 192 -> 256 | +6,696 | `erased_socket` +1,760, `faces` +1,535, `link_region` +948, `udp_link` +572, `link_body` +543 against `ip_link` -567 | U3, one closed set of concrete link types (merge `3fa3119cf4`) | (a): U3's C1 and C2 (`docs/design/u3-closed-link-set.md` section 4) are estimated at -1,000 to -1,900 |
+| 192 -> 256 | +6,696 | `erased_socket` +1,760, `faces` +1,535, `link_region` +948, `udp_link` +572, `link_body` +543 against `ip_link` -567 | U3, one closed set of concrete link types (merge `3fa3119cf4`) | (a): U3's C1 and C2 (`docs/design/closed-link-set.md` section 4) are estimated at -1,000 to -1,900 |
 | 337 -> 375 | +2,348 | `stream_link` +1,020, `faces` +446, `link_region` +313, `erased_socket` +130 | a stream owes what it does not take, in every build (`90e4ab3e0c`), and the blocking send's room (5.2, point 375) | (a) |
 | 375 -> 450 | -2,096 | | the one-body steps | (a) returned |
 | 508 -> 857 | -2,356 | `no_std_host` -2,091, `wz_cdylib_runtime` +1,743 (`reported_at` 1,055), `host_sync::raw` -1,223, `stream_link` -487, `ip_stack` -365 | the no-std runtime moved to its crate (`505669978b`), a panic's report written with no `core::fmt` (`829d5c4186`) | (m) for the move; (a) for the report, against language, which fell 17,953 -> 8,920 |
@@ -189,8 +189,8 @@ the first-parent points 0 18,299, 144 19,864, 192 20,312, 256 27,008, 337 27,588
 | `api-coop-nostd` | 0 | 0 to 13,669 | 0 to 3,325 | 552 | 0 to 14,694 | 0 |
 
 - S1g returns 0: `face_turn`, `life_turn`, `DirectFaces` and `DirectSlot` have no body on
-  main (docs/design/u1-one-session-core.md 5.7, 5.13).
-- S3 is D3-8's (docs/design/d3-one-call-path.md 6, 11.11). The upper end is every body of `Core` and
+  main (docs/design/one-session-core.md 5.7, 5.13).
+- S3 is D3-8's (docs/design/one-call-path.md 6, 11.11). The upper end is every body of `Core` and
   `CoreLock` and of the engine's `SessionApi` and `Tickers` impls on main, by area; the lower
   end is 0, since merging `Core` into the engine (S3b) moves its bodies to another name, and
   `SessionDrive` and most `SessionApi` forwards are inlined and have none. The api-one-body-per-job
@@ -235,22 +235,22 @@ which the client's is 15,165 to 19,026, mostly the (a) rows of 5.2 that name no 
 ring). The driver's is U3's remainder past C1 and C2 and the stream's owing. Keyexpr, codec and language grew only on
 use and in the peer, against readings of 11-27 and 11-28, older than the rest.
 
-### 5.6 The Windows release library at `88c2ab6ef5` (hosted run 47994178989)
+### 5.6 The Windows all-doors library at `88c2ab6ef5` (hosted run 47994178989)
 
 Read from the log of the run's x64 single package job (147233381186), whose step 9 grades
-`pico-release-windows-x64` and step 10 the doors, and from the release DLL's PDB of that run and
+`pico-release-windows-x64` and step 10 the doors, and from the all-doors DLL's PDB of that run and
 of run 47740171324 at `bcdccde0ca` (2026-12-07), built by the same compiler. The x86 single job of
 the run had not ended when this was written.
 
 **The compiler moved.** The runner's MSVC is 19.52.37029 (Visual Studio 18 2026, CMake 4.5.1); every
 row read on 2026-12-03 was read with 19.44.35216 (Visual Studio 17 2022, CMake 4.2.1). zenoh-pico's
-x64 text as the same build fell 438,686 -> 429,598 (-9,088), which alone takes the release DLL's
+x64 text as the same build fell 438,686 -> 429,598 (-9,088), which alone takes the all-doors DLL's
 reading of 2026-12-03, 1,889,081, from 4.3063 to 4.3973, under the row's 4.4140.
 
 **Locks, by D9 rule 11.** Of the 46 lines that fail, 43 are door rows locked at their budget from a
 19.44 reading. 25 of them hold their lock at the 19.52 reading and printed the row it sets; those
 rows are locked again from it (`5c9a9d5ee9`): the reading moves, the budget and the verdict stand.
-18 doors add more than their budget at 19.52 and print no row as a lock. The release carries every
+18 doors add more than their budget at 19.52 and print no row as a lock. The all-doors DLL carries every
 capability (the owner's ruling of 2026-12-03, `090e313620`) and its size is held by a ratchet only
 (the ruling of 2026-11-28, D9 rule 10), so the coordinator, deciding for the owner, held each of the
 18 as a ratchet at its 19.52 reading, the form a door over its budget takes until it is within it
@@ -281,7 +281,7 @@ growth and prints its distance to its budget. Door bytes now, budget, over, and 
 | encoding-parts | 248 | 230 | +18 | 248 |
 
 Fourteen of the eighteen were over their budget on 2026-12-07 already. What grew most since is the
-three doors of `wz-app-frame`'s end-to-end protection: the release PDB reads `wz_app_schema::e2e_profile`
+three doors of `wz-app-frame`'s end-to-end protection: the all-doors PDB reads `wz_app_schema::e2e_profile`
 +8,751 (`read_expect` 2,634 new, `Profile::from_tree` +1,902), `wz_app_frame::e2e_frame` +5,432
 (`resolve_header` 2,505 new), `e2e_receiver` +1,416, `e2e_stream_sender` +1,318: the checks of
 2026-12-07 (`4f1d44b21c`, `2f6481c9e3`, `592d2f4982`, `80c9940bcb`, `00ee52dac6`, `4d6350837d`,
@@ -298,16 +298,16 @@ tree parser and lexer 7,189, `json_doc`'s pointer reads 4,805, `text_out`'s refu
 it, the segment profile (`SegmentProfile::from_tree` and its readers, 4,582). Each door's
 constructor is one body in a library of that door alone (`zext_e2e_receiver_new` 17,324,
 `zext_e2e_sender_new` 15,144, `zext_message_catalog_new` 16,486), the profile's reader
-(`Profile::from_tree`, 10,397 where it is out of line) inlined into its one caller. In the release,
+(`Profile::from_tree`, 10,397 where it is out of line) inlined into its one caller. In the all-doors DLL,
 which carries the three, the reader is already one body (`Profile::from_tree` 10,397,
-`zext_e2e_receiver_new` 2,285, `zext_e2e_sender_new` 1,564 in its PDB), so the release counts it
+`zext_e2e_receiver_new` 2,285, `zext_e2e_sender_new` 1,564 in its PDB), so the all-doors DLL counts it
 once and each door's row counts it whole. Moving the reader out of line in a door's own library
 moves its bytes from the constructor to `from_tree` and returns nothing, and the catalog holds
 one reader of each document, not two of one. What could come back, as estimates, none read:
 
 | step | deletes | est. B |
 |---|---|---:|
-| the profile handed in its compiled form, read by no JSON5 reader (`docs/design/e2e-compiled-profile.md`) | the run-time reader | -30,000 to -40,000 per door row; in the release only where it does not keep the JSON door, the owner's |
+| the profile handed in its compiled form, read by no JSON5 reader (`docs/design/e2e-compiled-profile.md`) | the run-time reader | -30,000 to -40,000 per door row; in the all-doors DLL only where it does not keep the JSON door, the owner's |
 | the frame's own bodies read by line (`logical_value` 6,199, `resolve` 5,987, `zext_e2e_receiver_judge` 5,178, `StreamSender::with_profile` 5,583) | not known before the reading | not estimated |
 
 What grew between the two runs is the e2e commits of 2026-12-07 named above and the refusals said
@@ -320,7 +320,7 @@ The transfer doors' rows grew by the library under them: transfer-receiver 825,5
 own +1,772 (24,452 -> 26,224 over e2e-receiver's library); transfer-sender 837,137 -> 867,373
 (+30,236): base +12,556, e2e-sender +14,904, its own +2,776 (32,108 -> 34,884). Its own share is the
 transfer refusals said in pieces (`1c961a1750`, `transfer_sender.rs`). No (b) is read in either.
-The growth is the owner's features (the e2e of 2026-12-07, every capability in the release) and the
+The growth is the owner's features (the e2e of 2026-12-07, every capability in the all-doors DLL) and the
 IOCP driver's structure, class (a), so both rows are relocked at these readings (run 47994178989,
 job 147233381186, `88c2ab6ef5`), with no margin added by hand (the coordinator's ruling).
 
@@ -328,16 +328,16 @@ Two ratchet rows of behaviours over the like-for-like library also read over: tr
 1.9913 over 1.9697 and transfer-sender 2.0190 over 1.9974 (set 2026-12-07 at 19.52), the same
 `wz-app-frame` growth through the end-to-end doors each implies.
 
-**The release DLL, +172,980.** Text 1,809,881 (2026-12-07, 4.2130) -> 1,982,861 (4.6156), of which
+**The all-doors DLL, +172,980.** Text 1,809,881 (2026-12-07, 4.2130) -> 1,982,861 (4.6156), of which
 +150,392 is code by the PDB's procedures: `wz_session_core` +42,906, `wz_capi_coop` +26,064,
 `wz_capi_pico` +24,280, `wz_runtime_posix` +17,622 (its `windows` module +16,063: the IOCP
 driver), `wz_app_schema` +11,863, `wz_app_frame` +11,793, `core` +9,916, `wz_ext_pubsub` +5,160,
-against `wz_capi_port` -3,612. By the job's rows: the doors the release carries add 100,684 more
+against `wz_capi_port` -3,612. By the job's rows: the doors the all-doors DLL carries add 100,684 more
 over their library than on 2026-12-07 (config-document +31,064, app-transport +17,116,
 e2e-receiver +15,596, e2e-sender +14,904, message-catalog +14,072, message-payload +9,324,
 replay-cache +6,292); the 24 behaviours read for the first time add 64,376 over the twin, all but
-`reassembly-router` carried by the release (`090e313620`, `0c9a23c4b0`), by the owner's ruling of
-2026-12-03 that the release carries every capability and its policy turns each on. The row is a
+`reassembly-router` carried by the all-doors DLL (`090e313620`, `0c9a23c4b0`), by the owner's ruling of
+2026-12-03 that the package carries every capability and its policy turns each on. The row is a
 ratchet with no win target (D9 rule 10): no budget or row move clears it, so the bytes come back or
 the owner decides. The behaviours are the owner's ruling, the doors' growth (a) and the (b) below;
 this note moves no row.
@@ -353,13 +353,13 @@ and hands the write the list's iterator; its bytes are the next hosted run's rea
 `wz_session_core::group_step`'s `read_one` closure, 9,920 -> 14,165 (+4,245), and app-transport's
 +17,116, which needs the explain of the two kept libraries (the 2026-12-07 run kept none).
 
-**The owner's ruling of 2026-12-08: the x86 doors and both release rows relocked.** The run's x86
+**The owner's ruling of 2026-12-08: the x86 doors and both all-doors rows relocked.** The run's x86
 single job (147233381282) ended after this section was first written. Of its failing rows, 27
 hold their lock at the 19.52 reading and were relocked from the row each printed (`a9fd4bf47f`);
 18 doors read over their bound: 16 doors locked at a budget that add more than it at 19.52, and
 the two transfer rows over their ratchets (transfer-receiver 2.4141 over 2.3365, door 23,568 ->
 25,088; transfer-sender 2.4311 over 2.3581, door 29,112 -> 30,508; both set 2026-12-07 at 19.52).
-The two release rows read over their ratchets too: x86 5.4714 over 5.1879, x64 4.6157 over 4.3063
+The two all-doors rows read over their ratchets too: x86 5.4714 over 5.1879, x64 4.6157 over 4.3063
 (both set 2026-12-03 at 19.44). The owner ruled each of these 20 rows relocked at the row the run
 printed for it ("the row this reading sets": job 147233381282 for x86, 147233381186 for x64), with
 no margin added by hand: a door's budget stands, its row a ratchet at its 19.52 reading that
@@ -370,7 +370,7 @@ The basis: the x64 attribution of this section, the same run (the end-to-end doo
 19.44.35216 -> 19.52.37029. The x86 growth cannot be split between the two: every x86 row but the
 transfer pair was last read on 2026-12-03 with 19.44, and the run kept no x86 library of
 2026-12-07 to read against, so the x86 rows take the x64 attribution and nothing below is read on
-x86 by body. The release row's x64 reading includes `apply_document`'s 11,760 B, the (b) above,
+x86 by body. The all-doors row's x64 reading includes `apply_document`'s 11,760 B, the (b) above,
 read at `88c2ab6ef5` before its fix (`fc04b92c72`): the next reading after that fix is the one
 that tells whether the row tightens.
 

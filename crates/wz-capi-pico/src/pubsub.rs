@@ -4962,7 +4962,7 @@ pub(crate) unsafe fn timestamp_hint_of(
 /// left it unread for a reason that y559 itself then dissolved: at the time
 /// this crate exported no constructor for a `z_source_info_t`, so no C program
 /// could build one to pass and wiring it would have been untestable surface.
-/// `z_source_info_new` shipped in the same round, so the justification expired
+/// `z_source_info_new` landed in the same round, so the justification expired
 /// with it — a residual is a claim with a date on it.
 ///
 /// A NULL pointer and pico's own null value (`_z_source_info_null` = all-zero,
@@ -5099,7 +5099,7 @@ impl WriteSource {
 /// Write a put or a delete: the one body of the write doors (`z_put`, `z_delete`,
 /// `z_publisher_put`, `z_publisher_delete` and their zext forms), out of line so that each
 /// export is its arguments and a jump. What the call moved in is spent first, whatever the source:
-/// the options' moved values, then a put's payload, so every refusal after them has spent all
+/// a put's payload, then the options' moved values, so every refusal after them has spent all
 /// three, as pico's doors drop them whatever `_z_write` answered. A set of links or a retry the
 /// door's admission refused is answered next, before the source is read, and nothing is sent; then
 /// the write is sent from its source ([`send_on_session`], [`send_on_publisher`]). Options stating a
@@ -5123,42 +5123,34 @@ pub(crate) unsafe fn write_family(
     #[cfg(test)]
     send_rows::hand(write.facts);
     guarded(|| {
+        // A put's payload is taken first and its refusal held, so the options' moved values are
+        // taken after it whatever it came to, and the parts are made only by a write that goes on
+        // past the plan.
+        let taken = if write.kind == SampleKind::Put {
+            crate::bytes::take_moved_bytes(payload)
+        } else {
+            Ok(None)
+        };
         // A publisher's put that brings nothing of its own is sent from the plan a take of its
-        // filter kept where one stands, before anything of the write is judged: the plan stands
-        // for every answer those judgements give such a put (`publisher_kept`).
-        let mut taken = None;
-        if let WriteSource::Publisher(publisher) = source {
-            if write.kind == SampleKind::Put
-                && write.options.is_null()
-                && stated.is_none()
-                && matches!(retry.admitted(), Ok(None))
-            {
-                let buf = match crate::bytes::take_moved_bytes(payload) {
-                    Ok(Some(buf)) => buf,
-                    Ok(None) => return Z_ERR_NULL,
-                    Err(no_room) => return no_room.code(),
-                };
+        // filter kept where one stands, before anything else of the write is judged: the plan
+        // stands for every answer those judgements give such a put (`publisher_kept`). Its options
+        // are null, so they move nothing in.
+        if let (WriteSource::Publisher(publisher), Ok(Some(buf))) = (source, &taken) {
+            if write.options.is_null() && stated.is_none() && matches!(retry.admitted(), Ok(None)) {
                 if let Some(sent) = publisher_kept(publisher, buf.flat().unwrap_or_default()) {
                     return publish_code(sent);
                 }
-                taken = Some(buf);
             }
         }
         let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
-        let buf = if write.kind == SampleKind::Put {
-            match taken {
-                Some(buf) => Some(buf),
-                None => match crate::bytes::take_moved_bytes(payload) {
-                    Ok(Some(buf)) => Some(buf),
-                    Ok(None) => return Z_ERR_NULL,
-                    Err(no_room) => return no_room.code(),
-                },
-            }
-        } else {
-            None
+        let buf = match taken {
+            Ok(Some(buf)) => Some(buf),
+            Ok(None) if write.kind == SampleKind::Put => return Z_ERR_NULL,
+            Ok(None) => None,
+            Err(no_room) => return no_room.code(),
         };
         let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         // The levels the options state, read once: a value an enum field does not name refuses the
@@ -5313,7 +5305,7 @@ unsafe fn send_on_session<'a>(
         }
     }
     // SAFETY: the caller's: a live loan.
-    let wire = unsafe { wire_key_of(keyexpr, engine) };
+    let wire = unsafe { wire_key_of(&*keyexpr, engine) };
     // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
     if opts.kind == SampleKind::Put {
@@ -5952,7 +5944,7 @@ pub unsafe extern "C" fn z_sample_payload(
 /// than merely nice to have: `z_reply_ok` hands the C side a
 /// `z_loaned_sample_t`, and R3a's `z_query_reply_del` can emit a Del reply, so
 /// without this accessor a C getter could not distinguish a delete reply from a
-/// Put carrying an empty payload. R1 shipped only `z_sample_keyexpr` /
+/// Put carrying an empty payload. R1 exported only `z_sample_keyexpr` /
 /// `z_sample_payload` because a pub/sub-only surface had no Del to observe
 /// (`z_delete` rides pico's `Z_FEATURE_PUBLICATION` gate and is still not
 /// exported), which left a hole the moment the two planes composed.
@@ -7088,7 +7080,7 @@ mod tests {
                 record.row_address(),
                 "slot 2 names the declaration's row, with no mark of a view's"
             );
-            let wire = crate::keyexpr::wire_key_of(lent, shared);
+            let wire = crate::keyexpr::wire_key_of(&*lent, shared);
             assert_eq!(
                 wire.mapping_id, mapping,
                 "named on the wire by the declaration"
@@ -7202,7 +7194,7 @@ mod tests {
             );
             let at = (*lent)._handle;
             let facts = at.expect("the loan names the declaration's row").as_ref();
-            let wire = crate::keyexpr::wire_key_of(lent, shared);
+            let wire = crate::keyexpr::wire_key_of(&*lent, shared);
             assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
             assert_eq!(
                 wire.names_in(key),

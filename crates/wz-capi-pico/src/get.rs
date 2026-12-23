@@ -134,7 +134,7 @@ use core::ffi::c_void;
 use wz_capi_port::cancellation::TokenRef;
 use wz_session_core::byte_run::ReplyRun;
 
-use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
+use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
@@ -824,7 +824,7 @@ pub struct z_get_options_t {
     /// `z_moved_encoding_t*` — the query's value encoding. Honoured (R311y562);
     /// it was carried opaque with the stated reason "no exported `z_encoding_*`
     /// to build one with", which stopped being true when the encoding family
-    /// shipped.
+    /// landed.
     pub encoding: *mut crate::encoding::z_moved_encoding_t,
     pub consolidation: z_query_consolidation_t,
     pub congestion_control: crate::qos::z_congestion_control_t,
@@ -1089,9 +1089,9 @@ const fn consolidation_of(
 
 /// Where a get door's options struct holds what it moves into the get: the value's payload and
 /// encoding, the attachment, the source info and the cancellation token, each null where the
-/// struct has no such field. Read by the arm of [`order_get`] that knows the struct, typed
+/// struct has no such field. Read by the door that knows the struct, typed
 /// (`z_get_options_t::moved_at`, `z_querier_get_options_t::moved_at`,
-/// `z_liveliness_get_options_t::moved_at`), and taken there once.
+/// `z_liveliness_get_options_t::moved_at`), and taken there once ([`Moved::take`]).
 #[derive(Clone, Copy)]
 pub(crate) struct MovedAt {
     pub(crate) payload: *mut z_moved_bytes_t,
@@ -1322,26 +1322,101 @@ fn lend_value<'a>(
 }
 
 /// The get's closure, adopted and nulled at its source as pico does. A null `callback` is
-/// `Z_ERR_NULL`. A payload or an attachment that had no room to be copied refuses the get with
-/// its code once the closure is adopted, so the closure's drop reports the get over.
+/// `Z_ERR_NULL`; from here every refusal of the get reports it over by the closure's drop.
 ///
 /// # Safety
 /// `callback` must be null or a valid moved reply closure.
 #[inline(always)]
-unsafe fn adopted(
-    callback: *mut z_moved_closure_reply_t,
-    payload: &MovedBytes,
-    attachment: &MovedBytes,
-) -> Result<CReplyClosure, ZResult> {
+unsafe fn adopted(callback: *mut z_moved_closure_reply_t) -> Result<CReplyClosure, ZResult> {
     if callback.is_null() {
         return Err(Z_ERR_NULL);
     }
     // SAFETY: the caller's.
-    let closure = unsafe { adopt_reply_closure(callback) };
-    if let (Err(no_room), _) | (_, Err(no_room)) = (payload, attachment) {
-        return Err(no_room.code());
+    Ok(unsafe { adopt_reply_closure(callback) })
+}
+
+/// What a query's options moved in of its value, taken once, first, so it is let go of on every
+/// path: the payload and its encoding, the attachment and the source info. The cancellation token
+/// is taken beside it ([`taken_token`]), the engine's to keep past the query it lends.
+struct Moved {
+    payload: MovedBytes,
+    attachment: MovedBytes,
+    encoding: Option<crate::encoding::OwnedEncoding>,
+    source_info: Option<wz_session_core::sample::SourceInfo>,
+}
+
+impl Moved {
+    /// Take what `at` holds.
+    ///
+    /// # Safety
+    /// Each pointer of `at` is null or a moved value of its kind this crate produced.
+    #[inline(always)]
+    unsafe fn take(at: MovedAt) -> Self {
+        // SAFETY: the caller's.
+        unsafe {
+            Self {
+                payload: crate::bytes::take_moved_bytes(at.payload),
+                attachment: crate::bytes::take_moved_bytes(at.attachment),
+                encoding: crate::encoding::take_moved_encoding(at.encoding),
+                #[cfg(feature = "unstable-api")]
+                source_info: crate::pubsub::source_info_hint_of(at.source_info),
+                #[cfg(not(feature = "unstable-api"))]
+                source_info: None,
+            }
+        }
     }
-    Ok(closure)
+
+    /// The get's closure, adopted ([`adopted`]); then a payload or an attachment that had no room
+    /// to be joined refuses the get with its code, so the closure's drop reports the get over.
+    ///
+    /// # Safety
+    /// As [`adopted`].
+    #[inline(always)]
+    unsafe fn adopt(
+        &self,
+        callback: *mut z_moved_closure_reply_t,
+    ) -> Result<CReplyClosure, ZResult> {
+        // SAFETY: the caller's.
+        let closure = unsafe { adopted(callback) }?;
+        match (&self.payload, &self.attachment) {
+            (Err(no_room), _) | (_, Err(no_room)) => Err(no_room.code()),
+            _ => Ok(closure),
+        }
+    }
+
+    /// Lend `query` the value under its encoding, or under `fallback` where the get moved none in
+    /// (a querier's), the source info and the attachment, where they lie ([`lend_value`]).
+    #[inline(always)]
+    fn lend<'a>(&'a self, query: &mut QueryAsk<'a>, fallback: Option<EncodingRef<'a>>) {
+        lend_value(
+            query,
+            &self.payload,
+            &self.attachment,
+            &self.encoding,
+            fallback,
+            &self.source_info,
+        );
+    }
+}
+
+/// The cancellation token `at` holds, taken; none in a build without the unstable API, whose
+/// options hold none.
+///
+/// # Safety
+/// `at.token` is null or a moved token this crate produced.
+#[inline(always)]
+unsafe fn taken_token(at: MovedAt) -> Option<TokenRef> {
+    #[cfg(feature = "unstable-api")]
+    {
+        // SAFETY: the caller's.
+        unsafe { crate::cancellation::take_moved_cancellation_token(at.token) }
+            .map(TokenRef::shared)
+    }
+    #[cfg(not(feature = "unstable-api"))]
+    {
+        let _ = at;
+        None
+    }
 }
 
 /// The selector parameters `parameters` points at, `len` bytes; none for a null pointer.
@@ -1357,27 +1432,6 @@ pub(crate) unsafe fn parameters_in<'a>(
     } else {
         core::slice::from_raw_parts(parameters.cast::<u8>(), len)
     }
-}
-
-/// Where a get is asked from: a session, with the get's options, a querier, with the get's
-/// options, or the session a liveliness snapshot is asked on. The one difference between the get
-/// doors, which [`order_get`] reads.
-pub(crate) enum GetFrom {
-    Session {
-        on: OnSession,
-        options: *mut z_get_options_t,
-    },
-    Querier {
-        querier: *const crate::querier::z_loaned_querier_t,
-        options: *mut crate::querier::z_querier_get_options_t,
-    },
-    /// A liveliness snapshot of the tokens alive under the key, asked on the links of `on`
-    /// (`zext_liveliness_get`), every link for the upstream door.
-    #[cfg(feature = "liveliness-get")]
-    Liveliness {
-        on: OnSession,
-        options: *mut crate::liveliness::z_liveliness_get_options_t,
-    },
 }
 
 /// The session a get is asked on, the get's key, the node it is addressed to (`zext_get`'s
@@ -1437,252 +1491,309 @@ macro_rules! or_answer {
     };
 }
 
-/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get`,
-/// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`,
-/// `zext_liveliness_get`): the get written once, on this frame, where its engine reads it
-/// (`wz_capi_port::GetOrder` and the query it names), and handed to the engine's one issue of a
-/// get (`wz_capi_coop::Session::issue_get`), which reads the session's life and asks the key in the
-/// form read here. Each arm of [`GetFrom`] reads the options struct it knows, typed: what it moves
-/// in is taken first, so it is let go of on every path; the closure is adopted next, so every
-/// refusal after it reports the get over by its drop. `ext` is what a wz door adds to its twin
-/// (`crate::get_end`): the get's end told where it says, and the door's own refusal answered once
-/// the closure is adopted; every upstream door hands [`crate::get_end::GetExt::NONE`].
-///
-/// Where the get is asked from is read next, once. A get of the session has its node and its set
-/// of links admitted before the session is read, as the zenoh-c ABI's statement doors answer
-/// theirs; a closed session issues no get; a value its options state outside an enum is refused
-/// once its closure is adopted; a key the session's gate refuses is refused up front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
-/// would be swallowed and the call would report `Z_OK`. A query names the caller's key in its own
-/// wire form, as pico's `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`); a
-/// liveliness snapshot names it whole. The session is held last,
-/// once nothing is left to refuse the get but its engine, which lets the hold go with the get's
-/// callback, so the session's close waits for the closure to finish and be dropped. A querier's
-/// get is asked under the querier's key, query and encoding, as the owner the querier's release
-/// ends it by, and refused as pico refuses it ([`crate::write_filter::FilterHandle::asked`]).
-///
-/// There is no pico behaviour to mirror for a null callback (pico dereferences it and crashes); the
-/// standard is this function's own consume-on-every-path contract, as zenoh-pico drops the moved
-/// bytes, the encoding and the token at every exit (`src/api/api.c:1753-1786`).
-///
-/// # Safety
-/// The pointers `from` carries are null or valid values of their types, the moved fields of its
-/// options null or moved values this crate produced; `parameters` is the caller's; `callback` is
-/// null or a valid moved reply closure; the door's half of a told get, when `ext` names one,
-/// stands for the call.
-#[inline(never)]
-pub(crate) unsafe fn order_get(
-    from: GetFrom,
-    parameters: &[u8],
-    callback: *mut z_moved_closure_reply_t,
+/// What a get of the session reads of the session it is asked on, once its closure is adopted:
+/// the node it is addressed to and how that node is asked where no link reaches it, the links it
+/// is limited to, the key as text and the session's engine. The node and the set of links are
+/// admitted before the session is read, as the zenoh-c ABI's statement doors answer theirs; a
+/// closed session is not judged here: the engine reads the session's life first and refuses the
+/// get with zenoh-pico's code for it (`refusal_code`), as zenoh-pico reads it once, in
+/// `_z_query`.
+struct AskedOn<'a> {
+    target_peer: Option<SessionZid>,
+    node_fallback: NodeFallback,
+    links: EntityLinks,
+    keyexpr: &'a str,
+    engine: &'a EngineHold,
+}
+
+impl OnSession {
+    /// What this door names, read where the program lent it.
+    ///
+    /// # Safety
+    /// The session and the key are null or live loans, standing for the call.
+    #[inline(always)]
+    unsafe fn asked<'a>(&self) -> Result<AskedOn<'a>, ZResult> {
+        let target_peer = self.addressed?;
+        let links = self.links.admitted_links()?;
+        // SAFETY: the caller's: a live loan or null.
+        let handle = unsafe { crate::session::session_handle(self.zs) }.ok_or(Z_ERR_NULL)?;
+        // SAFETY: the caller's: a live loan or null.
+        let keyexpr = unsafe { crate::keyexpr::keyexpr_str(self.keyexpr) }.ok_or(Z_EINVAL)?;
+        Ok(AskedOn {
+            target_peer,
+            node_fallback: self.fallback,
+            links,
+            keyexpr,
+            engine: crate::session::engine_held(handle),
+        })
+    }
+}
+
+/// The engine's one issue of the get `order` writes (`wz_capi_coop::Session::issue_get`), its
+/// replies handed to `callback` and its end told through the door's half `ext` names, when it
+/// names one: an engine that keeps no end of a get refuses it before anything of it is asked, and
+/// the get's callback keeps how the end reaches the program, told as the engine lets it go
+/// (`crate::callbacks::PicoReply::told`), the door telling nothing of it after. The engine drops
+/// the callback once the get is over, within the call for one that reached nobody or was refused:
+/// nothing of the get is read after.
+#[inline(always)]
+fn issue(
+    engine: &EngineHold,
+    order: &wz_capi_port::GetOrder<'_>,
+    token: Option<TokenRef>,
+    callback: crate::session::Reply,
     ext: crate::get_end::GetExt,
 ) -> ZResult {
-    #[cfg(not(any(
-        feature = "get-options",
-        feature = "get-to-peer",
-        feature = "switch-doors",
-        feature = "link-report"
-    )))]
+    #[cfg(feature = "get-options")]
+    let callback = or_answer!(crate::get_end::told_callback(callback, ext, engine));
+    #[cfg(not(feature = "get-options"))]
     let _ = ext;
-    let mut at = MovedAt::NONE;
-    // What the get states of its query, written where the query lies: a NULL options pointer's
-    // defaults until its options or its querier's row say otherwise.
-    let mut query = QueryAsk::PLAIN;
-    state_defaults(&mut query);
-    // What the options' enum fields were read as: refused once the closure is adopted.
-    let mut options_read = Ok(());
-    #[cfg(feature = "liveliness-get")]
-    let mut standing_ms = 0;
-    // SAFETY: the caller's: each options pointer is null or a live struct of its door.
-    match &from {
-        GetFrom::Session { options, .. } => {
-            if let Some(options) = unsafe { options.as_ref() } {
-                at = options.moved_at();
-                options_read = state_query!(&mut query, options);
-            }
-        }
-        GetFrom::Querier { options, .. } => {
-            if let Some(options) = unsafe { options.as_ref() } {
-                at = options.moved_at();
-            }
-        }
-        #[cfg(feature = "liveliness-get")]
-        GetFrom::Liveliness { options, .. } => {
-            if let Some(options) = unsafe { options.as_ref() } {
-                at = options.moved_at();
-                standing_ms = options.timeout_ms;
-            }
-        }
+    match engine.issue_get(order, token, callback) {
+        Ok(_) => Z_OK,
+        Err(refused) => refusal_code(refused, Door::Get),
     }
-    // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
-    let (payload, attachment, encoding) = unsafe {
-        (
-            crate::bytes::take_moved_bytes(at.payload),
-            crate::bytes::take_moved_bytes(at.attachment),
-            crate::encoding::take_moved_encoding(at.encoding),
-        )
-    };
-    // SAFETY: as above.
-    #[cfg(feature = "unstable-api")]
-    let (source_info, token) = unsafe {
-        (
-            crate::pubsub::source_info_hint_of(at.source_info),
-            crate::cancellation::take_moved_cancellation_token(at.token),
-        )
-    };
-    #[cfg(not(feature = "unstable-api"))]
-    let (source_info, token) = (
-        None,
-        None::<wz_capi_port::lodge::Strong<wz_capi_port::cancellation::CancellationToken>>,
-    );
-    // SAFETY: the caller's.
-    let closure = or_answer!(unsafe { adopted(callback, &payload, &attachment) });
-    or_answer!(options_read);
+}
+
+/// The door's own refusal a wz door adds to its upstream twin (`crate::get_end`), answered once
+/// the get's closure is adopted; every upstream door hands [`crate::get_end::GetExt::NONE`].
+#[inline(always)]
+fn door_refused(ext: crate::get_end::GetExt) -> Result<(), ZResult> {
     #[cfg(any(
         feature = "get-options",
         feature = "get-to-peer",
         feature = "switch-doors"
     ))]
     if ext.refused() != Z_OK {
-        return ext.refused();
+        return Err(ext.refused());
     }
-    #[cfg(feature = "liveliness-get")]
-    let tokens = matches!(from, GetFrom::Liveliness { .. });
-    #[cfg(not(feature = "liveliness-get"))]
-    let tokens = false;
-    // Where the get is asked from, read once: one of the session's doors, or a querier.
-    let on = match &from {
-        GetFrom::Session { on, .. } => Ok(on),
-        #[cfg(feature = "liveliness-get")]
-        GetFrom::Liveliness { on, .. } => Ok(on),
-        GetFrom::Querier { querier, .. } => Err(*querier),
+    #[cfg(not(any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors"
+    )))]
+    let _ = ext;
+    Ok(())
+}
+
+/// The door of a get of the session (`z_get`, `z_get_with_parameters_substr`, `zext_get`), as
+/// zenoh-pico's `z_get_with_parameters_substr`: what the options move in is taken first, so it is
+/// let go of on every path; the closure is adopted next, so every refusal after it reports the get
+/// over by its drop; the query is written once, from the options, where the order holds it, the
+/// get's one record, and handed to the engine's one issue of a get ([`issue`]). A value the
+/// options state outside an enum is refused once the closure is adopted; a key the session's gate
+/// refuses is refused by the engine before anything is sent, as the declare paths refuse it. A
+/// query names the caller's key in its own wire form, as zenoh-pico's `_z_query` does
+/// (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`). The session is held last, once nothing
+/// is left to refuse the get but its engine, which lets the hold go with the get's callback, so the
+/// session's close waits for the closure to finish and be dropped.
+///
+/// There is no zenoh-pico behaviour to mirror for a null callback (zenoh-pico dereferences it and
+/// crashes); the standard is the door's own consume-on-every-path contract, as zenoh-pico drops
+/// the moved bytes, the encoding and the token at every exit (`src/api/api.c:1753-1786`).
+///
+/// # Safety
+/// The session and the key `on` names are null or live loans; `options` is null or a live
+/// struct whose moved fields are null or moved values this crate produced; `parameters` is the
+/// caller's; `callback` is null or a valid moved reply closure; the door's half of a told get,
+/// when `ext` names one, stands for the call.
+#[inline(never)]
+pub(crate) unsafe fn get_on_session(
+    on: OnSession,
+    options: *mut z_get_options_t,
+    parameters: &[u8],
+    callback: *mut z_moved_closure_reply_t,
+    ext: crate::get_end::GetExt,
+) -> ZResult {
+    // SAFETY: the caller's: null or a live struct of this door.
+    let options = unsafe { options.as_ref() };
+    let at = options.map_or(MovedAt::NONE, z_get_options_t::moved_at);
+    // SAFETY: as above: each moved field is null or a moved value of its kind.
+    let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
+    // Named by the order until the session is read, which names the key's wire form.
+    let literal = WireKey::literal();
+    let mut order =
+        wz_capi_port::GetOrder::plain("", &literal, wz_capi_port::GetOf::Query(QueryAsk::PLAIN));
+    let wz_capi_port::GetOf::Query(query) = &mut order.of else {
+        // Never taken: the order was written a query on the line above, which the compiler reads.
+        return crate::result::Z_ERR_GENERIC;
     };
-    let held;
-    let engine: &EngineHold;
-    let keyexpr: &str;
-    let wire;
-    let then;
-    let mut owner = None;
-    let mut filter = None;
-    let links: EntityLinks;
-    let mut fallback = None;
-    let mut target_peer = None;
-    let mut node_fallback = NodeFallback::Nothing;
-    match on {
-        Ok(on) => {
-            target_peer = or_answer!(on.addressed);
-            node_fallback = on.fallback;
-            links = or_answer!(on.links.admitted_links());
-            // SAFETY: the caller's: a live loan or null.
-            let handle = or_answer!(unsafe { crate::session::open_session_handle(on.zs) });
-            // SAFETY: the caller's: a live loan or null.
-            keyexpr =
-                or_answer!(unsafe { crate::keyexpr::keyexpr_str(on.keyexpr) }
-                    .ok_or(crate::result::Z_EINVAL));
-            engine = crate::session::engine_held(handle);
-            wire = if !tokens {
-                // SAFETY: the caller's: a live loan.
-                unsafe { wire_key_of(on.keyexpr, EngineHold::as_ref(engine)) }
-            } else {
-                WireKey::literal()
-            };
-            then = Some(EngineHold::into_let_go(engine.clone()));
-        }
-        Err(querier) => {
-            // SAFETY: the caller's: a live loaned querier or null.
-            let handle = or_answer!(unsafe { crate::querier::querier_of(querier) });
-            held = or_answer!(handle.asked());
-            engine = &held;
-            let querier = handle.entity();
-            keyexpr = querier.asked_key();
-            // SAFETY: the querier stands for the call, on the session `engine` holds.
-            wire = unsafe { querier.wire(engine) };
-            // The engine's row of the get holds the closure, whatever the querier does.
-            then = None;
-            owner = Some(querier.owner());
-            filter = Some(querier.id());
-            // The links its gets go out on are its filter's row's, which the engine reads by
-            // `filter`: the get itself states none.
-            links = EntityLinks::ANY;
-            querier.ask_into(engine, &mut query);
-            // A get's own encoding wins; without one the value is sent with the encoding the
-            // querier was declared with.
-            fallback = querier.asked_encoding(engine);
-        }
+    // What the get states of its query, written where the order holds it: a NULL options
+    // pointer's defaults until its options say otherwise, refused once the closure is adopted.
+    state_defaults(query);
+    let options_read = match options {
+        Some(options) => state_query!(&mut *query, options),
+        None => Ok(()),
+    };
+    // SAFETY: the caller's.
+    let closure = or_answer!(unsafe { moved.adopt(callback) });
+    or_answer!(options_read);
+    or_answer!(door_refused(ext));
+    // SAFETY: the caller's.
+    let asked = or_answer!(unsafe { on.asked() });
+    // SAFETY: the caller's: a live loan.
+    let wire = unsafe { wire_key_of(&*on.keyexpr, EngineHold::as_ref(asked.engine)) };
+    write_query(query, parameters);
+    moved.lend(query, None);
+    // An engine that cannot honour a set asks no link and the get answers
+    // `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
+    query.links = asked.links.set();
+    #[cfg(feature = "entity-link-rules")]
+    {
+        query.link_rule = asked.links.rule();
     }
-    let callback = reply_callback(closure, then);
-    let token = token.map(TokenRef::shared);
-    let (of, order_links) = if tokens {
-        (
+    // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the query lends
+    // it for the call alone.
+    #[cfg(feature = "link-report")]
+    if let Some(report) = unsafe { ext.report() } {
+        query.link_report = Some(report);
+    }
+    // A target reaches here only from `zext_get`'s destination, admitted by the session's
+    // snapshot, so only a build whose domain allows the `targeted-query` policy on can be
+    // handed one. Read as a `const` item, the domain is decided when the crate is compiled,
+    // so a build that allows only off has no addressed path: off costs nothing. An engine that
+    // cannot address a get to one node asks no link and the get answers
+    // `ZEXT_ERR_UNSUPPORTED`, completed with no reply.
+    const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
+    if TARGETED {
+        query.target_peer = asked.target_peer;
+        query.node_fallback = asked.node_fallback;
+    }
+    order.keyexpr = asked.keyexpr;
+    order.wire = &wire;
+    let then = Some(EngineHold::into_let_go(asked.engine.clone()));
+    issue(
+        asked.engine,
+        &order,
+        token,
+        reply_callback(closure, then),
+        ext,
+    )
+}
+
+/// The door of a get through a querier (`z_querier_get`,
+/// `z_querier_get_with_parameters_substr`), as zenoh-pico's: the get is asked under the
+/// querier's key, the query its row states and the encoding it was declared with, for the querier
+/// as the owner its release ends the get by, on the links its write filter's row keeps, which the
+/// engine reads by the filter; refused as zenoh-pico refuses a get on an undeclared querier
+/// ([`crate::write_filter::FilterHandle::asked`]). What the options move in, the closure and the
+/// query are taken, adopted and written as the session's door does ([`get_on_session`]).
+///
+/// # Safety
+/// `querier` is null or a live loaned querier; `options` is null or a live struct whose moved
+/// fields are null or moved values this crate produced; `parameters` is the caller's;
+/// `callback` is null or a valid moved reply closure.
+#[inline(never)]
+pub(crate) unsafe fn get_on_querier(
+    querier: *const crate::querier::z_loaned_querier_t,
+    options: *mut crate::querier::z_querier_get_options_t,
+    parameters: &[u8],
+    callback: *mut z_moved_closure_reply_t,
+) -> ZResult {
+    // SAFETY: the caller's: null or a live struct of this door.
+    let at = unsafe { options.as_ref() }.map_or(
+        MovedAt::NONE,
+        crate::querier::z_querier_get_options_t::moved_at,
+    );
+    // SAFETY: as above: each moved field is null or a moved value of its kind.
+    let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
+    // SAFETY: the caller's.
+    let closure = or_answer!(unsafe { moved.adopt(callback) });
+    // SAFETY: the caller's: a live loaned querier or null.
+    let handle = or_answer!(unsafe { crate::querier::querier_of(querier) });
+    let engine = or_answer!(handle.asked());
+    let querier = handle.entity();
+    // SAFETY: the querier stands for the call, on the session `engine` holds.
+    let wire = unsafe { querier.wire(&engine) };
+    let mut order = wz_capi_port::GetOrder {
+        filter: Some(querier.id()),
+        ..wz_capi_port::GetOrder::plain(
+            querier.asked_key(),
+            &wire,
+            wz_capi_port::GetOf::Query(QueryAsk::PLAIN),
+        )
+    };
+    let wz_capi_port::GetOf::Query(query) = &mut order.of else {
+        // Never taken: the order was written a query on the line above, which the compiler reads.
+        return crate::result::Z_ERR_GENERIC;
+    };
+    state_defaults(query);
+    querier.ask_into(&engine, query);
+    write_query(query, parameters);
+    // A querier's get is asked for the querier, whose undeclaration ends it by its row.
+    query.owner = Some(querier.owner());
+    // A get's own encoding wins; without one the value is sent with the encoding the querier was
+    // declared with.
+    moved.lend(query, querier.asked_encoding(&engine));
+    // The links its gets go out on are its filter's row's, which the engine reads by the
+    // order's filter: the get itself states none.
+    query.links = EntityLinks::ANY.set();
+    #[cfg(feature = "entity-link-rules")]
+    {
+        query.link_rule = EntityLinks::ANY.rule();
+    }
+    // The engine's row of the get holds the closure, whatever the querier does.
+    issue(
+        &engine,
+        &order,
+        token,
+        reply_callback(closure, None),
+        crate::get_end::GetExt::NONE,
+    )
+}
+
+/// The door of a liveliness snapshot of the tokens alive under the key (`z_liveliness_get`,
+/// `zext_liveliness_get`), asked on the links of `on`, every link for the upstream door: the
+/// token its options move in is taken first, the closure adopted next, and the snapshot handed to
+/// the engine's one issue of a get ([`issue`]) under the key whole, as a declaration-plane
+/// Interest on the set of links it states. zenoh-pico's liveliness get keeps no deadline at all
+/// (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and never hands an
+/// error reply: the deadline wz keeps ends it with the drop alone.
+///
+/// # Safety
+/// As [`get_on_session`], `options` a liveliness get's.
+#[cfg(feature = "liveliness-get")]
+#[inline(never)]
+pub(crate) unsafe fn snapshot_on_session(
+    on: OnSession,
+    options: *mut crate::liveliness::z_liveliness_get_options_t,
+    callback: *mut z_moved_closure_reply_t,
+    ext: crate::get_end::GetExt,
+) -> ZResult {
+    // SAFETY: the caller's: null or a live struct of this door.
+    let options = unsafe { options.as_ref() };
+    // SAFETY: as above: its token is null or a moved token.
+    let token = unsafe {
+        taken_token(options.map_or(
+            MovedAt::NONE,
+            crate::liveliness::z_liveliness_get_options_t::moved_at,
+        ))
+    };
+    let standing_ms = options.map_or(0, |options| options.timeout_ms);
+    // SAFETY: the caller's.
+    let closure = or_answer!(unsafe { adopted(callback) });
+    or_answer!(door_refused(ext));
+    // SAFETY: the caller's.
+    let asked = or_answer!(unsafe { on.asked() });
+    let wire = WireKey::literal();
+    let order = wz_capi_port::GetOrder {
+        links: asked.links.set(),
+        ..wz_capi_port::GetOrder::plain(
+            asked.keyexpr,
+            &wire,
             wz_capi_port::GetOf::Tokens {
-                #[cfg(feature = "liveliness-get")]
                 timeout_ms: saturated_ms(standing_ms),
-                #[cfg(not(feature = "liveliness-get"))]
-                timeout_ms: 0,
-                // zenoh-pico's liveliness get keeps no deadline at all
-                // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and
-                // never hands an error reply: the deadline wz keeps ends it with the drop alone.
                 told: wz_session_core::reply_sink::DeadlineTold::Silent,
             },
-            // A snapshot is asked as a declaration-plane Interest on the set of links it states.
-            links.set(),
         )
-    } else {
-        write_query(&mut query, parameters);
-        // A querier's get is asked for the querier, whose undeclaration ends it by its row.
-        query.owner = owner;
-        lend_value(
-            &mut query,
-            &payload,
-            &attachment,
-            &encoding,
-            fallback,
-            &source_info,
-        );
-        // An engine that cannot honour a set asks no link and the get answers
-        // `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
-        query.links = links.set();
-        #[cfg(feature = "entity-link-rules")]
-        {
-            query.link_rule = links.rule();
-        }
-        // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the query lends
-        // it for the call alone.
-        #[cfg(feature = "link-report")]
-        if let Some(report) = unsafe { ext.report() } {
-            query.link_report = Some(report);
-        }
-        // A target reaches here only from `zext_get`'s destination, admitted by the session's
-        // snapshot, so only a build whose domain allows the `targeted-query` policy on can be
-        // handed one. Read as a `const` item, the domain is decided when the crate is compiled,
-        // so a build that allows only off has no addressed path: off costs nothing. An engine that
-        // cannot address a get to one node asks no link and the get answers
-        // `ZEXT_ERR_UNSUPPORTED`, completed with no reply.
-        const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
-        if TARGETED {
-            query.target_peer = target_peer;
-            query.node_fallback = node_fallback;
-        }
-        (wz_capi_port::GetOf::Query(&query), LinkRestriction::Any)
     };
-    // The get's end is told through the door's half `ext` names, when it names one: an engine
-    // that keeps no end of a get refuses it before anything of it is asked, and the get's callback
-    // keeps how the end reaches the program, told as the engine lets it go
-    // (`crate::callbacks::PicoReply::told`), the door telling nothing of it after.
-    #[cfg(feature = "get-options")]
-    let callback = or_answer!(crate::get_end::told_callback(callback, ext, engine));
-    let order = wz_capi_port::GetOrder {
-        keyexpr,
-        wire: &wire,
-        of,
-        links: order_links,
-        filter,
-    };
-    // The engine drops the callback once the get is over, within the call for one that reached
-    // nobody or was refused: nothing of the get is read after.
-    match engine.issue_get(&order, token, callback) {
-        Ok(_) => Z_OK,
-        Err(refused) => refusal_code(refused, Door::Get),
-    }
+    let then = Some(EngineHold::into_let_go(asked.engine.clone()));
+    issue(
+        asked.engine,
+        &order,
+        token,
+        reply_callback(closure, then),
+        ext,
+    )
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
@@ -1733,11 +1844,9 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
     options: *mut z_get_options_t,
 ) -> ZResult {
     guarded(|| {
-        order_get(
-            GetFrom::Session {
-                on: OnSession::of(zs, keyexpr),
-                options,
-            },
+        get_on_session(
+            OnSession::of(zs, keyexpr),
+            options,
             parameters_in(parameters, parameters_len),
             callback,
             crate::get_end::GetExt::NONE,
@@ -2786,7 +2895,7 @@ mod tests {
     ///
     /// The reason BOTH ABIs need their own copy rather than sharing one: pico's
     /// `z_congestion_control_t` is INVERTED against zenoh-c's — BLOCK is **1**
-    /// here and **0** there. R311y545 shipped pico's values into the zenoh-c
+    /// here and **0** there. R311y545 put pico's values into the zenoh-c
     /// crate for exactly this reason and the defect survived because no reader
     /// existed. Now that both are read, each mapping is pinned against its own
     /// upstream's constant, and the arm below deliberately picks the value that
@@ -3368,6 +3477,86 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A get on a closed session is refused by the engine with zenoh-pico's code for a closed
+    /// session, its closure dropped once within the call, the door reading no close of its own;
+    /// a session whose handle slot is empty is no session, `Z_ERR_NULL`, its closure dropped too.
+    /// Turned red by `refusal_code` answering a closed session at `Door::Get` with another code,
+    /// by an engine that asks a closed session's links, or by the door reading an empty slot as a
+    /// session.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    #[cfg(feature = "link-tcp")]
+    fn a_get_on_a_closed_session_is_refused_by_the_engine() {
+        use crate::result::Z_ERR_SESSION_CLOSED;
+        use crate::session::{
+            listening_on_loopback, z_close, z_owned_session_t, z_session_drop, z_session_loan,
+            z_session_loan_mut, z_session_move,
+        };
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counted_drop(_context: *mut c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        let closure = || {
+            let mut owned = z_owned_closure_reply_t::null_value();
+            // SAFETY: `owned` is a live, writable closure struct.
+            let code = unsafe {
+                z_closure_reply(&mut owned, None, Some(counted_drop), core::ptr::null_mut())
+            };
+            assert_eq!(code, Z_OK);
+            owned
+        };
+        let key = crate::abi::z_loaned_keyexpr_t::borrowed(b"demo/get".as_ptr(), 8);
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let closed = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
+        assert_eq!(closed, Z_OK);
+        let mut owned = closure();
+        // SAFETY: the session and the key are live; `owned` is a valid closure moved in.
+        let code = unsafe {
+            z_get(
+                z_session_loan(&session),
+                &key,
+                core::ptr::null(),
+                z_closure_reply_move(&mut owned),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(
+            code, Z_ERR_SESSION_CLOSED,
+            "zenoh-pico's code for a closed session"
+        );
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "its closure let go once");
+
+        let empty = z_owned_session_t {
+            _val: core::ptr::null_mut(),
+            _cnt: core::ptr::null_mut(),
+        };
+        let mut owned = closure();
+        // SAFETY: a loaned session of this frame whose slot is null; the key is live.
+        let code = unsafe {
+            z_get(
+                z_session_loan(&empty),
+                &key,
+                core::ptr::null(),
+                z_closure_reply_move(&mut owned),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, Z_ERR_NULL, "an empty slot is no session");
+        assert_eq!(DROPS.load(Ordering::SeqCst), 2, "its closure let go once");
+
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// Each get door's default is written by its own row through the one writer, as pico's
     /// defaults by name: a struct that held `0xAA` in every byte holds what a zeroed struct given
     /// pico's defaults field by field holds, a get's shape where its struct states one. Turned red
@@ -3548,9 +3737,14 @@ mod tests {
             owned
         };
 
-        let none: MovedBytes = Ok(None);
+        let moved = |payload: MovedBytes, attachment: MovedBytes| Moved {
+            payload,
+            attachment,
+            encoding: None,
+            source_info: None,
+        };
         // SAFETY: a null callback is refused before anything is adopted.
-        let refused = unsafe { adopted(core::ptr::null_mut(), &none, &none) };
+        let refused = unsafe { moved(Ok(None), Ok(None)).adopt(core::ptr::null_mut()) };
         assert!(matches!(refused, Err(Z_ERR_NULL)));
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
 
@@ -3562,7 +3756,7 @@ mod tests {
             let mut owned = closure();
             // SAFETY: `owned` is a valid closure moved into the call.
             let refused =
-                unsafe { adopted(z_closure_reply_move(&mut owned), &payload, &attachment) };
+                unsafe { moved(payload, attachment).adopt(z_closure_reply_move(&mut owned)) };
             assert!(matches!(refused, Err(code) if code == crate::bytes::NoRoom.code()));
             assert_eq!(
                 DROPS.load(Ordering::SeqCst),
@@ -3575,7 +3769,7 @@ mod tests {
         let before = DROPS.load(Ordering::SeqCst);
         let mut owned = closure();
         // SAFETY: `owned` is a valid closure moved into the call.
-        let taken = unsafe { adopted(z_closure_reply_move(&mut owned), &none, &none) };
+        let taken = unsafe { moved(Ok(None), Ok(None)).adopt(z_closure_reply_move(&mut owned)) };
         let cclosure = taken.unwrap_or_else(|_| panic!("a get with room adopts"));
         assert!(owned.drop.is_none(), "the caller's closure was taken");
         asked(b"p=1", defaults(), |query| {
@@ -3926,7 +4120,7 @@ mod tests {
 
     /// Every get door adopts its closure before it reads where the get is asked from: a get on no
     /// session and a get through no querier each run the closure's drop once, answer
-    /// `Z_ERR_NULL` and leave the caller's closure null. Turned red by an arm of `order_get` that
+    /// `Z_ERR_NULL` and leave the caller's closure null. Turned red by a get door that
     /// reads the session or the querier before the adoption (the drop count stays where it was).
     #[test]
     fn a_get_from_a_querier_and_from_a_session_adopt_alike() {

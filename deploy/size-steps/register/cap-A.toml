@@ -1,5 +1,5 @@
-title = "the write doors' options read by one body: 6,052 B of the release DLL"
-design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+title = "the write doors' options read by one body: 6,052 B of the all-doors DLL"
+design = "docs/size/win-budget/all-doors-dll-by-capability-2026-12-14.md"
 section = "2"
 status = "branch"
 branch = "ship-caps-1216"

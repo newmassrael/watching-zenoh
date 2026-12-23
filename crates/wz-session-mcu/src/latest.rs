@@ -336,7 +336,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
     use alloc::{format, vec};
-    use wz_session_core::byte_run::{Rest, RunRef, RunWalk};
+    use wz_session_core::byte_run::{Rest, RunRef, RunWalk, WalkBytes};
     use wz_session_core::caps::MAX_KEYEXPR_BYTES;
     use wz_session_core::reliability::Reliability;
 
@@ -356,8 +356,8 @@ mod tests {
             self.0.iter().map(|piece| piece.len()).sum()
         }
 
-        fn each(&self, f: &mut dyn FnMut(&[u8])) {
-            self.0.iter().for_each(|piece| f(piece));
+        fn each(&self, mut f: WalkBytes<'_>) {
+            self.0.iter().for_each(|piece| f.call(piece));
         }
     }
 

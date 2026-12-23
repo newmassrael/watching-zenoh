@@ -4730,8 +4730,8 @@ layer_c0_test_discipline() {
     # that writes its row (docs/design/red-lifecycle.md): its states, its rows and where a repay
     # landed, on fixtures and a fixture repository.
     _runci_leg red_life.selftest --after red_lanes.selftest -- python3 scripts/lib/red_life.py --selftest
-    # The DLL lanes of a commit, derived from the shipped DLL's crate closure by the commit's own
-    # definition, and what its runs judged of them (docs/design/capi-library-shipping.md section
+    # The DLL lanes of a commit, derived from the package DLL's crate closure by the commit's own
+    # definition, and what its runs judged of them (docs/design/capi-library-build.md section
     # 8): its derivation and its reading, on fixtures and fixture repositories.
     _runci_leg dll_lanes.selftest -- python3 scripts/lib/dll_lanes.py --selftest
     # Pre-push gate 0w: the router pin moves in two landings, declare then move, and the move waits
@@ -5178,7 +5178,7 @@ layer_c0_test_discipline() {
     # zext_* doors.
     _runci_leg drop_in_header_gate.selftest -- python3 scripts/lib/drop_in_header_gate.py --selftest >/dev/null
     _runci_leg drop_in_header_gate --after drop_in_header_gate.selftest -- python3 scripts/lib/drop_in_header_gate.py
-    # The release proof of the pico Windows DLL (docs/release-proof-pico-windows.md): every
+    # The pico Windows proof of the DLL (docs/pico-windows-proof.md): every
     # public function, switch, example and test of zenoh-pico at the pin, and every zext_*
     # door, has a row, and a row's status is what the lanes it cites make it. It reads
     # zenoh-pico's header through the drop-in gate's reader, three `cc -E` runs, no build.
@@ -5198,8 +5198,8 @@ layer_c0_test_discipline() {
     # files, the catalog and each @abi-revision(<record>) token agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
-    # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
-    # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
+    # A header as a package carries it (scripts/lib/capi_headers.py): each note's token the revision
+    # of the record it names, written into the packaged copy alone. Its fixtures; no compiler.
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
     # Every C header wz writes is ASCII (scripts/lib/c_header_ascii_gate.py): cl reads a header that
     # does not open with the UTF-8 byte order mark in its host's code page, warning C4819 where that
@@ -5214,7 +5214,7 @@ layer_c0_test_discipline() {
     # hands them over.
     _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
     _runci_leg size_register_gate --after size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --check
-    # The shipped image entity by entity (scripts/lib/entity_image_gate.py): its classifier and its
+    # The image `ship` entity by entity (scripts/lib/entity_image_gate.py): its classifier and its
     # refusals on synthetic readings. Its --check judges the explain readings a measurement of the
     # tree wrote, which no lane here makes, so only the selftest runs here.
     _runci_leg entity_image_gate.selftest -- python3 scripts/lib/entity_image_gate.py --selftest >/dev/null
@@ -5223,11 +5223,11 @@ layer_c0_test_discipline() {
     _runci_leg policy_fold_gate.selftest -- python3 scripts/lib/policy_fold_gate.py --selftest >/dev/null
     _runci_leg policy_fold_gate --after policy_fold_gate.selftest -- python3 scripts/lib/policy_fold_gate.py --check
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
-    # public declaration of the shipped headers commented, the register read, the export held to its
+    # public declaration of the package's headers commented, the register read, the export held to its
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.
     _runci_leg capi_manual.selftest -- python3 scripts/lib/capi_manual.py --selftest >/dev/null
     _runci_leg capi_manual --after capi_manual.selftest -- python3 scripts/lib/capi_manual.py --check
-    # The commit hook asks it, and the package's check of its shipped texts, of the tree of the index
+    # The commit hook asks it, and the package's check of its packaged texts, of the tree of the index
     # (.githooks/pre-commit Check 16) through scripts/lib/tree_run.py: a gate run over a tree written out.
     _runci_leg tree_run.selftest -- python3 scripts/lib/tree_run.py --selftest
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
@@ -5344,7 +5344,7 @@ layer_c0_test_discipline() {
     # range of the repeats, a run that carries no value and one that recorded an error, held here
     # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
     _runci_leg link_policy_table.selftest -- bash scripts/wz-verify.sh link_policy_table --selftest
-    # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
+    # Lane D8's census of a C library's Rust-only residue (docs/design/rust-only-residue.md): its
     # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
     _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
     # The one reading of a library's profile, registered here or kept outside this tree: what names a
@@ -5352,20 +5352,20 @@ layer_c0_test_discipline() {
     # build through each tool that takes it is held by wz-package.selftest.
     _runci_leg profile_input.selftest -- python3 scripts/lib/profile_input.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
-    # The texts a Windows package ships of its source (its headers, configuration documents, usage
+    # The texts a Windows package carries of its source (its headers, configuration documents, usage
     # notes, examples and the written part of its release notes), staged as the packager stages them
     # and held to what it refuses a package for, a name of the core above all: no build, so a text
     # that would refuse every package is found where it lands and not on the Windows host after;
     # and the ceiling's rows of the Windows cases held to the lane's pinned MSVC toolset and CMake.
     _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
-    # The Windows fuzz run of the release DLL (L37 of docs/release-proof-pico-windows.md) runs on a
+    # The Windows fuzz run of the all-doors DLL (L37 of docs/pico-windows-proof.md) runs on a
     # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
     # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
     _runci_leg pico_windows_fuzz.selftest -- python3 scripts/lib/pico_windows_fuzz.py --selftest
     # The size verdict of a tip (scripts/size-verdict.sh) takes its images from bx as products and
     # runs in no lane; its judgement of the receipts, by section and by the tools that built them, is
     # held here by its selftest, and so are the program that builds an image in the product action's
-    # copy and the one that links its release DLL by this tree's packager and prints it as a receipt.
+    # copy and the one that links its all-doors DLL by this tree's packager and prints it as a receipt.
     # The reading of every landing (Layer C1ls builds the images): its log's lines, the comparison
     # of a landing with its first parent, the walk of main and the record, on synthetic input.
     _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
@@ -5376,10 +5376,10 @@ layer_c0_test_discipline() {
     # compared by their manifests (scripts/lib/cc_manifest.py, docs/design/pinned-host-cc.md); the
     # manifest, the digest and the comparison on synthetic trees.
     _runci_leg cc_manifest.selftest -- python3 scripts/lib/cc_manifest.py --selftest
-    # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
-    # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
+    # A packaged C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
+    # over the packaging rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
-    # examples/pinned-library held by scripts/lib/pinned_library_gate.py; docs/design/capi-library-shipping.md).
+    # examples/pinned-library held by scripts/lib/pinned_library_gate.py; docs/design/capi-library-build.md).
     # Their readers and refusals on synthetic input, and the fixture read as text: no build. Layer C1pl
     # builds the fixture and wz's own library and compares them.
     _runci_leg shipped_names.selftest -- python3 scripts/lib/shipped_names.py --selftest
@@ -5728,7 +5728,7 @@ layer_c0_test_discipline() {
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
     _runci_leg size_ledger_gate.selftest -- python3 scripts/lib/size_ledger_gate.py --selftest
-    # The form share of a library's text, read off a ledger log (docs/design/c01-size-path.md
+    # The form share of a library's text, read off a ledger log (docs/design/like-for-like-size-path.md
     # section 9): its generic identity, its listing reader, its copies and its cells on synthetic
     # input, with the areas of the ledger above.
     _runci_leg size_form_share.selftest -- python3 scripts/lib/size_form_share.py --selftest
@@ -11905,13 +11905,13 @@ layer_c1pc_capi_pico_engines() {
     _c1pc_release_profiles() {
         releases="$(python3 -c 'import sys; sys.path.insert(0, "scripts/lib"); import pico_windows_package; print(" ".join(pico_windows_package.RELEASE_PROFILES))')"
     }
-    # One release profile's library, resolved and built as the packager builds it, under clippy.
+    # One host profile's library, resolved and built as the packager builds it, under clippy.
     _c1pc_release_clippy() {
         local release="$1" resolved
         local -a release_lines=() release_args=()
         if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
             "configs/profiles/$release.conf")"; then
-            echo "  C1pc FAIL: release profile $release did not resolve" >&2
+            echo "  C1pc FAIL: host profile $release did not resolve" >&2
             return 1
         fi
         mapfile -t release_lines <<<"$resolved"
@@ -11919,11 +11919,11 @@ layer_c1pc_capi_pico_engines() {
         (cd crates && env "${release_lines[@]:1}" cargo clippy -p wz-capi-pico \
             "${release_args[@]}" --lib --target-dir "$WZ_ARTIFACTS/target/release-profiles" \
             --quiet -- -D warnings) || {
-            echo "  C1pc FAIL: the library of release profile $release does not pass clippy" >&2
+            echo "  C1pc FAIL: the library of host profile $release does not pass clippy" >&2
             return 1
         }
     }
-    # The tests of one release profile's library and of the engine under it, in that build: the
+    # The tests of one host profile's library and of the engine under it, in that build: the
     # engine's features are the ones cargo resolves for the library, so no list of them is kept
     # here. The engine's tests are a host's of `std`, which the library has not, so `std` is the one
     # feature more, and the library's own form stays the leg's above.
@@ -11932,13 +11932,13 @@ layer_c1pc_capi_pico_engines() {
         local -a release_lines=() tests_args=()
         if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
             "configs/profiles/$release.conf")"; then
-            echo "  C1pc FAIL: release profile $release did not resolve" >&2
+            echo "  C1pc FAIL: host profile $release did not resolve" >&2
             return 1
         fi
         mapfile -t release_lines <<<"$resolved"
         features="${release_lines[0]#--no-default-features --features }"
         if [[ "$features" == "${release_lines[0]}" || "$features" == *[[:space:]]* || -z "$features" ]]; then
-            echo "  C1pc FAIL: release profile $release resolved to no one feature list: ${release_lines[0]}" >&2
+            echo "  C1pc FAIL: host profile $release resolved to no one feature list: ${release_lines[0]}" >&2
             return 1
         fi
         tests_args=(--no-default-features
@@ -11946,7 +11946,7 @@ layer_c1pc_capi_pico_engines() {
         (cd crates && env "${release_lines[@]:1}" cargo clippy -p wz-capi-pico -p wz-capi-coop \
             "${tests_args[@]}" --all-targets --target-dir "$WZ_ARTIFACTS/target/release-profiles" \
             --quiet -- -D warnings) || {
-            echo "  C1pc FAIL: the tests of release profile $release do not pass clippy" >&2
+            echo "  C1pc FAIL: the tests of host profile $release do not pass clippy" >&2
             return 1
         }
     }
@@ -11981,7 +11981,7 @@ layer_c1pc_capi_pico_engines() {
         a_config_whose_policies_the_open_refuses_is_refused \
         a_scout_refuses_a_config_whose_policies_the_open_refuses \
         a_key_deeper_than_the_build_relates_is_refused_where_it_is_made
-    # The library of each profile a release ships (`RELEASE_PROFILES` of
+    # The library of each host profile (`RELEASE_PROFILES` of
     # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
     # policies the packager builds it with (`wz_config.py --resolve-build`): the multi-threaded arm,
     # whose links cross threads and so ask every socket they hold to, and the single-threaded one.
@@ -11990,7 +11990,7 @@ layer_c1pc_capi_pico_engines() {
     # threaded link cannot hold, and a `tls/` link's stream that outgrows the place a link holds
     # its socket in, which the host's links state where they are composed (`stream_fits_a_link`).
     # The tests are compiled in that build too: a test compiled in the host's builds alone names
-    # what the release's build has in another form, and is seen first by whoever runs it there.
+    # what the package build has in another form, and is seen first by whoever runs it there.
     _runci_leg provision-kconfiglib -- bash scripts/provision-kconfiglib.sh
     _runci_leg release-profiles -- _c1pc_release_profiles
     for release in $releases; do
@@ -12002,25 +12002,25 @@ layer_c1pc_capi_pico_engines() {
     _runci_legs_close
 }
 
-# ─── Layer C1pw — each release profile's library, compiled for Windows ─────
+# ─── Layer C1pw — each host profile's library, compiled for Windows ─────
 #
-# Layer C1pc compiles each release profile's library for this host; the Windows package job
+# Layer C1pc compiles each host profile's library for this host; the Windows package job
 # builds it for Windows after a change lands. A file of the library compiled for Windows alone,
 # in a profile's feature set (the single-threaded arm's, which compiles none of the multi-threaded
 # arm's modules), is compiled by neither before then. `--type-check-release` checks each profile
-# a release ships for x86_64-pc-windows-msvc and i686-pc-windows-msvc, whose standard libraries
+# of the package for x86_64-pc-windows-msvc and i686-pc-windows-msvc, whose standard libraries
 # `rust-toolchain.toml` installs, with the packager's own composition of the library's build and
 # no link.
 layer_c1pw_pico_windows_release_check() {
     bash scripts/provision-kconfiglib.sh || return 1
     python3 scripts/lib/pico_windows_package.py --type-check-release || {
-        echo "  C1pw FAIL: a release profile's library does not compile for Windows" >&2
+        echo "  C1pw FAIL: a host profile's library does not compile for Windows" >&2
         return 1
     }
-    _runci_lane_did C1pw 1 "check of each release profile's library for x64 and x86 Windows, its debug and release builds"
+    _runci_lane_did C1pw 1 "check of each host profile's library for x64 and x86 Windows, its debug and release builds"
 }
 
-# ─── Layer C1pd — each release profile's DLL, linked on Linux and read ─────
+# ─── Layer C1pd — each host profile's DLL, linked on Linux and read ─────
 #
 # A Windows package refuses a DLL that carries a name of the core, a path of its build or an
 # internal name among its strings, or that imports Visual Studio's C runtime or a name an API set
@@ -12028,23 +12028,23 @@ layer_c1pw_pico_windows_release_check() {
 # record carries, say), which no check of the source text sees, and an x86 import's name is not the
 # one the loader is told, which no check of the source sees either. The DLL is linked by the
 # toolchain's own linker with no library of Visual Studio (crates/.cargo/capi-nostd.toml), so this
-# host links it too: `--dll-check-release` links each profile a release ships for x64 and for x86,
+# host links it too: `--dll-check-release` links each host profile for x64 and for x86,
 # its debug and its release build, as the packager links them, and reads each DLL and import
 # library as the packager reads them, its exports held to what the package's headers declare. It
-# links, for x64, each arm of a release profile with one zenoh-pico switch at 0 whose headers
+# links, for x64, each arm of a host profile with one zenoh-pico switch at 0 whose headers
 # declare other doors, and holds its exports to its headers the same way: a door a switch leaves in
-# the headers and out of the DLL is found in the build that has the switch off, which no release
+# the headers and out of the DLL is found in the build that has the switch off, which no host
 # profile is. Mbed TLS and its C side, which no C compiler of this host builds for Windows, are stood
 # in for, so what is read is the DLL less their objects; the Windows package job reads the whole.
-# Each link of a release profile also holds the package's input digest to what the link read: a file
+# Each link of a host profile also holds the package's input digest to what the link read: a file
 # its units' dep-info or its build scripts name that the digest leaves out fails it (build_inputs.py).
 layer_c1pd_pico_windows_release_dll() {
     bash scripts/provision-kconfiglib.sh || return 1
     python3 scripts/lib/pico_windows_package.py --dll-check-release || {
-        echo "  C1pd FAIL: a release profile's DLL holds what a package's DLL must not, or did not link" >&2
+        echo "  C1pd FAIL: a host profile's DLL holds what a package's DLL must not, or did not link" >&2
         return 1
     }
-    _runci_lane_did C1pd 1 "link of each release profile's DLL for x64 and x86 Windows, its debug and release builds, each read as the packager reads it, and of each switch arm for x64, its exports held to its headers"
+    _runci_lane_did C1pd 1 "link of each host profile's DLL for x64 and x86 Windows, its debug and release builds, each read as the packager reads it, and of each switch arm for x64, its exports held to its headers"
 }
 
 # ─── Layer C1x — routing-routes: the route cache the forwarders compute through ─
@@ -13935,7 +13935,7 @@ layer_c1ef_each_feature() {
 # counts the doors with a path to a panic entry, the doors that reach one only through a call it
 # cannot resolve, and the places where wz code hands control to something that can panic. Each count
 # is held to its row as a ratchet, so a change that makes a door reach a panic is refused by name;
-# every row at zero is what lets the shipped profile abort.
+# every row at zero is what lets the package's profile abort.
 layer_c1cs_capability_cost() {
     local c1cs_shard_args=()
     if [[ -n "${WZ_C1CS_PART:-}" && -n "${WZ_C1CS_SHARDS:-}" ]]; then
@@ -13981,7 +13981,7 @@ layer_c1tw_twin_jobs() {
 
 # ─── Layer C1ls — the four images a landing is judged by, read at every landing ──────
 #
-# The images a landing is judged by (`nostd`, `pdef`, `api` and the release DLL `ship`), built in
+# The images a landing is judged by (`nostd`, `pdef`, `api` and the all-doors DLL `ship`), built in
 # this tree by the program each one's size product is built with (`size_image.image_argv`) and
 # printed into the log, each as a summary line and its whole receipt (`landing_size.py read`). The
 # lane judges no size: the postsubmit tier reads its log at each landing of main and at the landing's
@@ -13997,9 +13997,9 @@ layer_c1ls_landing_sizes() {
     _runci_legs_close
 }
 
-# ─── Layer C1uw — the frames of the release library, read from its debug file ──────
+# ─── Layer C1uw — the frames of the packaged library, read from its debug file ──────
 #
-# The C library's release form loads no unwind table: its link routes them into a section that is
+# The C library's package form loads no unwind table: its link routes them into a section that is
 # not loaded, and the package moves that into the debug file as its `.debug_frame`
 # (scripts/lib/unwind_debug_frame.py, wz_package.strip_debug). This lane proves a debugger reads
 # what the package writes: a probe library linked in that form by GNU ld and by the toolchain's
@@ -14015,26 +14015,26 @@ layer_c1uw_unwind_frames_in_the_debug_file() {
 
 # ─── Layer C1pl — a pinning repository's C library, built by reference ──────
 #
-# A repository that pins wz ships the pico C library under its own name by naming wz's build, not by
-# copying it (docs/design/capi-library-shipping.md section 5): wz's profile and flags
-# (crates/.cargo/capi-nostd.toml), the ship rule, the build helper (wz_cdylib_build::emit_pico_library)
+# A repository that pins wz builds the pico C library under its own name by naming wz's build, not by
+# copying it (docs/design/capi-library-build.md section 5): wz's profile and flags
+# (crates/.cargo/capi-nostd.toml), the packaging rule, the build helper (wz_cdylib_build::emit_pico_library)
 # and the presets, resolved into one cargo command by scripts/lib/capi_library_build.py. The fixture
 # examples/pinned-library is such a repository, its own workspace and lock, with wz under its root,
 # which this tree does not carry: the gate lays it out outside the checkout with wz a link to it
 # (scripts/lib/pinning_layout.py). This lane builds it and
-# wz's own library from the release profile (configs/profiles/host-peer-ext-admin.conf) for the host, each
+# wz's own library from the host profile (configs/profiles/host-peer-ext-admin.conf) for the host, each
 # by the command capi_library_build.py prints (`--locked`), and holds the two to the same exports,
 # imports and needed libraries and to texts equal up to their names' difference, and each, stripped as
-# the Linux package ships it, to shipped_names.py; and builds it once more as a repository checked out
+# the Linux package carries it, to shipped_names.py; and builds it once more as a repository checked out
 # in another directory, with wz under it cloned from the git source below, held to the same bytes
 # (`pinned_library_gate.py --run`). Then it builds the
 # fixture once more with wz taken from a git source, this checkout's HEAD by a file:// URL, so the
-# ship rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). Its
+# packaging rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). Its
 # git source is a depth-1 snapshot of HEAD made by the git program, with only the submodule the
 # library reads (vendor/sce, without its own), and cargo fetches it by the git program
 # (CARGO_NET_GIT_FETCH_WITH_CLI, as the fixture's .cargo/config.toml says): with cargo's built-in git
 # and the whole repository, the first run held 20 GB for 25 minutes in the fetch, before any build
-# (docs/design/capi-library-shipping.md section 5.6). The
+# (docs/design/capi-library-build.md section 5.6). The
 # fixture's text is Layer 0's (`--lint`).
 layer_c1pl_pinned_library() {
     local host
@@ -14247,9 +14247,9 @@ layer_ird_opcount_declare() {
 # ─── Layer Zpu — zenoh-pico's own programs on the library, on Linux ─────────
 #
 # zenoh-pico's API tests, its other test programs, its examples and its test scripts on the POSIX
-# library without std of the release profile, each against zenoh-pico's own counterparts through a
+# library without std of the host profile, each against zenoh-pico's own counterparts through a
 # stock zenohd, zenoh-pico in the library's place first as the control
-# (scripts/pico-upstream-programs.sh over scripts/lib/pico_upstream_programs.py; release-proof row
+# (scripts/pico-upstream-programs.sh over scripts/lib/pico_upstream_programs.py; pico Windows proof row
 # L23). It is where the scenarios a Windows host cannot carry are judged on the library: zenoh-pico
 # itself fails them there (each declared, with why, in HOST_CANNOT_CARRY of
 # scripts/lib/pico_upstream_programs.py), so the Windows night reads the host and not the library,
@@ -14450,7 +14450,7 @@ layer_c1co_pico_client_dials_a_listener() {
 
 # ─── Layer C1p32 — the pico C ABI and the crates it links, at 32 bits ──────
 #
-# The pico C ABI library ships for 32-bit Windows (`i686-pc-windows-msvc`, the x86 package of
+# The pico C ABI library is built for 32-bit Windows (`i686-pc-windows-msvc`, the x86 package of
 # `scripts/lib/pico_windows_package.py`) as well as for 64-bit hosts, and every other lane builds
 # it for 64 bits only, where `usize`, a pointer, `size_t` and a 64-bit `uint64_t` alignment are
 # one width and a defect of the other width compiles and passes: a layout pinned in bytes, a
@@ -14584,16 +14584,16 @@ _c1p32_pico_profile_tests() {
 # A family is locked only when its whole run, warm-ups included, kept no block it took (`grown`): a
 # table that grows once at its first use after open allocates in a warm-up and in no counted round.
 # The library without `std` is measured too (`nostd-` families), by the C program
-# crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c: the release library's form, whose
-# allocations a Rust test cannot see, in each of zenoh-pico's threading arms the release ships a
+# crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c: the all-doors library's form, whose
+# allocations a Rust test cannot see, in each of zenoh-pico's threading arms the package carries a
 # library of (`nostd-mt-` the multi-threaded one, whose read task runs on a thread of the library).
 #
-# The build measured is the release library's: the cargo arguments and the limits of the profile the
+# The build measured is the all-doors library's: the cargo arguments and the limits of the profile the
 # Windows package is built from (configs/profiles/host-peer-ext-admin.conf), resolved as the
 # packager resolves them (`wz_config.py --resolve-features`, `--resolve-env`), so the lane holds
-# what is shipped and no list here can drift from it. A family whose capability the build lacks
+# what is packaged and no list here can drift from it. A family whose capability the build lacks
 # prints `not-built`, which the gate reads as NOT-MEASURED and the lane fails on: a family the
-# release has is always measured, and one it has not is a failure to look at, never a quiet pass.
+# package has is always measured, and one it has not is a failure to look at, never a quiet pass.
 # One test, `#[ignore]`d so that no default sweep counts a process it shares. A leg ledger: the
 # gate's own fixtures do not wait on the build, and the reading is judged only after both passed.
 # The feature list the C program's library without `std` is built with by scripts/pico-c-program.sh,
@@ -14647,7 +14647,7 @@ _c1nh_arm_build() {
 
 layer_c1nh_no_heap_after_open() {
     local profile="configs/profiles/host-peer-ext-admin.conf" resolved
-    # The release's single-threaded library, whose features and limits the C program's leg of
+    # The package's single-threaded library, whose features and limits the C program's leg of
     # that arm is built with, as the multi-threaded leg is with the profile above's.
     local st_profile="configs/profiles/host-peer-ext-admin-st.conf" st_resolved
     local -a args=() limit_env=()
@@ -14663,7 +14663,7 @@ layer_c1nh_no_heap_after_open() {
     mapfile -t build_lines <<<"$resolved"
     read -r -a args <<<"${build_lines[0]}"
     limit_env=("${build_lines[@]:1}")
-    # The table holds the release's form, whose tables take their memory at the open: a profile
+    # The table holds the package form, whose tables take their memory at the open: a profile
     # that resolved to the on-use form (it lost its `at-open` line over the zenoh-pico defconfig)
     # fails here by name, before its build is read against the wrong form's table.
     if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${build_lines[0]}"; then
@@ -14716,7 +14716,7 @@ layer_c1nh_no_heap_after_open() {
             ;;
     esac
     # The libraries of every capability (configs/profiles/host-peer-all*.conf, the Windows
-    # packages of each arm among them) turn on capabilities the release profile has not, and a path
+    # packages of each arm among them) turn on capabilities the host profile has not, and a path
     # that takes the heap only under one of them is read by no leg built from that profile: each of
     # them is measured too, a library without `std` and a reading of its own, judged by the rows of
     # its arm (`--check --arm`) as the package test judges the Windows library built from it.
@@ -14763,7 +14763,7 @@ layer_c1nh_no_heap_after_open() {
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
-    # The release's batches are wider than zenoh-pico's own, so this is the build whose program
+    # The package's batches are wider than zenoh-pico's own, so this is the build whose program
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
     # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
     # crosses links a session states down to that least bound.
@@ -14779,7 +14779,7 @@ layer_c1nh_no_heap_after_open() {
     # it: a C program built against it counts what each of its two processes allocates from the
     # open on, in a reading of its own, which the gate reads with the test's; once in the
     # single-threaded arm and once in the multi-threaded one, each built with the features and
-    # limits of the release library of that arm, a library and a reading of its own. The program
+    # limits of the all-doors library of that arm, a library and a reading of its own. The program
     # stands in front of glibc's allocator, so the legs are Linux ones.
     local nostd_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd.txt"
     local nostd_mt_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-mt.txt"
@@ -15573,7 +15573,7 @@ layer_c1m_session_lwip() {
         --lib --quiet
     # Round 3277 (fixed-memory step S7) -- where the link's state lives, counted
     # (`wz-link-lwip`'s `link_storage_allocations` and this crate's
-    # `link_state_allocations`). Once on the heap profile every shipped image and
+    # `link_state_allocations`). Once on the heap profile every built image and
     # the AP run today, where the sockets and the interface are heap boxes and the
     # count must SEE them (the instrument's control), once under
     # `static-link-storage`, where they are cells of a static pool and the count
@@ -15645,7 +15645,7 @@ layer_c1m_session_lwip() {
     # halves, the Put arm, the keep-alive and the Close encoder, so no leg above
     # runs it): the four handshake messages, a Close from both its senders, a
     # KeepAlive and a Put at four sizes, each counted. Once on the heap profile
-    # every shipped image and the AP run today, where each message that is built
+    # every built image and the AP run today, where each message that is built
     # in a vector must cost the heap something (the instrument's own control: a
     # zero there would prove nothing about the profile meant to read zero), once
     # under `tx-lend-only`, where every message must cost it nothing and a send
@@ -18086,7 +18086,7 @@ layer_c1cj_replay_c_abi() {
             cargo test -p wz-capi-replay --no-fail-fast --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
-    # consumer ships against.
+    # C program links against.
     _c1cj_release_build() {
         (cd crates && cargo build -p wz-capi-replay --release --quiet)
     }
@@ -18192,7 +18192,7 @@ layer_c1bo_dissect_c_abi() {
             cargo test -p wz-capi-dissect --no-fail-fast --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
-    # consumer ships against, and a debug-only link would not exercise the
+    # C program links against, and a debug-only link would not exercise the
     # symbol set LTO produces.
     _c1bo_release_build() {
         (cd crates && cargo build -p wz-capi-dissect --release --quiet)
@@ -18335,7 +18335,7 @@ layer_c1bo_dissect_c_abi() {
 # crate must arrive already gated rather than one report later.
 #
 # The DEV profile: a SONAME is a linker argument with no profile-dependent path
-# through `wz_cdylib_build`, and nothing LTO can remove. The shipped profile is
+# through `wz_cdylib_build`, and nothing LTO can remove. The package profile is
 # one flag away (`--profile ship`) and costs minutes under `lto = "fat"` +
 # `codegen-units = 1` for a claim the dev artifact already settles.
 #
@@ -18347,15 +18347,15 @@ layer_c1so_cdylib_soname() {
     return 0
 }
 
-# ─── Layer C1st — every shipped artifact carries its ABI stamp ───────────────
+# ─── Layer C1st — every packaged artifact carries its ABI stamp ───────────────
 #
 # `docs/target-build-contract.md` T6. A tool that describes an artifact for a device it cannot run
 # on reads the family, the revision and the layout arm from the artifact's BYTES: an ELF note that
 # `wz-abi-stamp` writes into the pico C ABI library, the zenoh-c drop-in and the session-node
 # executable. `abi_stamp_gate.py` reads it out of the built file and holds it to a pin.
 #
-# BOTH profiles, and a stripped copy of each: `lto = "thin"` runs in release only, and a consumer
-# ships a stripped binary. The pico C library is built once: its default build is the cooperative
+# BOTH profiles, and a stripped copy of each: `lto = "thin"` runs in release only, and a package
+# carries a stripped binary. The pico C library is built once: its default build is the cooperative
 # engine's, which has no `std` form, so its one profile is `capi-nostd`, for the host's own target
 # (`pico_nostd_args`). The selftest runs first and drives every FAIL path through a synthetic
 # ELF plus a clean control, so a gate that had started passing everything cannot be mistaken for
@@ -18417,7 +18417,7 @@ layer_c1st_abi_stamp() {
         cmp "$work/$first/wz-target-manifest.json" "$work/$second/wz-target-manifest.json" \
             || { echo "  C1st FAIL: $what"; return 1; }
     }
-    # The release form moves where the library's code lies, drops its unwind tables and links it by
+    # The package form moves where the library's code lies, drops its unwind tables and links it by
     # GNU ld; a program links the same symbols: the packaged library defines in its dynamic symbol
     # table the names the profile's own build of the same features defines, and at least one.
     _c1st_same_exports() {
@@ -18462,8 +18462,8 @@ layer_c1st_abi_stamp() {
     # A debug image keeps, wherever its code declares a value of a type that has none made, the
     # compiler's message naming that type by its crate's path, and no type that has no value (a
     # datagram socket, stream or link a build has none of) may reach such code in any image. No
-    # package ships a debug build (owner, 2026-12-08), so the library's debug build is read here
-    # alone, held to that rule alone (`shipped_names.py --uninhabited`); a release image is held to
+    # package carries a debug build (owner, 2026-12-08), so the library's debug build is read here
+    # alone, held to that rule alone (`shipped_names.py --uninhabited`); a package image is held to
     # it by the package's check.
     _runci_leg shipped-names.selftest -- python3 scripts/lib/shipped_names.py --selftest >/dev/null
     _runci_leg build-capi-pico-lib-debug -- _c1st_debug_build
@@ -18477,7 +18477,7 @@ layer_c1st_abi_stamp() {
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each
     # drives its refusals and findings through files whose defect is known, with a clean control.
-    # The package's library is built in the release form, in a target directory of its own
+    # The package's library is built in the package form, in a target directory of its own
     # (`wz_package.library_target_dir`), so the library the loop above built stays where the legs
     # above read it, and the form's build is held to export what that one does.
     _runci_leg elf-facts.selftest -- python3 scripts/lib/elf_facts.py --selftest >/dev/null
@@ -19531,12 +19531,12 @@ layer_c2_cargo_clippy() {
     }
     # The packages outside crates/ that build on its crates, each a workspace of its own, were
     # compiled by no lane of a push: Layer Qz builds the Rust halves of its Zephyr images with the
-    # Zephyr SDK and Layer Fzl the pico C ABI's fuzz targets with the release profile's features,
+    # Zephyr SDK and Layer Fzl the pico C ABI's fuzz targets with the host profile's features,
     # both at night, so a public type that moved under them was found a night late. They are
     # linted here, as the workspace is. An image takes the stand-ins the no-allocator census
     # builds a Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set
     # does; the fuzz package takes every door it forwards, the largest host form of the library,
-    # of which the release profile is a subset. Its library's tests run beside its lint: they hold
+    # of which the host profile is a subset. Its library's tests run beside its lint: they hold
     # the table its targets judge each door's answer by, which a fuzz run reads and does not check.
     _c2_zephyr_images() {
         local standins image
@@ -30607,13 +30607,13 @@ _qz_boot_sentinel() {
 
 # _qz_admin_node_probe <build dir>
 #
-# The product image of that node (decision D12, step 4): deploy/zephyr-admin-node as the fixed-memory
+# The board image of that node (decision D12, step 4): deploy/zephyr-admin-node as the fixed-memory
 # admin node over Zephyr's sockets, built as the board is built (overlays/qemu_admin_fixed_tls.conf),
 # with no allocator and its commanders stated by the build. A stock TLS 1.3 client (OpenSSL through
 # Python, scripts/lib/admin_tls_probe.py) dials the port QEMU forwards to it, presents a certificate
 # of its own, completes the mutual handshake, and checks that the certificate the node presented is
 # the key its READY line names. The witness above holds the verbs and the commander lists; this
-# holds the image that ships and a TLS stack that is not wz's.
+# holds the board image and a TLS stack that is not wz's.
 _qz_admin_node_probe() {
     local build_dir="$1" prod_log prod_pid prod_ready="" prod_port=17448 rc=0
     if ! prod_log="$(_runci_lane_mktemp)"; then
@@ -30685,7 +30685,7 @@ layer_qz_zephyr_boot() {
     _runci_leg admin-loopback.boot --after admin-loopback.build -- \
         _qz_boot_sentinel deploy/zephyr-admin-loopback "$qz/admin-loopback" ZEPHYR-WZ-ADMIN-TLS 300 2900
 
-    # The product image of that node, probed by a stock TLS 1.3 client (`_qz_admin_node_probe`).
+    # The board image of that node, probed by a stock TLS 1.3 client (`_qz_admin_node_probe`).
     _runci_leg admin-node.build -- _qz_west_build Qz deploy/zephyr-admin-node mps2/an385 \
         "$qz/admin-node" qz-admin-node-fixed-tls-west-build.log \
         -- -DEXTRA_CONF_FILE=overlays/qemu_admin_fixed_tls.conf
@@ -30739,7 +30739,7 @@ layer_qza_zephyr_admin_node_vs_zenohd() {
         -kernel "$elf" || fail=1
     rm -rf "$(dirname "$build_dir")"
     # D18 (docs/session-lifecycle-intent.md section 5b): the fixed profile's passive hold on the
-    # image that ships it. The same scenario the host witness runs (Layer Z, Zcmd) runs against the
+    # image that carries it. The same scenario the host witness runs (Layer Z, Zcmd) runs against the
     # admin image built with a tls listener and a commander list the leg makes (a P-256 key whose zid
     # the image lists for open, close and status), the verbs asked in band through a stock zenohd the
     # commander's key dials the image with. D25 (section 5c): the same image verifies a command
@@ -31195,11 +31195,11 @@ layer_fz_fuzz_regress() {
 
 # ─── Layer Fzl — the fuzz workspace through clippy, at the landing ──
 # Every package of `crates/wz-fuzz`, all its targets, in the features its build
-# takes (the pico targets' are the release profile's, resolved), through clippy
+# takes (the pico targets' are the host profile's, resolved), through clippy
 # with every warning denied (`fuzz.sh lint`). Layer Fz builds the same targets
 # instrumented on their pinned nightly and runs them, which costs too much for
 # every landing; this compiles them only, on the product's toolchain, so a
-# capability the release profile gains that no row of the pico package forwards,
+# capability the host profile gains that no row of the pico package forwards,
 # or a door that moves out from under a target, is red on the landing that does it.
 layer_fzl_fuzz_lint() {
     bash scripts/fuzz.sh lint
@@ -31208,7 +31208,7 @@ layer_fzl_fuzz_lint() {
 # ─── Layers Vcov, Vtsan, Vasan, Vmiri — measured verification of the engine's crates ──
 # What the tests reach and whether the code they run is sound, measured over the crates of the
 # cooperative engine (wz-session-core, wz-session-mcu, wz-runtime-coop, wz-capi-coop, wz-capi-pico
-# and, for the interpreter, wz-platform), each in the feature sets the shipped builds give it: the
+# and, for the interpreter, wz-platform), each in the feature sets the package builds give it: the
 # pico C library's profile and the MCU kit images (scripts/lib/verify_plan.py resolves them when
 # the lane runs). scripts/verify.sh builds every lane with the nightly crates/wz-fuzz pins. What
 # each lane proves and what it does not: docs/verification.md.
@@ -31218,7 +31218,7 @@ layer_fzl_fuzz_lint() {
 #          not filled yet is NOT-MEASURED; the functions no test reached are written beside it.
 #   Vtsan  the units' tests, the C library's memory instruments (`allocation_faults`,
 #          `no_heap_after_open`), the C programs of the library and zenoh-pico's own tests against the
-#          library built as the release is, under ThreadSanitizer; any report fails, and so does a part
+#          library built as the package is, under ThreadSanitizer; any report fails, and so does a part
 #          that ran nothing.
 #   Vasan  the same under AddressSanitizer.
 #   Vmiri  the tests of every module of the libraries whose own code is unsafe, as

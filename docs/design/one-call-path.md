@@ -45,10 +45,10 @@ Whole bodies (every area, `nm`; a body is counted whole wherever its bytes are p
 
 ### 1.2 What is not the problem
 
-- **Dispatch.** The release build reaches the engine as its own type
+- **Dispatch.** The package build reaches the engine as its own type
   (`crates/wz-capi-pico/src/session.rs` @ `pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>;`),
   so no call goes through a table and the trait's methods are statically resolved. Deleting the trait alone
-  removes zero bytes (`docs/design/u1-one-session-core.md` 5.8, read on the twin and the client).
+  removes zero bytes (`docs/design/one-session-core.md` 5.8, read on the twin and the client).
   "The port as a runtime layer" is therefore not the trait: it is the port's **vocabulary** (values a door
   builds and an engine reads back: `DeclareRequest`, `EntityOrder`, `WireKey`, `KeyHold`, `KeyView`,
   `Declared`, `GetAsk`, the sinks, `LetGo`), its **stores** (tables that hold a fact L3 holds too:
@@ -78,7 +78,7 @@ structure therefore has to remove crossings, not shrink the values that cross.
 
 The report estimates S3 at -25 to -45 KB (api) and -8 to -15 KB (client). That figure includes the
 cooperative engine's per-face ledgers (`Core::dues`, `next_face_on`, `face_link_at`, `next_peer`), which
-are the face row of lane U1 (`u1-one-session-core.md` 2, the face row's columns); they are an interlock of
+are the face row of lane U1 (`one-session-core.md` 2, the face row's columns); they are an interlock of
 this lane, not its step, and are not counted below. Bottom-up from section 1.1, D3's own prediction is
 in section 7.4.
 
@@ -381,13 +381,13 @@ L3  wz-session-core  rows: keys, entities of every kind, gets, queries, replies;
 L2, L1, L0           unchanged by D3 (U1, U3, codec, driver lanes)
 ```
 
-`wz-capi-port` after D3 holds no runtime code in the pico release image:
+`wz-capi-port` after D3 holds no runtime code in the pico package image:
 
 ### 4.2 What each module of the port becomes
 
 | module today (`crates/wz-capi-port/src`) | what it is | after D3 |
 |---|---|---|
-| `engine.rs`: `SessionEngine`, `KeyHolds`, `Tickers`, `EngineHolder` | the engine re-described as traits | one engine trait `SessionApi` and the two narrow seams its handles bind, `KeyHolds` (a key's hold gives itself back through it; its test double `CountedHolds` is a second real use) and `Tickers` (a ticker's handle holds it as an object), which stay `SessionApi`'s supertraits; `SessionEngine` goes (D3-8a). `SessionApi` sits in a contract crate, its methods named as L3's inherent methods, its associated types L3's types; implemented by the cooperative session (each method `#[inline(always)]` forwarding to the inherent one) and by the tokio engine until P5; the doors are generic over it, instantiated once (P5). Compiles to nothing in the pico release image. |
+| `engine.rs`: `SessionEngine`, `KeyHolds`, `Tickers`, `EngineHolder` | the engine re-described as traits | one engine trait `SessionApi` and the two narrow seams its handles bind, `KeyHolds` (a key's hold gives itself back through it; its test double `CountedHolds` is a second real use) and `Tickers` (a ticker's handle holds it as an object), which stay `SessionApi`'s supertraits; `SessionEngine` goes (D3-8a). `SessionApi` sits in a contract crate, its methods named as L3's inherent methods, its associated types L3's types; implemented by the cooperative session (each method `#[inline(always)]` forwarding to the inherent one) and by the tokio engine until P5; the doors are generic over it, instantiated once (P5). Compiles to nothing in the pico package image. |
 | `drive.rs`: `SessionDrive` | the drive as a trait | the cooperative engine's drive as inherent methods (D3-8g1); the trait goes when `wz-capi-core`, whose `SessionState` is its other implementor, is deleted (T7 of `tokio-engine-exit.md`, D3-8g2) |
 | `lib.rs` vocabulary: `WireKey`, `KeyHold`, `KeyView`, `BytesView`, `Declared`, `EntityRow`, `OwnKey`, `KeyAnchor`, `LinkKey`, `FilteredPut`, `FanoutError` | values that cross | L3's own types (`KeyexprRef`, `EntityHandle`, `Refusal`); gone from the crate |
 | `lib.rs` sinks: `SubscriberSink`, `LivelinessSink`, `MatchingSink`, `PlainCallback`, `SampleMarshal` type, `LetGo`, `Tick`, `RawTick` | callbacks erased in a shared form | L3's `AbiCallbacks` trait (one associated type per kind); the shared forms are the Rust ABIs' and the tokio engine's set |
@@ -769,7 +769,7 @@ harness, one host, one toolchain (fat LTO; figures deterministic, no tolerance):
 6. **Stack.** The image's stack bound (`deploy/stack_call_contracts.json`'s gate): not higher.
 7. **MCU.** The firmware ruler (`deploy/upstream_parity.json`, the linked small-app image's text, rodata
    and data): not higher.
-8. **Behaviour, a precondition not a criterion.** zenoh-pico's API tests and examples on the release library
+8. **Behaviour, a precondition not a criterion.** zenoh-pico's API tests and examples on the all-doors library
    with their controls (P12), the lane's own tests, and until D3-9 the `engine-tokio` legs, all green.
 9. **Absence (zero overhead, 4.3).** In both cases the capability-cost gate (`scripts/lib/capability_cost_gate.py`)
    passes with the step's patterns added: each forbidden pattern of 4.3 matches no defined symbol, each
@@ -784,7 +784,7 @@ step that repairs that axis; a step's prediction (section 6) accepts and rejects
 ### 7.2 The lane's target
 
 The lane is done when D3-1 to D3-8 are accepted and, on the api twin, the port's crate holds no byte of the
-release image (the ledger's owner rows `wz_capi_port*` read 0 outside `cancellation`, which moves to L4)
+package image (the ledger's owner rows `wz_capi_port*` read 0 outside `cancellation`, which moves to L4)
 and no body of the image is an `impl ... for CoopEngine` of a port trait, both read by criterion 9 (the
 line-table byte check and the `as wz_capi_port::` pattern), not asserted. The doors area ratio is reported
 against zenoh-pico at its best build; this design predicts it, it does not set it.
@@ -814,7 +814,7 @@ are the logic itself).
 | same | P10 | `Refusal` is one byte with no payload | 3.8 |
 | same | P11 | its parenthetical on zenoh-pico reads the pin: the undeclaration waits on the entity's callback-drop group (K1); the self case is kept in every build, known by the threading arm's cheapest mark (K5) | the pin read and the ruling of 12-02 (11.2) |
 | `docs/c-abi-migration/arch-l4-facade.md` | 3.5, 4.7 | F7 is carried as D3-3, F8 as D3-4/D3-5, F10 as D3-2/D3-8, F11 as D3-9 | one owner per step |
-| `docs/design/u1-one-session-core.md` | 3.5 | the door's receiver is `SessionApi` over the cooperative session (D3-8), not a naming question | 3.2 |
+| `docs/design/one-session-core.md` | 3.5 | the door's receiver is `SessionApi` over the cooperative session (D3-8), not a naming question | 3.2 |
 | `docs/design/doors-as-data.md` | 2, row "the port's per-door forwarding" | goes by D3-8 | one owner |
 | `docs/c-abi-migration/contract-switches.md` | 4 | the join and the self case recorded as kept in every build, with the pin's evidence (K1, K5); no row of section 3, since neither is a switch | the ruling of 12-02 (11.2) |
 
@@ -1141,7 +1141,7 @@ reads no byte of it in either image; P5 (D3-9) then leaves it one implementor.
 Each step is read on both cases by 7.1 and does not land where either image rises. The cooperative
 engine's type stays the type `SessionApi` is implemented by: whether `Core` and `CoreLock` become
 one (U1 S3b) and whether the engine's face record's `replay` and `facts` become columns of the core's
-face place are read again at D3-8g against its tree (`u1-one-session-core.md` 5.13).
+face place are read again at D3-8g against its tree (`one-session-core.md` 5.13).
 
 ### 11.12 What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
 

@@ -220,7 +220,7 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
         &wz_capi_port::GetOrder::plain(
             "demo/g/slow",
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&wz_session_core::query_parts::QueryAsk {
+            wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk {
                 owner: Some(wz_capi_port::GetsOwner::of_place(owner)),
                 ..opts.ask()
             }),
@@ -346,7 +346,7 @@ fn a_join_made_inside_a_gets_end_returns_at_once() {
         &wz_capi_port::GetOrder::plain(
             "demo/g/inside",
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&wz_session_core::query_parts::QueryAsk {
+            wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk {
                 owner: Some(wz_capi_port::GetsOwner::of_place(owner)),
                 ..opts.ask()
             }),

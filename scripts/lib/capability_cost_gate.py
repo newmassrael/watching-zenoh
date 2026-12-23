@@ -32,9 +32,9 @@ feature set and checks four facts about it:
                  library states the build it is.
 
 Each size case is built under the limits and policies of its ABI's own preset, its original's
-defconfig (`case_limits`, `wz_config.build_of` with no preset), as the ABI's release is: the
+defconfig (`case_limits`, `wz_config.build_of` with no preset), as the ABI's package build is: the
 pico cases at the bounds zenoh-pico holds, so a size, a ratio and a reading of the memory a build
-reserves are the shipped build's and never the host defaults of its build constants. They turn no
+reserves are the package build's and never the host defaults of its build constants. They turn no
 zenoh-c layout arm on. [`STATEMENT_CASES`] are the builds that state a limit and a policy of
 their own, graded on fact 5 alone, on each ABI, and the shared-memory arm of the zenoh-c drop-in.
 
@@ -63,7 +63,7 @@ builds it with, resolved from the same profile when the case is built, so the tw
 list and not two. The cases of an image's form (`form_case`) take their package, their image and
 their stated features or the profile they read from the form's declaration
 (`wz_config.image_forms_declared`), which deploy/image_forms.toml is written from, so no case holds
-a copy of them; the selftest holds each such case to the file's row. The twin is built in the release client's form, which both cases take from one
+a copy of them; the selftest holds each such case to the file's row. The twin is built in the package client's form, which both cases take from one
 definition (`release_form`), so the twin and the client differ by their features and by the level
 of the image each stands for alone (`Case.image`, `capi_library_build.IMAGES`).
 
@@ -135,7 +135,7 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
 - POPULATION. Every pico case has exactly one row and every row a pico case, so a case cannot
   join outside the ceiling. A row with `ratio_at_most` null is unfilled: it fails `--check`
   with the row this run reads, and `--measure` prints the rows of every case it builds.
-- ONE TABLE, TWO LANES. The release DLL of each threading arm and width of Windows has its row in
+- ONE TABLE, TWO LANES. The all-doors DLL of each threading arm and width of Windows has its row in
   the same table (`pico_windows_package.CEILING_CASES`), and so do the like-for-like library of
   each width and each of wz's doors over it (`pico_windows_package.FEATURE_CASES`), read and graded by the
   Windows package job, since only a Windows host builds them. The rule of a row is
@@ -144,7 +144,7 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   checked for its shape on every tree, wherever it is graded.
 - TARGETS. Every case of this gate but `pico-peer-all` and its doors is held to WIN as above
   (`Case.ceiling_target`), the crate's default among them, which is zenoh-pico's own default build.
-  `pico-peer-all` carries every extension and the release DLL whole carries work zenoh-pico
+  `pico-peer-all` carries every extension and the all-doors DLL whole carries work zenoh-pico
   does not, so neither has a win target: each row is a ratchet that only refuses growth, with no
   debt and no lock. The extensions of `pico-peer-all` zenoh-pico has no switch of at all are told
   apart from it (`PEER_ALL_APART`, docs/upstream-parity.md D9 rule 12): the case is built without
@@ -153,7 +153,7 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   target either: it is held to a size budget of its own the owner approves, the bytes it adds over
   that library, by a ratchet at its reading until it is within the budget and then by a lock at the
   budget; and each of wz's
-  behaviours over it is a ratchet that only refuses growth, as the release DLL whole is
+  behaviours over it is a ratchet that only refuses growth, as the all-doors DLL whole is
   (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9 rule 10).
 
 ## The builds at once
@@ -267,7 +267,7 @@ import elf_facts  # noqa: E402  (the one reader of an ELF's version needs)
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
-import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
+import wz_package  # noqa: E402  (the packaging entry: how a package file is made from its build)
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import stack_frame_gate  # noqa: E402  (the one reader of a function's prologue frame)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
@@ -315,7 +315,7 @@ PICO_BASE = "[base] pico"
 # before anything is built, and `link_findings` refuses a library another linker wrote.
 GNU_LD = "-fuse-ld=bfd"
 # Every library and every reference is linked with its input sections sorted by alignment
-# (`crates/.cargo/capi-sort-sections.toml`, which a release names as well), so no reading moves by
+# (`crates/.cargo/capi-sort-sections.toml`, which a package names too), so no reading moves by
 # the padding the order of its inputs leaves, an order the crates' metadata hashes set.
 SORT_SECTIONS_LINK = capi_library_build.SORT_SECTIONS_LINK
 SORT_SECTIONS_CONFIG = f".cargo/{capi_library_build.SORT_SECTIONS}.toml"
@@ -326,9 +326,9 @@ GATE_RUSTFLAGS = ["-C", "linker=cc", "-C", f"link-arg={GNU_LD}", "-C", f"link-ar
 # What `comment_linker` answers for a library whose `.comment` names no linker, as GNU ld's.
 NO_LINKER_NAMED = "no linker named in .comment"
 
-# The profile every artifact a deployer receives is built with (`Cargo.toml`: fat LTO, one
-# codegen unit). A case measures what ships, so it is built with this profile or one inheriting it;
-# the optimized build of daily work (`release`, thin LTO) carries copies a shipped library does not.
+# The profile every packaged artifact is built with (`Cargo.toml`: fat LTO, one
+# codegen unit). A case measures one, so it is built with this profile or one inheriting it;
+# the optimized build of daily work (`release`, thin LTO) carries copies a package library does not.
 SHIP_PROFILE = "ship"
 # The configuration of the library without `std` (`crates/.cargo/capi-nostd.toml`), which a case
 # composes with the profile of the same name.
@@ -400,10 +400,10 @@ def nostd_form(image: str, *configs: str) -> Mapping[str, object]:
 
 
 def release_form(image: str) -> Mapping[str, object]:
-    """How the gate builds the library a release ships without `std` on Linux for `image`, as
+    """How the gate builds the package library without `std` on Linux for `image`, as
     `Case` fields: `nostd_form` with the relocations packed and the unwind tables discarded (the
     files above), and the names such a library leaves undefined and needs (pico-client-coop-nostd's
-    note says why). The gate measures the first link: the release lays it out again by a plan of
+    note says why). The gate measures the first link: the package lays it out again by a plan of
     its own build (docs/design/rss-parity.md section 7.6), which moves where functions lie and not
     what they are, so the form's layout is left out here and a case is laid out only by the plan
     `case_build` is given."""
@@ -417,15 +417,15 @@ def release_form(image: str) -> Mapping[str, object]:
 
 # The host image's library without `std`, as `Case` fields.
 NOSTD_FORM = nostd_form(capi_library_build.HOST_IMAGE)
-# The release's form of the host image's library. One definition, taken by the release client's
+# The package form of the host image's library. One definition, taken by the package client's
 # case and, at the Windows image's level, by the Linux twin of the Windows like-for-like library, so
-# the two differ by their features and their image's level alone and a link choice the release
+# the two differ by their features and their image's level alone and a link choice the package build
 # gains reaches both, and a pinning repository's build of its library, which names the same list
 # (`capi_library_build.release_configs`).
 NOSTD_RELEASE_FORM = release_form(capi_library_build.HOST_IMAGE)
-# Every library this gate builds is ONE build with its line tables, the shipping entry's
+# Every library this gate builds is ONE build with its line tables, the packaging entry's
 # (`wz_package.ship_debug_env`), and every figure is read from that build with its debug
-# information taken off (`wz_package.strip_debug`), the file a deployer receives, written apart
+# information taken off (`wz_package.strip_debug`), the packaged file, written apart
 # under `SHIPPED_TARGET` so the build cargo left keeps its line tables for the size ledger
 # (`size_ledger_gate.py`), which reads its areas from them. A second build with line tables beside
 # one without them is not the same code (measured: its executable sections differed), so the line
@@ -578,7 +578,7 @@ PACED_TRANSFER = r"wz_session_core::replay_cursor::"
 REASSEMBLY_ROUTER = (r"wz_session_core::reassembly_dispatch::|ReassemblyDispatcher"
                      r"|wz_session_core::reassembly_slot::|RouterLend|\brejoin_fragment\b")
 # The port's callbacks, the shapes the Rust ABI, the zenoh-c ABI and the tokio engine share (G2 of
-# docs/design/d3-one-call-path.md): the pico library's cooperative engine holds this ABI's own set
+# docs/design/one-call-path.md): the pico library's cooperative engine holds this ABI's own set
 # (`wz_capi_pico::callbacks::PicoCallbacks`: a subscriber's, a liveliness subscriber's, a matching
 # listener's, a queryable's and a get's callback, D3-3), so no body of the port's sinks, nor of
 # the plain callback they share, is linked there. Path-qualified, as the session core and the tokio
@@ -615,7 +615,7 @@ HAND_BACK = r"wz_capi_coop::engine::HandBack\b"
 # the round hands its round out in one body of its own, which no case builds.
 HAND_OUT_ENTERED = v0_body("wz_capi_coop::engine", "hand_out_entered")
 # What a queryable's callback was minted with before it was handed its query's row (D3-4,
-# docs/design/d3-one-call-path.md 6.2): the holder the callback kept a query through, the id the keep
+# docs/design/one-call-path.md 6.2): the holder the callback kept a query through, the id the keep
 # was named by and the cooperative engine's holder. A callback is handed the row of its query, and
 # the engine answers, keeps and releases a query by row alone, so none of them is linked.
 QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
@@ -666,7 +666,7 @@ GROUP_RETRACTION_BEFORE_ROW = v0_body("wz_capi_coop::engine::replay", "retract_f
 # bba8940932).
 GROUP_STAGE_ANSWER = v0_body("wz_capi_coop::engine::group", "answer_asks")
 # The pico door's own wait for the closures an owner answers for (D3-10,
-# docs/design/d3-one-call-path.md 11.7): a second eye on the calls in flight beside the engine's. An
+# docs/design/one-call-path.md 11.7): a second eye on the calls in flight beside the engine's. An
 # undeclaration or a close joins the let-goes the engine owes (`SessionApi::join_let_gos`), and
 # the door's count only gives the owner's place back, so neither wait is linked.
 DOOR_CLOSURE_WAIT = v0_method("wz_capi_pico::ffi::OpenClosures", "wait_none|wait_at_most")
@@ -785,7 +785,7 @@ ROUTER_NODE = r"drive::router_node::"
 # face as its first argument, so the tokio engine's router, the same type over its own face, is not.
 COOP_ROUTER = r"\bwz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::router_role::CoopFace<"
 # Forbidden patterns whose last control was a case on the tokio engine, each with why: the
-# router's swap (docs/design/t5-router-on-coop.md, R11) moved the last of them, capic-router-node,
+# router's swap (docs/design/router-on-coop-engine.md, R11) moved the last of them, capic-router-node,
 # capic-default and capic-default-ext, onto the cooperative engine, so no case can link what
 # these name and none is their control. Each stays forbidden, the guard that turns red if what it
 # names comes back into an image, and keeps its example (`v0_names`), so a pattern no symbol could
@@ -843,7 +843,7 @@ class Case:
     forbid: tuple[str, ...] = ()
     require: tuple[str, ...] = ()
     exports: int | None = None
-    # The cargo profile (`Cargo.toml`): the shipping one or one inheriting it. It is not a
+    # The cargo profile (`Cargo.toml`): the `ship` one or one inheriting it. It is not a
     # capability, so it leaves the pico reference alone: that is derived from the features only.
     profile: str = SHIP_PROFILE
     # Patterns no symbol the library leaves UNDEFINED may match (`nm -u`): a name the library
@@ -878,7 +878,7 @@ class Case:
     # no switch of.
     ceiling_target: str = TARGET_WIN
     # The image the case stands for (`capi_library_build.IMAGES`), whose level is the level the
-    # case ships at: a case built with a level's profile is built at that level, and its zenoh-pico
+    # case takes: a case built with a level's profile is built at that level, and its zenoh-pico
     # reference at the C compiler's like (`reference_level`).
     image: str = capi_library_build.HOST_IMAGE
     # Whether the size ledger reads the case area by area (`deploy/size_ledger.json`, its `cases`):
@@ -1430,7 +1430,7 @@ CASES: tuple[Case, ...] = (
               "every program of the library for that one name (docs/size/win-budget/rss.md, R4). "
               "No `critical-section` "
               "implementation: the locks are the host's own calls through `wz-host-sync`"),
-    # The same client in the form the zenoh-pico preset ships once its axis of the moment names
+    # The same client in the form the zenoh-pico preset takes once its axis of the moment names
     # on-use (`tables-on-use`): each table takes its memory at its first row and the open
     # reserves no arena, the state its one block. Its package, profile, configuration files,
     # exports and patterns are pico-client-coop-nostd's, and its features differ by the moment
@@ -1715,8 +1715,8 @@ CASES: tuple[Case, ...] = (
          note="pico-peer-coop with its tables on use: the listening peer whose face table, its "
               "open and its assemble are the on-use bodies and no lent form, the reading the "
               "register's PF-2 is judged against pico-peer-coop by"),
-    # The like-for-like library of the Windows release (`pico_windows_package.LIKE_PROFILE`, the
-    # release's twin, whose rows are `pico-api-windows-<width>`) built on Linux in the release
+    # The like-for-like library of the Windows package (`pico_windows_package.LIKE_PROFILE`, the
+    # package's twin, whose rows are `pico-api-windows-<width>`) built on Linux in the package
     # client's form, so its bytes are read area by area by the size ledger, where a DLL's are not.
     # Its features are that profile's, resolved when it is built: zenoh-pico's default build (the
     # peer role, the multicast transport, the multi-threaded arm) with the advanced plane, the
@@ -1835,7 +1835,7 @@ CASES: tuple[Case, ...] = (
               "the size debt its ceiling row names"),
     # The control of wz's own planes of the pico ABI. The crate's default was their control while it
     # turned them on; a build that has them is named now: `host-peer-all`, the registered profile
-    # with every extension of this ABI on, of which a library a repository ships turns on a part.
+    # with every extension of this ABI on, of which a library a repository builds turns on a part.
     # Without it each `forbid` of those planes above would be held to no symbol that exists.
     Case("pico-peer-all", "wz-capi-pico", "libwz_capi_pico.so", None,
          # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 2,267,046
@@ -1992,7 +1992,7 @@ CASES: tuple[Case, ...] = (
     # receive lane on a queue of the SCE document, the send gate's atomics and the dial of the
     # tcp and tls links begun without waiting. Not taken apart by symbol. Chosen with those
     # changes; the budget is that reading.
-    # 2026-12-12 -- the router's swap (docs/design/t5-router-on-coop.md, R11) moved the case onto
+    # 2026-12-12 -- the router's swap (docs/design/router-on-coop-engine.md, R11) moved the case onto
     # the cooperative engine, the build that stood beside it as capic-router-node-coop: the session
     # itself routes between its faces. The budget stays the tokio engine's last reading, a ceiling
     # and not a reading, until the first reading on the cooperative engine sets it.
@@ -2029,7 +2029,7 @@ CASES: tuple[Case, ...] = (
               "steps, and a peer or client that keeps its south apart, as the router data plane"),
     # The crate's default: zenoh-c's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), on the cooperative engine since
-    # the router's swap (docs/design/t5-router-on-coop.md, R11). The budget stays the tokio
+    # the router's swap (docs/design/router-on-coop-engine.md, R11). The budget stays the tokio
     # engine's reading, a ceiling, until the first reading on the cooperative engine sets it.
     Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None,
          # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 10,469,152,
@@ -2594,7 +2594,7 @@ def grade(case: Case, got: Measured, stated: str | None = None, door: bool = Tru
     if case.exports is not None and got.exports != case.exports:
         findings.append(
             f"{case.id}: exports {got.exports} C symbols, pinned at {case.exports}. A symbol "
-            f"was added or lost in the build every consumer links."
+            f"was added or lost in the build every program links."
         )
     return findings
 
@@ -2959,7 +2959,7 @@ class CaseBuild:
     env: Mapping[str, str]
     lib: pathlib.Path
     link_args: tuple[str, ...]
-    #: the ship rule the library is built by, and that rule read back for the line-table readers
+    #: the packaging rule the library is built by, and that rule read back for the line-table reader
     ship: ShipRule
     names: build_normalization.ShipNames
     limits: tuple[str, ...] = ()
@@ -3016,7 +3016,7 @@ def profile_key(profile: str, key: str, profiles: Mapping[str, Mapping[str, str]
 
 def at_level(case: Case, level: str) -> Case:
     """`case` with both sides built at `level` (`capi_library_build.LEVELS`) in place of its image's,
-    under an id of its own, so its builds and its library lie apart from the ones that ship; a
+    under an id of its own, so its builds and its library lie apart from the package's; a
     RuntimeError for a case whose profile is no level's, which has no level to move from."""
     if capi_library_build.level_of_profile(case.profile) is None:
         raise RuntimeError(f"{case.id} is built with {case.profile}, which is no level's profile")
@@ -3049,7 +3049,7 @@ def case_target(case: Case, tools: str | None = None) -> pathlib.Path:
 
 def case_lib(case: Case, triple: str, target_dir: pathlib.Path | None = None) -> pathlib.Path:
     """The library cargo leaves for `case` in `target_dir` (its own, `case_target`, when not
-    given), with its symbols: under `triple`, the target it is built for, named as a shipped C
+    given), with its symbols: under `triple`, the target it is built for, named as a packaged C
     library's build names it (`case_build`)."""
     target = case_target(case) if target_dir is None else target_dir
     return target / triple / case.profile / case.lib
@@ -3062,9 +3062,9 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
                run_text_list: pathlib.Path | None = None) -> CaseBuild:
     """The build of `case` in `env` (the gate's, `build_env`), under `limits` (`case_limits` when
     not given) and none of the limits and policies `env` states (`limit_env`), with its line
-    tables as the shipping entry builds a release (`wz_package.ship_debug_env` of the case's
+    tables as the packaging entry builds a package (`wz_package.ship_debug_env` of the case's
     profile). Every case is built for the target `triple` (this host's when not given), named as a
-    shipped C library's build names it (`capi_library_build.target_args`). A case that names
+    packaged C library's build names it (`capi_library_build.target_args`). A case that names
     configuration files takes their flags for that target, whose `rustc --print cfg` lines are
     `cfg` (rustc's when not given), so they reach the library's crates and not the build scripts.
     A linker they name for that target goes in the variable cargo reads that key from
@@ -3073,8 +3073,8 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
     `target_dir`, the case's own target directory (`case_target`) when not given, whose paths read
     as `TARGET`'s under `prefixes` (the gate's, `build_env`; this host's when not given). A
     directory is given where builds run one after another and would otherwise each build every
-    dependency again (the size ledger's `--per-feature` steps). The library is the one that ships:
-    the compiler reads the ship rule's argument file last (`ship`, `case_ship_rule` when not
+    dependency again (the size ledger's `--per-feature` steps). The library is the packaged one:
+    the compiler reads the packaging rule's argument file last (`ship`, `case_ship_rule` when not
     given), and the plan carries that rule read back (`names`), for a reader of its line tables.
     With `run_text_list` the library's run is laid out by that list: the case's own build, its first link, in the
     same environment, so no dependency is compiled again, and the list handed to the library's own compile alone by
@@ -3091,8 +3091,8 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
            "--quiet", "--target-dir", str(target)]
     flags = list(GATE_RUSTFLAGS)
     linker: dict[str, str] = {}
-    # Named for every case, the host's own target too, as a shipped C library's build names it, so
-    # the library's paths are the shipped library's.
+    # Named for every case, the host's own target too, as a packaged C library's build names it, so
+    # the library's paths are the packaged library's.
     triple = triple or host_triple()
     if case.cargo_configs:
         config_flags, config_link = case_config(case, triple,
@@ -3124,17 +3124,17 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
 
 
 def refuse_unshipped(plan: CaseBuild) -> None:
-    """Nothing when the compiler of `plan` reads its ship rule's argument file last, as
+    """Nothing when the compiler of `plan` reads its packaging rule's argument file last, as
     `case_build` plans it; a RuntimeError otherwise: the library such a build leaves is not the
-    one that ships, so no figure read from it is the shipped library's."""
+    packaged one, so no figure read from it is the packaged library's."""
     flags = plan.env.get(build_normalization.ENCODED_RUSTFLAGS, "").split("\x1f")
     if flags[-1:] != [ship_flag(plan.ship)]:
-        raise RuntimeError(f"the build of {plan.lib} does not read the ship rule's argument file "
-                           f"{plan.ship.args} last, so the library it leaves is not the one that ships")
+        raise RuntimeError(f"the build of {plan.lib} does not read the packaging rule's file "
+                           f"{plan.ship.args} last, so the library it leaves is not the packaged one")
 
 
 def strip_tool() -> pathlib.Path:
-    """The tool the shipping entry takes debug information off with
+    """The tool the packaging entry takes debug information off with
     (`wz_package.toolchain_objcopy`), or a RuntimeError saying why this host has none."""
     try:
         return wz_package.toolchain_objcopy()
@@ -3156,31 +3156,31 @@ def run_held(cmd: list[str], env: Mapping[str, str], held: list[tuple[str, str]]
     held.append((proc.stdout, proc.stderr))
 
 
-# THE SHIP RULE AND THE MEASUREMENT. A shipped C library is built by the ship rule
+# THE PACKAGING RULE AND THE MEASUREMENT. A packaged C library is built by the packaging rule
 # (`build_normalization.ship_remap`: every source file mapped to a neutral name), and so is every
 # case this gate, the size ledger and the inline-copies gate measure (`case_build`): one build, the
-# one that ships. The readers that place a byte by the source path its line table names read the
+# packaged one. The readers that place a byte by the source path its line table names read the
 # names back through the rule's own inverse (`build_normalization.ShipNames`, `CaseBuild.names`),
 # which refuses a name it did not give rather than place the byte nowhere.
 
 
 @dataclass(frozen=True)
 class ShipRule:
-    """The ship rule a case's library is built by: the argument file its compiler reads and the
+    """The packaging rule a case's library is built by: the argument file its compiler reads and the
     maps the file holds (`build_normalization.ship_mappings`)."""
 
     args: pathlib.Path
     maps: tuple[tuple[str, str], ...]
 
 
-#: Where the argument files of the ship rule are written, each named by its text's digest.
+#: Where the argument files of the packaging rule are written, each named by its text's digest.
 SHIP_ARGS_DIR = TARGET / "wz-ship"
-# The ship rule of each C library, target and target directory, read once a run.
+# The packaging rule of each C library, target and target directory, read once a run.
 _SHIP_RULES: dict[tuple[str, str, str], ShipRule] = {}
 
 
 def case_ship_rule(case: Case, triple: str | None, target: pathlib.Path) -> ShipRule:
-    """The ship rule (`build_normalization.ship_remap`) of the C library `case` builds, for
+    """The packaging rule (`build_normalization.ship_remap`) of the C library `case` builds, for
     `triple` (this host's when not given) in the target directory `target`, whose paths it maps
     as the target directory's: a case built in a directory of its own leaves the bytes a build in
     the workspace's leaves."""
@@ -3204,7 +3204,7 @@ def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Pref
           held: list[tuple[str, str]] | None = None,
           target_dir: pathlib.Path | None = None) -> Measured:
     """Build `case` (`case_build`, under `limits`, in `target_dir`) and measure the build
-    without its debug information, the file a deployer receives, written to
+    without its debug information, the packaged file, written to
     `SHIPPED_TARGET`/<case>/; cargo's own file keeps its line tables. What cargo prints is kept in
     `held` when one is given (`run_held`)."""
     plan = case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target_dir)
@@ -3608,7 +3608,7 @@ def report_reference(case: Case, got: Measured, ref: Reference | None) -> list[s
 
 def ceiling_cases() -> dict[str, str]:
     """The cases the ceiling holds, each with the target it is held to: every pico case of this
-    gate, the ones `case_reference` builds a reference for, each held to WIN, and the release DLL
+    gate, the ones `case_reference` builds a reference for, each held to WIN, and the all-doors DLL
     of each threading arm and width of Windows with the like-for-like library and each door over it, which the
     Windows package lane builds, grades and declares the target of
     (`pico_windows_package.CASE_TARGETS`). This gate holds the table to all of them, so a row of
@@ -4052,7 +4052,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
     return rc
 
 
-# THE ONE-BODY TABLE (docs/design/d7-one-body-helpers.md, sections 6 and 7). A helper made one
+# THE ONE-BODY TABLE (docs/design/one-body-helpers.md, sections 6 and 7). A helper made one
 # body (a drop held in `ManuallyDrop` and let go of out of line, a lock taken in one call) stays one
 # only while nothing inlines it back or makes it generic again, and a preset links it only where
 # its features make the type: both are facts of the symbol table, read here from the library each
@@ -4569,7 +4569,7 @@ def cmd_selftest() -> int:
     by_case = {c.id: c for c in CASES}
     expect("the Linux C ABI size case of the pico client is linked packed",
            by_case["pico-client-coop-nostd"].cargo_configs[:2] == (NOSTD_CONFIG, PACKED_RELOCS_CONFIG))
-    expect("no pico case is built with std: each takes an aborting profile, and no ship one",
+    expect("no pico case is built with std: each takes an aborting profile, and no `ship` one",
            all(c.profile == "capi-small" or capi_library_build.level_of_profile(c.profile)
                for c in CASES if c.package == "wz-capi-pico")
            and all(NOSTD_CONFIG in c.cargo_configs for c in CASES
@@ -4637,7 +4637,7 @@ def cmd_selftest() -> int:
            link_args(GATE_RUSTFLAGS) == [GNU_LD, SORT_SECTIONS_LINK] and "linker=cc" in GATE_RUSTFLAGS)
     sort_sections = (CRATES / SORT_SECTIONS_CONFIG).read_text(encoding="utf-8")
     expect("the sort file links a Linux library with its sections sorted and nothing else, and a "
-           "release names it",
+           "package names it",
            config_rustflags(sort_sections, "x86_64-unknown-linux-gnu", linux_gnu)
            == ["-C", f"link-arg={SORT_SECTIONS_LINK}"]
            and config_rustflags(sort_sections, "x86_64-pc-windows-msvc", windows_msvc) == []
@@ -4668,7 +4668,7 @@ def cmd_selftest() -> int:
                              ((str(here_targets / "t"), build_normalization.ship_role_token("target")),
                               (str(CRATES), build_normalization.ship_role_token("workspace")),
                               (str(CRATES / "wz-capi-pico-lib" / "src" / "lib.rs"), lib_rs)))
-    # The plan of a run, with a ship rule of its own: reading a real one runs cargo metadata.
+    # The plan of a run, with a packaging rule of its own: reading a real one runs cargo metadata.
     built = functools.partial(case_build, ship=selftest_ship)
 
     plain = built(Case("t", "wz-capi-pico", "libt.so", "a,b", 1), {}, "x86_64-unknown-linux-gnu",
@@ -4689,13 +4689,13 @@ def cmd_selftest() -> int:
                              **wz_package.ship_debug_env(SHIP_PROFILE)})
     shipped_cmd = capi_library_build.cargo_command(ROOT / "Cargo.toml", "wz-capi-pico-lib",
                                                    "x86_64-unknown-linux-gnu", [], [])
-    expect("a case names its target as the shipped library's build names it, the host's own too, "
-           "so its library is under the target's directory as the shipped one is",
+    expect("a case names its target as the packaged library's build names it, the host's own too, "
+           "so its library is under the target's directory as the packaged one is",
            [plain.cmd[i:i + 2] for i, word in enumerate(plain.cmd) if word == "--target"]
            == [tuple(capi_library_build.target_args("x86_64-unknown-linux-gnu"))]
            == [tuple(shipped_cmd[i:i + 2]) for i, word in enumerate(shipped_cmd) if word == "--target"]
            and plain.lib.parent.parent.name == "x86_64-unknown-linux-gnu")
-    expect("a case is built by the ship rule, its argument file read after every other flag",
+    expect("a case is built by the packaging rule, its argument file read after every other flag",
            plain.ship == selftest_ship
            and plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[-1] == f"@{selftest_ship.args}"
            and not any("@" in arg for arg in plain.link_args))
@@ -4721,7 +4721,7 @@ def cmd_selftest() -> int:
 
         first, laid = linked(released), linked(released, own)
         script = laid.cmd[-1].rsplit("-T,", 1)[-1]
-        expect("a release case is its first link, no list laying it out, and the link by a list of its own is "
+        expect("a package case is its first link, no list laying it out, and the link by a list of its own is "
                "that link's build, its environment the same so no dependency is compiled again, with the list kept "
                "by its content and handed to the library's own compile alone",
                not any("run-text" in word for word in first.cmd)
@@ -4739,11 +4739,11 @@ def cmd_selftest() -> int:
     try:
         refuse_unshipped(plain)
         refuse_unshipped(unshipped)
-        expect("a build whose compiler does not read the ship rule last is refused", False)
+        expect("a build whose compiler does not read the packaging rule last is refused", False)
     except RuntimeError as e:
-        expect("a build whose compiler does not read the ship rule last is refused, naming the rule's file",
+        expect("a build whose compiler does not read the packaging rule last is refused, naming the rule's file",
                str(selftest_ship.args) in str(e))
-    expect("a case's line tables read back through its ship rule as its build's paths under the gate's "
+    expect("a case's line tables read back through its packaging rule as its build's paths under the gate's "
            "rule, its own target directory as the shared one",
            plain.names.source(lib_rs)
            == f"{build_normalization.WORKSPACE_TO}/crates/wz-capi-pico-lib/src/lib.rs"
@@ -4928,7 +4928,7 @@ def cmd_selftest() -> int:
     release_link, release_cflags = capi_library_build.reference_form("x86_64-unknown-linux-gnu")
     gate_link, gate_cflags = reference_build((GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK,
                                               DISCARD_UNWIND_LINK, plan_link))
-    expect("the reference a pinning repository builds of the release form is the one this gate builds",
+    expect("the reference a pinning repository builds of the package form is the one this gate builds",
            set(release_link) == set(gate_link) and LINE_TABLES_CFLAGS + release_cflags == gate_cflags)
     expect("the discard is read by its path from crates/ and by its absolute path alike",
            discards_unwind_tables((DISCARD_UNWIND_LINK,)) and discards_unwind_tables((absolute,))
@@ -5241,7 +5241,7 @@ def cmd_selftest() -> int:
     # A case that reads its features from a profile: the twin of the Windows like-for-like library.
     twin, release = by_id["pico-api-coop-nostd"], by_id["pico-client-coop-nostd"]
     expect("the Linux twin of the Windows like-for-like library reads its features from that "
-           "lane's profile and is built in the release client's form at the Windows image's level",
+           "lane's profile and is built in the package client's form at the Windows image's level",
            twin.features is None and twin.features_from == pico_windows_package.LIKE_PROFILE
            and (twin.package, twin.lib, twin.cargo_configs)
            == (release.package, release.lib, release.cargo_configs)
@@ -5358,7 +5358,7 @@ def cmd_selftest() -> int:
         release_build = built(release, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                                    prefixes=here)
         expect("the twin is built with the features the Windows lane builds its library with, "
-               "and linked as the release client is, in a directory of its own",
+               "and linked as the package client is, in a directory of its own",
                feature_list(twin) == ",".join(like)
                and twin_build.link_args == bare_build.link_args == release_build.link_args
                and twin_build.env
@@ -5490,12 +5490,12 @@ def cmd_selftest() -> int:
 
     expect("every case's profile is one Cargo.toml or the case's configuration defines",
            all(c.profile == "release" or c.profile in profiles_of(c) for c in CASES))
-    # THE SHIPPING PROFILE: a case reads the library a deployer receives, not the daily build.
-    expect("the shipping profile links one program: fat LTO and one codegen unit",
+    # THE `ship` PROFILE: a case reads the packaged library, not the daily build.
+    expect("the `ship` profile links one program: fat LTO and one codegen unit",
            manifest_profiles.get(SHIP_PROFILE, {}).get("lto") == '"fat"'
            and manifest_profiles.get(SHIP_PROFILE, {}).get("codegen-units") == "1")
-    expect("every size case is built with the shipping profile, one inheriting it, or one of a "
-           "configuration that states the shipping profile's keys itself",
+    expect("every size case is built with the `ship` profile, one inheriting it, or one of a "
+           "configuration that states the `ship` profile's keys itself",
            all(inherits_from(c.profile, SHIP_PROFILE, profiles_of(c))
                or (profile_key(c.profile, "lto", profiles_of(c)) == '"fat"'
                    and profile_key(c.profile, "codegen-units", profiles_of(c)) == "1")
@@ -5724,7 +5724,7 @@ def cmd_selftest() -> int:
     expect("each malformed row is a finding",
            all(row_findings("t", r) for r in bad_rows))
     committed = load_ceiling()
-    expect("the committed table holds every pico case of CASES and the release DLL of each threading "
+    expect("the committed table holds every pico case of CASES and the all-doors DLL of each threading "
            "arm and width of Windows, one well-formed row each",
            table_findings(committed, ceiling_cases()) == []
            and set(ceiling_rows(committed)) == set(ceiling_cases())

@@ -1466,13 +1466,13 @@ pub fn dispatch_datagram_in<
         &mut reader.resume,
         kept,
         on_event,
-        |unit, from, on_event| {
-            let step = UnitStep {
-                resume: from,
-                may_stop: kept,
-                received_ms: now_ms,
-            };
-            dispatch_unit(unit, frame, step, read_for, engine, &mut *stage, on_event)
+        LinkUnits {
+            frame,
+            read_for,
+            engine,
+            stage,
+            kept,
+            received_ms: now_ms,
         },
     );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
@@ -1567,7 +1567,7 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
 }
 
 /// The dispatch of a datagram: its transport messages one after the other where the datagram
-/// lies, `unit_at` reading each (its unit, where the next record of a `Frame` stopped in
+/// lies, `units` reading each (its unit, where the next record of a `Frame` stopped in
 /// starts), and the path of the first. A datagram that holds more than one message is read on a
 /// message at a time, as upstream's batch walk does: nothing of it is copied to wait for a later
 /// turn.
@@ -1579,18 +1579,19 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
 /// ([`DatagramReader::resumes`]) and the link keeps the datagram for a later step, in its own
 /// buffer, which it does not read into again until the dispatch has gone through it.
 ///
-/// `unit_at` is handed the unit, where the next record of a `Frame` an earlier step stopped in
-/// starts, and the sink, and answers the path the unit took, the bytes of the datagram it went
-/// through, and whether it stopped before a record. A type of its own and not a trait object: a
-/// build links one receive of the two, so the walk and the read of a unit are one body there. The
-/// walk is a group member's too ([`crate::unit_walk::walk_units`]).
+/// `units` reads each unit, from where the next record of a `Frame` an earlier step stopped in
+/// starts, and answers the path the unit took, the bytes of the datagram it went through, and
+/// whether it stopped before a record; it lends a Request the walk of a `Frame` stopped before to
+/// hand it apart ([`LinkUnits`]). A type of its own and not a trait object: a build links one
+/// receive of the two, so the walk and the read of a unit are one body there. The walk is a group
+/// member's too ([`crate::unit_walk::walk_units`]).
 #[cfg(feature = "codec-frame")]
 fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     datagram: &[u8],
     resume: &mut DatagramResume,
     kept: bool,
     on_event: &mut F,
-    unit_at: impl FnMut(&[u8], Option<usize>, &mut F) -> (DatagramPath, usize, bool),
+    units: impl crate::unit_walk::UnitReader<F, DatagramPath>,
 ) -> DatagramPath {
     // Only a kept datagram has a step to go on from, and only a build with an allocator keeps one.
     #[cfg(feature = "alloc")]
@@ -1598,7 +1599,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     #[cfg(not(feature = "alloc"))]
     let from: Option<(usize, Option<usize>)> = None;
     // The walk a group member's datagram is walked by too, inlined here.
-    let (path, stop) = crate::unit_walk::walk_units(datagram, from, kept, on_event, unit_at);
+    let (path, stop) = crate::unit_walk::walk_units(datagram, from, kept, on_event, units);
     #[cfg(feature = "alloc")]
     {
         // A dispatch that stopped inside a unit for a fragment that waits for a chain buffer, not
@@ -1611,6 +1612,163 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     #[cfg(not(feature = "alloc"))]
     let _ = (stop, resume);
     path.unwrap_or(DatagramPath::InPlace)
+}
+
+/// The reader of a link's datagram's units ([`dispatch_units`]): each unit read by
+/// [`dispatch_unit`], in the `frame` the datagram lies in, by `read_for` and `engine`, its
+/// fragments taken by `stage`, stopping where the host takes no further record only where the
+/// link keeps the datagram (`kept`), received at `received_ms`; and a Request the walk of a
+/// `Frame` stopped before to hand it apart lent by [`lend_left_request`].
+#[cfg(feature = "codec-frame")]
+struct LinkUnits<'r, 'u, R: SessionRuntime, T: TimeSource, G> {
+    frame: UnitFrame<'u>,
+    read_for: ReadFor<'r, R, T>,
+    engine: &'r mut SessionEngine<R, T>,
+    stage: &'r mut G,
+    kept: bool,
+    received_ms: u64,
+}
+
+#[cfg(feature = "codec-frame")]
+impl<R, T, G, F> crate::unit_walk::UnitReader<F, DatagramPath> for LinkUnits<'_, '_, R, T, G>
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    G: RxReassembly,
+    F: crate::driver_loop::EventSink + ?Sized,
+{
+    #[inline(always)]
+    fn read(&mut self, unit: &[u8], from: Option<usize>, on_event: &mut F) -> UnitRead {
+        let step = UnitStep {
+            resume: from,
+            may_stop: self.kept,
+            received_ms: self.received_ms,
+        };
+        dispatch_unit(
+            unit,
+            self.frame,
+            step,
+            self.read_for,
+            &mut *self.engine,
+            &mut *self.stage,
+            on_event,
+        )
+    }
+
+    // A Request a link keeps the datagram of waits where it lies while the host takes no record
+    // now, or leaves it (`EventSink::leaves_request`); one a link lets go of is lent whatever the
+    // host says: once the link's lend returns, its bytes are nowhere to be lent from. Only the walk
+    // of a `Frame` stops before a Request to hand it apart; a stop of any other walk was ended
+    // where it stopped.
+    #[inline(always)]
+    fn lend_request(&mut self, unit: &[u8], record_at: usize, on_event: &mut F) -> Option<usize> {
+        #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+        {
+            use wz_codecs::wire_const::{N_MID_REQUEST, T_MID_FRAME};
+            let mid = |at: usize| unit.get(at).map(|header| header & 0x1F);
+            let apart = on_event.hands_requests_apart()
+                && mid(0) == Some(T_MID_FRAME)
+                && mid(record_at) == Some(N_MID_REQUEST);
+            if !apart {
+                return None;
+            }
+            if self.kept && !(on_event.takes_another() && !on_event.leaves_request()) {
+                // The frame's records end before the Request its datagram is kept at.
+                on_event.end_records();
+                return None;
+            }
+            Some(lend_left_request(
+                unit,
+                record_at,
+                self.frame,
+                self.read_for,
+                &mut *self.engine,
+                on_event,
+            ))
+        }
+        #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
+        {
+            let _ = (unit, record_at, on_event);
+            None
+        }
+    }
+}
+
+/// Lend the Request at `record_at` of `unit`, whose `Frame` the walk admitted and stopped in
+/// before the Request to hand it apart (`EventSink::hands_requests_apart`), once that walk's
+/// frames have returned: the frame's head read again for the channel, SN and priority its records
+/// carry, and the Request lent as the walk lends a record (`driver_loop::lend_request`), its frame
+/// the walk's own (`records_walk`). How far into `unit` the read went: past the Request, or to
+/// its end where the Request does not decode, which ends the read of the unit as the walk's own
+/// error does.
+// Out of line: the Request's view and its hand lie in this frame, above the receive's and none of
+// the walk's.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
+#[inline(never)]
+fn lend_left_request<
+    R: SessionRuntime,
+    T: TimeSource,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    unit: &[u8],
+    record_at: usize,
+    frame: UnitFrame<'_>,
+    read_for: ReadFor<'_, R, T>,
+    engine: &mut SessionEngine<R, T>,
+    on_event: &mut F,
+) -> usize {
+    let rules = read_for.actions.chain_rules();
+    // The walk read the head and admitted it, so it reads the same here.
+    let Ok((head, _)) = crate::inbound::frame_head_in_place(rules, unit) else {
+        on_event.end_records();
+        return unit.len();
+    };
+    let priority = head.priority();
+    let crate::inbound::FrameHead {
+        reliable,
+        sn,
+        #[cfg(feature = "alloc")]
+        has_ext,
+        ..
+    } = head;
+    let carrier = RecordCarrier {
+        reliable,
+        sn,
+        priority,
+        #[cfg(feature = "alloc")]
+        has_ext,
+        may_stop: false,
+        apart: false,
+    };
+    // Held here, as the walk lends them past the statement that makes it.
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut count =
+        |class: &crate::network_message::RecordClass<'_>| count_rx_record(read_for.actions, class);
+    #[cfg(feature = "routing-namespace")]
+    let mut admit = crate::session_actions::NamespaceAdmit(read_for.actions);
+    #[cfg(all(feature = "multicast-declarations", not(feature = "routing-namespace")))]
+    let mut admit = ();
+    let walk = records_walk(
+        rules,
+        unit.get(record_at..).unwrap_or_default(),
+        carrier,
+        frame,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut count,
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        &mut admit,
+    );
+    match crate::driver_loop::lend_request(walk, on_event) {
+        Ok(read) => record_at.saturating_add(read),
+        Err(parse_err) => {
+            end_by(engine, UnitEnd::Unread(parse_err), on_event);
+            unit.len()
+        }
+    }
 }
 
 /// The one dispatch of the unit at the front of `unit`, whichever receive reads the datagram
@@ -2212,6 +2370,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         #[cfg(feature = "alloc")]
         has_ext: false,
         may_stop: false,
+        apart: false,
     };
     let walked = walk_records_in_place(
         actions.chain_rules(),
@@ -2380,6 +2539,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         #[cfg(feature = "alloc")]
         has_ext,
         may_stop,
+        apart: true,
     };
     let walked = walk_records_in_place(
         read_for.actions.chain_rules(),
@@ -2465,6 +2625,9 @@ pub(crate) struct RecordCarrier {
     /// Whether the walk may stop before a record the host has no room for (a link that keeps its
     /// datagram).
     may_stop: bool,
+    /// Whether the walk stops before a Request its receive lends apart: a link's `Frame`, whose
+    /// unit the receive still holds when the walk returns ([`lend_left_request`]).
+    apart: bool,
 }
 
 /// The carrier of a rejoined message's records, where a link's fragments are staged alone
@@ -2500,6 +2663,7 @@ impl RecordCarrier {
             #[cfg(feature = "alloc")]
             has_ext: false,
             may_stop: false,
+            apart: false,
         }
     }
 }
@@ -2523,6 +2687,34 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     ingress: &mut dyn crate::lent_ingress::LentIngress,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    on_event.walk_lent(records_walk(
+        rules,
+        payload,
+        carrier,
+        frame,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        count,
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        ingress,
+    ))
+}
+
+/// The walk of `payload`'s records as `carrier`, `frame`, `count` and `ingress` say
+/// ([`walk_records_in_place`]): what a walk of a `Frame`'s records and the lend of a Request one
+/// stopped before ([`lend_left_request`]) both read the records by.
+#[cfg(feature = "codec-frame")]
+#[inline(always)]
+fn records_walk<'a>(
+    rules: crate::ext_admit::ChainRules,
+    payload: &'a [u8],
+    carrier: RecordCarrier,
+    frame: UnitFrame<'a>,
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &'a mut dyn FnMut(
+        &crate::network_message::RecordClass<'_>,
+    ),
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    ingress: &'a mut dyn crate::lent_ingress::LentIngress,
+) -> crate::driver_loop::LentWalk<'a> {
     let walk = crate::driver_loop::LentWalk::new(
         rules,
         payload,
@@ -2533,6 +2725,11 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count,
     );
+    let walk = if carrier.apart {
+        walk.with_requests_apart()
+    } else {
+        walk
+    };
     #[cfg(feature = "alloc")]
     let walk = walk.with_ext(carrier.has_ext);
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -2541,7 +2738,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     let walk = walk.with_frame(frame);
     #[cfg(not(feature = "rx-shared-bytes"))]
     let _ = frame;
-    on_event.walk_lent(walk)
+    walk
 }
 
 /// Whether a fragment is left unread for the host, which takes no Request now: the last of its
@@ -4095,6 +4292,7 @@ mod mandatory_extension_seam_tests {
                     priority: crate::qos::Priority::DEFAULT,
                     has_ext: false,
                     may_stop: false,
+                    apart: false,
                 },
                 super::UnitFrame::default(),
                 #[cfg(feature = "transport-stats")]
@@ -4241,6 +4439,7 @@ mod walk_admission_tests {
             priority: crate::qos::Priority::DEFAULT,
             has_ext: false,
             may_stop: false,
+            apart: false,
         };
         super::walk_records_in_place(
             crate::ext_admit::ChainRules::BUILD,
@@ -4394,6 +4593,7 @@ mod walk_frame_tests {
             priority: crate::qos::Priority::DEFAULT,
             has_ext: false,
             may_stop: false,
+            apart: false,
         };
         super::walk_records_in_place(
             crate::ext_admit::ChainRules::BUILD,

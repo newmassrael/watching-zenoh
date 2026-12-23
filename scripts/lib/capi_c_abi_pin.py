@@ -13,11 +13,11 @@ reader grepping for it lands on this file.
 
 ## The item, and why R2300 created it
 
-R2300 answered item 631 by shipping `wz_capi_c.h` and thirteen `wz_capi_c_*`
+R2300 answered item 631 by adding `wz_capi_c.h` and thirteen `wz_capi_c_*`
 doors. Writing a header is what MADE this debt: from that moment "which build of
 the library is this header for?" is a question a consumer can ask, and nothing
 could answer it. `wz_dissect.h` has answered it since R311y748 --
-`wz_dissect_abi_version` plus `capi_abi_pin.py` -- and `wz_capi_c.h` shipped
+`wz_dissect_abi_version` plus `capi_abi_pin.py` -- and `wz_capi_c.h` came
 with neither. A door could be added and the only signal to a consumer was
 whether their program still compiled.
 
@@ -382,7 +382,7 @@ def run(cdylibs: list[pathlib.Path]) -> int:
             findings.append(
                 f"{name} is EXPORTED by the {profile} artifact and found in no "
                 "tracked source. The source scanner has drifted from what "
-                "actually ships."
+                "is actually built."
             )
         for name in sorted(from_source - built):
             findings.append(

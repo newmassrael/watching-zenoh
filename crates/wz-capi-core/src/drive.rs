@@ -7150,7 +7150,7 @@ mod tests {
         let opts = wz_session_core::query_options::QueryOptions::get();
         let query = opts.ask();
         let wire = wz_capi_port::WireKey::literal();
-        let on_every = GetOrder::plain("demo/node/a", &wire, GetOf::Query(&query));
+        let on_every = GetOrder::plain("demo/node/a", &wire, GetOf::Query(query));
         assert!(ask(&on_every).is_ok(), "CONTROL: a query of every link");
         let refused = dropped.load(Ordering::SeqCst);
         let on_set = GetOrder {
@@ -7343,7 +7343,7 @@ mod tests {
             &wz_capi_port::GetOrder::plain(
                 "demo/close/kept",
                 &wz_capi_port::WireKey::literal(),
-                wz_capi_port::GetOf::Query(&opts.ask()),
+                wz_capi_port::GetOf::Query(opts.ask()),
             ),
             None,
             callback,
@@ -7424,7 +7424,7 @@ mod tests {
                 &wz_capi_port::GetOrder::plain(
                     "demo/bound/kept",
                     &wz_capi_port::WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&opts.ask()),
+                    wz_capi_port::GetOf::Query(opts.ask()),
                 ),
                 None,
                 callback,
@@ -7528,7 +7528,7 @@ mod tests {
                 &wz_capi_port::GetOrder::plain(
                     "demo/unbound",
                     &wz_capi_port::WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&opts.ask()),
+                    wz_capi_port::GetOf::Query(opts.ask()),
                 ),
                 None,
                 wz_capi_port::ReplyCallback::shared(|_| {}),
@@ -7634,7 +7634,7 @@ mod tests {
                     &wz_capi_port::GetOrder::plain(
                         "demo/close/g",
                         &wz_capi_port::WireKey::literal(),
-                        wz_capi_port::GetOf::Query(&opts.ask()),
+                        wz_capi_port::GetOf::Query(opts.ask()),
                     ),
                     None,
                     callback,

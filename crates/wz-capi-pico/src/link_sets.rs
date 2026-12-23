@@ -1646,8 +1646,8 @@ pub(crate) mod tests {
         /// snapshot on a port's slot, which names no link of it, hears none of the listener's token,
         /// and its snapshot on slot 0, asked after it on the one link the dialler has, hears it.
         /// The CONTROL is that second snapshot. Turned red by a door that drops the set
-        /// (`zext_liveliness_get`'s `links`, `GetFrom::Liveliness`'s `links`), or by a body
-        /// that asks a snapshot of every link (`order_get`'s `GetOrder::links`). The listener
+        /// (`zext_liveliness_get`'s `links`, `OnSession::links`), or by a door that asks a
+        /// snapshot of every link (`snapshot_on_session`'s `GetOrder::links`). The listener
         /// answers a peer's Interest under its `interest-answer` policy, which zenoh-pico's
         /// unicast session does not, so the build has that policy.
         #[cfg(all(feature = "get-options", feature = "interest-answer"))]

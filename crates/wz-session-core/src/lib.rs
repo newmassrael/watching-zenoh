@@ -35,7 +35,7 @@
 // Decision D2 of docs/session-lifecycle-intent.md: a lifecycle verb is accepted
 // only from a peer whose key a secure channel proved, so a build with no such
 // channel has no peer it could accept one from. It fails here, closed, rather
-// than shipping a destructive verb that every caller is refused.
+// than carrying a destructive verb that every caller is refused.
 #[cfg(all(feature = "session-close-ingress", not(feature = "secure-channel")))]
 compile_error!(
     "wz-session-core: `session-close-ingress` (the session lifecycle verbs) needs \
@@ -78,7 +78,7 @@ compile_error!(
 // `Box` named by code that profile compiles is refused here, by the compiler, and is
 // not left for the image's link to find. A unit test links std (below), so the test build of
 // that profile has the allocator anyway and its tests name `alloc` as every other build's do;
-// the library that profile ships is the build without `test`, which still refuses it (Layer G and
+// the library of that profile is the build without `test`, which still refuses it (Layer G and
 // the no-default-features clippy of this crate build exactly that).
 #[cfg(any(feature = "alloc", test))]
 extern crate alloc;
@@ -733,6 +733,16 @@ pub mod publication_cache_store;
 mod feature_bits_generated {
     include!(concat!(env!("OUT_DIR"), "/feature_bits_generated.rs"));
 }
+
+// A struct written field by field where it is kept, so no frame holds a copy of the whole value:
+// the session's kernel and a transport table's rows are made so. Named by its textual scope
+// (`#[macro_use]`, declared before the modules that expand it), as the macro above is.
+#[cfg(any(
+    all(feature = "storage-profile", feature = "session-unicast"),
+    feature = "app-link"
+))]
+#[macro_use]
+mod write_fields;
 
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and

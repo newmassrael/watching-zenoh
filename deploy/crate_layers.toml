@@ -181,7 +181,7 @@ members = [
 
 [[layer]]
 name = "artifact"
-about = "The programs and the shipped libraries: a program's last crate, which alone fills its hooks."
+about = "The programs and the packaged libraries: a program's last crate, which alone fills its hooks."
 # wz-replay is a program with a library: whatever names the library is a program's last crate too, so
 # the engine its default features choose is no choice made below a program.
 members = [
@@ -224,6 +224,7 @@ members = [
   "wz-conformance-suite",
   "wz-conformance-ut",
   "wz-conformance-ut-c",
+  "wz-conformance-lt",
 ]
 chooses = true
 

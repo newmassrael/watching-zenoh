@@ -274,7 +274,7 @@ pub trait SessionDatagramLink: LinkReadiness {
 
     /// [`Self::recv_with`] into a thin callback, which the session's own receive calls: its
     /// closure is the whole read of a unit, and the vtable of a `dyn FnMut` holds a second copy of
-    /// it ([`wz_session_core::thin_call`]). A link of a shipped image answers it with the receive
+    /// it ([`wz_session_core::thin_call`]). A link of a packaged image answers it with the receive
     /// itself; the provided form is a link's that has only the other.
     fn lend(&self, mut f: OnUnit<'_>) -> bool {
         self.recv_with(&mut |unit| f.call(unit))

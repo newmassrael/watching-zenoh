@@ -60,7 +60,7 @@ members = [
     # rule is load-bearing for the MCU profiles that build it.
     "crates/wz-tls-record",
     # R311y664 (§1.2a) — the analyzer's command line, and the COMPOSITION ROOT
-    # where `wz-capture` and `wz-tls-record` meet in a shipped artifact.
+    # where `wz-capture` and `wz-tls-record` meet in a built artifact.
     # Measured before it was written: `Dissection::from_pcapng` had two callers
     # in the whole workspace, a test and the C ABI, so every finding this track
     # added was reachable only by writing Rust.
@@ -84,7 +84,7 @@ members = [
     # (docs/capi-pico-additional-library.md).
     "crates/wz-capi-pico-ext",
     # R311y498 (§5.27 api-compat-c) — the zenoh-c-compatible C ABI, the sibling of
-    # wz-capi-pico over the SAME session model. It ships NO header: zenoh-c's is
+    # wz-capi-pico over the SAME session model. It carries NO header: zenoh-c's is
     # cbindgen output, so it IS the ABI, and the claim under test is that a program
     # built against UPSTREAM's header links this cdylib.
     "crates/wz-capi-c",
@@ -232,12 +232,12 @@ members = [
     "crates/wz-volume-example",
     "crates/wz-codegen-build",
     # R2103 (open-debt item 521) — the SONAME every cdylib in this workspace
-    # was shipping without. A build-script helper on the `wz-codegen-build`
+    # was built without. A build-script helper on the `wz-codegen-build`
     # pattern above, and for the same stated reason: the one judgement it makes
     # (which target platforms take `-Wl,-soname`) would otherwise be duplicated
     # across FIVE build scripts and corrected in fewer than five.
     "crates/wz-cdylib-build",
-    # The ABI stamp every shipped artifact carries as an ELF note (family, revision, layout arm),
+    # The ABI stamp every packaged artifact carries as an ELF note (family, revision, layout arm),
     # so a tool describing an artifact for a device it cannot run on reads the number from the
     # bytes. One macro for the three families, on the `wz-cdylib-build` precedent above.
     "crates/wz-abi-stamp",
@@ -261,6 +261,9 @@ members = [
     # implementation's API family, is linked against the library under test, and this crate
     # against none of it.
     "crates/wz-conformance-ut-c",
+    # The lower tester's system adapter: the test link and what the lower tester's components ask
+    # of it on their adapter control port. It links nothing of any implementation.
+    "crates/wz-conformance-lt",
     "crates/wz-runtime-core",
     # The keyexpr wildcard matcher, beneath the session core and reading no build configuration,
     # so the upstream key expression crate a procedural macro compiles for the host needs no
@@ -483,7 +486,7 @@ members = [
     # MCU profile half of the R311w decision). CoopRuntime + the
     # `impl Runtime` half + the lwIP-sys FFI bridge stay deferred to
     # subsequent rounds; this reintroduction is production-honest
-    # because every item shipped is a real working primitive (no NOP
+    # because every item it carries is a real working primitive (no NOP
     # spawn, no stubbed Runtime impl). See
     # crates/wz-runtime-coop/{Cargo.toml,src/lib.rs} for the full
     # scope statement.
@@ -543,7 +546,7 @@ warnings = "deny"
 debug = "line-tables-only"
 
 # The optimized build of the work in this tree (`cargo build --release`, the lanes and benches
-# that want optimized code), never what a deployer receives: `ship` below builds that. Thin LTO
+# that want optimized code), never the packaged build: `ship` below builds that. Thin LTO
 # links in a fraction of the time and keeps each crate's code apart, so a generic function
 # instantiated in two crates is carried twice.
 [profile.release]
@@ -551,7 +554,7 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 
-# Every artifact a deployer receives is built with this profile or one that inherits it: the C
+# Every packaged artifact is built with this profile or one that inherits it: the C
 # ABI libraries and executables a package carries (`scripts/lib/wz_package.py`,
 # `scripts/lib/pico_windows_package.py`) and the builds the size gate holds to zenoh-pico
 # (`scripts/lib/capability_cost_gate.py`). It is linked as one program (`fat`, one codegen unit):
@@ -561,7 +564,7 @@ opt-level = 3
 # code (`wz-capi-c`'s `ffi::guarded` and `guard_val` are `catch_unwind`), which needs the
 # unwinding; the pico ABI's doors are plain calls (`wz-capi-pico`'s `ffi::catch`), so a panic that
 # reaches one aborts at its `extern "C"` frame. The profile moves to `panic = "abort"` once no door
-# of a shipped library reaches a panic (decision Q5 of docs/c-abi-engine-and-memory.md), which
+# of a packaged library reaches a panic (decision Q5 of docs/c-abi-engine-and-memory.md), which
 # `scripts/lib/no_panic_gate.py` reads from each library's call graph. Selected with
 # `cargo build --profile ship`.
 [profile.ship]
@@ -569,7 +572,7 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-# The C ABI libraries for a deployer who wants the smallest binary, selected with
+# The C ABI libraries for a build that wants the smallest binary, selected with
 # `cargo build --profile capi-small`. A panic ABORTS the process without unwinding. Under `ship`
 # a panic of the pico ABI aborts at the C boundary too (its `ffi::catch` is a plain call) and one of
 # the zenoh-c ABI is caught and answered with an error code (`ffi::guarded`); what this profile
@@ -593,7 +596,7 @@ panic = "abort"
 # reader of a TLS key's PEM material (`wz-tls-pem`). What reads and writes every sample keeps the
 # profile's `opt-level = 3`; the crate boundary is the line between the two. The level is a crate's
 # own code: a generic it defines is built at the level of the crate that instantiates it. Stated for
-# each profile a release library is built with, so no profile builds the crate otherwise (the C
+# each profile a package library is built with, so no profile builds the crate otherwise (the C
 # library's profile states them in its configuration, `.cargo/capi-nostd.toml`).
 [profile.release.package.wz-app-schema]
 opt-level = "s"

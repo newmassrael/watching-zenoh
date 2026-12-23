@@ -775,7 +775,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     const TELLS: bool = PlaceLock::<K, InPlace<P>>::WAITS && P::TELLS_READER;
 
     /// Whether the place keeps its reader in no more room than an `Option` of its parts takes:
-    /// what a build asserts of the parts it ships, so a place that keeps its reader grows no
+    /// what a build asserts of the parts it carries, so a place that keeps its reader grows no
     /// face's row.
     pub const KEEPS_READER_IN_PLACE: bool = core::mem::size_of::<InPlace<P>>()
         == core::mem::size_of::<Option<P>>()
@@ -2697,8 +2697,30 @@ impl<P: Storage> EndpointTexts<P> {
     /// Write the text of the next endpoint of `role`, in the order the session dials them or
     /// listens on them: its place, which a dial names it by ([`DialEndpoint::Listed`]) or a port
     /// by (`DialEndpoint::Port`, with `listen`).
-    #[inline(never)]
+    #[inline]
     pub fn write(&mut self, role: EndpointRole, text: &str) -> Result<usize, EndpointTextRefused>
+    where
+        P: wz_session_core::bounded::SeqsGrow,
+    {
+        // A text past a row's room is refused before a row is taken.
+        if text.len() > caps::MAX_LOCATOR_LEN {
+            return Err(EndpointTextRefused::TooLong { len: text.len() });
+        }
+        // One copy, all or nothing, and not heapless's append of a byte at a time.
+        self.write_made(role, &mut |row| {
+            push_text(row, text).map_err(|_| EndpointTextRefused::TooLong { len: text.len() })
+        })
+    }
+
+    /// Write the text `make` makes into the next row of `role`, where the row lies: `make` is
+    /// handed the row empty, and its refusal gives the row back. Neither this frame nor its caller
+    /// holds a text of a row's bytes, so a text the open makes (`row_text_into`) is made in its row.
+    #[inline(never)]
+    pub fn write_made(
+        &mut self,
+        role: EndpointRole,
+        make: &mut dyn FnMut(&mut LocatorText) -> Result<(), EndpointTextRefused>,
+    ) -> Result<usize, EndpointTextRefused>
     where
         P: wz_session_core::bounded::SeqsGrow,
     {
@@ -2706,9 +2728,6 @@ impl<P: Storage> EndpointTexts<P> {
             EndpointRole::Dial => &mut self.dial,
             EndpointRole::Listen => &mut self.listen,
         };
-        // One copy, all or nothing, and not heapless's append of a byte at a time.
-        let mut row = LocatorText::new();
-        push_text(&mut row, text).map_err(|_| EndpointTextRefused::TooLong { len: text.len() })?;
         let at = rows.len();
         let free = rows.free_slots();
         if free == 0 {
@@ -2719,8 +2738,19 @@ impl<P: Storage> EndpointTexts<P> {
         let bytes = at
             .saturating_add(free)
             .saturating_mul(core::mem::size_of::<EndpointRow>());
-        rows.push(EndpointRow::new(row))
-            .map_err(|_| EndpointTextRefused::NoMemory { bytes })?;
+        // SAFETY: the write leaves a whole row, an empty text, and cannot unwind.
+        let Some(row) = (unsafe {
+            rows.push_in_place(|row| {
+                row.write(EndpointRow::new(LocatorText::new()));
+            })
+        }) else {
+            return Err(EndpointTextRefused::NoMemory { bytes });
+        };
+        if let Err(why) = make(row) {
+            // The row owns nothing, so it is given back with nothing to let go of.
+            let _ = rows.pop();
+            return Err(why);
+        }
         Ok(at)
     }
 
@@ -6807,6 +6837,45 @@ mod tests {
         );
         assert!(!texts.dials_locator("tcp/10.0.0.1:7448"), "another port");
         assert!(!texts.dials_locator(""), "no locator");
+    }
+
+    /// A text made in its row is what the row holds, and a refusal of its making gives the row
+    /// back, so the next text takes it. Turned red by a row left held after its text was refused,
+    /// or a text made somewhere other than the row the table reads.
+    #[test]
+    fn a_text_made_in_its_row_is_the_row_s_and_a_refused_one_gives_the_row_back() {
+        let mut texts = EndpointTexts::counted(1, 0);
+        assert_eq!(
+            texts.write_made(EndpointRole::Dial, &mut |_| Err(
+                EndpointTextRefused::TooLong { len: 300 }
+            )),
+            Err(EndpointTextRefused::TooLong { len: 300 })
+        );
+        assert_eq!(texts.dials(), 0, "the refused text's row is given back");
+        assert_eq!(
+            texts.write_made(EndpointRole::Dial, &mut |row| {
+                push_text(row, "tcp/10.0.0.1:7447").map_err(|_| EndpointTextRefused::Full)
+            }),
+            Ok(0)
+        );
+        assert_eq!(texts.dial_text(0), "tcp/10.0.0.1:7447");
+        assert_eq!(
+            texts.write_dial("tcp/10.0.0.2:7447"),
+            Err(EndpointTextRefused::Full)
+        );
+    }
+
+    /// A text past a row's room is refused as too long before a row is taken, whether or not a
+    /// row is free. Turned red by a write that asks for a row first.
+    #[test]
+    fn a_text_past_a_row_is_refused_as_too_long_before_a_row_is_taken() {
+        let long = "t".repeat(caps::MAX_LOCATOR_LEN + 1);
+        let mut texts = EndpointTexts::counted(0, 0);
+        assert_eq!(
+            texts.write_dial(&long),
+            Err(EndpointTextRefused::TooLong { len: long.len() }),
+            "no row is free, and the text is refused for its length"
+        );
     }
 
     /// The session's endpoints of a named dial: `endpoint` in the first row.

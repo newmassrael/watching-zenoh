@@ -65,7 +65,7 @@ placing's drop, 211, is no body of its own any more.
 ## 3. site-W2: no waker in the site
 
 The ask had one asker, a router's leg that tried the place. The leg waits for the place
-(`docs/design/t5-router-on-coop.md` R10), so the site's waker, its bit, the look each let go made
+(`docs/design/router-on-coop-engine.md` R10), so the site's waker, its bit, the look each let go made
 and `wake_asked` are gone, with the two tests above. Not measured yet.
 
 ## 4. site-R1: the row a step turns, handed to its sink (built)

@@ -30,7 +30,7 @@
 //! With `session-slot` (the MCU profile's: the per-session state lives in a slot
 //! of fixed size, and nothing a session holds is behind a pointer to the heap)
 //! every window must cost the heap NOTHING, and the slot is free again once the
-//! last handle to it is gone. Without it (the profile every shipped image and the
+//! last handle to it is gone. Without it (the profile every packaged image and the
 //! AP run today) the creation window, and the handshake of an acceptor that mints
 //! a stateless cookie (`handshake-cookie = stateless`), must cost it something, and
 //! that half is the instrument's own control: a count that read zero on the
@@ -536,7 +536,7 @@ struct Costs {
 
 impl Costs {
     /// A window that must cost the heap nothing on the slot profile and
-    /// something on the heap profile (the control: the profile of every shipped
+    /// something on the heap profile (the control: the profile of every packaged
     /// image holds a session in boxes, vectors and reference counts, and reads a
     /// handshake's zid, cookie and extension chains into vectors, so a zero there
     /// means the instrument cannot see them, and a zero on the slot profile would

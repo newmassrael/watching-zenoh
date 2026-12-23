@@ -21,7 +21,7 @@
 //!   SCE-Mesh / wz-standalone switchboard generator) supplies a closed
 //!   `enum` whose variants route to codegen'd Worker producers /
 //!   statechart ingress; each variant impls [`ReplySink`] with no heap.
-//!   wz ships only the trait + the AP adapter; the no-heap sink is the
+//!   wz provides only the trait + the AP adapter; the no-heap sink is the
 //!   consumer's (generated or hand-written) type.
 //!
 //! **A record in.** A get's sink reads each reply as a [`ReplyRef`], one `Copy` record of

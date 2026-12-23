@@ -6,7 +6,7 @@
 //! ## What "drop-in" means here, and how it is checked
 //!
 //! A program written for zenoh-c, compiled against UPSTREAM's unmodified
-//! `zenoh.h`, links this cdylib and runs. Nothing in this crate ships a header;
+//! `zenoh.h`, links this cdylib and runs. Nothing in this crate carries a header;
 //! zenoh-c's is cbindgen OUTPUT, so it IS the ABI, and a wz-authored header would
 //! make the claim untestable by construction. (Its sibling `wz-capi-pico` shipped
 //! its own header in R1 and deferred the exact layout match — a route this crate

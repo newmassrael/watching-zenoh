@@ -12230,6 +12230,221 @@ mod unicast_transport {
         );
     }
 
+    /// A Request of a link's `Frame` whose sink hands Requests apart is lent once the walk of its
+    /// frame has returned, and the walk goes on after it. The walk's stop before a Request does not
+    /// end the frame's records: they end (`EventSink::end_records`) once the Request is lent, as
+    /// after a walk, so the Request ends a run of Pushes before it as a record of its frame does.
+    /// Of a Frame of a Push, a Request and a Push, the three are handed in wire order, the Request
+    /// whole and ended apart; two Requests in a row are each lent so, in order; a Request last in
+    /// its Frame is followed by the datagram's next Frame, admitted and walked. A datagram the link
+    /// keeps whose sink leaves Requests (`EventSink::leaves_request`) ends its records before the
+    /// Request and lends it on the step that takes it; one the link lets go of is lent whatever
+    /// the sink leaves. The CONTROL is a sink that hands none apart, handed the three within one
+    /// walk. Turned red by a walk that hands a Request itself (no end right after it), by a walk
+    /// that ends its records at the stop before a Request, by a lend that reads past its Request
+    /// or loses what follows it, by a walk that does not go on after the lent Request, or by a
+    /// Request lent that its sink left in a kept datagram.
+    #[cfg(all(
+        feature = "rx-in-place",
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "rx-push",
+        feature = "codec-request",
+        feature = "rx-request"
+    ))]
+    #[test]
+    fn a_request_handed_apart_is_lent_after_its_walk_and_the_walk_goes_on() {
+        use crate::driver_loop::{EventSink, InPlaceRecord, RecordKind};
+        use alloc::vec::Vec;
+        use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+
+        /// What a host is told, in order: a record of a kind, or the end of a walk's records.
+        #[derive(Debug, PartialEq, Eq)]
+        enum Told {
+            Record(RecordKind),
+            End,
+        }
+        use Told::{End, Record};
+
+        /// A host that hands Requests apart while `apart`, leaves them while `leaves`, and notes
+        /// what it is told and the bytes of each Request it is handed.
+        struct Apart {
+            apart: bool,
+            leaves: bool,
+            told: Vec<Told>,
+            requests: Vec<Vec<u8>>,
+        }
+
+        impl EventSink for Apart {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+                if let Some(wire) = record.request_wire() {
+                    self.requests.push(wire.to_vec());
+                }
+                self.told.push(Record(record.kind()));
+            }
+
+            fn end_records(&mut self) {
+                self.told.push(End);
+            }
+
+            fn leaves_request(&mut self) -> bool {
+                self.leaves
+            }
+
+            fn hands_requests_apart(&self) -> bool {
+                self.apart
+            }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let push = crate::push_build::build_push_literal("a/1", b"v")
+            .expect("a literal put")
+            .encode_to_vec();
+        let seven = crate::request_build::laid_out::literal(7, "a/2");
+        let eight = crate::request_build::laid_out::literal(8, "a/3");
+        // A reliable `Frame` head at `sn`.
+        let head = |sn: u8| [T_MID_FRAME | FLAG_T_FRAME_R, sn];
+        let between = [&head(1)[..], &push, &seven, &push].concat();
+        let two = [&head(1)[..], &seven, &eight].concat();
+        let last = [&head(1)[..], &seven, &head(2)[..], &push].concat();
+        // Each lend of `datagram` over one transport to a host of `(apart, leaves)`: what the
+        // host was told, the Requests it was handed, and whether the link is to keep the datagram.
+        let lends = |datagram: &[u8], kept: bool, hosts: &[(bool, bool)]| {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions, OPEN);
+            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+            let transport =
+                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                    slot.write(())
+                })
+                .expect("built");
+            hosts
+                .iter()
+                .map(|&(apart, leaves)| {
+                    let mut host = Apart {
+                        apart,
+                        leaves,
+                        told: Vec::new(),
+                        requests: Vec::new(),
+                    };
+                    let mut turn = transport.input_at(0);
+                    turn.datagram(
+                        crate::drive::LentDatagram::bytes(datagram).kept_by_link(kept),
+                        &mut engine,
+                        &*actions,
+                        actions.kernel_peer(),
+                        &mut host,
+                    );
+                    (host.told, host.requests, turn.resumes_datagram())
+                })
+                .collect::<Vec<_>>()
+        };
+        for kept in [true, false] {
+            assert_eq!(
+                lends(&between, kept, &[(true, false)]),
+                [(
+                    alloc::vec![
+                        Record(RecordKind::Push),
+                        Record(RecordKind::Request),
+                        End,
+                        Record(RecordKind::Push),
+                        End
+                    ],
+                    alloc::vec![seven.clone()],
+                    false
+                )],
+                "a Request between two Pushes is lent after the walk's end, kept {kept}"
+            );
+        }
+        assert_eq!(
+            lends(&two, true, &[(true, false)]),
+            [(
+                alloc::vec![
+                    Record(RecordKind::Request),
+                    End,
+                    Record(RecordKind::Request),
+                    End
+                ],
+                alloc::vec![seven.clone(), eight.clone()],
+                false
+            )],
+            "two Requests in a row are each lent, in order"
+        );
+        assert_eq!(
+            lends(&last, true, &[(true, false)]),
+            [(
+                alloc::vec![
+                    Record(RecordKind::Request),
+                    End,
+                    Record(RecordKind::Push),
+                    End
+                ],
+                alloc::vec![seven.clone()],
+                false
+            )],
+            "the Frame after a lent Request is admitted and walked"
+        );
+        assert_eq!(
+            lends(&between, true, &[(true, true), (true, false)]),
+            [
+                (
+                    alloc::vec![Record(RecordKind::Push), End],
+                    alloc::vec![],
+                    true
+                ),
+                (
+                    alloc::vec![
+                        Record(RecordKind::Request),
+                        End,
+                        Record(RecordKind::Push),
+                        End
+                    ],
+                    alloc::vec![seven.clone()],
+                    false
+                ),
+            ],
+            "a Request left in a kept datagram is lent on the step that takes it"
+        );
+        assert_eq!(
+            lends(&between, false, &[(true, true)]),
+            [(
+                alloc::vec![
+                    Record(RecordKind::Push),
+                    Record(RecordKind::Request),
+                    End,
+                    Record(RecordKind::Push),
+                    End
+                ],
+                alloc::vec![seven.clone()],
+                false
+            )],
+            "a Request of a datagram the link lets go of is lent whatever the host leaves"
+        );
+        assert_eq!(
+            lends(&between, true, &[(false, false)]),
+            [(
+                alloc::vec![
+                    Record(RecordKind::Push),
+                    Record(RecordKind::Request),
+                    Record(RecordKind::Push),
+                    End
+                ],
+                alloc::vec![seven.clone()],
+                false
+            )],
+            "CONTROL: a host that hands none apart is handed the three within one walk"
+        );
+    }
+
     /// A read of a compressed batch its link keeps stops where the session's sink takes no further
     /// record and reads on from there when the link lends the same datagram again, as a bare
     /// batch's read does: of a batch of two KeepAlives, a session that closes on the first takes
@@ -13428,7 +13643,7 @@ mod group_tx_tests {
                     #[cfg(feature = "transport-lowlatency")]
                     lean: false,
                 },
-                FrameEmit {
+                &mut FrameEmit {
                     class: crate::transport_tx::FrameClass::Reliable,
                     deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
@@ -13684,7 +13899,7 @@ mod conduit_sender_mark {
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
-            FrameEmit {
+            &mut FrameEmit {
                 class: FrameClass::Reliable,
                 deadline: PushDeadline::new(false, &params().tx_queue),
                 worst_case_payload: 2,
@@ -18057,7 +18272,7 @@ mod ring_lend {
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
-            FrameEmit {
+            &mut FrameEmit {
                 class: crate::transport_tx::FrameClass::of(
                     crate::reliability::Reliability::from_reliable_bool(reliable),
                 ),

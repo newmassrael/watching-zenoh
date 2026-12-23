@@ -4,30 +4,30 @@
 # The Windows package of the pico C ABI library for one width and one form, built and then tested
 # from its own zip (scripts/lib/pico_windows_package.py --build, then --test). The Platform
 # workflow's `package-windows` job (every night), ci.yml's `pico-dll-windows` (every push) and the
-# release workflow's `windows-packages` job all run it, so a package a release attaches is made and
+# release workflow's `windows-packages` job all run it, so a package that workflow attaches is made and
 # tested by the steps a push and the night read.
 # The caller checks the repository out first, with its submodules (a local action is read from the
 # checkout), and uploads `outputs.directory`, which holds the zip and its `.zip.sha256`, and
 # `outputs.symbols`, the symbols of the package's DLLs kept apart from it.
 #
-# The release profile is fixed here, not an input: the package a release ships is the one the Platform
-# lane tests. `arm` chooses which of the two a release ships (pico_windows_package.py RELEASE_PROFILES):
+# The host profile is fixed here, not an input: the package built here is the one the Platform
+# lane tests. `arm` chooses which of the two host profiles is built (pico_windows_package.py RELEASE_PROFILES):
 # the library of zenoh-pico's multi-threaded arm (`host-peer-ext-admin`), or of its single-threaded
 # one (`host-peer-ext-admin-st`), each a package of its own since the two arms give a program's types
 # other sizes. `profile` builds another registered profile in its place (`--profile`), in the arm
 # that profile is: ci.yml's push builds `host-peer-all` and `host-peer-all-st`, every extension of
-# the pico ABI on, the superset whatever subset a shipping repository turns on is built from; a
-# release never names it (`--release` holds a release to RELEASE_PROFILES). `preset` builds an original's own default build in wz in its place (`--preset`), the
+# the pico ABI on, the superset whatever subset a repository that pins wz turns on is built from; a
+# package set never names it (`--release` holds a package set to RELEASE_PROFILES). `preset` builds an original's own default build in wz in its place (`--preset`), the
 # package the performance matrix on Windows measures (docs/pico-perf-matrix.md section 6), which no
-# release carries; the release workflow never names it. `with` adds features to that preset
+# host profile's package carries; the release workflow never names it. `with` adds features to that preset
 # (`--with`): the preset with `udp-listen` is the build the matrix runs arm W's udp cells on, since the
 # preset has no udp/ listener (docs/pico-perf-matrix.md sections 1 and 6). Composite steps take no
 # `timeout-minutes`, so the caller's job timeout bounds the build.
 #
 # The DLL is the C library without `std` (docs/size/win-budget/std-heap.md, S1), over the system's own
-# calls (`os-host`), the only form it has and the one a release ships (owner, 2026-11-23,
+# calls (`os-host`), the only form it has and the package form (owner, 2026-11-23,
 # docs/c-abi-engine-and-memory.md E7). The sizes the Platform lane reads from a package (the size
-# gate's client, and the release DLL under zenoh-pico built as the same build) are its job's own
+# gate's client, and the all-doors DLL under zenoh-pico built as the same build) are its job's own
 # steps after the upload, so a package that passed its test is uploaded, and its symbols beside it,
 # even when a size reading of it fails.
 name: pico library Windows package
@@ -40,15 +40,15 @@ inputs:
     description: The form of the library (`single` or `split`), as `pico_windows_package.py --form` takes it
     required: true
   arm:
-    description: The threading arm of the release library, `multi-thread` (host-peer-ext-admin) or `single-thread` (host-peer-ext-admin-st); not read for a profile or a preset
+    description: The threading arm of the all-doors library, `multi-thread` (host-peer-ext-admin) or `single-thread` (host-peer-ext-admin-st); not read for a profile or a preset
     required: false
     default: multi-thread
   profile:
-    description: Empty for the release library of `arm`; else a registered profile (`configs/profiles/<ID>.conf`), as `pico_windows_package.py --profile` takes it, built in the arm it is
+    description: Empty for the all-doors library of `arm`; else a registered profile (`configs/profiles/<ID>.conf`), as `pico_windows_package.py --profile` takes it, built in the arm it is
     required: false
     default: ""
   preset:
-    description: Empty for the release profile; an original's name (`zenoh-pico`) for its own default build in wz, as `pico_windows_package.py --preset` takes it
+    description: Empty for the host profile; an original's name (`zenoh-pico`) for its own default build in wz, as `pico_windows_package.py --preset` takes it
     required: false
     default: ""
   with:
@@ -175,8 +175,8 @@ runs:
               ;;
           esac
         fi
-        # The packager ships no licence of its own: the licence is its maker's input, and the packages
-        # these lanes make are the core's own, so they ship the core's.
+        # The packager carries no licence of its own: the licence is its maker's input, and the packages
+        # these lanes make are the core's own, so they carry the core's.
         licensed=(--license-file LICENSE --license-file LICENSE-COMMERCIAL.md --notice-name watching-zenoh
                   --spdx-id "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
                   --copyright "Copyright (c) 2026 newmassrael")
