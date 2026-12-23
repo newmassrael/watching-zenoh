@@ -4052,12 +4052,12 @@ pub(crate) struct Takes {
     /// The looks that found under the session's lock a row whose link may leave a face whose send
     /// place their reading before the lock did not ask, and let go of the lock to take that place
     /// first (`Session::lock_parting`).
-    #[cfg(all(wz_joins_apart, wz_face_places))]
+    #[cfg(all(wz_joins_apart, not(wz_in_place)))]
     pub(crate) parting_retakes: core::sync::atomic::AtomicUsize,
     /// Set by a test: the next reading before the session's lock of the place a look of a row with
     /// a joined link asks reads none, as a reading made before the join would
     /// (`Session::hold_parting`).
-    #[cfg(all(wz_joins_apart, wz_face_places))]
+    #[cfg(all(wz_joins_apart, not(wz_in_place)))]
     pub(crate) parting_unread: core::sync::atomic::AtomicBool,
     /// What a test runs once, on the thread that comes to wait for the session's lock, before the
     /// wait: where a test that holds the lock learns, with no clock, that another thread reached
@@ -17776,13 +17776,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's send lock, waited for: taken before the session's lock and before any wait
-    /// on a face's or a group's send place, at the rank of those places.
+    /// on a face's or a group's send place, at its own rank before theirs (`HoldRank::SendLock`).
     #[cfg(wz_send_lock)]
     #[cfg_attr(all(debug_assertions, feature = "std"), track_caller)]
     fn send_held(&self) -> SendHeld<'_> {
         #[cfg(all(debug_assertions, feature = "std"))]
         let here = SendHere::enter(&self.send_lock);
-        let rank = crate::form::rank_waited(HoldRank::SendPlace).naming(&self.send_lock);
+        let rank = crate::form::rank_waited(HoldRank::SendLock).naming(&self.send_lock);
         SendHeld {
             _guard: self.send_lock.lock(),
             _rank: rank,
@@ -17802,7 +17802,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_held_within(&self, wait_ns: u64) -> Option<SendHeld<'_>> {
         #[cfg(all(debug_assertions, feature = "std"))]
         let here = SendHere::enter(&self.send_lock);
-        let rank = crate::form::rank_waited(HoldRank::SendPlace).naming(&self.send_lock);
+        let rank = crate::form::rank_waited(HoldRank::SendLock).naming(&self.send_lock);
         Some(SendHeld {
             _guard: self.send_lock.try_lock_for(wait_ns)?,
             _rank: rank,
@@ -17847,7 +17847,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let guard = self.send_lock.try_lock()?;
         Some(SendHeld {
             _guard: guard,
-            _rank: crate::form::rank_tried(HoldRank::SendPlace).naming(&self.send_lock),
+            _rank: crate::form::rank_tried(HoldRank::SendLock).naming(&self.send_lock),
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: SendHere::enter(&self.send_lock),
             #[cfg(wz_owes_answers)]

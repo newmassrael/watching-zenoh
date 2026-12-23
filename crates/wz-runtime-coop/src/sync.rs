@@ -1746,11 +1746,12 @@ impl<K: LockKind, X: Send + 'static> wz_session_core::transport_place::Transport
 }
 
 /// The locks a session whose faces are read beside its calls takes, by the one order a thread takes
-/// them in: the session's reader's seat, then a face's read slot, then the face's send place, then
-/// the session's lock. The one reader sits in the seat while it reads, and a read holds
-/// its face's slot, lends the face's place to step its link and waits for the session's lock
-/// inside, so a wait the other way (on a slot under a place or the session's lock, on a place under
-/// the session's lock) is the edge that would close a cycle, and a debug build fails it at once
+/// them in: the session's reader's seat, then a face's read slot, then the session's send lock where
+/// the faces share one, then the face's send place, then the session's lock. The one reader sits
+/// in the seat while it reads, and a read holds its face's slot, lends the face's place to step
+/// its link and waits for the session's lock inside, so a wait the other way (on a slot under a
+/// place or the session's lock, on the send lock under a place, on a place under the session's
+/// lock) is the edge that would close a cycle, and a debug build fails it at once
 /// ([`RankHeld::waited`]). A try waits for nothing, so it closes no cycle and is made under any.
 /// Locks of one rank are taken in an order of their own (the face table's), which is not checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1760,6 +1761,10 @@ pub enum HoldRank {
     Seat,
     /// A face's read slot: what the read holds across its step of the face.
     ReadSlot,
+    /// The session's send lock, where the faces share one: what a send holds across its writes to
+    /// the faces, each face's place taken under it, and the read's own writes take before the
+    /// face's place.
+    SendLock,
     /// A face's send place (`FacePlace`): what a send holds, and the read lends in its step.
     SendPlace,
     /// The session's state lock.
@@ -1768,7 +1773,7 @@ pub enum HoldRank {
 
 /// How many ranks [`HoldRank`] has.
 #[cfg(all(debug_assertions, feature = "std"))]
-const RANKS: usize = 4;
+const RANKS: usize = 5;
 
 /// How many holds of each rank the calling thread is inside, by the rank's place in
 /// [`HoldRank`]: what the lockset check's report names a failed take's holders by, which a build
@@ -2664,6 +2669,7 @@ mod face_place_tests {
         let ranks = [
             HoldRank::Seat,
             HoldRank::ReadSlot,
+            HoldRank::SendLock,
             HoldRank::SendPlace,
             HoldRank::Session,
         ];

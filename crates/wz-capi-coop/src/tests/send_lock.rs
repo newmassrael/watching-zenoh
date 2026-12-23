@@ -139,6 +139,23 @@ fn a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds() {
     );
 }
 
+/// The session's send lock comes before every face's place (`HoldRank::SendLock`): the send lock
+/// waited for under a hold of a place fails a debug build's check of the order at once, before
+/// the wait, as a send that held a place and waited for the send lock would wait for a holder of
+/// that lock that waits for the place. The CONTROL is the same wait under no place, which passes.
+/// Turned red by a send lock marked at the rank of the places or at none.
+#[cfg(all(debug_assertions, feature = "std"))]
+#[test]
+#[should_panic(expected = "a lock is waited on under a lock of a later rank")]
+fn the_send_lock_waited_for_under_a_faces_place_fails_the_order_check() {
+    use wz_runtime_coop::sync::{HoldRank, RankHeld};
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    engine.holding_the_send_lock(|| {});
+    let _place = RankHeld::waited(HoldRank::SendPlace);
+    engine.holding_the_send_lock(|| {});
+}
+
 /// How long a scenario of the send-lock form may run before the test calls it stalled: a guard
 /// against a send lock taken again on its own thread or never let go, never a verdict of speed.
 #[cfg(all(
