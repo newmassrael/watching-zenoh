@@ -12,7 +12,7 @@
 `wz_dissect.h` states it in one sentence: the revision "moves when a SYMBOL or
 the memory rule changes, never when the JSON gains fields". Nothing enforced
 it. Adding a `#[no_mangle] pub extern "C" fn` and leaving the number alone
-compiled, linked, passed every lane, and built a library whose version can no
+compiled, linked, passed every lane, and shipped a library whose version can no
 longer answer the only question a new symbol raises -- does this build have it?
 
 R311y748 nearly did exactly that: the round that added
@@ -27,7 +27,7 @@ this gate ends.
 Neither half is parsed out of source text:
 
   * the SYMBOL SET comes from `nm -D --defined-only` over the release cdylib --
-    the thing a program links against, so `#[no_mangle]` that LTO or a feature
+    the thing a consumer links against, so `#[no_mangle]` that LTO or a feature
     gate removed is absent here too;
   * the REVISION is obtained by LOADING that cdylib and CALLING
     `wz_dissect_abi_version()` through ctypes -- the number a consumer receives,
@@ -160,7 +160,7 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # the call that declares its feed over. Two symbols and ONE revision,
     # because they are one capability: measured, the census of a capture that
     # ends on an unfilled gap differs before and after the feed is declared
-    # over (32 walked records against 94), so a census door added without
+    # over (32 walked records against 94), so a census door shipped without
     # `_end` could not give the answer the container doors give for the same
     # bytes -- which is the property that pair is judged by.
     #
@@ -242,7 +242,7 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # since R311y586 and could not perform.
     "wz_dissect_pcap_fields": 5,
     # R311y856 — the payload seam. The decoders lived in the command line, so
-    # the surface a program LINKS could not decode a payload at all; the
+    # the surface a product LINKS could not decode a payload at all; the
     # diagnostic beside it answers "is this declaration text valid, and if not
     # which line" with no capture, which is the question a UI asks while it is
     # being typed.
@@ -618,7 +618,7 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # R311y887 — the census with the selector AND the limit preset as
     # arguments, which is the shape that stops a `_bounded` twin per document.
     # The three census doors above are kept, not replaced: a published symbol is
-    # one a program links.
+    # one a consumer links.
     "wz_dissect_pcap_census_where_limited": 8,
     "wz_dissect_pcap_summary": 1,
     "wz_dissect_pcap_summary_bounded": 2,

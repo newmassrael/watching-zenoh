@@ -1345,14 +1345,14 @@ def main_events(doc) -> tuple:
     return (*MAIN_EVENTS, "workflow_dispatch")
 
 
-#: The name a run of a pin candidate carries after its workflow's own (`<title> @ <sha>`,
+#: The name a run of a release candidate carries after its workflow's own (`<title> @ <sha>`,
 #: scripts/lib/night_dispatch.py): it is dispatched on main, and judges another commit than main's.
 CANDIDATE_RUN = re.compile(r" @ [0-9a-f]{40}$")
 
 
 def newest_first(by_event) -> list:
     """The runs of every event in one list, newest first, each run once, with no run of a
-    pin candidate: such a run says nothing of main's own soft jobs."""
+    release candidate: such a run says nothing of main's own soft jobs."""
     seen: dict = {}
     for runs in by_event:
         for run in runs:
@@ -1849,11 +1849,11 @@ def _selftest_hosted(say) -> None:
         [r["id"] for r in newest_first([pushes, nights])] == [3, 2, 1],
     )
     say("main runs: a workflow with no scheduled run reads its push runs", newest_first([pushes, []]) == pushes)
-    # Red if a pin candidate's run, dispatched on main to judge another commit, is read as one
+    # Red if a release candidate's run, dispatched on main to judge another commit, is read as one
     # of main's runs, or a run merely named with an @ is dropped.
     candidate = {"id": 4, "created_at": "2026-12-07T10:00:00Z", "display_title": "CI night @ " + "a" * 40}
     named = {"id": 5, "created_at": "2026-12-07T11:00:00Z", "display_title": "CI @ main"}
-    say("main runs: a pin candidate's run is not one of main's",
+    say("main runs: a release candidate's run is not one of main's",
         [r["id"] for r in newest_first([pushes, nights + [candidate, named]])] == [5, 3, 2, 1])
     # Red if a dispatch that narrows its run is read as a main run, or a whole one is not.
     say("main events: a dispatch with no input is a main run",

@@ -79,7 +79,7 @@ than off the row's own say-so.
      session's cookie nonces and signing key PREDICTABLE. It is Zephyr's own
      test generator and Zephyr permits it only for boards whose sole purpose is
      testing. A conf that sets it may belong only to DECLARED or QEMU rows: a
-     BUILT or HARDWARE row that carries it is a board carrying a vulnerability
+     BUILT or HARDWARE row that carries it is a board shipping a vulnerability
      under the name of support.
   9. COMPANIONS. Some boards run more than one image, and a row's image
      does not run without the others: on a T2G chip the M7 core's image runs

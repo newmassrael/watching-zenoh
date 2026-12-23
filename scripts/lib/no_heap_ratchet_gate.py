@@ -40,7 +40,7 @@ warm-up left out, so its `grown` is 0 by construction and its `allocs` hold what
 It is built in each of zenoh-pico's threading arms, and reads families of its own in each (a family
 whose macro ends in `_MT` is one of the multi-threaded arm). Its lines are a second reading;
 `--check` and `--fill` read every reading they are given as one. The package test of a Windows
-package runs the same program against the package DLL, counting in the slots of the DLL's import
+package runs the same program against the release DLL, counting in the slots of the DLL's import
 address table, and judges its arm's families alone (`--check --arm`).
 
 ## Why the least window
@@ -101,7 +101,7 @@ and 0 only when every row was judged and held.
                          judge the C program's families of that arm alone: the reading of
                          one Windows package (pico_windows_package.py --test), whose library
                          is one arm
-    --release-form=ARGS  fail when the cargo arguments a host profile resolved to (the first
+    --release-form=ARGS  fail when the cargo arguments a release profile resolved to (the first
                          line of `wz_config.py --resolve-build`) name the on-use form, before the
                          lane builds it (docs/size/steps/heap-native.md, 9.2); given with
                          `=`, since the arguments begin with `--`
@@ -425,8 +425,8 @@ ON_USE_FEATURE = "tables-on-use"
 
 
 def release_form_findings(cargo_args: str) -> list[str]:
-    """What is wrong with `cargo_args`, the cargo arguments a host profile resolved to, as
-    the package's no-heap form: a feature list that names the on-use form, by itself or through a
+    """What is wrong with `cargo_args`, the cargo arguments a release profile resolved to, as
+    the release's no-heap form: a feature list that names the on-use form, by itself or through a
     dependency (`abi/tables-on-use`). A profile that lost its `at-open` line resolves so from the
     zenoh-pico defconfig it is merged onto."""
     words = cargo_args.split()
@@ -439,7 +439,7 @@ def release_form_findings(cargo_args: str) -> list[str]:
     named = [f for f in features if f.rsplit("/", 1)[-1] == ON_USE_FEATURE]
     if not named:
         return []
-    return [f"the package form resolved to on-use: its cargo arguments name `{named[0]}`, whose "
+    return [f"the release form resolved to on-use: its cargo arguments name `{named[0]}`, whose "
             f"tables take their memory after the open; the profile states "
             f"CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y over its base"]
 
@@ -948,7 +948,7 @@ def selftest() -> int:
     assert status == 0, f"a table with capabilities read without a profile failed: {shown}"
     cases += 1
 
-    # A host profile's arguments that name the on-use form are refused, by itself or through a
+    # A release profile's arguments that name the on-use form are refused, by itself or through a
     # dependency, in either spelling of the flag; the at-open form's, and a feature that only
     # begins with the name, are not.
     at_open = "--no-default-features --features os-host,link-udp,peer,multi-thread"
@@ -974,7 +974,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--fill", type=Path, nargs="+", metavar="READING",
                       help="print the rows the readings write")
     mode.add_argument("--release-form", metavar="ARGS",
-                      help="refuse a host profile's resolved cargo arguments of the on-use form")
+                      help="refuse a release profile's resolved cargo arguments of the on-use form")
     ap.add_argument("--table", type=Path, default=ROOT / TABLE)
     ap.add_argument("--profile", type=Path, metavar="PROFILE",
                     help="with --check: every capability this profile turns on is held by a row")

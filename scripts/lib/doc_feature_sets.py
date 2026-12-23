@@ -139,7 +139,7 @@ ALL_TARGETS = "--all-targets"
 # The cargo target selectors a set may narrow its targets to.
 TARGET_SELECTORS = (ALL_TARGETS, "--lib", "--bins", "--tests", "--examples", "--benches")
 # The selectors that build a target in test mode, so `cargo test --list` lists what they build.
-# `--lib`, `--bins` and `--examples` build a target as it is packaged, with no test compiled in it.
+# `--lib`, `--bins` and `--examples` build a target as it ships, with no test compiled in it.
 TEST_SELECTORS = ("--tests", "--benches")
 # The cargo targets `cargo doc` documents.
 DOCUMENTED_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin"}
