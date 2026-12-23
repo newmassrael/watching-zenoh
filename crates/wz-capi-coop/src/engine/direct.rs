@@ -1210,17 +1210,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 return;
             };
-            let _ = wz_session_core::network_message::lend_kept_request(
+            let walk = wz_session_core::driver_loop::LentWalk::kept(
                 lent.wire,
                 lent.key,
                 lent.reliable,
                 lent.priority,
-                |record| {
-                    if let Some(held) = engine.live() {
-                        self.request(held, record);
-                    }
-                },
             );
+            let _ = self.lend_request(walk);
             drop(lent);
             if let Some(to) = self.records.refused.take() {
                 self.keep_refused(to);
@@ -2637,10 +2633,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owes_unkept()
     }
 
-    /// A link's Request is lent once the walk of its frame has returned
-    /// (`wz_session_core::drive`), so what its queryables and subscribers are called with runs on
-    /// none of the walk's frames. A group's walk lends none apart: it hands its members' Requests
-    /// as it reads them.
+    // Handed to the session's queryables as its read would have handed it, and to nothing else of
+    // a record's arm: its key's note, its judging and its keeping were done as it was first read.
+    #[cfg(wz_owes_answers)]
+    fn kept_request(&mut self, record: InPlaceRecord<'_, '_>) {
+        if let Some(held) = self.engine.live() {
+            self.request(held, &record);
+        }
+    }
+
+    // A session that keeps no Request lends no kept one; without this the default's hand of a record
+    // would be linked for one.
+    #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
+    fn kept_request(&mut self, _record: InPlaceRecord<'_, '_>) {}
+
+    /// A link's Request, and a group member's, is lent once the walk of its frame has returned
+    /// (`wz_session_core::drive`, `wz_session_core::multicast_rx`), so what its queryables and
+    /// subscribers are called with runs on none of the walk's frames.
     #[cfg(any(feature = "queryable", feature = "push"))]
     fn hands_requests_apart(&self) -> bool {
         true
@@ -5259,6 +5268,19 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     }
 }
 
+/// Hold the row `read` to a pump gone before its facts say it holds no link: a wait passes such a
+/// row over (`Session::face_entries`), so a pump still written would leave its link's input, or its
+/// close, until other input came. A debug build's alone.
+#[inline(always)]
+fn holds_no_pump<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+) {
+    debug_assert!(
+        records_of(read).is_none(),
+        "a row's facts say it holds no link only once its pump is gone"
+    );
+}
+
 /// Let go of the group the row `read` holds, with the records its join's walks handed out: its
 /// session, which a leave's walk ended (`Session::leave_group_row`) or which ended before, and
 /// its transport go, and the row's word is taken back. The pump goes before the session's state,
@@ -5586,6 +5608,9 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         #[cfg(wz_place_waits)] placing: Option<&mut DirectPlacing<'_, L, C, Abi>>,
     );
 
+    #[cfg(wz_joins_apart)]
+    fn forget_link(&self, read: &RowRead<L, C, Abi>);
+
     fn let_go(&self, read: &mut RowRead<L, C, Abi>, key: PlaceKey<'_>);
 
     #[cfg(feature = "listen")]
@@ -5770,6 +5795,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         drop_receive(read);
         // No pump reads the link's input from here on, so no wait names it: a face carried over
         // its joined links, or an engine's drop, leaves the wire placed past its pump.
+        holds_no_pump(read);
         self.site.facts().end_wait();
         // A deadline of the pump left behind would have each read's wait end at once while no
         // pump is stepped to move it on.
@@ -5797,12 +5823,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         #[cfg(wz_place_waits)] placing: Option<&mut DirectPlacing<'_, L, C, Abi>>,
     ) {
         self.drop_pump(read);
+        holds_no_pump(read);
         #[cfg(wz_place_waits)]
         if let Some(placing) = placing {
             placing.empty();
             return;
         }
         self.site.empty_under(key);
+    }
+
+    /// Forget what the link was read to be, by the holder of the face's read as the row `read` lets
+    /// the link go, its pump dropped.
+    #[cfg(wz_joins_apart)]
+    fn forget_link(&self, read: &RowRead<L, C, Abi>) {
+        holds_no_pump(read);
+        self.site.facts().forget_link();
     }
 
     /// [`Self::drop_link`] where the session's record of the face is at hand: the record let go of
@@ -5840,7 +5875,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         if self.joined() {
             self.drop_pump(read);
             // Forgotten here, by the read: the payer of the parts may be another thread.
-            self.site.facts().forget_link();
+            self.forget_link(read);
             return;
         }
         self.drop_link(
@@ -8309,7 +8344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 self.face.drop_pump(self.slot);
                 // Forgotten here, by the read: the payer of the parts may be another thread.
-                self.face.site.facts().forget_link();
+                self.face.forget_link(self.slot);
             }
             #[cfg(not(wz_joins_apart))]
             self.face.drop_recorded_link(
@@ -11804,7 +11839,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_joins_apart)]
         if face.joined() {
             face.drop_pump(slot);
-            face.site.facts().forget_link();
+            face.forget_link(slot);
             self.pay_joined(face, core);
             return;
         }
@@ -13749,8 +13784,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
     /// its own, its read slot held as `slot`.
-    // Out of line: the view each kept Request is read into lies in this frame, apart from the
-    // turn's, which every record of the link's input is handed under.
+    // Out of line: the hand of each kept Request lies in this frame, apart from the turn's, which
+    // every record of the link's input is handed under.
     #[cfg(wz_owes_answers)]
     #[inline(never)]
     fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
@@ -17679,11 +17714,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         facts.tell(told);
     }
 
-    /// Have the dial role's facts give no entry to a wait, as those of a row that holds no link a
-    /// pump reads.
+    /// Have the dial role's facts give a wait no entry its link's input ends, as a link that waits
+    /// in a loop of its own tells them where it is placed (`PlacedLink::new`).
     #[cfg(all(test, any(feature = "listen", feature = "group")))]
     pub(crate) fn dial_gives_no_entry(&self) {
-        self.direct.dial().site.facts().forget_link();
+        self.direct.dial().site.facts().tell_wait(None);
     }
 
     /// Ask the dial role's link to end, as a close of it does, and wake no read.

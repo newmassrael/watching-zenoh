@@ -270,8 +270,6 @@ mod owed;
 mod parked;
 #[cfg(wz_owes_answers)]
 pub(crate) use parked::KEPT_REQUEST_BYTES;
-#[cfg(feature = "queryable")]
-pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
 // forms a build lays out at the open. The on-use form counts them in its own tables.
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
@@ -9379,6 +9377,58 @@ unsafe fn finish<Row: wz_session_core::row_callback::LatchedRow<Latch = Latch>>(
         // The row is retired and keeps its slot until its ender gives it back by this place.
         Finish::Last => CallEnd::LetGo(at),
         Finish::Joined => CallEnd::Joined,
+    }
+}
+
+/// A call begun on one row of the one table of entities, in the frame of its maker, with no lock
+/// of the session held: ended as this drops, by its maker's return and by a panic that unwinds out
+/// of the callback alike. A door that catches such a panic leaves the session standing, and its
+/// close waits for every call begun on its rows. The calls of a pin lie in its room, which ends
+/// them the same way (`pinned::CallsLeft`).
+#[cfg(any(feature = "advanced", all(feature = "router", feature = "queryable")))]
+struct EntityInHand<
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    session: &'a Session<L, C, Abi>,
+    call: core::mem::ManuallyDrop<wz_session_core::row_callback::RowCall<EntityLatched<Abi>>>,
+}
+
+#[cfg(any(feature = "advanced", all(feature = "router", feature = "queryable")))]
+impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    EntityInHand<'a, L, C, Abi>
+{
+    /// `call`, begun on a row of `session`'s tables.
+    fn new(
+        session: &'a Session<L, C, Abi>,
+        call: wz_session_core::row_callback::RowCall<EntityLatched<Abi>>,
+    ) -> Self {
+        Self {
+            session,
+            call: core::mem::ManuallyDrop::new(call),
+        }
+    }
+
+    /// The row the call was begun on.
+    fn row(&self) -> &EntityLatched<Abi> {
+        // SAFETY: the row lies where the call began until its last call ended, and this one ends
+        // as this drops.
+        unsafe { self.call.row() }
+    }
+}
+
+#[cfg(any(feature = "advanced", all(feature = "router", feature = "queryable")))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
+    for EntityInHand<'_, L, C, Abi>
+{
+    fn drop(&mut self) {
+        // SAFETY: taken once, here, and not read after.
+        let call = unsafe { core::mem::ManuallyDrop::take(&mut self.call) };
+        // SAFETY: the call was begun on its row and is ended once, with no lock held.
+        let end = unsafe { finish(call) };
+        self.session.entity_call_ended(end);
     }
 }
 
@@ -18730,13 +18780,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         found
     }
 
-    /// Run the callback `call` was begun for on `query`, answered under `generation`, unless its
-    /// queryable was undeclared since. What its replies are built from lies in the query's row
-    /// (`Self::answering`), so a reply by the row the callback is handed is made the same from any
-    /// thread. The caller ends the call.
+    /// Run the callback of the queryable `entity`, a call begun on it, on `query`, answered under
+    /// `generation`, unless the queryable was undeclared since. What its replies are built from
+    /// lies in the query's row (`Self::answering`), so a reply by the row the callback is handed is
+    /// made the same from any thread. The caller ends the call.
     #[cfg(feature = "queryable")]
-    fn ask_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
-        if call.retired() {
+    fn ask_queryable(&self, entity: &EntityLatched<Abi>, query: &QueryRef<'_>, generation: u64) {
+        if entity.retired() {
             return;
         }
         let row = wz_capi_port::QueryRow {
@@ -18746,21 +18796,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A gated publisher's history holds the gate of the query's link closed while it answers,
         // and opens it as it returns (`history_gates`).
         #[cfg(feature = "link-history-gate")]
-        let held = self.history_began(call, generation);
-        call.ask(query, row);
+        let held = self.history_began(entity, generation);
+        query::ask::<Abi>(entity, query, row);
         #[cfg(feature = "link-history-gate")]
         if let Some(held) = held {
             self.history_returned(held);
         }
     }
 
-    /// Hand `query`, one the router handed, to the queryable `call` was begun for
+    /// Hand `query`, one the router handed, to the queryable `entity`, a call begun on it
     /// ([`Self::ask_queryable`]), then end the turn and the hold its call took on the query's Final
     /// ([`Self::answer`]). A peer's query and the session's own get are held by their arrival alone
     /// (`Self::run_peer_queryable`).
     #[cfg(all(feature = "queryable", feature = "router"))]
-    fn run_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
-        self.ask_queryable(call, query, generation);
+    fn run_queryable(&self, entity: &EntityLatched<Abi>, query: &QueryRef<'_>, generation: u64) {
+        self.ask_queryable(entity, query, generation);
         // The router's query is not answered on a link of the session's, so no reply to it holds a
         // link's replies.
         self.answer(generation, query.rid, query::Release::Hold, false);
@@ -25078,14 +25128,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(call) = call else {
             return;
         };
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; only a subscriber's row is begun here (`column_entity`).
-        if let Some(row) = unsafe { call.row() }.samples() {
+        // A row undeclared while the walk held it is let go of by the call that ends last.
+        let call = EntityInHand::new(self, call);
+        // Only a subscriber's row is begun here (`column_entity`).
+        if let Some(row) = call.row().samples() {
             self.walk_turn(row, entry);
         }
-        // A row undeclared while the walk held it is let go of by the call that ends last.
-        // SAFETY: as above; the call ends once, with no lock held.
-        self.entity_call_ended(unsafe { finish(call) });
     }
 
     /// The session's [`SessionApi::keep_query`].

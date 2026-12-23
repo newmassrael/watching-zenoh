@@ -10,7 +10,14 @@ owner = "s2stack-1222"
 # Step 1 of S2, read in the scene at d1a058d6c76 against ab5793386fe: the query's chain 11,800 to
 # 9,800 (walk_lent -960, lend_view -480, row_turn -800, lend_left_request +224, OnUnit +16);
 # session 2's peak 11,800 to 10,312, now the dial's chain (open 10,312, recover 10,136), which
-# S2Q-4 takes; session 1 7,720 unchanged; MT .text +1,456 B, its symbols asked of the measurer.
+# S2Q-4 and S2Q-5 take; session 1 7,720 unchanged; MT .text +1,456 B, its symbols asked of the
+# measurer: +1,426 in named bodies, row_turn -2,393 and the walk -1,539 for hand_kept_of +2,316
+# and keep_request +1,432 out of line (-184 net), the lend's closure and body +1,221, its head
+# +7, the walk's stop +382; S2Q-1b (lend_kept_request's reader) and S2Q-1c (the walk's Request
+# arm) take it back.
+# The landing's verdict at its tip against its merge base: nostd +656, pdef +880, api +1,120,
+# ship +1,240, RAM 0 in each (the coordinator's reading, 2026-12-23). Stated here, not as
+# `measured`: the step lands as its own item, whose landing's record is its measurement.
 # The walk's Request arm stays for a group's walk, a rejoined chain and the lean path (S2Q-1b, S2Q-1c).
 estimate = [-100, 100]
 deletes = [
