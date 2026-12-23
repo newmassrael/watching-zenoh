@@ -43,12 +43,19 @@
 # host's cache directory: `$XDG_CACHE_HOME/wz-verify-store`, else `~/.cache/wz-verify-store`, the
 # way scripts/lib/validate_once.py keeps its passes. A checkout runs the binary kept under the key
 # of its inputs and builds it there first when it is missing. The key is the content of
-# tools/wz-verify, rust-toolchain.toml and .cargo/config.toml as the checkout holds them (staged
-# into a scratch copy of its index, so a change not yet committed is keyed by its content and the
-# checkout's own index is not written), the flags cargo reads from the environment, the machine's
+# tools/wz-verify, rust-toolchain.toml and .cargo/config.toml as the checkout holds them, the flags cargo reads from the environment, the machine's
 # architecture and its C library, which the binary links. That is every input of the release
 # binary (its dep-info lists no file outside tools/wz-verify), so a kept binary is never older
-# than its sources. One key is built by one caller at a time (a lock of the key, where `flock`
+# than its sources.
+#
+# The files keyed are the files built. A call takes the inputs out of the checkout once, into a
+# directory of its own (`take_sources`: through a scratch copy of the index, so a change not yet
+# committed is taken and the checkout's index is not written), and both the key and the build read
+# that directory: the checkout may move to another commit while a build waits for a machine, and a
+# binary of the commit it moved to was once kept under the key of the one before. A binary holds the
+# digest of the sources it was built from and says it (`sources`), and one that does not say the
+# digest of the key is neither kept nor run, so no way an entry can go wrong outlives the call that
+# meets it. One key is built by one caller at a time (a lock of the key, where `flock`
 # is on the machine; another caller of the key waits and runs what the first kept). An entry is
 # written beside its place under a name no other writer has and renamed in, so a caller finds it
 # whole or not at all, with or without the lock: the slots of a build machine share the store
@@ -74,8 +81,9 @@
 #
 # Making a missing entry is a build, and where a build runs is bx's to choose (`[actions.wz-verify]`
 # in bx.toml, a product action of bx RFC 0105). WZ_TOOL_BUILD says how: `bx` runs
-# `bx --action wz-verify`, which makes the binary once for these inputs in the fleet and places it at
-# products/wz-verify, and keeps it in the store; `local` builds it here with cargo.
+# `bx --product wz-verify --at <commit>` of the sources taken (HEAD, or a commit of HEAD's tree with
+# them where they differ, which no ref names), which makes the binary once in the fleet; `local`
+# builds it here with cargo. Either is kept in the store.
 # Unset, it is `bx` where bx is on the machine and this call is neither inside a run bx placed
 # (BX_RUN_SLICE) nor that action itself (BX_ACTION), and `local` otherwise: a hosted runner, a
 # fleet run, the action. A placed binary that does not run here (a C library older than the one it
@@ -136,10 +144,12 @@ STORE_DAYS=7
 #: as used and then starts it, and another slot's pruning must not take it in between.
 STORE_FRESH_MIN=60
 
+# What a build of either package reads: the workspace is loaded whole.
+build_reads=(tools/wz-verify rust-toolchain.toml .cargo/config.toml)
 # The package a call runs and the inputs its build is keyed by, set by its name.
 select_package() {
     package="$1"
-    inputs=(tools/wz-verify rust-toolchain.toml .cargo/config.toml)
+    inputs=("${build_reads[@]}")
     # The manifest it inherits its edition from; not the lock, which names nothing it builds with.
     [[ "$package" != wz-home-path ]] \
         || inputs=(tools/wz-verify/wz-home-path tools/wz-verify/Cargo.toml rust-toolchain.toml .cargo/config.toml)
@@ -157,17 +167,20 @@ store_dir() {
     fi
 }
 
-# The store's entry for the checkout at $tree, printed; nothing when there is no store.
-store_entry() {
-    local store
-    store="$(store_dir)"
-    [[ -n "$store" ]] || return 0
-    if [[ "$store" != /* ]]; then
-        echo "wz-verify.sh: WZ_VERIFY_STORE must be an absolute path, got '$store'" >&2
-        return 2
-    fi
-    # A command substitution does not inherit errexit, so each step's failure is returned here.
-    local index scratch listing key input
+# The directories this call made for itself, removed before it ends or becomes the gate.
+made=()
+drop_made() {
+    local dir
+    for dir in "${made[@]}"; do
+        # What bx places is read-only, its directories too.
+        chmod -R u+w -- "$dir" && rm -rf -- "$dir"
+    done
+    made=()
+}
+
+# The files a build of tools/wz-verify reads, written under <into> as the checkout at $tree holds them.
+take_sources() {
+    local into="$1" index scratch
     index="$(git -C "$tree" rev-parse --path-format=absolute --git-path index)" || return 2
     scratch="$(mktemp "${TMPDIR:-/tmp}/wz-verify-index.XXXXXX")" || return 2
     if [[ -f "$index" ]]; then
@@ -178,29 +191,90 @@ store_entry() {
     # The blobs `add -A` writes name files no commit holds: they land in a scope of the listing
     # (git_tree.py --scratch), never in the repository's objects.
     # shellcheck disable=SC2016  # the script is the inner shell's
-    listing="$(GIT_INDEX_FILE="$scratch" python3 -I "$root/scripts/lib/git_tree.py" --scratch "$tree" -- bash -c '
+    GIT_INDEX_FILE="$scratch" python3 -I "$root/scripts/lib/git_tree.py" --scratch "$tree" -- bash -c '
+        set -euo pipefail
         tree="$1"
-        shift
+        into="$2"
+        shift 2
         for input; do
             if [[ -e "$tree/$input" ]]; then
-                git -C "$tree" add -A -- "$input" || exit 2
+                git -C "$tree" add -A -- "$input"
             else
-                git -C "$tree" rm -r -q --cached --ignore-unmatch -- "$input" || exit 2
+                git -C "$tree" rm -r -q --cached --ignore-unmatch -- "$input"
             fi
         done
-        git -C "$tree" ls-files -s -- "$@"' _ "$tree" "${inputs[@]}")" \
-        || { rm -f -- "$scratch"; return 2; }
+        git -C "$tree" ls-files -z -- "$@" | git -C "$tree" checkout-index -q -z --stdin --prefix="$into/"' \
+        _ "$tree" "$into" "${build_reads[@]}" || { rm -f -- "$scratch"; return 2; }
     rm -f -- "$scratch" "$scratch.lock"
+}
+
+# The digest of $package's inputs in the directory <of>: by content and path alone, so a copy of them
+# in the fleet says what the checkout they came from says.
+sources_digest() (
+    cd -- "$1" || exit 2
+    set -o pipefail
+    held=()
+    for input in "${inputs[@]}"; do [[ ! -e "$input" ]] || held+=("$input"); done
+    ((${#held[@]} > 0)) || { echo "wz-verify.sh: $1 holds no source of $package" >&2; exit 2; }
+    said="$(find "${held[@]}" -path tools/wz-verify/target -prune -o \( -type f -o -type l \) -print0 |
+        LC_ALL=C sort -z | xargs -0 sha256sum -- | sha256sum)" || exit 2
+    printf '%s\n' "${said%% *}"
+)
+
+# The store's entry for a binary of the sources whose digest is <digest>, printed; nothing when there
+# is no store.
+store_entry() {
+    local store key
+    store="$(store_dir)"
+    [[ -n "$store" ]] || return 0
+    if [[ "$store" != /* ]]; then
+        echo "wz-verify.sh: WZ_VERIFY_STORE must be an absolute path, got '$store'" >&2
+        return 2
+    fi
+    # A command substitution does not inherit errexit, so each step's failure is returned here.
     key="$(
         set -o pipefail
         {
-            printf '%s\n' "$listing"
+            printf 'sources %s\n' "$1"
             printf 'machine %s\nlibc %s\n' "$(uname -m)" "$(getconf GNU_LIBC_VERSION 2>/dev/null || echo unknown)"
             env | LC_ALL=C sort | grep -E '^(RUSTC|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_[A-Z_]+|CARGO_PROFILE_[A-Z_]+|CARGO_TARGET_[A-Z0-9_]+_(LINKER|RUSTFLAGS))=' || true
         } | sha256sum
     )" || return 2
     mkdir -p -- "$store" || return 2
     printf '%s/%s\n' "$store" "${key%% *}"
+}
+
+# Whether <binary> runs here and says it was built from the sources whose digest is $sources.
+of_sources() {
+    [[ -x "$1" && "$("$1" sources 2>/dev/null)" == "$sources" ]]
+}
+
+# A commit whose tools/wz-verify and toolchain are the files under <from>, printed: HEAD where they are
+# HEAD's, else one of HEAD's tree with them, which no ref names.
+commit_of() {
+    local from="$1" index git_dir written input
+    git_dir="$(git -C "$tree" rev-parse --absolute-git-dir)" || return 2
+    index="$(mktemp "${TMPDIR:-/tmp}/wz-verify-index.XXXXXX")" || return 2
+    rm -f -- "$index"
+    written="$(
+        export GIT_INDEX_FILE="$index"
+        git -C "$tree" read-tree HEAD || exit 2
+        cd -- "$from" || exit 2
+        for input in "${build_reads[@]}"; do
+            [[ -e "$input" ]] || git --git-dir="$git_dir" --work-tree="$from" ls-files --error-unmatch -- "$input" \
+                >/dev/null 2>&1 || continue
+            git --git-dir="$git_dir" --work-tree="$from" add -A -f -- "$input" || exit 2
+        done
+        git --git-dir="$git_dir" --work-tree="$from" write-tree
+    )" || { rm -f -- "$index"; return 2; }
+    rm -f -- "$index"
+    if [[ "$written" == "$(git -C "$tree" rev-parse 'HEAD^{tree}')" ]]; then
+        git -C "$tree" rev-parse HEAD
+        return
+    fi
+    GIT_AUTHOR_NAME=wz-verify GIT_AUTHOR_EMAIL=wz-verify@invalid GIT_AUTHOR_DATE='@0 +0000' \
+        GIT_COMMITTER_NAME=wz-verify GIT_COMMITTER_EMAIL=wz-verify@invalid GIT_COMMITTER_DATE='@0 +0000' \
+        git -C "$tree" commit-tree "$written" -m "the sources of a gate binary"
 }
 
 # Drop what the store no longer keeps: past the $STORE_KEEP entries used last, and any not used
@@ -229,16 +303,23 @@ prune_store() {
 
 # Put <binary> in the store as <entry>, whole or not at all. The name written first is this
 # writer's alone (mktemp), not its process number: two slots have process numbers of their own.
+# What is judged by `of_sources` is the copy that is kept.
 keep_entry() {
     local from="$1" to="$2" part
     part="$(mktemp -- "$to.XXXXXXXX")"
     cp -- "$from" "$part" || { rm -f -- "$part"; return 1; }
     # mktemp's file is its owner's to read; a kept binary is run.
     chmod 755 -- "$part"
+    if ! of_sources "$part"; then
+        echo "wz-verify.sh: the binary made is not kept: it does not say it is of $sources. Another" \
+            "checkout's sources, or a C library older than the one it links" >&2
+        rm -f -- "$part"
+        return 1
+    fi
     mv -f -- "$part" "$to"
 }
 
-# Make <entry> when the store lacks it: one caller of a key makes it (`make_binary`, which leaves
+# Make <entry> when the store lacks it, or holds there a binary of other sources: one caller of a key makes it (`make_binary`, which leaves
 # what it made at $binary) and the others wait. The build runs without the lock's descriptor, so a
 # process it leaves behind does not hold the key.
 make_entry() {
@@ -248,9 +329,9 @@ make_entry() {
         flock 9
     fi
     # Another caller of the key may have kept it while this one waited.
-    if [[ ! -x "$to" ]]; then
-        make_binary 9>&-
-        keep_entry "$binary" "$to"
+    if ! of_sources "$to"; then
+        make_binary 9>&- || return 1
+        keep_entry "$binary" "$to" || return 1
         prune_store "${to%/*}"
     fi
     exec 9>&-
@@ -279,48 +360,80 @@ store_selftest() {
     git -C "$tree" -c core.hooksPath=/dev/null -c user.name=selftest -c user.email=selftest@invalid \
         commit -q -m fixture
     export WZ_VERIFY_STORE="$fixture/store"
-    a="$(store_entry)"
-    b="$(store_entry)"
+    # The entry of the checkout as it is now.
+    entry_now() (
+        dir="$(mktemp -d "$fixture/taken.XXXXXX")" && take_sources "$dir" && store_entry "$(sources_digest "$dir")"
+    )
+    a="$(entry_now)"
+    b="$(entry_now)"
     # Red when the key moves with nothing changed, or lies outside the store.
     expect "one content is one key" test "$a" = "$b"
     expect "the key is an entry of the store" test "${a%/*}" = "$fixture/store"
     printf 'x\n' >>"$tree/other.txt"
-    expect "a file that is no input of the build does not move the key" test "$(store_entry)" = "$a"
+    expect "a file that is no input of the build does not move the key" test "$(entry_now)" = "$a"
     select_package wz-home-path
-    p="$(store_entry)"
+    p="$(entry_now)"
     printf '// edit\n' >>"$tree/tools/wz-verify/src/main.rs"
     whole="$(git -C "$tree" count-objects)"
-    q="$(store_entry)"
+    q="$(entry_now)"
     # Red when the key's `add -A` writes the edited input's blob into the repository's objects.
     expect "the key of an edited input writes nothing into the repository" \
         test "$(git -C "$tree" count-objects)" = "$whole"
     # Red when a push waits for a build that another gate's change asks for.
     expect "a gate's change does not move the key of the push hook's binary" test "$p" = "$q"
     printf '// edit\n' >>"$tree/tools/wz-verify/wz-home-path/lib.rs"
-    expect "a change of its own rule does" test "$(store_entry)" != "$p"
+    expect "a change of its own rule does" test "$(entry_now)" != "$p"
     git -C "$tree" checkout -q -- tools/wz-verify/wz-home-path/lib.rs
     select_package wz-verify
     expect "the push hook's binary is another entry than the gates'" test "$p" != "$a"
-    c="$(store_entry)"
+    c="$(entry_now)"
     # Red when a change not yet committed shares the committed content's binary.
     expect "a change of a source not yet committed is another key" test "$c" != "$a"
     expect "keying leaves the checkout's index as it was" test -z "$(git -C "$tree" diff --cached --name-only)"
     git -C "$tree" checkout -q -- tools/wz-verify/src/main.rs
     printf 'fn f() {}\n' >"$tree/tools/wz-verify/src/new.rs"
-    d="$(store_entry)"
+    d="$(entry_now)"
     expect "a new source not yet added is another key" test "$d" != "$a"
     rm -f -- "$tree/tools/wz-verify/src/new.rs"
-    e="$(RUSTFLAGS=-Cdebuginfo=1 store_entry)"
+    e="$(RUSTFLAGS=-Cdebuginfo=1 entry_now)"
     expect "the flags cargo reads are in the key" test "$e" != "$a"
-    expect "CONTROL: the committed content keys as it did" test "$(store_entry)" = "$a"
+    expect "CONTROL: the committed content keys as it did" test "$(entry_now)" = "$a"
+
+    # The sources taken, and then the checkout moved to others before anything is built.
+    local taken="$fixture/taken" committed edited plain
+    mkdir "$taken" "$taken.edited" "$fixture/copy"
+    take_sources "$taken"
+    sources="$(sources_digest "$taken")"
+    committed="$(git -C "$tree" rev-parse HEAD)"
+    expect "the commit of sources that are HEAD's is HEAD" test "$(commit_of "$taken")" = "$committed"
+    printf '// edit\n' >>"$tree/tools/wz-verify/src/main.rs"
+    printf 'fn g() {}\n' >"$tree/tools/wz-verify/src/added.rs"
+    rm -f -- "$tree/rust-toolchain.toml"
+    take_sources "$taken.edited"
+    git -C "$tree" checkout -q -- . && rm -f -- "$tree/tools/wz-verify/src/added.rs"
+    edited="$(commit_of "$taken.edited")"
+    git -C "$tree" archive "$edited" | tar -C "$fixture/copy" -xf -
+    # Red when what is built is read from the checkout again and not from what was keyed.
+    expect "a build is of the sources keyed, wherever the checkout has moved since" \
+        test "$(sources_digest "$fixture/copy")" = "$(sources_digest "$taken.edited")"
+    expect "which are not the ones it moved to" test "$(sources_digest "$fixture/copy")" != "$sources"
+    expect "and the rest of the commit is HEAD's" test "$(cat "$fixture/copy/other.txt")" = other
+    plain="$(sources_digest "$tree")"
+    mkdir -p "$tree/tools/wz-verify/target"
+    printf 'x\n' >"$tree/tools/wz-verify/target/built"
+    expect "a copy with no git says the digest its checkout says, and what is built there is no source" \
+        test "$plain $(sources_digest "$tree")" = "$sources $sources"
+    rm -rf -- "$tree/tools/wz-verify/target"
 
     local store="$fixture/store" i now
     # What a slow writer has written so far is read off the store: its file holds the first half.
     half_written() {
         until [[ -n "$(find "$store" -type f ! -name '*.lock' -size +0)" ]]; do sleep 0.02; done
     }
-    whole=$'#!/bin/sh\necho first half\necho second half\n'
-    other=$'#!/bin/sh\necho another build\n'
+    sources=fixture-sources
+    names=$'#!/bin/sh\n[ "$1" != sources ] || { echo fixture-sources; exit; }\n'
+    whole="$names"$'echo first half\necho second half\n'
+    other="$names"$'echo another build\n'
     rm -rf -- "$store"
     mkdir -p "$store"
     mkfifo "$fixture/slow"
@@ -348,6 +461,19 @@ store_selftest() {
     wait "$second"
     expect "two callers of one key build it once" test "$(cat "$fixture/builds")" = built
     expect "and what is kept is whole and runs" test "$("$store/$(printf '%064x' 1)" | tr '\n' ' ')" = "first half second half "
+
+    # A binary of other sources: what another checkout's build, or a cargo that took a source for
+    # built, leaves. Red when a kept binary is run, or a made one kept, without asking what it is of.
+    printf '%s' "${other/echo fixture-sources/echo other-sources}" >"$fixture/stranger"
+    chmod 755 "$fixture/stranger"
+    cp -- "$fixture/stranger" "$store/$(printf '%064x' 3)"
+    make_binary() { binary="$fixture/stranger"; }
+    made_of() { if make_entry "$1" 2>/dev/null; then echo kept; else echo refused; fi; }
+    expect "a binary made of other sources is refused" test "$(made_of "$store/$(printf '%064x' 4)")" = refused
+    expect "and is not in the store" test ! -e "$store/$(printf '%064x' 4)"
+    make_binary() { binary="$fixture/other"; }
+    expect "an entry that is of other sources is made again" test "$(made_of "$store/$(printf '%064x' 3)")" = kept
+    expect "and is then of the ones asked for" of_sources "$store/$(printf '%064x' 3)"
 
     # Two writers of one key at once, as on a host with no flock: both are this shell's, so a name
     # made of the process number would be one name. Red when one writes into the other's copy.
@@ -407,6 +533,8 @@ fi
 tree="$(cd "$root" && pwd -P)"
 top="$(git -C "$tree" rev-parse --show-toplevel 2>/dev/null || true)"
 entry=""
+sources=""
+from=""
 if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
     wz_artifact_root_init "$root" || exit 2
     target="$(wz_artifact_dir "$root/tools/wz-verify")/target"
@@ -417,7 +545,18 @@ if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
         shift
     fi
     # The action's run reads nothing outside its copy: bx keeps what it makes by its own key.
-    [[ "$mode" == product ]] || entry="$(store_entry)"
+    from="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-sources.XXXXXX")"
+    made+=("$from")
+    trap drop_made EXIT
+    if [[ "$mode" == product ]]; then
+        for input in "${build_reads[@]}"; do
+            [[ ! -e "$root/$input" ]] || tar -C "$root" --exclude=tools/wz-verify/target -cf - "$input" | tar -C "$from" -xf -
+        done
+    else
+        take_sources "$from"
+    fi
+    sources="$(sources_digest "$from")"
+    [[ "$mode" == product ]] || entry="$(store_entry "$sources")"
 else
     checkout="${WZ_VERIFY_BUILD_CHECKOUT:-}"
     if [[ "$checkout" != /* || ! -f "$checkout/tools/wz-verify/Cargo.toml" ]]; then
@@ -446,7 +585,7 @@ if [[ "$mode" == entry ]]; then
     exit 0
 fi
 
-if ((kept_only)) && [[ -z "$entry" || ! -x "$entry" ]]; then
+if ((kept_only)) && { [[ -z "$entry" ]] || ! of_sources "$entry"; }; then
     echo "wz-verify.sh: no binary of this checkout's tools/wz-verify is kept, so \`$*\` was not asked;" \
         "the lane that runs the gates judges it (\`bash scripts/wz-verify.sh --build\` makes one)" >&2
     exit 0
@@ -471,6 +610,20 @@ build_here() {
         ;;
     esac
 }
+# Build $from. It is copied to one place beside the target directory, so cargo builds again only what
+# differs from the build before it, and copied under the target directory's lock: cargo judges a source
+# by its time, and one written before another caller's build ended would read as built.
+build_sources() {
+    local at="$target/sources"
+    mkdir -p -- "$target"
+    if command -v flock >/dev/null 2>&1; then
+        exec 7>"$target/sources.lock"
+        flock 7
+    fi
+    rm -rf -- "$at"
+    cp -R -- "$from" "$at"
+    (cd "$at" && root="$at" && export WZ_VERIFY_SOURCES="$sources" && build_here 7>&-)
+}
 bx_bin() {
     command -v bx || { [[ -x "${HOME:-}/.local/bin/bx" ]] && printf '%s\n' "$HOME/.local/bin/bx"; }
 }
@@ -491,32 +644,25 @@ tool_build() {
         ;;
     esac
 }
-# Make the binary through bx and point `binary` at it.
+# Make the binary of $from through bx and point `binary` at it.
 build_by_bx() {
-    local bx placed="$root/products/wz-verify"
+    local bx commit into
     bx="$(bx_bin)" || {
         echo "wz-verify.sh: WZ_TOOL_BUILD=bx and no bx on PATH or at ~/.local/bin/bx" >&2
         return 1
     }
-    rm -f -- "$placed"
-    if ! (cd "$root" && "$bx" --action wz-verify); then
-        echo "wz-verify.sh: bx --action wz-verify did not make the binary (the lines above say why);" \
-            "WZ_TOOL_BUILD=local builds it on this machine" >&2
+    commit="$(commit_of "$from")" || return 1
+    into="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-placed.XXXXXX")" || return 1
+    made+=("$into")
+    if ! (cd "$root" && "$bx" --product wz-verify --at "$commit" --into "$into" >&2); then
+        echo "wz-verify.sh: bx --product wz-verify --at $commit did not make the binary (the lines above say" \
+            "why); WZ_TOOL_BUILD=local builds it on this machine" >&2
         return 1
     fi
-    if [[ ! -x "$placed" ]]; then
-        echo "wz-verify.sh: bx --action wz-verify placed nothing at $placed" >&2
-        return 1
-    fi
-    if ! "$placed" --help >/dev/null 2>&1; then
-        echo "wz-verify.sh: the binary bx made does not run on this machine ($placed --help failed;" \
-            "a C library older than the one it links?); nothing was kept" >&2
-        return 1
-    fi
-    binary="$placed"
+    binary="$into/products/wz-verify"
 }
 if [[ "$mode" == product ]]; then
-    build_here
+    build_sources
     mkdir -p -- "$(dirname -- "$product_out")"
     cp -- "$binary" "$product_out"
     exit 0
@@ -525,7 +671,7 @@ fi
 [[ -z "$entry" ]] || touch -c -- "$entry"
 if [[ -z "$entry" ]]; then
     build_here
-elif [[ ! -x "$entry" ]]; then
+elif ! of_sources "$entry"; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.
     [[ "$package" != wz-verify ]] || how="$(tool_build)"
@@ -533,12 +679,14 @@ elif [[ ! -x "$entry" ]]; then
         if [[ "$how" == bx ]]; then
             build_by_bx
         else
-            build_here
+            build_sources
         fi
     }
     make_entry "$entry"
 fi
 [[ -z "$entry" ]] || binary="$entry"
+drop_made
+exec 7>&-
 [[ "$mode" == gate ]] || exit 0
 [[ "$package" == wz-verify ]] || exec "$binary" "$@"
 exec "$binary" --root "$tree" "$@"
