@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A sender of the transfer endpoint had to know the node of each receiver, as the pieces of a message are put to one node. A program that knows only the number a receiver is called by could not send: its pieces went to a node of zero, which no link reaches, and the receiver ended as gone. A receiver may now be named with no node. The offer goes on the key, the first node that answers under the number is the receiver's until the message is over, whatever it answers, and the pieces go there. What another node says under that number after is not taken and is counted, and a door of each C ABI reads the count.
+'''
+changes = '''
+- transfer_endpoint: a Receiver's node is optional; the first answer of any kind to the offer says it, until the message is over.
+- A later answer, word on the end or abort of another node moves nothing, is told nothing and is counted.
+- A receiver with no node is refused where the protocol puts the offer to a node or has no answer to it.
+- An answer that takes the transfer and comes from no node known ends the receiver as gone.
+- zext_transfer_endpoint_get_counts and wz_capi_c_transfer_endpoint_get_counts write the count into a struct the program sizes; a zext_transfer_recipient_t whose node is all zero is one not known.
+- wz-capi-c: the module of the bound tests is documented in its own file alone.
+'''
+verification = '''
+- cargo test -p wz-app-schema --features transfer-endpoint --lib transfer_endpoint: 86 passed, 7 of them new.
+- cargo test -p wz-capi-pico --lib transfer_endpoint, with the endpoint and what its binding is made of: 24 passed, the bound sessions of the simulated world among them.
+- cargo test -p wz-capi-c --lib transfer_endpoint, with the endpoint and what its bound tests need: 11 passed.
+- cargo test -p wz-capture --features transfer-endpoint,dissect --lib transfer_endpoint_tests: 5 passed.
+- A test holds a piece to the smaller of the size answered and the sender's own: 1384 answered to an offer of 1380 moves 1380.
+- A test moves two messages of a protocol whose control messages are numbered fields told apart by one value and whose 64-bit id counts in its lower half alone, across the end of that half.
+- cargo clippy --all-targets, warnings denied: wz-app-schema with all features, wz-app-frame, wz-capture, wz-capi-pico and wz-capi-c with the endpoint, wz-capi-c with the endpoint and no unstable API, wz-capi-pico-ext with the endpoint, wz-capi-pico and wz-capi-c in the default form, exit 0.
+- The static gates of a lane pass, abi_register with the two pending records among them.
+- Not run: mutations of the new branches, the size of the four images, and doc_merge_gate, whose finding was read from its source.
+'''
+carry = '''
+- The count is of the endpoint, not of a receiver or a message: a program that has several under way cannot tell whose number was answered twice.
+- A busy or refusing node that answers first holds the receiver until the message is over, so each node of a deployment needs a number of its own; the headers say so.
+- The zenoh-c ABI binds an endpoint to a session in builds with the unstable API alone.
+'''

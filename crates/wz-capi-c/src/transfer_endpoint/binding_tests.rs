@@ -183,10 +183,12 @@ impl End {
 
     /// Send `whole` to the endpoint of `to`, known as 2.
     fn send(&self, whole: &[u8], to: &End) {
-        let recipients = [wz_capi_c_transfer_recipient_t {
-            number: 2,
-            node: to.zid(),
-        }];
+        self.send_to(whole, to.zid());
+    }
+
+    /// Send `whole` to the endpoint known as 2, at `node`.
+    fn send_to(&self, whole: &[u8], node: z_id_t) {
+        let recipients = [wz_capi_c_transfer_recipient_t { number: 2, node }];
         // SAFETY: a live endpoint, the message left as it is until the test ends, and a local
         // list.
         let code = unsafe {
@@ -273,6 +275,19 @@ fn message() -> Vec<u8> {
 /// a put the session took settled as another outcome.
 #[test]
 fn bound_endpoints_move_a_message_over_their_sessions() {
+    a_bound_message_moves(End::zid);
+}
+
+/// The same with a receiver whose node the sender does not say: the answer comes from the node at
+/// the far end of the link, where the pieces are put. Turned red by a sample that does not name
+/// that node, or a zero node put to.
+#[test]
+fn a_bound_sender_learns_its_receiver_s_node() {
+    a_bound_message_moves(|_| z_id_t { id: [0; 16] });
+}
+
+/// A message moves between two bound endpoints, its receiver said to be at `node` of it.
+fn a_bound_message_moves(node: fn(&End) -> z_id_t) {
     let world = World::new();
     // SAFETY: every endpoint is dropped before its session, and every session before the world
     // ends.
@@ -281,7 +296,7 @@ fn bound_endpoints_move_a_message_over_their_sessions() {
         let receiver = End::bound(peer(&world, false, "on"), 2);
         ready(&world, &sender, &receiver);
         let whole = message();
-        sender.send(&whole, &receiver);
+        sender.send_to(&whole, node(&receiver));
         let received = RefCell::new(Vec::new());
         let over = Cell::new(false);
         world.turns_until("the message moved", || {
