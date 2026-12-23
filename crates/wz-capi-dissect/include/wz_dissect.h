@@ -9656,9 +9656,10 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * What the handle remembers is a digest of every row it writes, for ONE
  * declaration text. A different `declarations` text empties it, so ask from 0
  * after changing it. The comparison is of whole rows, and it is made only when
- * it could find something: a capture that only grew (the same message lists,
- * every new message after the last one seen, the same session grouping and
- * capture origin) cannot have moved a row held, because a row is a function of
+ * it could find something: a capture that only grew (the same message lists and
+ * new ones after them, every new message after the last one seen, the same
+ * capture origin, and no session given to a flow that had carried a network
+ * message) cannot have moved a row held, because a row is a function of
  * its own frame and of the capture's PREFIX up to it, and the list is empty
  * without a comparison. Any other state compares every row once, which costs a
  * walk of the whole capture. A FRONT TRIM IS NOT SUCH A STATE for this function (see
@@ -9681,7 +9682,10 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  *     datagram flows), no message decoded after a packet that followed it (a
  *     stream segment held behind a gap). A list trimmed at its FRONT is not a
  *     reason: the walk goes on from the first message it did not see;
- *   - the session grouping and the capture's origin are unchanged;
+ *   - the capture's origin is unchanged, and so is the session of every flow
+ *     that has carried a network message. A session that opens on a flow whose
+ *     messages so far are its handshake's is not a reason, so a peer that
+ *     reconnects costs each time what arrived with it;
  *   - the cursor is not below the one the last document gave
  *     (`window.through_seq`);
  *   - every row has a sequence number;
@@ -9696,8 +9700,8 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * capture grows, and the rows read what it judged.
  * These are the states that make a call walk the whole capture; a ceiling that
  * trims the front is not among them. The node census the grouping comes from is
- * kept the same way, across trims too, and begins again only when a message that
- * arrived names a node (an INIT or a JOIN). Measured on
+ * kept the same way, across trims too, and a message that names a node (an INIT
+ * or a JOIN) costs it that message. Measured on
  * this library's own test population and not on a consumer's capture, with
  * 40,000 messages held: 0.6 ms for a call that continues, 15.7 ms for the walk
  * that starts over.
@@ -10464,8 +10468,15 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  *     that appeared or left in front of another (a stream flow in front of the
  *     datagram flows), a message decoded after a packet that followed it (a
  *     stream segment held behind a gap);
- *   - the session grouping or the capture's origin moved (a message that names a
- *     node, a flow's zenoh word that the selector reads);
+ *   - the capture's origin moved, or a handshake changed the session of a
+ *     message already folded: one that arrives after its flow's traffic, or on
+ *     a list before lists already given a session. A session that opens on a
+ *     flow whose messages so far are its handshake's changes nothing folded and
+ *     is NOT a reason, so a peer that reconnects costs each time what arrived
+ *     with it;
+ *   - the selector has a `zid`, `zids` or `session` term and a message named
+ *     another node or gave a flow its session, or it has a `zenoh` term and a
+ *     flow's zenoh word moved;
  *   - the selector is another one, or a `flow` term in it names a list id the
  *     handle had not numbered;
  *   - what the folds keep that is not a row's (the exchanges still open) is

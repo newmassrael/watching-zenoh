@@ -26,8 +26,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::datagram_tests::{
-    frame_carrying, framed_keepalive, push, sender_space, tcp_packet_on, tcp_packet_reverse,
-    udp_packet,
+    frame_carrying, framed_keepalive, open_datagram, push, sender_space, tcp_packet_on,
+    tcp_packet_reverse, tcp_packet_reverse_on, udp_packet,
 };
 use crate::exchange::tests::{request_query, response_final, response_reply};
 use crate::fields_json::RowCoordinates;
@@ -620,4 +620,249 @@ fn framed(message: &[u8]) -> Vec<u8> {
     let mut out = (message.len() as u16).to_le_bytes().to_vec();
     out.extend_from_slice(message);
     out
+}
+
+/// What a kept memory owes a selector while sessions open one after another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Across {
+    /// It goes on across every one of them: no row's word can move by one.
+    GoesOn,
+    /// It begins again at every one of them: the selector reads the zids.
+    BeginsAgain,
+    /// It may begin again, for a reason that is not the session: the flow's
+    /// zenoh word moved, or the rows and the lists the term picks did.
+    Either,
+}
+
+/// Selectors over each field of the language, and what is owed under them. A
+/// field with no arm here fails the test that walks the language's own list, so
+/// one it gains is asked the question too.
+fn selectors_over(field: &str) -> Vec<(&'static str, Across)> {
+    use Across::{BeginsAgain, Either, GoesOn};
+    match field {
+        "key" => alloc::vec![("key == demo/p", GoesOn), ("key != demo/p", GoesOn)],
+        "dir" => alloc::vec![("dir == b", GoesOn)],
+        "kind" => alloc::vec![("kind == query", GoesOn), ("not kind == put", GoesOn)],
+        "bytes" => alloc::vec![("bytes >= 4", GoesOn)],
+        "time" => alloc::vec![("time >= 100", GoesOn)],
+        "elapsed" => alloc::vec![("elapsed >= 100", GoesOn)],
+        "offset" => alloc::vec![("offset >= 3", GoesOn)],
+        "delay" => alloc::vec![("delay != 1", GoesOn)],
+        // One client's zid whole, a prefix that begins one zid until the second
+        // client and two or more from then on, the node every session shares,
+        // and a zid beside a term that reads none.
+        "zid" => alloc::vec![
+            ("zid == a1a1a1a101", BeginsAgain),
+            ("zid != a1a1a1a101", BeginsAgain),
+            ("zid == a1a1a1a1", BeginsAgain),
+            ("zid == b2b2b2b210", BeginsAgain),
+            ("kind == put or zid == a1a1a1a102", BeginsAgain),
+        ],
+        "zids" => alloc::vec![("zids == a1a1a1a102", BeginsAgain)],
+        "session" => alloc::vec![("session == a1a1a1a101/b2b2b2b210", BeginsAgain)],
+        "replies" => alloc::vec![("replies >= 1", GoesOn)],
+        "errs" => alloc::vec![("errs == 0", GoesOn)],
+        "first_reply" => alloc::vec![("first_reply >= 0", GoesOn)],
+        "completion" => alloc::vec![("completion >= 0", GoesOn)],
+        "closed" => alloc::vec![("closed == no", GoesOn), ("closed == yes", GoesOn)],
+        "value" => alloc::vec![("value == 0x01010101", GoesOn)],
+        // A name an application binds: refused at parse until it is a `zid` term.
+        "node" => Vec::new(),
+        "msg" => alloc::vec![
+            ("msg == Init", GoesOn),
+            ("msg == Open", GoesOn),
+            ("msg != Push", GoesOn),
+        ],
+        "src" => alloc::vec![("src == 10.0.0.1", GoesOn)],
+        "dst" => alloc::vec![("dst == 10.0.0.1", GoesOn)],
+        "addr" => alloc::vec![("addr == 10.0.0.2", GoesOn)],
+        "sport" => alloc::vec![("sport == 40001", GoesOn)],
+        "dport" => alloc::vec![("dport == 7447", GoesOn)],
+        "port" => alloc::vec![("port != 40001", GoesOn)],
+        "link" => alloc::vec![("link == tcp", GoesOn)],
+        "flow" => alloc::vec![("flow == 1", Either), ("flow != 0", Either)],
+        "packet" => alloc::vec![("packet >= 12", GoesOn)],
+        "zenoh" => alloc::vec![("zenoh == yes", Either), ("zenoh == undecided", Either)],
+        "e2e" => alloc::vec![("e2e == none", GoesOn)],
+        "e2e.crc" => alloc::vec![("e2e.crc == ok", GoesOn)],
+        "e2e.counter" => alloc::vec![("e2e.counter == unjudged", GoesOn)],
+        "e2e.timeout" => alloc::vec![("e2e.timeout == ok", GoesOn)],
+        "row" => alloc::vec![("row <= 12", Either)],
+        "iface" => alloc::vec![("iface == eth0", GoesOn)],
+        "iface.all" => alloc::vec![("iface.all != eth0", GoesOn)],
+        other => panic!("the selector field {other} is asked nothing here"),
+    }
+}
+
+/// The connections of one client that comes back under another zid each time,
+/// from another port, to the same node: each one's next sequence numbers.
+#[derive(Default)]
+struct Reconnecting {
+    next: BTreeMap<(u16, bool), u32>,
+}
+
+impl Reconnecting {
+    /// The packets of connection `n`, in the order they are sent: its handshake
+    /// (two INITs and two OPENs), a put, a query answered and closed, and one
+    /// nothing closes.
+    fn connection(n: u8) -> Vec<(bool, Vec<u8>)> {
+        let q = || sender_space(0, Some("demo/q"));
+        let rid = wz_session_core::wire_id::RequestId::from(n) * 2 + 1;
+        alloc::vec![
+            (true, init_wire(&[n + 1, 0xA1, 0xA1, 0xA1, 0xA1])),
+            (false, init_wire(&[0x10, 0xB2, 0xB2, 0xB2, 0xB2])),
+            (true, open_datagram(false)),
+            (false, open_datagram(true)),
+            (
+                true,
+                frame_carrying(&push(sender_space(0, Some("demo/p")), &[n + 1; 4])),
+            ),
+            (true, frame_carrying(&request_query(rid, q()))),
+            (false, frame_carrying(&response_reply(rid, q(), b"ok"))),
+            (false, frame_carrying(&response_final(rid))),
+            (true, frame_carrying(&request_query(rid + 1, q()))),
+        ]
+    }
+
+    fn send(&mut self, g: &mut Growing, n: u8, from_low: bool, message: &[u8]) {
+        let port = 40_000 + u16::from(n);
+        let wire = framed(message);
+        let seq = self.next.entry((port, from_low)).or_insert(0);
+        let packet = if from_low {
+            tcp_packet_on(port, *seq, &wire)
+        } else {
+            tcp_packet_reverse_on(port, *seq, &wire)
+        };
+        *seq += wire.len() as u32;
+        g.raw_at(Some(g.packets as u64 * 7), &packet);
+    }
+}
+
+fn produced(d: &Dissection) -> u64 {
+    d.message_lists().map(|(_, rows)| rows.produced()).sum()
+}
+
+/// A PEER THAT RECONNECTS COSTS WHAT ARRIVED WITH IT, UNDER EVERY TERM OF THE
+/// LANGUAGE THAT DOES NOT READ WHO IT IS. Four connections, each of a new zid,
+/// asked after every packet, under selectors over every field and a path into
+/// the INIT itself: at every step the document is the one a memory that begins
+/// again writes, `revised` included ([`Growing::ask`]), and at the end every row
+/// reads as one asked for the first time. A selector that reads no zid folded
+/// each message once and read every row only on its first call; one that does
+/// began again at every session, because the words of rows already written move.
+#[test]
+fn a_session_that_opens_is_folded_across_unless_the_selector_reads_its_zids() {
+    const SESSIONS: u8 = 4;
+    let into_the_init = crate::field_path::catalog()
+        .into_iter()
+        .filter(|p| p.path.starts_with("Init."))
+        .map(|p| alloc::format!("{} == 9", p.path))
+        .find(|text| Filter::parse(text).is_ok())
+        .expect("a field of the INIT compares with an integer");
+    let selectors: Vec<(String, Across)> = crate::filter::field_names()
+        .into_iter()
+        .flat_map(selectors_over)
+        .map(|(text, across)| (String::from(text), across))
+        .chain([
+            (String::new(), Across::GoesOn),
+            (into_the_init, Across::GoesOn),
+            (String::from("Frame.sn >= 0"), Across::GoesOn),
+        ])
+        .collect();
+    for (selector, across) in &selectors {
+        let mut g = Growing::new(Dissection::new(), selector);
+        let mut wire = Reconnecting::default();
+        let (mut revised, mut refolded) = (0usize, 0u64);
+        for n in 0..SESSIONS {
+            for (i, (from_low, message)) in Reconnecting::connection(n).iter().enumerate() {
+                let before = produced(&g.d);
+                wire.send(&mut g, n, *from_low, message);
+                let arrived = produced(&g.d) - before;
+                assert_eq!(arrived, 1, "connection {n}, message {i}");
+                let (doc, work) = g.ask(&alloc::format!("{selector}: connection {n}, message {i}"));
+                revised += doc.matches("\"was\":").count();
+                refolded += work.fold.messages_folded - arrived;
+            }
+        }
+        let work = g.kept.work();
+        match across {
+            Across::GoesOn => {
+                assert_eq!(work.fold.restarts, 1, "{selector}: {work:?}");
+                assert_eq!(refolded, 0, "{selector}: {work:?}");
+                assert_eq!(work.whole, 1, "{selector}: {work:?}");
+            }
+            Across::BeginsAgain => {
+                assert!(
+                    work.fold.restarts > u64::from(SESSIONS),
+                    "{selector}: {work:?}"
+                );
+            }
+            Across::Either => {}
+        }
+        // ANTI-VACUITY: an INIT is judged before the other end is named, so a
+        // memory that went on under this term would hold a word that moved.
+        if selector == "zid == a1a1a1a101" {
+            assert!(revised > 0, "no written row's word moved");
+        }
+
+        let (kept, _) = g.ask_from(0, &alloc::format!("{selector}: every row"));
+        let window = SelectionWindow {
+            after_seq: 0,
+            through_seq: g.numbering.issued,
+        };
+        let first_asked = selection_since_json_coordinated(
+            &g.d,
+            &g.filter,
+            None,
+            &g.numbering,
+            window,
+            &mut SelectionMemory::default(),
+        );
+        let rows = |doc: &str| {
+            let from = doc.find("\"rows\":").expect("the rows");
+            let to = doc.find(",\"revised\":").expect("the revised rows");
+            String::from(&doc[from..to])
+        };
+        assert_eq!(rows(&kept), rows(&first_asked), "{selector}: every row");
+    }
+}
+
+/// THE FOLD GROWS BY WHAT ARRIVED, however many times the peer has come back: a
+/// call a connection, over forty connections, folds the messages of that
+/// connection and none of the ones before it.
+#[test]
+fn a_call_a_reconnection_folds_the_messages_of_that_connection_alone() {
+    let mut g = Growing::new(Dissection::new(), "msg == Init or kind == put");
+    let mut wire = Reconnecting::default();
+    let mut folded = Vec::new();
+    for n in 0..40u8 {
+        for (from_low, message) in Reconnecting::connection(n) {
+            wire.send(&mut g, n, from_low, &message);
+        }
+        let (doc, work) = g.ask(&alloc::format!("connection {n}"));
+        // The two INITs and the put.
+        assert_eq!(doc.matches("\"selected\":\"yes\"").count(), 3, "{doc}");
+        folded.push((work.fold.restarts, work.fold.messages_folded));
+    }
+    let arrived = Reconnecting::connection(0).len() as u64;
+    let mut want = alloc::vec![(0, arrived); 40];
+    want[0].0 = 1;
+    assert_eq!(folded, want, "(restarts, messages folded) of each call");
+}
+
+/// A SESSION GIVEN TO A LIST THAT CARRIED A RECORD ALREADY begins the planes
+/// again whatever the selector reads: the record was read under no session.
+#[test]
+fn a_handshake_after_a_record_of_its_list_begins_again() {
+    let mut g = Growing::new(Dissection::new(), "msg == Init");
+    let mut wire = Reconnecting::default();
+    let record = frame_carrying(&push(sender_space(0, Some("demo/p")), &[1u8; 4]));
+    wire.send(&mut g, 0, true, &record);
+    g.ask("a record of a session nobody named");
+    let mut restarts = 0;
+    for (from_low, message) in Reconnecting::connection(0).iter().take(2) {
+        wire.send(&mut g, 0, *from_low, message);
+        restarts += g.ask("its handshake, late").1.fold.restarts;
+    }
+    assert_eq!(restarts, 1, "{:?}", g.kept.work());
 }
