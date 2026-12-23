@@ -12774,6 +12774,10 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// that read them already publishes without reading them again (`CoreGuard::letting_go`).
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
+    /// [`Self::publish_verdicts_at`] where the verdicts stand at other inputs: every filter's
+    /// verdict judged and written, and the inputs kept as what they stand at.
+    fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
+
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
     /// key it declares and a local declaration are judged, and on the replies of its own
     /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
@@ -12948,10 +12952,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         unmoved && unasked == self.filters_left_unasked()
     }
 
+    // In line at its callers: most turns of a session find the verdicts where they stand, and pay
+    // the compare alone and not the frame of the body that writes them.
+    #[inline(always)]
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
-        if self.engine.verdicts_at.get() == Some(inputs) {
-            return;
+        if self.engine.verdicts_at.get() != Some(inputs) {
+            self.write_verdicts_at(inputs, published);
         }
+    }
+
+    #[inline(never)]
+    fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
         self.engine.verdicts_at.set(Some(inputs));
         // Published under a hold, the verdicts stand at what this reads, which the let-go after it
         // may read otherwise: it reads its inputs anew and publishes again where they differ.
