@@ -126,6 +126,32 @@ use super::{EngineHalf, EngineState};
 #[cfg(wz_told_at_once)]
 mod at_once;
 
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_told_at_once)
+))]
+std::thread_local! {
+    /// How many declarations' rows this thread read to tell a group (`rows_read_for_groups`).
+    static ROWS_READ_FOR_GROUPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// How many declarations' rows this thread read to tell a group of them.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_told_at_once)
+))]
+pub(crate) fn rows_read_for_groups() -> usize {
+    ROWS_READ_FOR_GROUPS.get()
+}
+
 /// What a turn of a replay leaves of the link it was told over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TurnEnd {
@@ -1036,6 +1062,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 return;
             }
+            #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
+            ROWS_READ_FOR_GROUPS.set(ROWS_READ_FOR_GROUPS.get() + 1);
             let tables = super::tables(&self.app);
             if let Some(delta) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) {
                 // An entity declared on a set is told to the groups its links admit alone.
