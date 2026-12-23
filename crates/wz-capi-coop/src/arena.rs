@@ -629,8 +629,10 @@ const LINK_ROWS: usize = 3 * cfg!(wz_links_lent) as usize;
 const REASSEMBLY_ROWS: usize = !(cfg!(wz_on_use) || cfg!(feature = "grow-with-peers")) as usize;
 /// The receive buffers of the groups the session may join and the transmit rings of their links
 /// (`group`): none where
-/// the tables take their memory on use, whose groups take their own as they are joined.
-const GROUP_BUFFER_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
+/// the tables take their memory on use, whose groups take their own as they are joined, and no
+/// rings where a link's records are its pipeline's, of the heap.
+const GROUP_BUFFER_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize
+    + cfg!(all(feature = "group", wz_links_lent)) as usize;
 /// The rows of the groups the session may join (`group`), laid out at the open
 /// ([`ArenaPlan::lay_group_rows`]): none where the tables take their memory on use, whose table
 /// of groups the open takes of the allocator.
@@ -779,7 +781,7 @@ pub(crate) enum TableRecord {
     #[cfg(feature = "group")]
     GroupReceive,
     /// The transmit rings of the groups' links.
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", wz_links_lent))]
     GroupTransmit,
     /// The udp ports' datagram slots.
     #[cfg(feature = "udp-listen")]
@@ -1634,7 +1636,7 @@ pub struct TransportRows {
     #[cfg(all(feature = "group", not(wz_on_use)))]
     group_rx_at: At,
     /// The transmit rings of the groups' links.
-    #[cfg(all(feature = "group", not(wz_on_use)))]
+    #[cfg(all(feature = "group", wz_links_lent))]
     group_tx_at: At,
     /// The ports' datagram slots, then their peers' rows, then their queue's.
     #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
@@ -1761,7 +1763,7 @@ impl TransportRows {
         cells_at: At::START,
         #[cfg(all(feature = "group", not(wz_on_use)))]
         group_rx_at: At::START,
-        #[cfg(all(feature = "group", not(wz_on_use)))]
+        #[cfg(all(feature = "group", wz_links_lent))]
         group_tx_at: At::START,
         #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
         ports_at: At::START,
@@ -2027,20 +2029,12 @@ impl TransportRows {
 
     /// The length of the transmit ring of the link a group sends through: [`LINK_TX_SLOTS`]
     /// slots.
-    #[cfg(all(feature = "group", any(not(wz_on_use), feature = "memory-rows")))]
+    #[cfg(all(
+        feature = "group",
+        any(wz_links_lent, all(wz_on_use, feature = "memory-rows"))
+    ))]
     const fn group_ring_bytes(&self) -> usize {
         self.group_slot_bytes.saturating_mul(LINK_TX_SLOTS)
-    }
-
-    /// The transmit rings laid out for the groups' links: one for each group, and none where a
-    /// link's records are its pipeline's, of the heap (`BufferSource::group_ring`).
-    #[cfg(all(feature = "group", not(wz_on_use)))]
-    const fn group_rings(&self) -> usize {
-        if cfg!(wz_link_pipeline) {
-            0
-        } else {
-            self.group_rx.0
-        }
     }
 
     /// The cells of the links' table: one for each link the session may hold, where its links
@@ -2107,12 +2101,11 @@ impl TransportRows {
     /// rings of their links: a buffer of the
     /// groups' batch and a ring for each group the plan counts, which a group claims when it is
     /// joined, so a joined group's datagrams are read and framed where the session's memory holds
-    /// them. `None` for a plan that counts no group, which laid no table of them out.
+    /// them; where a link's records are its pipeline's, of the heap, no table of rings but the
+    /// length of their frames (`BufferSource::group_ring`). `None` for a plan that counts no
+    /// group, which laid no table of them out.
     #[cfg(all(feature = "group", not(wz_on_use)))]
-    pub(crate) fn groups_from(
-        &self,
-        laid: &Laid,
-    ) -> Option<(LentByteCells<LinkCellFlag>, LentByteCells<LinkCellFlag>)> {
+    pub(crate) fn groups_from(&self, laid: &Laid) -> <crate::LinkCount as CountKind>::Groups {
         let (buffers, bytes) = self.group_rx;
         (buffers > 0).then(|| {
             (
@@ -2121,11 +2114,14 @@ impl TransportRows {
                     bytes,
                     buffers,
                 ),
+                #[cfg(wz_links_lent)]
                 laid.byte_cells_of(
                     TableRecord::GroupTransmit.of(self.group_tx_at),
                     self.group_ring_bytes(),
-                    self.group_rings(),
+                    buffers,
                 ),
+                #[cfg(wz_link_pipeline)]
+                self.group_slot_bytes,
             )
         })
     }
@@ -2738,7 +2734,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             cells_at: At::START,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_rx_at: At::START,
-            #[cfg(all(feature = "group", not(wz_on_use)))]
+            #[cfg(all(feature = "group", wz_links_lent))]
             group_tx_at: At::START,
             #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
             ports_at: At::START,
@@ -2855,11 +2851,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let (buffers, bytes) = self.transport.group_rx;
             self.transport.group_rx_at =
                 self.put_table(ArenaPart::LinkGroupReceiveBuffers, buffers, bytes);
-            self.transport.group_tx_at = self.put_table(
-                ArenaPart::LinkGroupTransmitSlots,
-                self.transport.group_rings(),
-                self.transport.group_ring_bytes(),
-            );
+            #[cfg(wz_links_lent)]
+            {
+                self.transport.group_tx_at = self.put_table(
+                    ArenaPart::LinkGroupTransmitSlots,
+                    buffers,
+                    self.transport.group_ring_bytes(),
+                );
+            }
         }
         // The slots the udp ports of a session that listens read their datagrams into and hold
         // them in until the links of their peers take them, lent after the groups' buffers

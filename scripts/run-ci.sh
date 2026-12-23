@@ -23856,6 +23856,11 @@ PY
     _runci_leg cooperative-groups-on-the-host-s-sockets -- _runci_guarded_test "M cooperative groups on the host's sockets" \
         cargo test -p wz-capi-coop --features group-host,group-shared-port --lib host_group:: \
         -- --ignored --test-threads=1
+    # The same groups where a link's records are its pipeline's, as the zenoh-c preset builds the
+    # engine: a group's frames are then of the heap, of the length the session states.
+    _runci_leg cooperative-groups-on-the-host-s-sockets-pipeline -- _runci_guarded_test "M cooperative groups on the host's sockets, a link's records its pipeline's" \
+        cargo test -p wz-capi-coop --features group-host,link-pipeline --lib host_group:: \
+        -- --ignored --test-threads=1
     # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
     # `group-destinations`): two links on one port each read their own group's datagram, and a
     # link whose socket also joined another group drops that group's, each judged beside its
