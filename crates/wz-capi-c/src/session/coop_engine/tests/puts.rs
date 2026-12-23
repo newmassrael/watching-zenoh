@@ -874,3 +874,78 @@ fn a_sessions_own_put_reaches_its_own_subscriber_only_under_the_policy() {
         }
     }
 }
+
+/// A put by a key joined to a declared one reaches the subscriber of the whole key and no other: the
+/// peer reads the declaration's id and the bytes of the key past what it covers. Turned red by a
+/// wire key that names the declaration alone, which the peer hands to the shorter key's
+/// subscriber, or a rest cut at another length.
+#[test]
+fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
+    use super::pair::{met, on_key, subscriber_of, undeclare_subscriber};
+    use crate::abi::{z_moved_bytes_t, z_moved_keyexpr_t, z_owned_bytes_t, z_owned_keyexpr_t};
+    use crate::keyexpr::{
+        keyexpr_mapping, z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_join, z_keyexpr_loan,
+    };
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let (world, peer, client) = met(&[], &[]);
+    let heard: &'static Heard = Box::leak(Box::default());
+    let shorter: &'static Heard = Box::leak(Box::default());
+    let whole = subscriber_of(&peer, "wz/coop/head/more/still", heard);
+    let head = subscriber_of(&peer, "wz/coop/head", shorter);
+    // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+    unsafe {
+        let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+        let mut joined: z_owned_keyexpr_t = std::mem::zeroed();
+        on_key("wz/coop/head", |ke| {
+            assert_eq!(
+                z_declare_keyexpr(z_session_loan(&*client), &mut declared, ke),
+                Z_OK
+            );
+        });
+        on_key("more/still", |ke| {
+            assert_eq!(
+                z_keyexpr_join(&mut joined, z_keyexpr_loan(&declared), ke),
+                Z_OK
+            );
+        });
+        let engine = crate::session::session_handle(z_session_loan(&*client))
+            .expect("an open session")
+            .engine_ref();
+        let id = keyexpr_mapping(z_keyexpr_loan(&declared), engine);
+        assert!(id.is_some(), "the declaration binds an id");
+        assert_eq!(
+            keyexpr_mapping(z_keyexpr_loan(&joined), engine),
+            id,
+            "the joined key is named by the declaration"
+        );
+        world.turns_to_rest();
+        let mut payload = payload_of(9);
+        assert_eq!(
+            crate::put::z_put(
+                z_session_loan(&*client),
+                z_keyexpr_loan(&joined),
+                (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                std::ptr::null_mut(),
+            ),
+            Z_OK
+        );
+        world.turns_to_rest();
+        assert_eq!(
+            (heard.samples.load(SeqCst), heard.bytes.load(SeqCst)),
+            (1, 9),
+            "the subscriber of the whole key is handed the put"
+        );
+        assert_eq!(
+            shorter.samples.load(SeqCst),
+            0,
+            "no put named the declared key alone"
+        );
+        for key in [&mut joined, &mut declared] {
+            z_keyexpr_drop((key as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>());
+        }
+    }
+    undeclare_subscriber(whole);
+    undeclare_subscriber(head);
+    world.end([client, peer]);
+}
