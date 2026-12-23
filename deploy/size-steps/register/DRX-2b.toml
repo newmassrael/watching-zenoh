@@ -1,7 +1,9 @@
 title = "a Declare is handed by its kind once: a TokenRoom for a token's record alone"
 design = "docs/size/steps/decl-receive.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "drx-2b-1223"
+change = "Ifed9c97595810f23aa37a21c5d7fa3c640e3eb31"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
