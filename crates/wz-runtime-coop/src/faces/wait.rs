@@ -497,6 +497,51 @@ pub fn gather_faces<I: IntoIterator<Item = RowRead>>(
     put
 }
 
+/// Whether something a look at a session's rows reads was moved since the last look that asked
+/// everything and found nothing, by a writer beside the reader's seat: a step that finds it clear,
+/// with nothing in its links' marks and nothing due, ends without a walk.
+///
+/// A writer writes what it moves, then says so ([`Self::stir`]); a look clears it before it reads
+/// anything ([`Self::begin_look`]). Both are exchanges of the one word, so one of them is first: the
+/// writer's, and the look reads what it wrote; or the look's, and the word stands for the next.
+#[cfg(any(feature = "listen", feature = "group"))]
+pub struct Stirred(crate::atomic::AtomicBool);
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl Stirred {
+    /// Stirred: nothing was asked yet.
+    pub fn new() -> Self {
+        Self(crate::atomic::AtomicBool::new(true))
+    }
+
+    /// Something a look reads was moved, its write made before this call.
+    // An exchange whatever the word holds: one read as set may be the word before a look cleared
+    // it, by a look that read what was moved as it was.
+    #[inline(always)]
+    pub fn stir(&self) {
+        self.0.swap(true, Ordering::AcqRel);
+    }
+
+    /// A look begins: what was moved before is read by it.
+    #[inline(always)]
+    pub fn begin_look(&self) {
+        self.0.swap(false, Ordering::AcqRel);
+    }
+
+    /// Whether something moved since the last look began.
+    #[inline(always)]
+    pub fn is_stirred(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl Default for Stirred {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The bound of a read's wait over `rows`, the session's half put after the faces'
 /// (`LinkSupervisor::put_session_waits`): `most_us` microseconds, at most a look where `look`;
 /// bounded at nothing, a look of no time where the rows name something to look at, so what it

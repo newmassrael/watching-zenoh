@@ -3122,6 +3122,10 @@ pub struct Session<
     /// (`direct::SessionWaits::KEPT`).
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     waits_moved: AtomicBool,
+    /// Whether a due of a row was moved since the last look that found nothing to do
+    /// (`Session::stands_quiet`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    stirred: wz_runtime_coop::faces::Stirred,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
     /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
     #[cfg(wz_leaders)]
@@ -4029,6 +4033,10 @@ pub(crate) struct Takes {
     /// The steps that asked their links' stack what it holds (`direct`, `Session::step_asks`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) links_asked: core::sync::atomic::AtomicUsize,
+    /// How many steps ended with nothing asked of the rows, the last look still standing
+    /// (`Session::stands_quiet`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
     /// The walks of the rows made for their dues alone (`direct`, `Session::rows_due_us`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) dues_walked: core::sync::atomic::AtomicUsize,
@@ -16240,6 +16248,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
             #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).waits_moved).write(AtomicBool::new(false));
+            #[cfg(any(feature = "listen", feature = "group"))]
+            addr_of_mut!((*at).stirred).write(wz_runtime_coop::faces::Stirred::new());
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
@@ -16431,6 +16441,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     returned: _,
                 #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
                     waits_moved: _,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                    stirred: _,
                 #[cfg(wz_leaders)]
                     claim_room: _,
                 #[cfg(wz_owners)]

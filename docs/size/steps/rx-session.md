@@ -571,6 +571,10 @@ The second takes from the put cell to give to the receive cell, and the third ad
 The words are read, and a send pays nothing. A short step grows by a row's 15 for each link that is
 up; the walk it replaces reads more of each.
 
+**What the kept wait added.** d9's count of `6d9d655b2f2`: `pump` +5 a step, in a step that finds
+nothing as in one that turns a row, and `seat_wait` +16 a wait put anew. A short step ends before both. A
+wait is still gathered where a stack cannot tell or a link waits for room, and there the 16 stay.
+
 **The two doors.** `zext_session_step` (50 a step) guards the call, checks the report the program sized
 and finds the session; `step_reported` (42) steps and makes the report, which the first copies out. The
 engine's body has one caller in the library, so the two can be one: the report written where the

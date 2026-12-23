@@ -149,6 +149,8 @@ fn print_the_parts_of_a_sessions_image() {
     engine.push(("returned", offset_of!(Engine, returned)));
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    engine.push(("stirred", offset_of!(Engine, stirred)));
     #[cfg(wz_leaders)]
     engine.push(("claim_room", offset_of!(Engine, claim_room)));
     #[cfg(wz_owners)]

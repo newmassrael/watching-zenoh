@@ -790,6 +790,87 @@ fn a_step_with_nothing_to_do_gathers_no_wait_and_misses_nothing_brought_between_
     }
 }
 
+/// How many of `steps` steps of `session` ended with nothing asked of its rows, and how many asked
+/// its links' stack.
+fn short(session: &Driven, steps: usize) -> [usize; 2] {
+    let takes = &session.engine.takes;
+    let read =
+        || [&takes.quiet_steps, &takes.links_asked].map(|count| count.load(Ordering::SeqCst));
+    let before = read();
+    for _ in 0..steps {
+        let _ = session.step();
+    }
+    let after = read();
+    core::array::from_fn(|at| after[at] - before[at])
+}
+
+/// A step after one that found nothing ends with nothing asked of the rows or of the links' stack,
+/// whether the session dialled or listens, and the one after a put hands the sample out and leaves
+/// what the steps after it end by. The CONTROL is the sample. Turned red by a look kept nowhere, by a
+/// step that asks no mark of its links (`Session::stands_quiet`), whose sample never comes, and by a
+/// turning step that leaves no look.
+#[test]
+fn a_short_step_finds_what_came_since_the_last() {
+    const STEPS: usize = 50;
+    let world = World::new(2, client_config().limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    let _ = (world.subject.step(), world.peers[0].step());
+    for (who, session) in [("listens", &world.subject), ("dialled", &world.peers[0])] {
+        assert_eq!(short(session, STEPS), [STEPS, 0], "{who}: {STEPS} steps");
+    }
+    for sample in 1..=3_u8 {
+        world.peers[usize::from(sample) % 2].put(&[sample]);
+        assert_eq!(short(&world.subject, 1)[0], 0, "a link holds the sample");
+        assert_eq!(
+            heard.lock().unwrap().last(),
+            Some(&sample),
+            "CONTROL: the step hands it out"
+        );
+        assert_eq!(
+            short(&world.subject, STEPS),
+            [STEPS, 0],
+            "the steps after sample {sample}"
+        );
+    }
+}
+
+/// A due a send wrote anew on its link's row, with nothing of the session held, is read by the next
+/// step, which asks everything once, and the steps after it end by that look. Turned red by a step
+/// that reads no due of the rows (`Session::stands_quiet`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "connectivity",
+    not(wz_owners)
+))]
+#[test]
+fn a_short_step_reads_a_due_a_send_brought_forward() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let _heard = world.subscribed();
+    let _ = world.subject.step();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    world.subject.engine.leave_due_words_stale();
+    assert_eq!(short(&world.subject, 1)[0], 0, "a due to be read anew");
+    world.subject.steps_until_not_due("the due to be read");
+    assert_eq!(short(&world.subject, 2), [2, 0], "and it was");
+}
+
+/// A row whose life is made due beside the seat, though it rested, is turned by the next step.
+/// Turned red by a writer of a row's due that leaves it unsaid (`Session::arm_life` without
+/// `Session::stirred`).
+#[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
+#[test]
+fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let _heard = world.subscribed();
+    let _ = world.subject.step();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    world.subject.engine.look_at_the_dial_role_next();
+    let (came, _) = counted(&world.subject, 1);
+    assert!(came[2] > 0, "the step walks the rows");
+}
+
 /// A due that came is served by the step that finds it come, and no step before it walks a row:
 /// steps made a millisecond short of the reported due do nothing, and the one past it turns the
 /// rows. The CONTROL is the due the next report gives, which is later again. Turned red by a step

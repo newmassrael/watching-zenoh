@@ -79,7 +79,7 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
 #[cfg(any(feature = "listen", feature = "group"))]
-pub use wait::{gather_faces, FacesNamed, RowRead};
+pub use wait::{gather_faces, FacesNamed, RowRead, Stirred};
 pub use wait::{
     put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
     WaitedFaces,
@@ -15736,6 +15736,50 @@ mod tests {
         #[should_panic(expected = "the links that stand")]
         fn a_sum_of_the_counts_alone_loses_a_link_placed_as_another_went() {
             the_wait_after_a_ring_names_the_links_that_stand(|_| 0);
+        }
+
+        /// A due is brought forward beside a look that clears the word and reads the due, then says so by
+        /// `stir`: the look read it, or the word stands for the next one.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn a_due_beside_a_look_is_not_lost(stir: fn(&Stirred)) {
+            use crate::atomic::AtomicU32;
+            check(move || {
+                let stirred = Stirred::new();
+                let due = AtomicU32::new(900);
+                let read = scope(|threads| {
+                    threads.spawn(|| {
+                        due.store(100, Ordering::Relaxed);
+                        stir(&stirred);
+                    });
+                    stirred.begin_look();
+                    due.load(Ordering::Relaxed)
+                });
+                assert!(
+                    read == 100 || stirred.is_stirred(),
+                    "a due neither read nor told"
+                );
+            });
+        }
+
+        /// No due brought forward beside a look is lost, in every order of the two threads. Turned red
+        /// by a writer that says so before its write, or by a look that clears the word after it read.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        fn a_due_brought_forward_beside_a_look_is_read_by_it_or_the_next() {
+            a_due_beside_a_look_is_not_lost(Stirred::stir);
+        }
+
+        /// CONTROL of the test above: a writer that leaves a word it finds set alone may have read it
+        /// as it was before the look cleared it, and the search finds the due lost.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        #[should_panic(expected = "a due neither read nor told")]
+        fn a_writer_that_leaves_a_set_word_alone_loses_its_due() {
+            a_due_beside_a_look_is_not_lost(|stirred| {
+                if !stirred.is_stirred() {
+                    stirred.stir();
+                }
+            });
         }
 
         /// Two threads: a send holds a face's place on one while the other, as a holder of the
