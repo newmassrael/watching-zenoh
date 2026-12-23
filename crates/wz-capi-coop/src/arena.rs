@@ -874,6 +874,7 @@ const LINKS_WAKE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_use
 /// buffers. So what a session's first declarations write lies on the pages those start on, and not
 /// on one a table. Only where the block's untouched pages are the system's to keep: a table shorter
 /// than the longest beside it leaves its places past its own bound unused.
+#[cfg(any(test, not(wz_on_use)))]
 pub(crate) const ROWS_BESIDE: bool = cfg!(all(feature = "host-pages", not(wz_on_use)));
 use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 
