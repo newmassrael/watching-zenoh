@@ -3240,6 +3240,63 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
     });
 }
 
+/// A peer's token alone is handed to its entry with room to be lent in, declared or undeclared, and
+/// reaches the liveliness subscriber; a subscriber's declaration and a key's are handed with none.
+/// The CONTROL is the count of the Declares handed. Turned red by a Declare of another kind given
+/// the room, or a token's record given none (`DirectSink::declare`), which tells no subscriber.
+#[cfg(all(feature = "liveliness", feature = "push"))]
+#[test]
+fn a_token_alone_is_handed_with_room_to_be_lent_in() {
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::driver_loop::RecordKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let told = Arc::new(AtomicUsize::new(0));
+        let heard = told.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+                        heard.fetch_add(1, Ordering::Relaxed);
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests >= 1)
+        });
+        sim.rest(&engine);
+        let declares =
+            || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);
+        let rooms = || engine.takes.token_rooms.load(Ordering::SeqCst);
+        let (declares_before, rooms_before) = (declares(), rooms());
+        router.send(Command::DeclareSubscriber(1, "demo/s"));
+        router.send(Command::DeclareKeyexpr(8, "demo/k"));
+        sim.reads_until(&engine, "the subscriber and the key to be handed", || {
+            declares() - declares_before == 2
+        });
+        assert_eq!(rooms(), rooms_before, "neither names a token");
+        router.send(Command::DeclareToken(4, "demo/t/a"));
+        router.send(Command::UndeclareToken(4));
+        sim.reads_until(&engine, "the token's coming and going to be told", || {
+            told.load(Ordering::Relaxed) == 2
+        });
+        assert_eq!(
+            (declares() - declares_before, rooms() - rooms_before),
+            (4, 2),
+            "each of the token's two records has the room"
+        );
+    });
+}
+
 /// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
 /// of that name off, the default) is dropped by the one dispatch with the session not taken, as a
 /// record no plane of the session reads is. The CONTROL is the count of the Interests handed.
