@@ -693,12 +693,14 @@ beside the images.
   `serve_session` its frame is 0x58 where it was 0x28 and two values are spilled on every turn. A
   turn calls it out of line (`read_matching_in_turn`); the doors keep it inlined, where it saves
   the call's 45 instructions for 21 to 28 of its own.
-- **The declaring doors owe nothing.** A subscriber's declaration is 12 instructions under main's.
+- **The declaring doors owe nothing.** A subscriber's declaration is 12 instructions under
+  12b609b2c825's, which the counts by function here are read against.
   `subscriber_on` (+38) and `subscriber_order` (+28) are `zext_declare_subscriber` (35) and
   `order` (33) by another name, and `declare_row` (+21) is `read_matching` (45) inlined.
-- **Left.** The open's assembly and copies (the config by value, below), and 75 instructions of
-  `put`. Its code, `lay_out_judged`'s and the rows `from_config` lays out are the same in both
-  libraries, so the difference is in what it is called with. Not found.
+- **Not of these steps.** `put` runs 75 more in an open than at 12b609b2c825: the row `lay_keys`
+  lays out since 1402835f16b, twice at about 37. Main at 4b5e47a87400 runs the same.
+- **Left.** An open's copy of its config, 101 instructions, which the input handed by its place
+  (below, replacement ST-8) takes off. The 87 of `PathTasks::of`'s closure are this step's.
 
 The doors of an open that take or answer a large value by value. The doors are read in the source
 with the input handed by its place (`ValueWritten`, replacement ST-8); the bytes are the lengths
