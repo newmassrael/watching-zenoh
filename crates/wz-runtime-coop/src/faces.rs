@@ -1493,6 +1493,36 @@ impl ReadFacts {
     }
 }
 
+/// What a step of a link's receive changed in what its read tells ([`SiteFacts::tell_step`]): the
+/// read's word before and as told, compared as words, so a step that changed nothing, as most
+/// do, takes none of its facts apart. The turn of no link changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadTurn {
+    was: u32,
+    now: u32,
+}
+
+impl ReadTurn {
+    /// Whether the link's session moved: it was established, or staged a Close, or its peer's
+    /// came, or one of them went.
+    pub fn moves_link(self) -> bool {
+        const LINK: u32 =
+            READ_ESTABLISHED | READ_PEER_CLOSED | (READ_CLOSE_MASK as u32) << READ_CLOSE_SHIFT;
+        (self.was ^ self.now) & LINK != 0
+    }
+
+    /// Whether the step established the link's session.
+    pub fn establishes(self) -> bool {
+        self.now & !self.was & READ_ESTABLISHED != 0
+    }
+
+    /// Whether the link waits for a buffer that it did not wait for before the step.
+    pub fn begins_buffer_wait(self) -> bool {
+        const WAIT: u32 = READ_WAITS_FOR_BUFFER | READ_BUFFER_BACK;
+        self.was & WAIT != READ_WAITS_FOR_BUFFER && self.now & WAIT == READ_WAITS_FOR_BUFFER
+    }
+}
+
 /// The place holds no link that hears of input sorted for it ([`SiteFacts::hear_sorted`]).
 #[cfg(feature = "udp-listen")]
 const SORT_UNHEARD: u32 = 0;
@@ -1708,6 +1738,26 @@ impl SiteFacts {
     pub fn tell(&self, facts: ReadFacts) {
         let _one = self.one_teller();
         self.read.store(facts.word(), Ordering::Release);
+    }
+
+    /// What telling `facts` changes in what the read last told ([`Self::tell_step`]).
+    #[inline(always)]
+    pub fn step(&self, facts: ReadFacts) -> ReadTurn {
+        ReadTurn {
+            was: self.read.load(Ordering::Acquire),
+            now: facts.word(),
+        }
+    }
+
+    /// Tell the facts of the turn `step` ([`Self::step`]), as [`Self::tell`] tells them: a turn
+    /// that changes nothing writes nothing. A buffer given back since the turn was read
+    /// ([`Self::buffer_back`]) stays marked then, on the word whose wait it answers.
+    #[inline(always)]
+    pub fn tell_step(&self, step: ReadTurn) {
+        if step.was != step.now {
+            let _one = self.one_teller();
+            self.read.store(step.now, Ordering::Release);
+        }
     }
 
     /// A receive buffer came back, given by another face's read or found by this one's after it
@@ -9984,6 +10034,90 @@ mod tests {
         );
         facts.tell(waits);
         assert_eq!(facts.read(), waits, "until its read tells anew");
+    }
+
+    /// What a step tells is compared as words: a link's session moves with its establishment and with
+    /// each Close and with nothing else, a wait for a buffer begins where none stood, and a turn
+    /// that changes nothing leaves the word as it stands, a buffer given back since included.
+    /// CONTROL: a turn that changes the word takes the mark of that buffer with it, as a tell does.
+    /// Turned red by a fact left out of the bits compared, or by a tell of an unchanged word.
+    #[test]
+    fn a_step_tells_what_it_changed() {
+        let up = ReadFacts {
+            established: true,
+            ..ReadFacts::default()
+        };
+        let facts = SiteFacts::new();
+        let step = facts.step(up);
+        assert!(step.moves_link() && step.establishes());
+        facts.tell_step(step);
+        assert_eq!(facts.read(), up);
+        let same = facts.step(up);
+        assert!(!same.moves_link() && !same.establishes() && !same.begins_buffer_wait());
+        for (told, moves) in [
+            (
+                ReadFacts {
+                    holds_input: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
+                    waits_for_room: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
+                    reads_stopped: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
+                    waits_for_buffer: true,
+                    ..up
+                },
+                false,
+            ),
+            (
+                ReadFacts {
+                    close_word: 1,
+                    ..up
+                },
+                true,
+            ),
+            (
+                ReadFacts {
+                    peer_closed: true,
+                    ..up
+                },
+                true,
+            ),
+            (ReadFacts::default(), true),
+        ] {
+            let step = facts.step(told);
+            assert_eq!(step.moves_link(), moves, "{told:?}");
+            assert!(!step.establishes(), "{told:?}");
+            assert_eq!(step.begins_buffer_wait(), told.waits_for_buffer, "{told:?}");
+        }
+        let waits = ReadFacts {
+            waits_for_buffer: true,
+            ..up
+        };
+        facts.tell_step(facts.step(waits));
+        let again = facts.step(waits);
+        assert!(!again.begins_buffer_wait(), "it waited before");
+        assert!(facts.buffer_back(), "given back beside the step");
+        facts.tell_step(again);
+        assert!(facts.read().holds_input, "the buffer given back stays told");
+        assert!(facts.step(waits).begins_buffer_wait(), "a wait after it");
+        facts.tell_step(facts.step(waits));
+        assert_eq!(facts.read(), waits, "CONTROL: a word changed is told whole");
+        assert!(!ReadTurn::default().moves_link(), "no link");
     }
 
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
