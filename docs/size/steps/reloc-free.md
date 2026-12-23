@@ -827,10 +827,8 @@ relocation); without it the cell would be about 2,600 B and lose.
 
 ### 7.6 The steps the cell still needs (RL-11 to RL-13)
 
-- RL-11, the rest read item by item: each string and constant of the lines "other strings" and
-  "other constants" (5,402 B against the reference's 1,362), with the function that reads it and
-  whether a row of the 123 needs it, then a structure for each kind found. First, as the largest
-  unowned share.
+- RL-11, the rest read item by item: read (7.9), every item given to its owner, and folded into
+  RL-10 and RL-12.
 - RL-12, records by event: a diagnostic is an event number and its typed arguments, as RL-10
   step 1 holds a policy's refusal by its place, and its sentence is made outside the image (7.8,
   the owner's ruling of 2026-12-23).
@@ -898,9 +896,13 @@ theirs: `zext_log_record_t` holds a `provider` beside `event_id`, wz is one prov
 machines' runtime (SCE) another, each giving its numbers from one declaration and never again.
 Every catalog is one JSON form, headed by its provider's name and the form's version: wz's is
 generated in that form, and SCE generates its own from its declaration (its event seam, a
-`no_std` sink with no `core::fmt`, which leaves nothing where no sink is set). The formatter reads
-both the same way. The table that turns SCE's state and event ids into text is SCE's to generate;
-where, it answers.
+`no_std` sink with no `core::fmt`, which leaves nothing where no sink is set). SCE's record holds no provider: its sink trait is
+SCE's alone and names it, so wz's implementation of that sink sends SCE's record as wz's one
+`zext_log_record_t` with `provider` set to SCE's (SCE's decision record confirms the shape). One
+formatter reads the two catalogs and the names of the machines' states and events, which are
+generated outside the image: SCE's catalog points at the code generator's table where one
+exists, and a table is generated beside the machine where none does. That bridge is a step of
+its own, RL-12b, once the SCE pin has moved to the seam.
 
 The formatter and the catalog are one body (a crate of their own): the tool beside the library
 that `zext_log_format` is links it, and so does the zenoh-c preset, which is held to a sentence.
@@ -940,18 +942,76 @@ tip on the package library and the pico DLL by the package's recipe):
 | the state machines' runtime's log calls (`vendor/sce`) | 39 | events through SCE's event seam (asked 2026-12-23), the `log` crate and its sentences out of the two images; on today's path until the seam lands |
 | catalog, outside the image | none | about 115 events, about 8 KB |
 | .rodata of the package library, sentences and `Display` texts | about 2,000 B | 0 |
-| .rodata, `core`'s digits and the format pieces (RL-13) | 923 B | 0 where no other caller is left |
-| .text of the package library | not read | no growth; `core::fmt::write` and the `Display` impls out |
+| `core::fmt`'s bundle, .text: 25 functions (7,488 B) and `format_inner` (797 B) | 8,285 B | 0 |
+| its .rodata: the decimal digits 200 B, jump tables 32 B, the pieces 139 B, pools 96 B | 485 B | 0 |
+| its .data.rel.ro: the vtables 160 B, the pieces' array 16 B | 176 B | 0 |
+| the log's own share of all three (.text 6,202, .rodata 1,715 and pools 1,523, .data.rel.ro 64) | 9,504 B | the event record's body, its bytes written apart: not 0 |
 | the put path with the log on and no record written (Ir) | not read | no growth: one level compare |
 | a record written (Ir) | not read | below today's: no formatting at the site |
 
-RL-13 takes what is left of `core::fmt` once RL-12 lands: the callers the measuring session reads
-on the chain of calls to `core::fmt::write` that do not go through a record.
+The callers of the bundle, read by the measuring session on the same library: 24 functions at
+59 sites, all on the path of a log record or a diagnostic but one, `PathTasks::of`'s
+`alloc::format!` (`path_tasks.rs`, reached from `zext_open`), which joins a path's name and a
+task's below it. That one is a step of its own, RL-12a, ahead of RL-12: a join of the two texts
+with no formatting. With RL-12a and RL-12 the bundle leaves the image whole, about 8.9 KB.
+The log is turned on by one chain, `abi/log-sink` to `wz-capi-pico/log-sink` to
+`wz-session-core/log`, and stays on: the owner's ruling turns each diagnostic into an event, it
+does not delete one. RL-13 is read again once RL-12 lands, on what is left of `core`'s 784 B
+outside `core::fmt` (552 B).
 
 The resolver of the pinned upstream checkout (`upstream_root()` of
 `scripts/lib/upstream_citation_anchor_gate.py`) finds zenoh alone; a zenoh-c or zenoh-pico
 citation of this note is read from a checkout at the pinned version that no resolver checks yet,
 an extension of that gate.
+
+### 7.9 Every item of the .rodata by its owner (RL-11)
+
+Read on the package library of 7.1 (sha256 `385cab9b...`), by the same recipe: 662 items of
+34,099 B and 444 B of alignment, the section's 34,543 B. Each item is given to the step that
+deletes it, or written as a kind the reference library carries too; the item's reader is the
+function that takes its address (for a table reached by offsets alone, the function that names
+it in the source).
+
+| Owner | Items | Bytes | strings | constants | other |
+|---|---:|---:|---:|---:|---:|
+| RL-10: the names of the policies and the limits and their tables | 17 | 9,287 | 5,152 | 4,103 | 32 |
+| RL-12: the diagnostics' sentences, the words a log names a cause by, the format pieces | 154 | 4,296 | 3,710 | 518 | 68 |
+| the initializers (another lane) | 20 | 3,176 | 124 | 2,960 | 92 |
+| the state machines' runtime and the code it generates (SCE) | 53 | 2,718 | 366 | 1,136 | 1,216 |
+| `core` (232 B of it `core::fmt`'s, out with RL-12) | 29 | 653 | 285 | 368 | 0 |
+| features the reference library has not | 17 | 255 | 127 | 128 | 0 |
+| the reference has the same: Mbed TLS | 114 | 5,973 | 1,080 | 4,277 | 616 |
+| the reference has the same: jump tables of a match | 101 | 3,832 | 0 | 0 | 3,832 |
+| the reference has the same: the code's literal pools and lookup tables | 118 | 1,216 | 0 | 1,216 | 0 |
+| the reference has the same: the encodings' names | 3 | 1,956 | 0 | 1,956 | 0 |
+| the reference has the same: a locator's keys | 10 | 625 | 500 | 125 | 0 |
+| the reference has the same: the protocol's words | 26 | 112 | 112 | 0 | 0 |
+| total | 662 | 34,099 | | | |
+
+What each holds:
+
+- RL-10: the policies' and the limits' ids (3,037 B and 1,671 B and 336 B of names), the limits'
+  rows (2,368 B), the places' tables (656 B, 512 B, 328 B) and the joined names' offsets.
+- RL-12: every sentence of a `Display` or a `diag_*!` record, the words a refusal is logged by
+  (`CloseReason::as_str`, `Refusal::cause`, `LinkCauseKind::name` and their lookup tables), the
+  names of the host's calls a failure names, and the 139 B of pieces; each becomes an event's
+  number and typed arguments (7.8).
+- The initializers: the blank images a region, a session's place, a group's rows and a pool are
+  written from (1,064 B, 632 B, 224 B, ...): the other lane's (7.4).
+- SCE: of the 16,787 B of constants, SCE's are 1,136 B (the chain walk's table 952 B, a rule's
+  scan 96 B, two pools 64 B, a judged read 24 B); the jump tables of the generated selects and of
+  the runtime's `get_current_state` are 1,216 B, and the machines' names 366 B. The three asks of
+  7.7 take these.
+- Features the reference has not: `ZENOH_RUNTIME` and `UHLC_MAX_DELTA_MS` read from the
+  environment, the words of a runtime's parameters, `CLOCK_MAX_FORWARD_STEP_MS` and
+  `clock-quality`, the `unixsock-stream`, `serial` and `ws` schemes, `multicast-peer`, and the
+  default scouting locator: none is in the reference's .rodata.
+- The kinds the reference carries too, read on its library (`readelf -p .rodata`): the
+  encodings' names from `zenoh/bytes` on, a locator's keys (`iface`, `tout`, `join`), `/dev/random`;
+  its C jump tables are 5,380 B against these 3,832 B.
+
+Nothing is left without an owner, so RL-11 opens no step of its own: it is folded into RL-10 and
+RL-12, and its other items are the steps' and the lanes' named above.
 
 ## 8. The imports of the package library
 
@@ -975,11 +1035,27 @@ function: no root of the 123 rows reaches it.
 
 ### 8.1 Which path brings `inet_ntop`
 
-`push_ip` is reached by four bodies: `face::member_end` (the `udp/` end of a group member),
-`AppLinkTable::aim_group` (the destinations of an application transport's group link),
-`ws_link`'s host text, and `AddrText`'s `Display` inside diagnostics (`host_group.rs`'s warning of
-a refused join, and `wz_runtime_posix`'s multicast, scouting and group sentences). Which of them
-the 123 rows reach is read on the chain of calls from that one call to a root, by the measuring
-session. A diagnostic's share leaves with RL-12 (7.8), whose records carry an address as a typed
-argument and make its text outside the image. A path whose feature the reference's common
-library has not is written here as a feature difference; one it has opens a step.
+Read by the measuring session on the chain of calls of the same library: `inet_ntop` is called
+at one place, `address_text::host::write_ip` under `text_out::address_text` (521 B on the
+path's floor), from 11 roots. Every writer of an address's text comes to that one place:
+`face::member_end`, `AppLinkTable::aim_group`, `AddrText`'s `Display` in the diagnostics, and
+`EndpointText::write` under `begin_at` (where the S2 lane's stack peak is, the fifth path);
+`ws_link`'s host text is not linked. `EndpointText::write` writes a whole endpoint and hands its
+address to `address_text`, so the two are not two bodies of one job.
+
+Why the host's library writes it: the pico preset's `os-host` names `host-address-text`, so an
+address's text is `inet_ntop`'s, as zenoh-pico's links write theirs, and the core's own writer
+(`own_ip_text`, `text_out.rs`) is not linked; the two differ on an IPv4-compatible IPv6 address
+alone. The writer without the C library already exists: no step writes a new one.
+
+Each path, by what the reference library does:
+
+| Path | The reference library | Verdict |
+|---|---|---|
+| `AddrText` in the diagnostics | logs nothing at its release level | out with RL-12: the record carries the address's bytes as a typed argument |
+| `face::member_end`, the `udp/` locator of a group member's end, for its row and its snapshot | keeps a multicast peer's address as bytes and writes no text of it (no `inet_ntop` import) | a feature difference: wz reports the member's locator as zenoh does |
+| `AppLinkTable::aim_group`, the destinations of an application transport's group link | has no application transport | a feature difference |
+| `EndpointText::write` under `begin_at` | writes no endpoint's text in the 123 rows | a feature difference, the S2 lane's to weigh with its stack |
+
+So no step opens here: once RL-12 lands, `inet_ntop` stays for three features the reference
+has not, and the import is theirs.

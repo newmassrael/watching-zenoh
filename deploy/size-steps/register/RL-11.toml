@@ -1,7 +1,8 @@
 title = "the package library's other strings and constants read item by item"
 design = "docs/size/steps/reloc-free.md"
-section = "7.6"
-status = "not-started"
+section = "7.9"
+status = "folded"
+into = ["RL-10", "RL-12"]
 families = ["rest", "text"]
 cases = ["*"]
 owner = "one-owner"
@@ -10,7 +11,9 @@ owner = "one-owner"
 # .rodata over the reference that no step owns. Each item is read with the function that reads
 # it and whether a row of the 123 needs it; a structure is then written for each kind found.
 estimate = [1500, 4000]
+# Read item by item on 2026-12-23 (7.9): every item has an owner, the policies' and limits'
+# names RL-10, the diagnostics' sentences and causes RL-12, and the rest the initializers' lane,
+# the SCE asks of 7.7, or kinds the reference library carries too.
 deletes = [
     "each string and constant of the package library no row of the 123 reads",
 ]
-after = ["RL-10"]
