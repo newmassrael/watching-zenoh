@@ -20,8 +20,8 @@ owner = "alloc-rows-1223"
 # Read on pdef's form (docs/size/steps/tables-at-open.md, section 6.3): a listener's open 7 pages
 # to 4 and its join 9 to 7, a dialler's join 6 to 5; with one entity of each kind declared a
 # dialler's 10 to 12, as a table's two columns lie where its room puts them. So the condition
-# above is not met by this change alone, and holds once a table's first rows lie together (the
-# form (c) of section 6.2).
+# above is not met by this change alone, and holds with ALLOC-first-rows, which lands with it: a
+# dialler with one entity of each kind writes 5 pages of its block and a listener 7.
 estimate = [-128, 128]
 deletes = ["the open's written rows spread over four pages of the block", "ping's two tables a page each"]
 after = ["AO"]

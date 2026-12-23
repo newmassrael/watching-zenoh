@@ -401,7 +401,11 @@ data at its top, 2 pages of a listener and 3 of a dialler; the process's object 
 36, 48 and 44 read. The deepest byte a dialler's read task writes lies 8,935 B under its stack's top,
 743 B past two pages; a listener's lies 6,440 B under.
 
-What each step comes to, an estimate in KiB grown, the pages outside the block held as they are:
+The listener's declared line, tip by tip (within 4 KiB from one reading to the next): 180 at
+8a91d32cad9, 220 at 8bdf1e31312, 212 at dddfc51ea18, 208 at a6e2a7ef28c.
+
+What each step comes to in this form, an estimate in KiB grown, the pages outside the block held as
+they are; only the first and the last line were read:
 
 | step | listener open | joined | declared | dialler open | declared |
 |---|---:|---:|---:|---:|---:|
@@ -410,6 +414,60 @@ What each step comes to, an estimate in KiB grown, the pages outside the block h
 | the first rows of every table and pool together | 28 | 44 | 48 | 40 | 44 |
 | a face's row and its link's buffers one block | 28 | 36 | 40 | 36 | 40 |
 | zenoh-pico, read | 32 | 40 | 44 | 32 | 44 |
+
+The first three steps in the test's process of 6.3, KiB grown, read:
+
+| reading | on use | a6e2a7ef28c | page 1, the face row | a slot's mark before its row | the first rows on one page |
+|---|---:|---:|---:|---:|---:|
+| listener open | 80 | 84 | 80 | 80 | 80 |
+| listener joined | 132 | 148 | 144 | 136 | 136 |
+| dialler joined | 148 | 156 | 156 | 148 | 144 |
+| 1 of each on both | 176 | 236 | 224 | 200 | 160 |
+| 2 of each | 176 | 244 | 232 | 208 | 160 |
+| 4 of each | 208 | 248 | 232 | 216 | 204 |
+| 8 of each | 224 | 260 | 248 | 228 | 216 |
+
+Every line is at or under the on-use form's but the listener joined, 4 KiB over: its first link's
+receive buffers and transmit slots, a page each, which `AO-link-page` lays by the face's row.
+
+The pages of its session's block a declaration writes beside those the join wrote:
+
+| of each kind | listener, mark first | listener, one page | dialler, mark first | dialler, one page |
+|---:|---:|---:|---:|---:|
+| 1 | 8 | 1 | 4 | 1 |
+| 2 | 8 | 1 | 5 | 1 |
+| 4 | 9 | 8 | 6 | 5 |
+| 8 | 10 | 9 | 7 | 6 |
+
+The page is a run of whole rounds, a round being the slots one declaration of each kind takes of
+every table and pool, and the build's plan lays as many rounds as a page holds, two here. So the
+third entity of a kind is the first to write its table's own pages, and the step between two and
+four is all of them at once. The keys' blocks start where the run ends, on the same page.
+
+Where main's listener (bd712704361, the tables on use) grew from its start to the declaration, by the
+mapping, KiB:
+
+| place | main | zenoh-pico | what it is |
+|---|---:|---:|---|
+| the heap | 12 | 16 | the process's own |
+| a malloc arena | 16 | 8 | not taken apart yet |
+| the read task's stack | 12 | 12 | |
+| a mapping of 16 KiB | 8 | none | not tied to one caller; the two small reservations below are the size of it |
+| a mapping of 332 KiB | 4 | none | the process's object pools |
+
+Three reservations an open of that main makes by the page: the object pools (331 KiB, `process_pool.rs`, of which
+the open writes 476 B on the first page), the place of an engine's row (4 KiB, `GrownPlaces::take` in
+`reach.rs`, read off the code alone) and the image of the on-use form (11 KiB, `image::take`), which
+the at-open form does not make. The two that stay are not made one: the pools are the process's and
+an engine's place a session's, so either would hold the other's memory. What may still come off, each
+after the tables and in a commit of its own, kept only if no image's static RAM grows:
+
+- An engine's first row in a static place, or on the heap the session's block comes from. The heap
+  takes the mapping away and is an allocation at the open; the static place moves a page into the
+  library's data, a cell this library already loses, and leaves the second session's path standing.
+- The pools' head, by the same two ways.
+- The twin form: the plans, the published replies and the answers owed of the engine, 12,056 B, laid
+  behind with the prepared puts. Not measured in the twin form.
 
 One table in the form (c) leaves a declaration over main, so the tables land together. A dialler's
 open is left one page over, with two ways to it: the endpoints' texts (2,240 B) and the peers' row
@@ -421,7 +479,11 @@ buffers end a page sooner; and the 743 B of its read task's stack.
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
    without `tables-on-use`, and the gates that name the default's form. Section 6 is filled. The
    coordinator reads size and RAM at its tip.
-2. **ALLOC-2**: section 4, after that reading.
+2. **AO-block-rows** and **ALLOC-first-rows**: the open's rows and then every table's first rows
+   together (6.3, 6.5), so that the memory of step 1 costs no process more than the form before it.
+   The three land as one item.
+3. **AO-link-page**: a face's row and its link's buffers in one block (6.4, 6.5).
+4. **ALLOC-2**: section 4, after the reading of the release form.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how
 the on-use form was built; it describes no form of the tree once step 2 has landed.

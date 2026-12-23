@@ -4,7 +4,10 @@ section = "8.11"
 status = "not-started"
 families = ["open-close"]
 cases = ["*"]
-owner = "ao-1222"
+owner = "alloc-open-1223"
+# The debt ALLOC-first-rows leaves it: a listener with a link is 4 KiB over the on-use form in the
+# test's process, its first link's receive buffers and transmit slots a page each past the rows of
+# every face (docs/size/steps/tables-at-open.md, section 6.4). Every other line is at or under.
 # AO's step after AO-block-rows, for ping under the reference's cell, not equal to it. Release,
 # pico form: the link's receive buffer (2,048 B) and its transmit slot (2,048 B) lie apart in the
 # block (the second session's reading: the buffer from page 549's byte 2,352, the slot from page
