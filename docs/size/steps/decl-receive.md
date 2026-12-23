@@ -461,6 +461,9 @@ it is the one body `DirectSink::declare`; no other frame of the chain moved.
 
 - **A plane's Declare is deeper than the chain that was read**, which had none come in. Under two pages it
   needs about 300 more, of `dispatch_declare_record`'s 624 or of what lies above the walk.
+- **The first of it to look at is the room a key is composed in, 264 (D).** Composed where the row's block is
+  made, the key would stand on no frame and be copied once (E). It asks every backing of a row's key for a
+  block written in two parts, so it is no step before that is read; and it leaves about 35 and the callees.
 - The page comes back only with the other four chains, so no step here is counted as RAM.
 
 ## 6. Steps
