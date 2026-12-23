@@ -296,10 +296,7 @@ type SecuredLinks = host::Joined;
 /// build has serial links (`transport_serial`). A `ws/` link runs over the host's own TCP stream,
 /// which that place holds already.
 #[cfg(feature = "transport_serial")]
-type TtyPlace = wz_capi_coop::OneOf<
-    <SecuredLinks as ComposedLinks>::Place,
-    wz_capi_coop::host_serial::SerialStream,
->;
+type TtyPlace = wz_capi_coop::host_serial::SerialPlace<<SecuredLinks as ComposedLinks>::Place>;
 #[cfg(not(feature = "transport_serial"))]
 type TtyPlace = <SecuredLinks as ComposedLinks>::Place;
 
@@ -317,7 +314,7 @@ type PipePlace = TtyPlace;
     all(feature = "transport_unixsock-stream", not(windows)),
     all(feature = "transport_vsock", target_os = "linux")
 ))]
-type FamPlace = wz_capi_coop::OneOf<PipePlace, host::SockStream>;
+type FamPlace = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::OneStream<host::SockStream>>;
 #[cfg(not(any(
     all(feature = "transport_unixsock-stream", not(windows)),
     all(feature = "transport_vsock", target_os = "linux")
@@ -328,7 +325,7 @@ type FamPlace = PipePlace;
 /// (`transport_quic`): every stream the stacks wrapping the host's links place, so a link of any
 /// of them is one body.
 #[cfg(feature = "transport_quic")]
-type WrappedPlace = wz_capi_coop::OneOf<FamPlace, host::QuicStream>;
+type WrappedPlace = wz_capi_coop::OneOf<FamPlace, wz_capi_coop::OneStream<host::QuicStream>>;
 #[cfg(not(feature = "transport_quic"))]
 type WrappedPlace = FamPlace;
 
@@ -11858,5 +11855,48 @@ mod tests {
             z_session_drop((&mut upgraded as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
+    }
+}
+
+/// The place the links of the build hold their sockets in.
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    /// Every socket the build's links hold has a rank in [`Place`], each read off the stack or the
+    /// family that holds it: no link of the build is refused at its open as one the build cannot
+    /// open. Turned red by a family composed beside the host's links whose socket the place leaves
+    /// out.
+    #[test]
+    fn every_socket_the_builds_links_hold_has_a_rank_in_its_place() {
+        use wz_capi_coop::held_sockets as held;
+        use wz_capi_coop::held_sockets::{Held, HeldSockets};
+        let host = SecuredLinks::held();
+        let beside: &[Held] = &[
+            #[cfg(feature = "transport_serial")]
+            Held::of::<wz_capi_coop::host_serial::SerialStream>("a serial/ line", held::Flow::Line),
+            #[cfg(all(feature = "transport_unixpipe", unix))]
+            Held::of::<wz_capi_coop::host_unixpipe::PipeStream>(
+                "a unixpipe/ FIFO pair",
+                held::Flow::Stream,
+            ),
+            #[cfg(any(
+                all(feature = "transport_unixsock-stream", not(windows)),
+                all(feature = "transport_vsock", target_os = "linux")
+            ))]
+            Held::of::<host::SockStream>("a socket of another family", held::Flow::Stream),
+            #[cfg(feature = "transport_quic")]
+            Held::of::<host::QuicStream>("a quic/ connection", held::Flow::Stream),
+        ];
+        #[cfg(feature = "app-transport")]
+        let app = held::app();
+        #[cfg(not(feature = "app-transport"))]
+        let app: [Held; 0] = [];
+        let every = [host.as_ref(), beside, &app].concat();
+        let unranked: std::vec::Vec<_> = held::unranked::<Place>(&every).collect();
+        assert!(
+            unranked.is_empty(),
+            "sockets the place gives no rank: {unranked:?}"
+        );
     }
 }

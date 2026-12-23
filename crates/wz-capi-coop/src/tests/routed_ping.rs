@@ -301,14 +301,16 @@ fn a_client_puts_thousands_of_rounds_each_answered_at_once() {
     );
 }
 
-/// The rounds of a session whose pool names owners and makes none, every thread it asks for
-/// refused: what a host whose waits say they make readiness sets and make none leaves a read task
-/// with. Each face stays with the seat, which reads it alone, and each answer is read as it comes.
-/// A round left to the seat's bound takes a third of the lease, the run ten of them. CONTROL: the
-/// same rounds read by the process's pool (`a_client_puts_each_round_whose_answer_came_before_its_put_returned`).
-/// Turned red by a seat that leaves a face it could not give an owner to its wait's bound.
+/// The rounds of a session whose pool's owners all went: a driver that drops each owner the
+/// start hands it, as an executor that went drops its tasks, leaves the read task with no owner
+/// to give a face to. Each face stays with the seat, which reads it alone, and each answer is
+/// read as it comes. A round left to the seat's bound takes a third of the lease, the run ten of
+/// them. CONTROL: the same rounds read by the process's pool
+/// (`a_client_puts_each_round_whose_answer_came_before_its_put_returned`). Turned red by a seat
+/// that leaves a face it could not give an owner to its wait's bound.
 #[cfg(all(
     wz_owners,
+    feature = "driven-reader",
     feature = "listen",
     feature = "query",
     feature = "queryable"
@@ -319,7 +321,10 @@ fn a_client_whose_pool_makes_no_owner_has_each_round_read_at_once() {
     let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
     pool.name(core::num::NonZeroUsize::new(2))
         .expect("the build holds that many owners");
-    pool.refuse_threads(true);
+    assert!(
+        pool.drive_owners(Box::new(|_owner: Box<dyn wz_capi_port::DrivenOwner>| {})),
+        "a pool made here has no driver yet"
+    );
     let begun = Instant::now();
     assert_eq!(
         rounds_read_as(Told::Unasked, Answers::AtOnce, OWNERLESS, |engine| {
@@ -332,6 +337,50 @@ fn a_client_whose_pool_makes_no_owner_has_each_round_read_at_once() {
         "{OWNERLESS} rounds took {:?}",
         begun.elapsed()
     );
+}
+
+/// A start of the read task whose pool gets no thread from the host is refused, as zenoh-pico's
+/// start is where its thread is refused, and no owner is made after it: the owners are the
+/// start's. CONTROL: the same start, the host giving threads, starts and makes the width's
+/// owners, which end with the close. Turned red by a start that makes no owner, or one that
+/// answers a refused thread as started (`Session::start_reader`).
+#[cfg(all(
+    wz_owners,
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_start_whose_pool_gets_no_thread_is_refused() {
+    let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+    pool.name(core::num::NonZeroUsize::new(2))
+        .expect("the build holds that many owners");
+    pool.refuse_threads(true);
+    let router = Router::start(CatchAll::None);
+    let config = super::config(&router);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    let engine = super::open_with_under(config, policy);
+    engine.use_pool(pool);
+    assert_eq!(
+        SessionDrive::start_read_task(&*engine),
+        Err(wz_capi_port::ReadTaskStartRefused::NoThread),
+        "no thread, no start"
+    );
+    assert_eq!(pool.owners_now(), 0, "no owner made");
+    pool.refuse_threads(false);
+    assert_eq!(
+        SessionDrive::start_read_task(&*engine),
+        Ok(()),
+        "CONTROL: the host gives threads"
+    );
+    assert_eq!(pool.owners_now(), 2, "the start made the width's owners");
+    SessionDrive::close(&*engine);
+    within("the owners to end with the close", || {
+        pool.owners_now() == 0
+    });
 }
 
 /// The client's side of a pong on an engine: the id it declared its subscriber's key by, and

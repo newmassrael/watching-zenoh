@@ -375,7 +375,7 @@ pub(crate) fn emit(files: &[File], most: u64) -> Result<String, String> {
     }
     let mut document = std::vec!["PolicySet", "Profile"];
     if with_limits {
-        document.insert(0, "LimitStatement");
+        document.insert(0, "LimitAt");
     }
     if with_statements {
         document.push("Statement");
@@ -511,14 +511,14 @@ pub(crate) fn emit(files: &[File], most: u64) -> Result<String, String> {
                 .to_string(),
         );
         out.push(format!(
-            "pub(crate) static BUILD_PROFILE_LIMITS: [(&str, &[LimitStatement<'static>]); {}] = [",
+            "pub(crate) static BUILD_PROFILE_LIMITS: [(&str, &[(LimitAt, LimitValue)]); {}] = [",
             rows.len()
         ));
         for row in rows {
             out.push(format!("    ({:?}, &[", row.id));
             for (limit, value) in &row.limits {
                 out.push(format!(
-                    "        LimitStatement::new({limit:?}, {}),",
+                    "        (LimitAt::of({limit:?}), {}),",
                     limit_value(*value, most, &row.id, limit)?
                 ));
             }
@@ -893,10 +893,10 @@ reply-err-key = \"empty\"
         ));
         assert!(text.contains("        !matches!(check, StatementCheck::BuildBound),\n"));
         assert!(text.contains(
-            "pub(crate) static BUILD_PROFILE_LIMITS: [(&str, &[LimitStatement<'static>]); 2] = [\n"
+            "pub(crate) static BUILD_PROFILE_LIMITS: [(&str, &[(LimitAt, LimitValue)]); 2] = [\n"
         ));
         assert!(text.contains(
-            "        LimitStatement::new(\"DECLARATION_SYNC_BURST_MESSAGES\", LimitValue::Integer(3)),\n"
+            "        (LimitAt::of(\"DECLARATION_SYNC_BURST_MESSAGES\"), LimitValue::Integer(3)),\n"
         ));
         assert!(text.contains("    (\"open-meadow\", &[\n    ]),\n"));
         assert!(

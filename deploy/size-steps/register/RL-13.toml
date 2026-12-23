@@ -1,0 +1,17 @@
+title = "core::fmt out of the 123 rows"
+design = "docs/size/steps/reloc-free.md"
+section = "7.6"
+status = "not-started"
+families = ["residue", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Step of RL. core's digits and tables 784 B and the format pieces 139 B of .rodata, and the fmt
+# vtables 160 B of .data.rel.ro, in the package library at fc4d44604c. The callers that pull
+# core::fmt in are written down first, by the chain of calls the measuring session reads; the
+# log's share leaves with RL-12 (7.8), and every caller left is given a writer that does not go
+# through core::fmt (PieceOut, 5.2).
+estimate = [900, 1100]
+deletes = [
+    "every call of core::fmt::write and of a Display impl in an image of the 123 rows",
+]
+after = ["RL-12"]

@@ -59,7 +59,9 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
             SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a socket of the link");
         let at = socket.local();
         let link: LinkBody<wz_runtime_coop::erased_socket::OneDatagram<SimUdpSocket>, _> =
-            StreamFlow::initiator_in(socket, peer.local(), rx, tx).into();
+            StreamFlow::initiator_in(socket, peer.local(), rx, tx)
+                .expect("the place holds the socket's type")
+                .into();
         peer.send_to(at, b"a batch").expect("sent to the link");
         let mut read = None;
         assert!(

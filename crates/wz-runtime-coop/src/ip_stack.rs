@@ -29,10 +29,12 @@ use wz_session_core::group_locator::GroupLocator;
 #[cfg(feature = "session-slot")]
 use wz_session_core::session_slot::SlotDriver;
 
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
+use crate::erased_socket::ErasedSocket;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::erased_socket::StackSockets;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets};
+use crate::erased_socket::{HoldsSocket, PlacedSockets};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::group_transport::{
     GroupJoiner, GroupLent, GroupOptions, GroupSocket, GroupSource, NoGroups, OverGroup,
@@ -76,8 +78,6 @@ use crate::session_drive::{LinkProto, Locator};
 use crate::session_runtime::{LinksEntropy, NoEntropy};
 #[cfg(feature = "session-slot")]
 use crate::stream_link::link_over;
-#[cfg(feature = "session-slot")]
-use crate::stream_link::link_over_in;
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
 use crate::stream_link::DialPeer;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
@@ -90,6 +90,8 @@ use crate::stream_link::Opening;
 use crate::stream_link::StreamDial;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::stream_link::StreamFlow;
+#[cfg(feature = "session-slot")]
+use crate::stream_link::StreamFraming;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::stream_link::StreamListen;
 #[cfg(any(
@@ -483,7 +485,10 @@ impl<N: CountKind> LinkPlace<N> {
 /// too (`LinkSocket`), so every datagram link is one driver. Only through
 /// [`DatagramSocket::kept_by`], so never over a socket type with no value.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-fn over_own<U, N, P>(socket: U, peer: Option<SocketAddr>) -> Opening<P, N::Flag>
+fn over_own<U, N, P>(
+    socket: U,
+    peer: Option<SocketAddr>,
+) -> Result<Opening<P, N::Flag>, LinkOpenError>
 where
     U: DatagramSocket + 'static,
     N: CountKind,
@@ -725,7 +730,7 @@ where
     /// sockets of links beside them that share their body ([`crate::erased_socket`]). A place that
     /// does not hold every socket of these links ([`IpSockets`]) does not compile.
     #[must_use]
-    pub fn placed_in<Q: 'static>(self) -> IpLinks<U, D, L, G, N, X, Q, E> {
+    pub fn placed_in<Q: PlacedSockets>(self) -> IpLinks<U, D, L, G, N, X, Q, E> {
         const {
             assert!(
                 ErasedSocket::<Q>::fits::<IpSockets<U, D, L, N>>(),
@@ -869,7 +874,7 @@ where
                     self.shape.interface_bind,
                 )?;
                 ask = self.shape.datagram_rx_ask::<U>();
-                over_own::<U, N, P>(socket, Some(ip.at))
+                over_own::<U, N, P>(socket, Some(ip.at))?
             }
             LinkProto::Tcp => {
                 let socket = self.dial.dial_for(ip.at, peer, wait)?;
@@ -882,7 +887,7 @@ where
                         place: self.shape.place,
                     }))));
                 }
-                Opening::stream(socket)
+                Opening::stream(socket)?
             }
             LinkProto::Tls => {
                 let socket = self.tls.dial_for(ip.at, peer, wait)?;
@@ -895,7 +900,7 @@ where
                         place: self.shape.place,
                     }))));
                 }
-                Opening::stream(socket)
+                Opening::stream(socket)?
             }
         };
         let (rx, tx) = self.shape.claim(ask)?;
@@ -1009,7 +1014,7 @@ where
             U::bind(&self.net, SocketAddr::new(self.local, port)).map_err(bind_refused::<U>)?;
         self.shape
             .place
-            .link::<P, X>(over_own::<U, N, P>(socket, None), rx, tx, place)
+            .link::<P, X>(over_own::<U, N, P>(socket, None)?, rx, tx, place)
     }
 
     fn open_initiator_in(
@@ -1262,7 +1267,7 @@ where
     N::Flag: HoldsDatagram<U, N>,
 {
     fn stack(self, socket: U, group: SocketAddr) -> Result<(), LinkOpenError> {
-        self.over(over_own::<U, N, P>(socket, Some(group)))
+        self.over(over_own::<U, N, P>(socket, Some(group))?)
     }
 
     fn other<S: DatagramSocket + Send + Sync + 'static>(
@@ -1270,7 +1275,7 @@ where
         socket: S,
         group: SocketAddr,
     ) -> Result<(), LinkOpenError> {
-        self.over(Opening::shared_datagram(socket, Some(group)))
+        self.over(Opening::shared_datagram(socket, Some(group))?)
     }
 }
 
@@ -1502,8 +1507,8 @@ impl<S: StreamSocket + 'static, N: CountKind> PendingStream<S, N> {
                 let socket = self.socket.take()?;
                 let (rx, tx) = self.buffers.take()?;
                 Some(
-                    self.place
-                        .link::<P, X>(Opening::stream(socket), rx, tx, place),
+                    Opening::stream(socket)
+                        .and_then(|opening| self.place.link::<P, X>(opening, rx, tx, place)),
                 )
             }
         }
@@ -1565,12 +1570,10 @@ where
             Ok(buffers) => buffers,
             Err(refused) => return Taken::of(refused),
         };
-        Taken::written(self.shape.place.link::<P, X>(
-            Opening::datagram(share, Some(peer)),
-            rx,
-            tx,
-            place,
-        ))
+        Taken::written(
+            Opening::datagram(share, Some(peer))
+                .and_then(|opening| self.shape.place.link::<P, X>(opening, rx, tx, place)),
+        )
     }
 
     fn link_cells(&self) -> N::Cells {
@@ -1628,7 +1631,10 @@ where
 {
     let mut stream = None;
     let taken = listener.accept(&mut stream);
-    stream.map(Opening::stream).ok_or(taken)
+    match stream {
+        Some(stream) => Opening::stream(stream).map_err(Taken::of),
+        None => Err(taken),
+    }
 }
 
 /// The listener a stream port takes its connections from, as its locator named it: the stack's
@@ -2052,7 +2058,7 @@ where
                 if !datagram_ends_fit(&socket, Some(ip.at)) {
                     return Err(LinkOpenError::Unsupported);
                 }
-                let flow = StreamFlow::initiator_in(socket, ip.at, rx, tx)
+                let flow = StreamFlow::initiator_in(socket, ip.at, rx, tx)?
                     .with_idle_wait_ms(self.idle_wait_ms);
                 out.write(LinkBody::Flow(flow));
             }
@@ -2060,13 +2066,19 @@ where
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
                 let socket = named(self.dial.dial_for(ip.at, peer, Some(self.dial_wait_ms))?)?;
-                LinkBody::flow_in(out, |place| link_over_in(place, socket, rx, tx));
+                let socket = ErasedSocket::stream(socket).ok_or(LinkOpenError::Unsupported)?;
+                LinkBody::flow_in(out, |place| {
+                    StreamFlow::erased_in(place, socket, rx, 0, tx, StreamFraming::LengthPrefix)
+                });
             }
             LinkProto::Tls if !L::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.claim()?;
                 let channel = named(self.tls.dial_for(ip.at, peer, Some(self.dial_wait_ms))?)?;
-                LinkBody::flow_in(out, |place| link_over_in(place, channel, rx, tx));
+                let channel = ErasedSocket::stream(channel).ok_or(LinkOpenError::Unsupported)?;
+                LinkBody::flow_in(out, |place| {
+                    StreamFlow::erased_in(place, channel, rx, 0, tx, StreamFraming::LengthPrefix)
+                });
             }
         }
         Ok(())
@@ -2105,7 +2117,7 @@ where
         }
         let (rx, tx) = self.claim_datagram::<S>()?;
         let flow =
-            StreamFlow::initiator_in(socket, peer, rx, tx).with_idle_wait_ms(self.idle_wait_ms);
+            StreamFlow::initiator_in(socket, peer, rx, tx)?.with_idle_wait_ms(self.idle_wait_ms);
         out.write(LinkBody::Flow(flow));
         Ok(())
     }
@@ -2228,7 +2240,7 @@ where
             return Err(LinkOpenError::Exhausted);
         };
         let (rx, tx) = (RxRegion::table(rx), TxRegion::whole(tx));
-        Ok(Some(LinkBody::Flow(link_over(stream, rx, tx))))
+        Ok(Some(LinkBody::Flow(link_over(stream, rx, tx)?)))
     }
 }
 
@@ -2283,7 +2295,7 @@ where
             return Err(LinkOpenError::Exhausted);
         };
         let (rx, tx) = (RxRegion::table(rx), TxRegion::whole(tx));
-        Ok(Some(LinkBody::Flow(link_over(stream, rx, tx))))
+        Ok(Some(LinkBody::Flow(link_over(stream, rx, tx)?)))
     }
 }
 
@@ -2689,9 +2701,11 @@ mod tests {
 
         fn fits<P: PlacedSockets, const V6: bool>(peer: Option<SocketAddr>) -> bool {
             let socket = Datagrams::<V6>(SocketAddr::new(NODE, 40_001));
-            Opening::<P, core::cell::Cell<bool>>::datagram(socket, peer).fits()
+            Opening::<P, core::cell::Cell<bool>>::datagram(socket, peer)
+                .expect("the place holds the socket's type")
+                .fits()
         }
-        type Either = OneOf<Datagrams<false>, Datagrams<true>>;
+        type Either = OneOf<OneDatagram<Datagrams<false>>, OneDatagram<Datagrams<true>>>;
 
         for (peer, v4, v6) in [
             (Some(ROUTER), true, true),
@@ -2745,7 +2759,8 @@ mod tests {
             .expect("the heap's buffers");
         assert!(matches!(
             links.shape.place.link(
-                Opening::datagram(socket(), Some(ROUTER_V6)),
+                Opening::datagram(socket(), Some(ROUTER_V6))
+                    .expect("the place holds the socket's type"),
                 rx,
                 tx,
                 &mut room
@@ -2761,7 +2776,13 @@ mod tests {
         links
             .shape
             .place
-            .link(Opening::datagram(socket(), Some(ROUTER)), rx, tx, &mut room)
+            .link(
+                Opening::datagram(socket(), Some(ROUTER))
+                    .expect("the place holds the socket's type"),
+                rx,
+                tx,
+                &mut room,
+            )
             .expect("CONTROL: an IPv4 peer fits");
         assert_eq!(room.asked, 1, "CONTROL: the place asked once");
         // SAFETY: the open answered `Ok`, so it wrote a whole link in the room, dropped once here.
@@ -5139,7 +5160,10 @@ mod tests {
             NoGroups,
             OneTask,
             NoLink,
-            crate::erased_socket::OneOf<IpSockets<Datagrams, Dial, NoDial, OneTask>, Counted>,
+            crate::erased_socket::OneOf<
+                IpSockets<Datagrams, Dial, NoDial, OneTask>,
+                crate::erased_socket::OneStream<Counted>,
+            >,
         >;
 
         let drops = Rc::new(Cell::new(0));
@@ -5148,6 +5172,7 @@ mod tests {
                 let stream = Counted(Stream(ROUTER), Rc::clone(&drops));
                 let rx = RxRegion::try_heap(64).expect("room on the heap");
                 link_over_in(at, stream, rx, TxRegion::heap(1, 64))
+                    .expect("the place holds the socket's type")
             })
         };
         let opened =

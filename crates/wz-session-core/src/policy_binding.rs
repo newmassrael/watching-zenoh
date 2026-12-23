@@ -1148,6 +1148,11 @@ impl PolicyEntry {
         }
     }
 
+    /// How many values the policy has.
+    pub const fn value_count(&self) -> usize {
+        self.values as usize
+    }
+
     /// The latest stage the policy's value may be decided at ([`PolicyValue::BINDING`]).
     pub const fn binding(&self) -> Binding {
         self.binding
@@ -1180,11 +1185,18 @@ impl PolicyEntry {
         let Some(index) = self.values().position(value) else {
             return Err(SelectError::NoSuchValue);
         };
-        if self.allows(index) && self.field.select(policy, index) {
+        if self.select_place(policy, index) {
             Ok(())
         } else {
             Err(SelectError::OutsideDomain(self.domain()))
         }
+    }
+
+    /// Selects the value at `place` of the policy's values in `policy`, through the field's
+    /// `select_*`: false, and `policy` as it was, where the policy has no value there or the
+    /// build's domain leaves it out. A reader that holds the place reads none of the names.
+    pub fn select_place(&self, policy: &mut SessionPolicy, place: usize) -> bool {
+        self.allows(place) && self.field.select(policy, place)
     }
 
     /// The id of the value `policy` holds.

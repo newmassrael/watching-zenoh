@@ -2,7 +2,7 @@ title = "the owner pool's places as many as the build states, and who owns a fac
 design = "docs/size/steps/reloc-free.md"
 section = "3.8"
 status = "branch"
-branch = "rl6b-1221"
+branch = "rl6f-1223"
 change = "I2fc1315eda5973c47ca50a53fed86c81619ea753"
 families = ["open-close"]
 cases = []
@@ -11,7 +11,55 @@ owner = "one-owner"
 # (wz_capi_coop::engine::owners::PROCESS, 1,440 B in .bss at 34c7acac1c), linked only where cfg
 # wz_owners holds (read-team, concurrent-reads, host): no case of the ledger and not the ship DLL.
 # Step 1 sizes its places by MOST_RECEIVE_OWNERS (0 B at the default 16); step 2 keeps who owns a
-# face in the session's rows alone. The heap pool of the first form was withdrawn (3.8).
+# face in the session's rows alone. The heap pool of the first form was withdrawn (3.8). Step 3
+# (3.8.3, after RL-3) takes off the pool's allocations after the open, against the ruling of
+# 2026-12-19: each a place the build states, made at the open, a growth past it refused there.
+# Four steps (3.8.3): the reach, the register in the sessions, the owners at the open, then
+# the owner's faces in the row's word. Each records its deleted bodies, images, RAM and the RSS of
+# the listening host's test.
+# RAM of RL-6 judged whole (estimates; d9 measures RSS at the tips). S sessions, W the width.
+# A place an owner keeps of a row today (Owned, 32 B; at is its index): on, the entry its set
+# holds the link by (16 B); room and owed (a bit each). on is read again from the face under
+# its slot (facts().wait(), group_entry) wherever two rules hold: a turn that changes a group's
+# entry lets the old one go at once, and an owner taking a row lets it go from the set of the
+# one before it, at its first turn under the slot (each ReadySet's let_go is Sync). Then a row
+# keeps who holds it in a set, room and owed: 10 bits in the word of_row has already (owner 8,
+# run 24 now: holder 8, room, owed, run 14). Step 3 adds 0 B at every F and W.
+#   step 3, the rows' holder, room and owed in of_row's word        0
+#   step 4, owners::PROCESS 1,064 + instruments 200 to a word  -1,256
+#   steps 2-3, heap gone: the register's and owed's Vecs, each
+#     owner's entries (an Entry ~96 B, 4 at least a Vec) and
+#     faces (an Owned 32 B, 4 at least a Vec)                   - S x (40 + W x 128) - W x 384
+#   step 4, owners past the width: a thread and its stack each  - each one made
+# The run in the word is a mark mod 2^14: step 3 makes each compare check the run in full too
+# (3.8.3 step 3), as an owner blocked in a callback spans any count of runs.
+# Under 0 in every setting. To prove at step 3's start: a face's facts().wait() is not cleared
+# before its owner let go of it (a close waits for the row back, as a stop does), and the
+# Windows OwnerSet's let_go from another thread; where either fails, the row keeps a 16 B entry
+# in a room of the session's arena (F x 16 against -296 a session) and this row says why.
+# Step 4 (rl6d-1222): the owners made by a read's start alone, none at a give, an owe or a
+# blocked turn, ended by the last close; the linger and the stack's set for an owner made after
+# the start (PooledSession::ready_set) deleted. Images: wz_owners is off in all four. RAM: a bool
+# in each session's seat and a usize in the pool's state, 8 B at most each; the width's threads
+# stand from the first start to the last close, where they ended a second after their last face.
+# Step 4b (rl6e-1222): the pool's places laid by the first start, as many as the width then,
+# kept for the process; a width named past them after is refused (ReadTeamRefused::most the
+# places laid). RAM, estimated from the layout and measured at the tip: .bss -1,032 B, heap
+# +318 B where a session starts a pooled read (216 + W x 51 B at W 2), net -714 B; -1,032 B where
+# none does. instruments::PROCESS (200 B) stays a static: its registry of clocks is read by every
+# node reading the time with no handle (wz_node_time::instruments::epoch), the clock-source
+# doors' contract; the pool alone brings .bss under the RW page it overflowed by 632 B.
+# Step 4b measured at 666b05ac6e5 against its merge base 1c3666a103: nostd -48, pdef +8, api -8,
+# ship +100 (text +144, rodata -44), RAM +0 in all four, none of which links wz_owners; the
+# symbols that grew are PushWire::write_wire, place_group_link and an anonymous constant.
+# The whole branch (RL-3 step 1, RL-6 to 4b) at 3d38e838819 against its merge base 28cedd45878:
+# nostd +112 (text +128, data.rel.ro -16), pdef -40 (text -24, data.rel.ro -16), RAM +0 in both;
+# api and ship not read at that tip.
+# Step 4b gives back main's look of an owner holding no face (IDLE_LOOK_MS, 1 s): step 4's wait
+# until told (u32::MAX) was wrong, as an owner holding no face must still take over the faces of
+# another owner's turn that sticks after its look.
+# The environment mutex stays in the static: the variable is read once at the first open, before
+# the pool is laid by the width it names, and its count or refusal answers every call after.
 estimate = [384, 1420]
 deletes = [
     "Face",
@@ -23,5 +71,21 @@ deletes = [
     "let_go_of",
     "the set's hold in OwnerPool::give_held",
     "the Slot::faces moves of take_stuck and reclaim",
+    "the register's growth after the open in seat",
+    "the growth of the calls owed after the open in owe_held",
+    "the owner's set boxed after the open in spawn",
+    "the owner's thread start boxed after the open in spawn",
+    "the growth of an owner's entries after the open at a take-in",
+    "Arc::new of the session's hold in reached",
+    "PooledSession's table and every Arc<dyn PooledSession>",
+    "State::register, State::owed and seat",
+    "the unheld lists of sync and reclaim and the owed's partition",
+    "OwnerLoop::entries, Entry and OwnedRun::faces",
+    "the path tasks' given and faces lists",
+    "the linger: LINGER_MS, the lingered reading and the end at a linger",
+    "the owner made in choose, turn_begins, owe_held and block_here",
+    "spawn outside the open",
+    "the driver's box in drive_owners and each owner's box in start_made",
+    "owners::PROCESS's places at the capacity in .bss, and Held's making at the first lock (step 4b)",
 ]
 after = ["RL-1"]

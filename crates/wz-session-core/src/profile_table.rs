@@ -1118,7 +1118,6 @@ mod tests {
                 );
                 assert!(profile
                     .limits()
-                    .iter()
                     .any(|stated| stated.limit == limit.as_str() && stated.value == value));
             }
             #[cfg(not(wz_profile_limits))]
@@ -1153,13 +1152,12 @@ mod tests {
     fn a_documents_limit_lies_over_the_profiles() {
         use crate::policy_document::{LimitStatement, StatedLimits};
 
-        let Some((id, limits)) = BUILD_PROFILE_LIMITS
+        let Some((id, first)) = BUILD_PROFILE_LIMITS
             .iter()
-            .find(|(_, limits)| !limits.is_empty())
+            .find_map(|(id, _)| Some((*id, Profile::find(id)?.limits().next()?)))
         else {
             panic!("a build with limits in a profile has one that states one");
         };
-        let first = limits.first().expect("a limit");
         let over = [LimitStatement::new(first.limit, LimitValue::Integer(1))];
         let overrides = Overrides {
             profile: Profile::find(id),

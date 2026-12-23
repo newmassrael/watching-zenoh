@@ -18,7 +18,7 @@ pub type PipeStream = wz_runtime_posix::unixpipe::PosixFifoStream;
 
 /// The place `P` of a stack's sockets with the FIFOs of a unixpipe link beside them: what the
 /// links [`with_unixpipe`] wraps are placed in (`ComposedLinks::PlacedIn`).
-pub type PipePlace<P> = crate::OneOf<P, PipeStream>;
+pub type PipePlace<P> = crate::OneOf<P, crate::OneStream<PipeStream>>;
 
 /// The links `S` with links over the host's named FIFOs beside them, which `unixpipe/` locators
 /// are dialled and listened on with.

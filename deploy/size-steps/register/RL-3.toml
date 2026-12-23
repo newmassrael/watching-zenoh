@@ -1,0 +1,34 @@
+title = "the socket a place holds called by its rank, with no table"
+design = "docs/size/steps/reloc-free.md"
+section = "3.3"
+status = "branch"
+branch = "rl6f-1223"
+change = "Ia03143464f621e460a4b23c5d8569421f17893bd"
+# Step 1 at a1dc4b2e2e against the merge base 1c3666a103, RAM +0 in every image. At bb4fae7900,
+# before a hold of a type of no rank was refused at the open rather than asserted, it measured
+# nostd +24, pdef -24, api -72, ship -80; the refusal's Result through every link constructor,
+# chiefly the group link's open (place_group_link +68 pdef, +260 ship), is the rest, a body
+# step 3 deletes.
+measured = ["nostd=+40", "pdef=+88", "api=+72", "ship=+184"]
+families = ["links", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Read on the shared library of pico-api-coop-nostd: the tables of the sockets held in places of
+# two or more types of a flow, 6 of 104 B and 4 of 72 B, and their drops; the scout port's call
+# table (96 B) is step 2. Step 1 refuses a hold of a type its place does not rank at the link's
+# open (LinkOpenError::Unsupported, no panic). Step 3, the places of role-ranked types, completes
+# the replacement: such a hold does not compile, and step 1's refusal at run time is deleted.
+estimate = [1000, 1250]
+deletes = [
+    "ErasedSocket::by",
+    "ErasedSocket::table",
+    "Dropper",
+    "DropOf",
+    "SideOf::ONE",
+    "SideOf::HELD_TABLE",
+    "OneSocket::dropper",
+    "the assert that a held socket's type is ranked",
+    "the run-time refusal of a hold of a type of no rank (step 3)",
+    "LookupPort's seven call addresses (step 2)",
+]
+after = ["RL-1"]

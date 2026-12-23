@@ -211,9 +211,9 @@
     },
     {
       "id": "socket-drop",
-      "where": {"file": "wz-runtime-coop/src/erased_socket.rs", "anchor": "unsafe { drop(self.place_mut()) }"},
+      "where": {"file": "wz-runtime-coop/src/erased_socket.rs", "anchor": "unsafe { (table.drop)(place) }"},
       "callees": "^wz_runtime_coop::erased_socket::drop_socket$",
-      "why": "the drop of a link's socket (`ErasedSocket::drop`) through the drop its holder kept when it held the socket (`ErasedSocket::by`): the first field of the table of the socket's type (`SocketOps`), or that type's drop alone where the place names the type for the holder's flow (`OneSocket`), each `drop_socket` of a socket type and nothing else. A call through a register since the holder was made (d52e985435); since ff844ae29d every other call of a holder whose place names its type reads a constant table and is direct, so in the images over such a place this is the holder's one call through a register, inlined where a slot's release drops its link (`release_cell`)"
+      "why": "the drop of a link's socket (`ErasedSocket::drop`) through the `drop` of the calls its rank picks among the types its place holds (`PlacedSockets::with_table`): each `drop_socket` of a socket type and nothing else. A constant table per rank, so the call is direct where the rank's branch is inlined (`release_cell`) and by register only where it is not"
     },
     {
       "id": "waker",

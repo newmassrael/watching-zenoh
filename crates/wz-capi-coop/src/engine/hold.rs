@@ -88,6 +88,16 @@ impl<E: wz_capi_port::SessionApi> EngineHold<E> {
     }
 }
 
+#[cfg(wz_owners)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    EngineHold<Session<L, C, Abi>>
+{
+    /// The pool's hold of the engine (`owners::Reach`), this holder's count handed over to it.
+    pub(super) fn into_reach(this: Self) -> super::owners::Reach {
+        super::owners::Reach::of(this.0)
+    }
+}
+
 impl<E> EngineHold<E> {
     /// A holder of where the engine lies that keeps it standing no longer than its other holders
     /// do ([`EngineWeak`]).
