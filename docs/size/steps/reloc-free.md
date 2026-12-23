@@ -688,7 +688,32 @@ beside the images.
 - **The verdicts of the write filters.** Nearly every turn finds them where they stand. The compare
   is in line at the callers of `publish_verdicts_at`, and the body that writes them
   (`write_verdicts_at`) is called where an input moved, so an idle turn pays no frame of it.
-- **Left.** The declaring doors, the open's assembly and copies, and `serve_session`.
+- **A turn that reads no verdict.** With the faces' table a type, the compiler copied
+  `read_matching` into `serve_session`, `declare_row` and `undeclare_row_as`; in
+  `serve_session` its frame is 0x58 where it was 0x28 and two values are spilled on every turn. It
+  is a body of its own again, called where a verdict may have moved.
+- **Left.** The declaring doors, and the open's assembly and copies.
+
+The doors of an open that take or answer a large value by value. The doors are read in the source
+with the input handed by its place (`ValueWritten`, replacement ST-8); the bytes are the lengths
+of the copies in the machine code at 2420b5cb13e, before that form, but where the row says
+otherwise. A copy the compiler makes in registers has no length there, so a door with none may
+still move its value.
+
+| door | value | B | on an open of the pico ABI |
+|---|---|---:|---|
+| `Session::assemble` | `OpenInput`, its config 672 | 672 | no: that open calls `assemble_at`, which takes the input's place |
+| `Session::engine_of` | `EngineParts` | 216 (the table of `open-in-place.md`) | yes |
+| `assemble_at`, `assemble_unpublished` | `OpenKeyIds`, `OpenStorage` | 32 each (the same note) | yes, both frames |
+| `open_listener_on`, answered; `keep_listener`, taken | the stack's listener, into `PortRow` | 327, row 336 | yes, a listening session: five copies in `listen_row`'s body |
+| the program's link row, made and put in its table (`open_row`) | the row | 344 | yes, a link of the program's transport |
+| `LinkStatements::of_node`, answered | `LinkSettings` | 176 | yes: 10 copies, 120 instructions |
+| `lend_session`, answered | `Lent` with `OpenPlaces` and `LentBeside` | not read | yes, in registers |
+
+So past the config, no door takes a value of its size. The largest left are the listener and the
+program's link row, each made on the stack and moved into a row that is already there, and
+`of_node`, which every reading of a link's settings pays. `apply_document` copies the config's
+statements (624 B) and writes them back; that is the config's door, before the open.
 
 ## 4. What does not change
 

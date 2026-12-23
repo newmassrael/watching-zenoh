@@ -9,10 +9,12 @@ cases = ["*"]
 owner = "rl8-3-1223"
 # Read at 2420b5cb13e: PathTasks::of's closure 87 instructions an open, six calls that make no
 # task; publish_verdicts_at 2 more a call, 2,027 calls in a link reopened, two arguments moved
-# before the compare; 33 a call before it, 15 of them its frame. No byte is claimed. Not measured yet.
+# before the compare; 33 a call before it, 15 of them its frame. serve_session 3 more a call, 1,012
+# calls: read_matching inlined, its frame 0x58 from 0x28 and two spills. No byte is claimed. Not measured yet.
 estimate = [0, 0]
 deletes = [
     "the walks of the paths for a task none asks",
     "the call of the verdicts' body where nothing moved",
+    "read_matching's copies in serve_session, declare_row and undeclare_row_as",
 ]
 after = ["RL-16"]
