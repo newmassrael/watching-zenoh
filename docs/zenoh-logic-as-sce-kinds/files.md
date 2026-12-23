@@ -699,7 +699,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/sync.rs` | S7 | |
 | `crates/wz-capi-pico/src/task_attributes.rs` | S7 | |
 | `crates/wz-capi-pico/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which counts and refuses allocations a test asks it to; compiled only under `#[cfg(test)]` (`lib.rs`). |
-| `crates/wz-capi-pico/src/three_peers_dial_once_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/time_base.rs` | S12 | |
 | `crates/wz-capi-pico/src/tls_config.rs` | S7 | |
 | `crates/wz-capi-pico/src/tls_memory.rs` | S7 | |
