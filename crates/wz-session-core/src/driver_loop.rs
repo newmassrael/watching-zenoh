@@ -1750,6 +1750,21 @@ pub trait EventSink {
         self.event(IterationEvent::InPlace(record));
     }
 
+    /// A Request the reader kept to dispatch later, lent again from where it was kept
+    /// ([`LentWalk::kept`]): handed here and not as a record read now ([`Self::record`]), its
+    /// key's note, its judging and its keeping having been done as it was first read. Defaults to
+    /// the record's hand.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    ))]
+    fn kept_request(&mut self, record: InPlaceRecord<'_, '_>) {
+        self.record(record);
+    }
+
     /// One inbound `Fragment`, staged into its chain where its unit lies. Defaults to the event
     /// that carries it ([`IterationEvent::InPlaceFragment`]). A host none of whose readers takes a
     /// fragment answers nothing here, so the staging pays nothing for telling it: the chain the
@@ -1891,6 +1906,10 @@ pub trait EventSink {
         feature = "codec-request",
         feature = "rx-request"
     ))]
+    // Out of line, one body for each sink, as `Self::walk_lent`: every walk that reaches a
+    // Request, and the store of kept ones, calls it, where its records, its namespace's wrapper and
+    // its reader's call inlined were one copy in each.
+    #[inline(never)]
     fn lend_request(
         &mut self,
         walk: LentWalk<'_>,
@@ -2128,9 +2147,29 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "storage-profile"
         ))]
         aliases,
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "rx-request",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        ))]
+        kept,
         ..
     } = place;
     if let Some(record) = lent_in_place(one, reliable, sn, priority) {
+        // A kept Request was judged as it was first read, so it is not asked of again.
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "rx-request",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        ))]
+        if kept.is_some() {
+            sink.kept_request(record);
+            return;
+        }
         // The frame is set in place, as the QoS is below, for the reason given there: a build
         // that reads no kind of record (a Push codec without `rx-push`) has none to make.
         #[cfg(feature = "rx-shared-bytes")]
@@ -3235,7 +3274,8 @@ impl<'a> LentWalk<'a> {
     /// was first read, so no declaration its peer made or let go of since names it another way;
     /// its chains were judged then too, by its session's rules, and are read here by the rules
     /// every session's hold ([`ChainRules::PICO`](crate::ext_admit::ChainRules::PICO)), which
-    /// refuse nothing that one admitted. Counted by no one: it was counted when first read.
+    /// refuse nothing that one admitted. Counted by no one: it was counted when first read. Its
+    /// record is handed to the sink's hand of a kept Request ([`EventSink::kept_request`]).
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -4924,5 +4964,71 @@ mod kept_request_tests {
             .encode_to_vec();
         let (handed, _) = lent(&put, "demo/resolved");
         assert!(handed.is_empty(), "a put is no Request: {handed:?}");
+    }
+
+    /// A host that tells a kept Request from a record read now.
+    #[derive(Default)]
+    struct Telling {
+        kept: Vec<RecordKind>,
+        read: Vec<RecordKind>,
+    }
+
+    impl EventSink for Telling {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+            self.read.push(record.kind());
+        }
+
+        fn kept_request(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+            self.kept.push(record.kind());
+        }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// A kept Request is handed to its host's hand of a kept Request and not as a record read now;
+    /// the CONTROL, the same bytes lent as a Request read now, is handed as a record. Turned red by
+    /// a lend that hands a kept Request as a record (`report_lent_record` asking no `kept`), which
+    /// would judge and keep it a second time.
+    #[test]
+    fn a_kept_request_is_handed_to_the_hosts_hand_of_a_kept_one() {
+        let query = crate::request_build::laid_out::literal(5, "demo/sent");
+        let mut host = Telling::default();
+        host.lend_request(LentWalk::kept(
+            &query,
+            "demo/resolved",
+            true,
+            Priority::Data,
+        ))
+        .expect("the kept query is read");
+        assert_eq!(
+            (host.kept.as_slice(), host.read.as_slice()),
+            (&[RecordKind::Request][..], &[][..])
+        );
+        let mut control = Telling::default();
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let walk = LentWalk::new(
+            crate::ext_admit::ChainRules::PICO,
+            &query,
+            true,
+            0,
+            Priority::Data,
+            false,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
+        );
+        control.lend_request(walk).expect("the query is read");
+        assert_eq!(
+            (control.kept.as_slice(), control.read.as_slice()),
+            (&[][..], &[RecordKind::Request][..]),
+            "CONTROL: a Request read now is a record"
+        );
     }
 }

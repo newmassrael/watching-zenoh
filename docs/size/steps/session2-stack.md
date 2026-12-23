@@ -252,16 +252,16 @@ group's step and +231 the dial's endpoint text (S2Q-5). The +2,616 by body, from
 What grew is one body written again where it is reached: the lend of one Request, inlined in four
 walks (a link's, a rejoined message's, a member's, the store's) and instanced once more for the
 store's sink. The bodies the replacement deleted (the walk's Request arm, `lend_kept_request`'s
-reader) were smaller than those copies. What pays it back, as S2Q-1d (estimate -1,800 to -1,200,
+reader) were smaller than those copies. What pays it back, as S2Q-1d (estimate -1,600 to -800 **E**,
 read at its tip):
 
-- the lend of one Request one body for each sink (`driver_loop::lend_request` out of line), which
-  the four walks call;
-- a sink that hands Requests apart is handed none in place by any walk: the group's walk of a
-  member's `Frame` hands them apart as the kept datagram's does, so `walk_lent` of
-  `DirectSink` carries the stop and no lend;
-- the store's kept Request lent through its sink's own instance, not a sink of its own, once the
-  record's arm can tell a kept Request (`RecordPlace::kept`) from one first read.
+- the sink's lend of one Request one body for each sink (`EventSink::lend_request` out of line,
+  as `EventSink::walk_lent` is), which the four walks and the store call;
+- the store's kept Request lent through `DirectSink`'s own lend, its record handed to the sink's
+  hand of a kept Request (`EventSink::kept_request`, asked by `report_lent_record` of a kept
+  walk), which hands it to the queryables and to nothing else of a record's arm, as `KeptHand` did;
+- the walk's lend in place, for a sink that hands Requests apart where its caller set no stop,
+  is then a call of that one body, read at S2Q-1d's tip before it is taken further.
 
 The +680 is `join_patch`, `named_body`, `read_join` and `judge_join` read out of line from the
 group's step since the step's closure is smaller; their one caller is the step, and with its
@@ -341,7 +341,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-1 | a link's Request handed apart: the walk of a link's `Frame` stops before each Request and returns; the walk of the datagram lends it by `lend_left_request` in the link's lend and goes on | the Request's hand under the walk of a link's `Frame` (`walk_lent` and the run of Pushes' hand under the callback); `hand_kept` and `lend_kept_request`'s view inlined in `row_turn`; `keep_request`'s key room in `lend_view`'s frame | query 11,800 to 9,800 **M**; s2 to 10,312 |
 | S2Q-1b | a rejoined message's Request lent apart from its walk (`walk_lending_requests`), and the store's kept Requests read by the lend's one read (`pull::lend_request`), the kept key written into the lent view (`LentView::name`, asked by `EachRecord::kept_key`) | the hand of a rejoined Request under the walk of its message; `lend_kept_request`'s own read of a Request (`read_request_view` inlined in `hand_kept_of`) and its rewrite of the key, `lend_kept_request` left the store's entry to the lend | images down |
 | S2Q-1c | every Request lent by the sink's one lend (`EventSink::lend_request`): the walk of a sink stops before each, unread, and lends it in its place, or leaves it to its caller where the sink hands Requests apart; a group's walk of a datagram its transport keeps lends its member's apart (`KeptUnits`, `lend_member_request`); the store lends its kept Requests by the same lend (`LentWalk::kept`, `KeptHand`) | the walk's Request arm in every build (`EachRecord::READS_REQUESTS`); the hand of a group member's Request under the walk of its frame; `lend_kept_request` and `KeptRequest` | images down |
-| S2Q-1d | the lend of one Request one body for each sink, which the walks call (`driver_loop::lend_request` out of line); a sink that hands Requests apart is handed none in place by any walk, the group's walk of a member's `Frame` included; the store's kept Request lent through its sink's own instance | the lend written again in `walk_lent`, `walk_rejoined_records` and `lend_member_records`; the walk's lend in place for `DirectSink`; the `lend_view` instance of the store's own sink (`KeptHand`) | -1,600 to -800 **E** |
+| S2Q-1d | the sink's lend of one Request one body for each sink (`EventSink::lend_request` out of line), which every walk and the store call; the store's kept Request lent through `DirectSink`, handed to its hand of a kept one (`EventSink::kept_request`) | the lend written again in `walk_lent`, `walk_rejoined_records`, `lend_member_records` and `lend_left_request`; `KeptHand` with its lend and its `lend_view` instance | -1,600 to -800 **E** |
 | S2Q-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
 | S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry | recovery and open about -2,300 |
@@ -415,6 +415,10 @@ green.
   kept query is lent once from its bytes under the key it was resolved to, on its channel at its
   band, the lend reading all of it; the bytes of a put are lent to no one. The kept Requests'
   tests of `wz-capi-coop` run unchanged.
+- S2Q-1d, `wz-session-core`, `a_kept_request_is_handed_to_the_hosts_hand_of_a_kept_one`: a kept
+  query is handed to its host's hand of a kept Request and not as a record; the CONTROL, the same
+  bytes lent as a Request read now, is a record. The kept Requests' tests of `wz-capi-coop` run
+  unchanged.
 - S2Q-2 and S2Q-3: `stack-paths.md` sections 4.1 and 4.2.
 - S2Q-4: what a look carries does not change; the life's tests (`link_life.rs`, `state_look_tests`)
   and the engine's open, redial and loss tests run unchanged.
