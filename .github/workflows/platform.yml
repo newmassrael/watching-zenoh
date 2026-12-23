@@ -60,7 +60,7 @@ on:
         type: string
         default: ""
       sha:
-        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        description: "A commit to judge instead of the branch's head (a landing candidate); empty judges the head"
         type: string
         default: ""
 
@@ -1040,7 +1040,7 @@ jobs:
   # host's; and a single-threaded C program run as two processes on one loopback port, a
   # listening session with a subscriber and a queryable and a client that puts and gets until
   # the answer says its put arrived (`WZ_PICO_PROGRAM_ROLES`, scripts/pico-c-program.sh); then the
-  # crate's own tests in the build the release DLL is made from, without `std`.
+  # crate's own tests in the build the all-doors DLL is made from, without `std`.
   #
   # A job of its own and not steps of `capi`, for the reason `capi-examples` is: that job's
   # budget is spent by what it gates, and a cooperative build is a second build of the library.
@@ -1260,7 +1260,7 @@ jobs:
           WZ_PICO_PROGRAM_ROLES: listen dial
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_single_thread.c "a single-threaded pico C program on the library without std" link-tcp,peer,query,queryable
 
-      # The pico ABI crate's tests, its door tests among them, in the build the Windows release DLL
+      # The pico ABI crate's tests, its door tests among them, in the build the Windows all-doors DLL
       # is made from: the profile `host-peer-ext-admin` resolved by the pinned Kconfig interpreter as
       # the packager resolves it (`wz_config.py --resolve-build`: its cargo arguments and the limits
       # and policies it sets), on the cooperative engine without `std`, where the `capi` job runs the
@@ -1269,7 +1269,7 @@ jobs:
       # no test is no pass, so the summary lines are counted and `it` must have run. Last, because
       # it builds the library with another feature list in the shared target directory. Not on
       # macOS, for the reason the step before it gives.
-      - name: the pico ABI crate's tests in the release build without std (observed)
+      - name: the pico ABI crate's tests in the package build without std (observed)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os != 'macOS' }}
         timeout-minutes: 60
         continue-on-error: true
@@ -1277,8 +1277,8 @@ jobs:
         run: |
           # --resolve-build prints the cargo arguments, then a NAME=value line per limit and policy.
           verdict() {
-            echo "capi-coop on ${RUNNER_OS}: the pico ABI crate's tests in the release build: $1"
-            echo "capi-coop on ${RUNNER_OS}: the pico ABI crate's tests in the release build: $1" >> "$GITHUB_STEP_SUMMARY"
+            echo "capi-coop on ${RUNNER_OS}: the pico ABI crate's tests in the package build: $1"
+            echo "capi-coop on ${RUNNER_OS}: the pico ABI crate's tests in the package build: $1" >> "$GITHUB_STEP_SUMMARY"
           }
           if ! resolved="$(python scripts/lib/wz_config.py --resolve-build pico configs/profiles/host-peer-ext-admin.conf)"; then
             verdict "the profile did not resolve: FAIL"
@@ -1301,8 +1301,8 @@ jobs:
           while IFS= read -r line; do
             if [ -n "$line" ]; then build_env+=("$line"); fi
           done < <(tail -n +2 <<<"$resolved")
-          echo "the release build: $args"
-          [ "${#build_env[@]}" -eq 0 ] || printf 'the release build: %s\n' "${build_env[@]}"
+          echo "the package build: $args"
+          [ "${#build_env[@]}" -eq 0 ] || printf 'the package build: %s\n' "${build_env[@]}"
           read -r -a cargo_args <<<"$args"
           log="$(mktemp)"
           rc=0
@@ -1368,14 +1368,14 @@ jobs:
   # (`expect-line:`).
   #
   # A job of its own and not steps of `capi`: that job's budget is spent by what it gates,
-  # and Linux is not one of its hosts. The examples are the program set of the release package
-  # (`package-windows`), so every example builds the library the package ships: the profile
+  # and Linux is not one of its hosts. The examples are the program set of the package
+  # (`package-windows`), so every example builds the library the package carries: the profile
   # `host-peer-ext-admin` resolved by the pinned Kconfig interpreter, on the pico ABI's engine (the
-  # cooperative one, `WZ_PICO_ENGINE`), in the form a release ships, without `std`
+  # cooperative one, `WZ_PICO_ENGINE`), in the package form, without `std`
   # (`WZ_PICO_FORM`: `os-host` on Linux and on Windows, the `capi-nostd` profile;
   # owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7), as ONE feature list
   # (`WZ_EXAMPLE_FEATURES`) with the limits and policies the profile sets in the job's environment,
-  # so the library is built once, as the release DLL's build; the profile example's second run builds
+  # so the library is built once, as the all-doors DLL's build; the profile example's second run builds
   # it again with the policy's build default on, last, because that build replaces the first. Both
   # runs also open sessions from documents that name their profile, whose answers must not follow
   # the build's default.
@@ -1386,8 +1386,8 @@ jobs:
   # example stopped building or stopped holding its own checks on a host it had been shown
   # to. Each step still runs after an earlier one failed (`!cancelled()`), so one red does
   # not hide the rest. Those two runs read the library with `std`; the form without it took its
-  # place on 2026-11-23, when the owner made it the form a release ships, and stays a gate, since
-  # a release whose examples do not hold their checks is not one to ship.
+  # place on 2026-11-23, when the owner made it the package form, and stays a gate, since
+  # a package whose examples do not hold their checks is not one to build.
   capi-examples:
     name: C ABI examples (${{ matrix.os }})
     needs: plan
@@ -1467,12 +1467,12 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: ./.github/actions/kconfig-interpreter
 
-      # The release package's build, every example's: the profile's list without `os-host`, since
+      # The package build, every example's: the profile's list without `os-host`, since
       # scripts/pico-c-program.sh names the engine itself (it puts `os-host` in front of the
       # program's capabilities), and the limits and policies the profile sets, which
-      # that script builds the library with from the environment. The library a release ships is
+      # that script builds the library with from the environment. The package's library is
       # built from the same resolution (`resolve_profile` of scripts/lib/pico_windows_package.py,
-      # through `wz_config.resolved_build`), so an example here runs against the release DLL's
+      # through `wz_config.resolved_build`), so an example here runs against the all-doors DLL's
       # build and not the profile's features over the build's default limits. A profile that no
       # longer resolves to that engine fails here, and not as an example that ran against another
       # build.
@@ -1658,7 +1658,7 @@ jobs:
   # width of Windows and form of the library, a row of the matrix each. The widths: x64
   # (`x86_64-pc-windows-msvc`) and x86 (`i686-pc-windows-msvc`, a 32-bit program, which the 64-bit
   # runner runs as Windows runs any).
-  # Each is the DLL of the release build with its import library (no debug build ships, owner
+  # Each is the DLL of the package build with its import library (no debug build is packaged, owner
   # 2026-12-08; the symbols are kept apart), zenoh-pico's
   # headers with the config.h of the DLL's build and zext.h, the examples, a configuration sample,
   # the usage and release notes, the licence and the notices derived from the dependency graph, and
@@ -1673,29 +1673,29 @@ jobs:
   # with MSVC's cl of the package's width (`vcvarsall.bat x64` or `x86`, chosen by the manifest's
   # target) and run, in Visual Studio's Release and Debug configurations alike. The upload follows only a passing test, so a package this
   # job publishes is one that passed it, and precedes the size readings of the rows `nostd`, so the
-  # package a release ships is uploaded with its symbols (the PDB of each DLL)
+  # package is uploaded with its symbols (the PDB of each DLL)
   # whatever those readings say, and a size red can be read function by function from the same run.
   #
   # Every DLL is the C library without `std` (docs/size/win-budget/std-heap.md, S1: `os-host` over the
-  # system's own calls), the only form it has. The rows `single` are the package a release ships
+  # system's own calls), the only form it has. The rows `single` are the package
   # (owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7, and the release workflow's
   # `windows-packages`, which runs the same action on the same rows): the one DLL, the examples and
   # the check program compiled against it and run, the sizes of the size gate's client printed
-  # (`pico-client-coop-nostd-windows`), which only a Windows host can read, and the release DLL held
+  # (`pico-client-coop-nostd-windows`), which only a Windows host can read, and the all-doors DLL held
   # against zenoh-pico built as the same build in the same job, by its width's row of
   # `deploy/pico_host_ceiling.json` (`pico-release-windows-x64`, `pico-release-windows-x86`;
   # docs/upstream-parity.md D9), a ratchet that only refuses growth and no condition of a release
   # (D9 rule 10). The rows `split` are the core and the additional library built
   # apart from the same feature list (docs/capi-pico-additional-library.md), whose programs link both
-  # import libraries; no release carries them. The examples and the check program are the same for
+  # import libraries; no package carries them. The examples and the check program are the same for
   # every row, so each passing them is every form doing what one program asks of it alike.
   #
   # Every row is a GATE: a red here fails the run, as a package no longer builds or a program compiled
   # against it no longer holds its checks. The `split` rows keep the verdict the rows with `std` held
   # once two consecutive hosted runs read every row green, each with every verdict line of its test
-  # PASS (Platform runs 44891883427 and 44895098014, from the job logs). The `single` rows are one because they are what a release ships:
-  # a release run fails on the same red, so the lane that reads every push holds them to the same
-  # verdict rather than observing a form the release already judges. The one step that is not a gate
+  # PASS (Platform runs 44891883427 and 44895098014, from the job logs). The `single` rows are one because they are the package:
+  # a release workflow run fails on the same red, so the lane that reads every push holds them to the same
+  # verdict rather than observing a form the release workflow already judges. The one step that is not a gate
   # is the programs under AddressSanitizer, observed until its first runs are read.
   #
   # No Rust cache: the package is built with full debug information in its profile, which no
@@ -1767,7 +1767,7 @@ jobs:
       # The package's examples and check program compiled with MSVC's AddressSanitizer
       # (`/fsanitize=address`) and run against each build's DLL as it ships, which is not
       # instrumented (`pico_windows_package.py --test ZIP --sanitizer address`): a verdict line per
-      # program and build, the release form's rows alone, as they are the DLL a release ships. After
+      # program and build, the package form's rows alone, as they are the package DLL. After
       # the uploads, so it never keeps a package from being uploaded. OBSERVED until it reads green on
       # two consecutive main runs on both widths, as deploy/soft_jobs.json promises.
       - name: the package's C programs under AddressSanitizer against the nostd DLL (observed)
@@ -1797,28 +1797,28 @@ jobs:
           WZ_PACKAGE_ARCH: ${{ matrix.arch }}
         run: python scripts/lib/pico_windows_package.py --measure --arch "$WZ_PACKAGE_ARCH"
 
-      # The release DLL's text against zenoh-pico's, both built on this runner in this job, held to the
+      # The all-doors DLL's text against zenoh-pico's, both built on this runner in this job, held to the
       # width's row of the ceiling by the action `package-windows-pinned-library` runs too, so a
       # package of another library name is graded by the same step and row (its header says how).
-      - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
+      - name: the all-doors DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
         uses: ./.github/actions/pico-size-ceiling
         with:
           arch: ${{ matrix.arch }}
           directory: ${{ steps.package.outputs.directory }}
 
-      # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
+      # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the all-doors DLL counts
       # wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side alone. Its twin
       # (`configs/profiles/host-peer-admin.conf`: the zenoh-pico preset with the switches of zenoh-pico's
-      # the release turns on) is held to WIN; each door over it to a size budget of its own, a ratchet
+      # the package build turns on) is held to WIN; each door over it to a size budget of its own, a ratchet
       # at its reading until what it adds is within the budget, then a lock at the budget; and each
       # behaviour over it to a ratchet (D9 rule 10). The twin and each door and behaviour over it alone
-      # are built as the release DLL is, side by side in its target directory and others beside it, and
+      # are built as the all-doors DLL is, side by side in its target directory and others beside it, and
       # each is held to its row against
       # the reading the step above left, which is a same build of each while none of them turns a
       # switch of zenoh-pico's on (the judge holds it). It runs whatever the step above found, so a red release row still
       # reads the rows that say where the bytes are; a reading the step above did not leave fails it.
-      - name: the release DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
+      - name: the all-doors DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
         id: size-features
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
         shell: bash
@@ -1852,7 +1852,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The Windows packages of the release's second library, zenoh-pico's single-threaded arm
+  # The Windows packages of the second library, zenoh-pico's single-threaded arm
   # (`host-peer-ext-admin-st`, pico_windows_package.py RELEASE_PROFILES), one per width, built and tested
   # by the action `package-windows` runs, as the release workflow's `windows-packages` builds them: the
   # zip extracted and held to its manifest and to its one threading arm (its build statement, its
@@ -1862,7 +1862,7 @@ jobs:
   # observed while new, and read green on both rows on the three Platform runs on main after the link
   # of the library without the C runtime resolved a float's remainder again (47725216179,
   # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads the library's
-  # size as `package-windows` reads the release DLL's, by its own rows (docs/pico-windows-proof.md
+  # size as `package-windows` reads the all-doors DLL's, by its own rows (docs/pico-windows-proof.md
   # W04); its like-for-like rows are the multi-threaded arm's alone. No Rust cache, as for
   # `package-windows`.
   package-windows-single-thread:
@@ -1937,12 +1937,12 @@ jobs:
   # zenoh-pico's preset as a Windows package (`pico_windows_package.py --build OUT --preset zenoh-pico`):
   # the library of the build the host benches measure as arm W, configs/zenoh-pico_defconfig alone,
   # resolved by the pinned Kconfig interpreter, for x64, the one width deploy/pico_perf_ceiling_windows.json
-  # holds, in the one form a release ships. Its manifest states `preset`, which `perf_matrix.py
+  # holds, in the package form. Its manifest states `preset`, which `perf_matrix.py
   # windows-plan` holds to the preset's features and conformance digest, so the plan of a run on a
   # Windows host with this zip judges its rows against that table (docs/pico-perf-matrix.md section 6);
-  # a run with the release package plans no preset and judges none. It is built and tested by the same
+  # a run with the host profile's package plans no preset and judges none. It is built and tested by the same
   # action as `package-windows`; its test runs no program of the examples, which call wz's own doors,
-  # and no release carries it. No Rust cache, as for `package-windows`.
+  # and no package of the host profiles carries it. No Rust cache, as for `package-windows`.
   package-windows-preset:
     name: pico library package x64 zenoh-pico preset (windows-latest)
     needs: plan
@@ -2033,13 +2033,13 @@ jobs:
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
-  # The release profile's package under another library's name, built from the pinning repository
+  # The host profile's package under another library's name, built from the pinning repository
   # of examples/pinned-library (`--library pinned_pico --crate wz-example-pinned-library
   # --manifest-path examples/pinned-library/Cargo.toml`, laid out by the action outside the checkout
   # with wz under its root, scripts/lib/pinning_layout.py), and tested as every package is: the proof
-  # that a repository which pins wz ships the same checked package under its own name, by reference
+  # that a repository which pins wz builds the same checked package under its own name, by reference
   # to wz's build alone (docs/design/capi-library-build.md, sections 4 and 5.6). x64, in the one
-  # form a release ships; no release carries it. Its release DLL is held to the ceiling row of wz's
+  # package form; no package of wz carries it. Its all-doors DLL is held to the ceiling row of wz's
   # own x64 package by the same action, so the plan and the judge are shown to read a package of
   # another name; a red row is the release row's, as `package-windows` reads it. No Rust cache, as
   # for `package-windows`.
@@ -2088,19 +2088,19 @@ jobs:
           retention-days: 7
 
       # After the upload, as in `package-windows`, so a size red never keeps the package from it.
-      - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
+      - name: the all-doors DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: ./.github/actions/pico-size-ceiling
         with:
           arch: x64
           directory: ${{ steps.package.outputs.directory }}
 
-  # zenoh-pico's own API tests and example programs on the DLL a release ships
+  # zenoh-pico's own API tests and example programs on the package DLL
   # (scripts/lib/pico_upstream_programs.py; docs/pico-windows-proof.md, item W03): the
   # package without `std` of each width, as `package-windows` built it and its regression test
   # passed it (the artifact is uploaded only after that test), extracted, held to its manifest, and
   # every program compiled with MSVC's cl of the package's width against the package's headers and
-  # import library and run with its release DLL. A program that talks to another is paired with
+  # import library and run with its all-doors DLL. A program that talks to another is paired with
   # zenoh-pico's own counterpart built against zenoh-pico itself (built here from the pinned
   # submodule with CMake, as the same build), through a stock zenohd at the pin started afresh for
   # each scenario; each scenario runs first with zenoh-pico in the library's place, the control that
@@ -2115,7 +2115,7 @@ jobs:
   # line of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same
   # profile's library without `std` on a Linux host.
   pico-upstream-windows:
-    name: zenoh-pico's programs on the release DLL ${{ matrix.arch }} (windows-latest)
+    name: zenoh-pico's programs on the all-doors DLL ${{ matrix.arch }} (windows-latest)
     needs: [plan, package-windows]
     runs-on: windows-latest
     # The step below and the toolchain before it; the step plays zenoh-pico's test scripts too,
@@ -2148,7 +2148,7 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
-      - name: Download the release package of this width
+      - name: Download the package of this width
         uses: actions/download-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-single
@@ -2156,7 +2156,7 @@ jobs:
 
       # The router and zenoh-pico's programs, by the action ci.yml's `pico-dll-windows` runs on
       # every push without the control.
-      - name: zenoh-pico's own programs on the release DLL (observed)
+      - name: zenoh-pico's own programs on the all-doors DLL (observed)
         timeout-minutes: 300
         continue-on-error: true
         uses: ./.github/actions/pico-upstream-programs
@@ -2166,7 +2166,7 @@ jobs:
           minutes: "300"
           save: ${{ !inputs.sha }}
 
-  # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
+  # zenoh-pico's programs of its single-threaded arm on the package's single-threaded library
   # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
   # scenarios: what upstream's own build of the arm runs, the API tests that need no network, the
   # examples of that arm of each set and tests/single_thread.py), the package
@@ -2175,7 +2175,7 @@ jobs:
   # the whole job (deploy/soft_jobs.json), until two consecutive main runs read every verdict line of
   # both widths PASS.
   pico-upstream-windows-single-thread:
-    name: zenoh-pico's single-threaded programs on the release DLL ${{ matrix.arch }} (windows-latest)
+    name: zenoh-pico's single-threaded programs on the all-doors DLL ${{ matrix.arch }} (windows-latest)
     needs: [plan, package-windows-single-thread]
     runs-on: windows-latest
     timeout-minutes: 150
@@ -2203,13 +2203,13 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
-      - name: Download the single-threaded release package of this width
+      - name: Download the single-threaded package of this width
         uses: actions/download-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-single-single-thread
           path: ${{ runner.temp }}/pico-package
 
-      - name: zenoh-pico's own single-threaded programs on the release DLL (observed)
+      - name: zenoh-pico's own single-threaded programs on the all-doors DLL (observed)
         timeout-minutes: 120
         uses: ./.github/actions/pico-upstream-programs
         with:
