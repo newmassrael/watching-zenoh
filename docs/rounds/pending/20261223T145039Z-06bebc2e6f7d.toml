@@ -1,0 +1,19 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+Three closure tables of the shared library, 120 bytes of constants the loader writes at every load, are gone: a walk of the faces, the retractions a departed face owes and the answer to a linked peer's Interest are lent as the closure's address and one function, which is two words as the reference to the closure was. This is a step of the replacement RL, RL-9b; the replacement is judged when it is finished.
+'''
+changes = '''
+- wz-capi-coop: FaceSets::each and each_retracting take OnFace and OnRetracting
+- wz-session-core: a linked peer's Interest is answered through OnLinkInterest where it is read and OnOwedInterest where it was kept owed
+- deleted: the borrowed closures of the two walks and of both answers as trait objects, and the alias OwedLinkAnswer
+- rows RL-9b and RL-9c, and docs/size/steps/reloc-free.md names the thin type of each closure
+'''
+verification = '''
+- wz-session-core with all features: 457 named tests passed; wz-capi-coop with all features: 191 named tests passed, 1 ignored
+- clippy with warnings denied, every target, exit 0 for wz-session-core and wz-capi-coop, in their default form and with all features
+- static gates: exit 0
+- the shared library's bytes, the four images' sizes and a query's instructions are not measured at this tip
+'''
+carry = '''
+Four closure tables, 176 bytes, are left: RL-9c holds them, in files other lanes are changing.
+'''
