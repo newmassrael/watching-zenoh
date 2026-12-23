@@ -826,7 +826,6 @@ crates/wz-session-core/benches/serde_numbers_cost.rs	system	clock	the cost of th
 crates/wz-session-core/src/counter.rs::tests	system	thread	counts raised from several threads at once and read from another: the threads sharing a count are its subject; runs threads of its own
 crates/wz-session-core/src/tx_ring.rs::tests	system	thread	a transmit ring written by a session's thread and drained by its link's: the two threads sharing the ring are its subject; runs threads of its own
 crates/wz-session-core/src/session_tables/tests.rs	system	thread	a hold of a retracted declaration given back on another thread while this one declares again in the same slot, the thread joined at once: the give-back racing the slot's reuse on another thread is its subject, which a race checker reads only across threads of the host
-crates/wz-session-lwip/tests/tx_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-mcu/src/admin_node.rs::tests	pending	socket	owed a move to the simulated world (census 2026-12-10): links from the simulated world's transport, no host socket
 crates/wz-shm-host/src/shm_auth_segment.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-shm-host/src/shm_buffer.rs::reactor_tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
