@@ -3405,6 +3405,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("scout-wildcard-ask", Original::Zenoh, "on"),
     ("scout-multicast-interfaces", Original::ZenohC, "on"),
     ("scout-multicast-interfaces", Original::Zenoh, "on"),
+    ("dial-in-flight", Original::ZenohC, "on"),
+    ("dial-in-flight", Original::Zenoh, "on"),
     ("handshake-sieve", Original::ZenohC, "on"),
     ("handshake-sieve", Original::Zenoh, "on"),
     ("interest-future", Original::ZenohC, "on"),
@@ -4297,6 +4299,7 @@ impl SessionPolicy {
             scout_multicast_interfaces: Bound::inside(ScoutMulticastInterfaces::of_original(
                 original,
             )),
+            dial_in_flight: Bound::inside(DialInFlight::of_original(original)),
             handshake_sieve: Bound::inside(HandshakeSieve::of_original(original)),
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
@@ -4421,6 +4424,7 @@ impl SessionPolicy {
             Self::select_scout_multicast_interfaces,
             ScoutMulticastInterfaces::STATED,
         )?;
+        pick.select(self, Self::select_dial_in_flight, DialInFlight::STATED)?;
         pick.select(self, Self::select_handshake_sieve, HandshakeSieve::STATED)?;
         pick.select(self, Self::select_interest_future, InterestFuture::STATED)?;
         pick.select(self, Self::select_interest_answer, InterestAnswer::STATED)?;
@@ -12727,6 +12731,20 @@ impl PolicyValue for DialInFlight {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-dial-in-flight"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-dial-in-flight"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-dial-in-flight"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -12755,6 +12773,39 @@ impl DialInFlight {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl DialInFlight {
+    /// Whether the build's environment states `dial-in-flight` (`WZ_POLICY_DIAL_IN_FLIGHT`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_DIAL_IN_FLIGHT").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
 }
 
 const _: () = assert!(
@@ -21906,7 +21957,7 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "dial-in-flight",
-        "off",
+        "on",
         <DialInFlight as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22265,7 +22316,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-in-flight", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -22641,7 +22692,7 @@ const OWN_ZENOH: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "dial-in-flight",
-        "off",
+        "on",
         <DialInFlight as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -23000,7 +23051,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-in-flight", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
