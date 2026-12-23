@@ -123,7 +123,7 @@ tables written. That one count then has three readers do work:
 - the ledger is owed a service (`Seen::written`), which reads the matching listeners again.
 
 The last two are in the wake's half. The wake's half of decl/pub is 794 more than receive/8's
-4,457 (D), and these two readers are a part of it. How large a part is not measured.
+4,457 (D), and these two readers are a part of it: 695 in undecl/pub, measured with DRX-1 (5).
 
 A key's declaration moves nothing any of them reads:
 
@@ -152,62 +152,82 @@ two such keys is in the tree already (`keyexpr_intersects_text_with` over `KeyFa
 | B | 800 | 700 | 950 | 430 | 270 | DRX-4 |
 | C | 300 | 300 | 300 | 80 | 80 | DRX-2 |
 | D | 1,250 | 1,250 | 750 | 490 | 275 | DRX-2, DRX-3 |
-| E | 500 | 0 | 500 | 0 | 0 | DRX-1, then rxs-T1 |
-| **sum (E)** | **3,110** | **2,510** | **2,760** | **1,130** | **755** | |
+| E | 0 | 0 | 0 | 0 | 0 | DRX-1, measured (5) |
+| **sum (E)** | **2,610** | **2,510** | **2,260** | **1,130** | **755** | |
 | now (D) | 5,230.5 | 4,926 | 4,531 | 1,762 | 1,246 | |
 
 C and D of the one-record cases are a key's record alone, handed by an entry of its own (DRX-2):
 D keeps what the alias table's bind or unbind costs, at most 446 and 235 (D), and about 40 around
 it. The two-record cases hold one key's record each and would gain the same; it is not counted.
 
-E stays at 500 where a subscriber's record meets a filter: one relation and one word written. It is
-zero only where the record meets none.
+E is zero because no record of the five cases meets a filter (5). Where a record meets one, every
+filter is still judged again; no case of the cell measures that.
 
 ## 5. Whether the targets win
 
+DRX-1 was measured on 2026-12-23 (M): `34cf73b5a53` against its base `cd00a9bd7de`, the receiving
+session, the harness of section 0. The base reads within 11 of section 1 in every case.
+
 | | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
 |---|---:|---:|---:|---:|---:|
-| reference | 8,238 | 9,004 | 7,580 | 4,631 | 3,541 |
-| 1. this note's targets, the wake's half as it is | 9,998 | 9,434 | 9,657 | 6,381 | 6,014 |
-| 2. with one-read 4 and 5 and rxs-L1 (-1,912) | 8,086 | 7,522 | 7,745 | 4,469 | 4,102 |
-| 3. and the bookkeeping of section 3 gone (at most -794) | 7,292 | 6,728 | 6,951 | 3,675 | 3,308 |
-| the wake's half may cost at most | 5,128 | 6,494 | 4,820 | 3,501 | 2,786 |
-| it must drop by at least | 1,760 | 430 | 2,077 | 1,750 | 2,473 |
+| reference (M) | 8,238 | 9,004 | 7,580 | 4,631 | 3,541 |
+| base (M) | 12,125.5 | 11,857 | 11,435 | 7,002 | 6,494 |
+| with DRX-1 (M) | 9,562.5 | 9,291 | 8,865 | 6,095 | 5,588 |
+| change (M) | -2,563 | -2,566 | -2,570 | -907 | -906 |
+| over the reference | 1.16 | 1.03 | 1.17 | 1.32 | 1.58 |
+| of the change, beyond stage E (D) | 850 | 853 | 857 | 696 | 695 |
+| record's half now (D) | 3,517.5 | 3,213 | 2,818 | 1,551 | 1,035 |
+| wake's half now (D) | 6,045 | 6,078 | 6,047 | 4,544 | 4,553 |
 
-- **This lane alone wins none of the five cells.**
-- With the other lanes' estimates three cells win at line 2: decl/sub, decl/qbl and decl/pub.
-- undecl/sub and undecl/pub win only at line 3, and undecl/pub is not proved (5.1).
+undecl/qbl went from 11,447 to 8,874 against 12,637, and was won before. Put, get and close did not
+move, open and recover moved by 34 at most, and the stack's peaks did not move.
+
+**Stage E is gone from all five cases, not from three.** decl/sub and undecl/sub fell as much as
+decl/qbl, where no filter is met. So the subscriber's record of those cases meets no filter
+either: the key's record alone had the filters judged again (D, from the equal falls; not traced).
+
+What is left to come, with the targets of section 4 (E):
+
+| | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
+|---|---:|---:|---:|---:|---:|
+| 1. with DRX-1 and every target of A to D | 8,655 | 8,588 | 8,307 | 5,674 | 5,308 |
+| its margin under the reference | -417 | 416 | -727 | -1,043 | -1,767 |
+| 2. and one-read 4 and 5 and rxs-L1 (-1,912) | 6,743 | 6,676 | 6,395 | 3,762 | 3,396 |
+| its margin under the reference | 1,495 | 2,328 | 1,185 | 869 | 145 |
+| the wake's half may cost at most | 5,628 | 6,494 | 5,320 | 3,501 | 2,786 |
+
+- **This lane alone wins decl/qbl**, and no other of the five.
 - -1,912 is `rx-session.md`'s estimate for receive/8: -1,362 of the turn and -550 of the link's
-  read. Those are the receiving session's and the link's lanes'.
-- -794 is an upper bound read off the one-record cases. For the two-record cases it is an
-  assumption: no receive/8 of that session was measured to compare with.
+  read. Those are the receiving session's and the link's lanes', and it is not measured. With it and
+  DRX-1 alone four cells win: 7,651, 7,379, 6,953 and 4,183. undecl/pub does not.
 
 ### 5.1 undecl/pub is not proved
 
-Line 3 leaves undecl/pub 233 under the reference. The two cuts it rests on, -1,912 and -794, are
-estimates of 2,706 together, so an error of 9% in them is the whole margin.
+| undecl/pub | total | margin |
+|---|---:|---:|
+| with DRX-1 (M) | 5,588 | -2,047 |
+| and -1,912 of the wake's half (E) | 3,676 | -135 |
+| and DRX-2, -213 (E) | 3,463 | 78 |
+| and DRX-4, -67 (E) | 3,396 | 145 |
 
-What was looked for in the record's half, and found:
+DRX-2 turns the cell, by 78. An error of 4% in the -1,912 takes that away, and of 8% takes the 145.
+DRX-4 waits for SCE, so 78 is the margin to plan by. DRX-2's 213 is these two:
 
 - `DirectSink::declare` builds a `TokenRoom` (a key's row and the token's news) for every Declare,
-  and reads its answer after. A key's record is no token. C goes from 181 to 80 without it (E).
+  and reads its answer after. A key's record is no token. C goes from 181 to 80 without it.
 - `dispatch_declare_record` runs the token's plane, the id spaces and the remote table's match after
-  the alias is unbound. None has work for a key's record. D's own 152 goes to 40 without them (E).
+  the alias is unbound. None has work for a key's record. D goes from 387 to 275 without them.
 
-Both go with DRX-2 and are in the targets of section 4. No other body was found. **The record's half
-cannot prove this cell.** What stays is the walk (130), the read (270) and the unbind (at most 235),
-635 with no hand at all, and even that would leave a margin of 353 only. zenoh-pico's
-own record's half is 751, against the target of 755.
+No other body was found. **The record's half cannot prove this cell.** What stays of it is the walk
+(130), the read (270) and the unbind (at most 235), 635 with no hand at all, against zenoh-pico's 751
+for its whole half. That floor would leave a margin of 265.
 
-So the margin has to come from the wake's half, which at line 3 is still 2,553 against zenoh-pico's
-1,163. Its largest bodies in this case, by their own cost (M): `seat_wait` 726, `row_turn` 340,
-`pump` 334, `StreamFlow::receive` 228, `take_input` 217, `step_reported` 210, `zext_session_step`
-200, `wait_ready` 176, `rows_due_us` 156. For the cell to win though those two estimates fall 10%
-short, the wake's half must be planned at 2,515, 38 under line 3; at 20% short, 2,245, 308 under.
-
-The -794 is the first to settle, since DRX-1 is written and can be measured. Where it lies
-is read off the inclusive figures (D): of the 802 undecl/pub's wake costs over receive/8's, 30 are in the link's read, 22 in the
-step around `pump`, and 750 in `pump` and `row_turn`, where the let-go and the ledger are.
+So the margin has to come from the wake's half, 4,553 now against zenoh-pico's 1,163. With DRX-2 it
+must drop by 1,834. For the cell to win though the estimate falls 10% short, a drop of 2,038 has to
+be planned, to 2,515; at 20% short 2,293, to 2,260. That is 126 and 381 more than the -1,912. Its largest
+bodies in this case, by their own cost before DRX-1 (M): `seat_wait` 726, `row_turn` 340, `pump` 334,
+`StreamFlow::receive` 228, `take_input` 217, `step_reported` 210, `zext_session_step` 200,
+`wait_ready` 176, `rows_due_us` 156.
 
 ## 6. Steps
 
@@ -215,9 +235,8 @@ Each deletes the path it replaces, adds no field, and lands on its own.
 
 **DRX-1. A key's declaration and undeclaration mark nothing written.** The remote table's dispatch
 answers `Told::Unmoved` for both. Stage E goes from decl/qbl, decl/pub and undecl/pub, and with it
-the two readers in the wake's half. In decl/sub and undecl/sub the entity's own record may still
-mark, so nothing is claimed there. Estimate: decl/qbl -1,713, decl/pub and undecl/pub -211, and up
-to -794 more in each.
+the two readers in the wake's half. Measured (5): -2,563, -2,566 and -2,570 in the two-record cases,
+-907 and -906 in the one-record ones.
 
 **DRX-2. A Declare is handed by its kind once.** The key's record goes to the alias table and
 returns, as zenoh-pico's switch does; an entity's goes to its own table. Deletes the second and
@@ -234,11 +253,12 @@ rxs-T3 is where it is filed.
 **DRX-4. The Declare read straight.** `declare` joins `HOT_DECODE_CODECS`. It waits for SCE's
 straight read (`dec.md` 8.0), without which the read stands beside the walker and grows the images.
 
-**rxs-T1, narrowed.** Its counts would need a column for each face, since a prepared put stands on
+**rxs-T1, narrowed.** It takes nothing from the five cells: stage E, which it was to cut, is gone from
+them (5). It is for a session whose filter a peer's declaration does meet. Its counts would need a column for each face, since a prepared put stands on
 which faces a filter reaches. A narrower rule needs none: a declaration or an undeclaration that
 finds its own face reaching the filter by another row, before and after, moves neither a verdict nor
-a put's legs. It is read off the rows that stand, at one walk of that face's rows. Whether the
-measured cell is such a case is the next thing to read, before either form is started.
+a put's legs. It is read off the rows that stand, at one walk of that face's rows. A case
+that measures it has to be there before either form is started.
 
 ### 6.1 The rows taken over
 
@@ -264,7 +284,7 @@ session's own entities, not of a peer's.
 
 ## 7. What this note does not claim
 
-- No target is measured, and DRX-1's saving is not either.
+- No target is measured. DRX-1's saving is (5).
 - The split of `publish_verdicts_at`'s 1,303 below its own 410 between the peers' rows and the
   session's own subscribers is not read. Only the 15 largest bodies of each case are in the table.
 - The simulator's zenoh-pico is not `scripts/pico-compare.sh`'s.

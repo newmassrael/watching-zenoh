@@ -7,8 +7,8 @@ change = "I065105cb65019cbf567f38f98f12981d768a01a4"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
-# Judged on instructions (note 6): decl/qbl -1,713, decl/pub and undecl/pub -211 each, and the due
-# and the listeners' reading the mark owed, at most 794 more. Estimated, not measured. One arm of a
-# match, so no body goes and the bytes are its check.
+# Judged on instructions, measured (note 5): decl/sub -2,563, decl/qbl -2,566, undecl/sub -2,570,
+# decl/pub -907, undecl/pub -906; open and recover +34 at most, the stack's peaks as they were. One
+# arm of a match, so no body goes and the bytes are its check.
 estimate = [-48, 16]
 deletes = []
