@@ -480,7 +480,9 @@ The sizes of this step are pending its measurement.
   `InputTurn`.
 - The call back out of the receive: `OnUnit`, `lend`, `Asked`, `keep`, `read_on`,
   `keeps_input`, `EventSink::runs_on` with its implementations, `DirectSink::loud`, `AfterRecord`.
-  The branch `stay-in-take-1220` wrote the last three out; they are taken from it by cherry-pick.
+  Step 4a (`one-read-4a`) takes the last three out. The branch `stay-in-take-1220` wrote them out
+  over a take that read the clock between two units, which main's bounded run (`RUN_UNITS`)
+  replaced, so they are written again over main's read and that branch's change is superseded.
 - In a step: its own reading of the clock, its two holds for the report, its hold of the dials.
 
 No type, wrapper or place is added. The one function added answers for a method that exists:
@@ -504,7 +506,8 @@ No type, wrapper or place is added. The one function added answers for a method 
 4. **The receive answers its unit.** `receive` fills and answers the front; the pump's loop spends it.
    A part of a frame stays in the link's buffer and the read returns, as today. A socket that lends
    each datagram where it queued it (`DatagramSocket::LENT_CAPACITY`) hands it inside a call:
-   it keeps that call, at the same loop.
+   it keeps that call, at the same loop. 4a, on a branch: a take reads on from every unit its link
+   holds whole, whatever the unit called, and `runs_on`, `loud` and `AfterRecord` go (section 5).
 5. **The turn in one loop.** The pieces of the turn go, and the walks beside it.
 
 Each step is landed as it is ready, its deltas written in the register row, with the tests of its

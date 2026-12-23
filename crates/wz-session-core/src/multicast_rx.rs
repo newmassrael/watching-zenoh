@@ -4926,10 +4926,6 @@ mod apart_request_tests {
             self.seen.push(Seen::End);
         }
 
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
