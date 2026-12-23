@@ -1638,7 +1638,10 @@ when = ["docs/rounds/pending/*.toml"]
 [actions.test-sets]
 run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
 inputs = [
-    "deploy/test-sets/**",
+    "deploy/test-sets/*.txt",
+    "deploy/test-sets/removed.toml",
+    "deploy/test-sets/times/*.txt",
+    "deploy/test-sets/pending/**",
     "scripts/lib/test_sets.py",
     "scripts/lib/test_legs.py",
     "scripts/lib/row_table.py",
@@ -1659,7 +1662,9 @@ when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
 # force, which the night's plan job reads. It has no `when`: a commit that adds a leg moves the count
 # with nothing pending, and the queue runs a derive only for a candidate that moves one of its inputs
 # (bx RFC 0024, 4.5d). `cache = true`: its output meets the inputs of other actions (`deploy/**`), and
-# bx serves an action of a chain from its key alone.
+# bx serves an action of a chain from its key alone. `test-sets` runs before it, so that one's inputs
+# name no path of deploy/test-sets/shards/: with it they read each other, and bx reads no bx.toml whose
+# actions do (`cycle_findings` of scripts/lib/derive_outputs_gate.py).
 [actions.census-shards]
 run = "python3 -I scripts/lib/test_sets.py --census-shards --write"
 inputs = [
