@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The node time crate builds with every feature again. A merge had dropped the Send of the one type that holds the list pointer, and it is given back to that type alone.
+'''
+changes = '''
+The type of the time base that owns the list pointer states Send with the reason beside it. No other type changes.
+'''
+verification = '''
+The tests of the crate passed in three forms with 36, 32 and 29 run, clippy exited 0 in two forms, and the static gates exited 0.
+'''
+carry = '''
+No lane runs the interleaving tests of the time base, so a leg for them is owed.
+'''
