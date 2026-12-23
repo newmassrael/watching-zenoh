@@ -8505,6 +8505,7 @@
 "wz-session-core:link_report:::434cc4d3 link-report" = ""
 "wz-session-core:link_restriction:::4cdb5695" = "wz-session-core|hook|link_restriction::|"
 "wz-session-core:link_restriction:::4cdb5695 link-sets" = ""
+"wz-session-core:link_restriction:::4cdb5695 liveliness-by-key" = ""
 
 # How a row reads its set by a rule (`entity-link-rules`): the two conditions, the peers no
 # table names, and a subscriber that hears every link.

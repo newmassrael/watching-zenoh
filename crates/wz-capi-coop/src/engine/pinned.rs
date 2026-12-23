@@ -300,10 +300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         };
         // The room was emptied by the last hand-out, and holds a call at least.
-        if calls.put(call).is_err() {
-            return true;
-        }
-        false
+        calls.put(call).is_err()
     }
 
     /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
