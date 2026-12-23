@@ -13,7 +13,8 @@ after = ["GET-S4"]
 # the kept set and the judging walk compiled once for each answer of its every-face test. One walk
 # is left, which fills the set and judges a reach that states one; a reach of every face reads the
 # kept set as before. A judged reach walks the placed faces, as it did before S4a, and not the kept
-# set. Images and Ir of this step are not measured yet.
+# set. Its Ir is not told apart: S4a, S4b, S2 and S4c together take the asking side from 11,297.9 to
+# 11,106.9 (101af0bce23 against f296cfbac0f; get.md 10.8). Its images are not measured yet.
 deletes = [
   "FacesUp::at and the walk that refilled the kept set in it",
   "FaceWires::faces_up and FaceWires::reaches_face",
