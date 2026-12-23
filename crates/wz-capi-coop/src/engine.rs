@@ -21900,7 +21900,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// declare now, each one that changed owed to its callback in its row: after a step that wrote
     /// the faces' tables, and after each declaration of the session's own that may move a verdict.
     /// Whether one changed, which the caller hands out once it lets the lock go
-    /// (`Self::tell_matching`).
+    /// (`Self::tell_matching`). Never inlined: a turn that reads no verdict would carry its walk's
+    /// frame and spill the registers it takes.
+    #[inline(never)]
     fn read_matching(&self, core: &EngineState<L, C, Abi>) -> bool {
         let peers = core.peers();
         core.matching.read_at(core.matching.written());
