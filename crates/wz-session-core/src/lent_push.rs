@@ -967,9 +967,85 @@ mod tests {
             let mut in_turn = alloc::vec::Vec::new();
             crate::tx_buf::over_vec(&mut in_turn, |out| head.write(out, value))
                 .expect("a Vec grows");
-            assert_eq!(in_turn.len(), len);
             assert_eq!(ran(), (before.0 + 1, before.1), "a sink is written the Put");
+            let mut plain = alloc::vec::Vec::new();
+            crate::tx_buf::over_vec(&mut plain, |out| {
+                write_plain_put(out, 1, None, value, crate::sample::QosLevel::DEFAULT)
+            })
+            .expect("a Vec grows");
+            assert_eq!(in_turn, plain, "each of its bytes");
         }
+    }
+
+    /// A window too short for a Put counts it as the direct writer does, whatever lies in the
+    /// window before it: the bytes laid out so far come to the same, and each refuses. Turned red
+    /// by a refusal that counts the payload alone, or the bytes past the window's end alone.
+    #[test]
+    fn a_put_past_its_window_is_counted_as_the_direct_writer_counts_it() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        use sce_forge_runtime::codec::SceSink;
+        let bytes = [0x5au8; 200];
+        let qos = crate::sample::QosLevel::DEFAULT;
+        let head = PutHead::new(1, qos).expect("a declared key");
+        let (first, second) = bytes.split_at(8);
+        let pieces = Pieces(core::slice::from_ref(&second));
+        let rest = Rest::walked(&pieces);
+        let split = RunRef::along(first, &rest).expect("a put's run lends its rest");
+        for value in [&RunRef::of(&bytes), &split] {
+            let len = head.len_with(value);
+            let laid = |headed: bool, room: usize| {
+                let mut window = alloc::vec![0u8; room];
+                let mut out = Layout::window(&mut window);
+                out.byte(0x11);
+                let answer = if headed {
+                    head.write(&mut out, value)
+                } else {
+                    write_plain_put(&mut out, 1, None, value, qos)
+                };
+                (answer, out.position(), out.stored())
+            };
+            for room in 1..=len {
+                let refused = (Ok(()), 1 + len, Err(CodecError::BufferOverflow));
+                assert_eq!(laid(false, room), refused, "CONTROL: {room} of {len}");
+                assert_eq!(laid(true, room), refused, "{room} of {len}");
+            }
+        }
+    }
+
+    /// A payload past the protocol's `u32` length is refused with `LengthOutOfRange` by a window
+    /// too short for it, a count and a sink, as the direct writer refuses it, and none is told a
+    /// length. Turned red by a layout told the length before the length is judged.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_payload_past_the_protocols_length_is_refused_before_it_is_counted() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        // One block handed again and again: a payload longer than the test takes memory for.
+        let block = alloc::vec![0u8; 1 << 20];
+        let blocks = alloc::vec![block.as_slice(); 1 << 12];
+        let pieces = Pieces(&blocks);
+        let rest = Rest::walked(&pieces);
+        let value = RunRef::along(b"v", &rest).expect("a put's run lends its rest");
+        assert!(u32::try_from(value.len()).is_err(), "CONTROL: past a u32");
+        let head = PutHead::new(1, crate::sample::QosLevel::DEFAULT).expect("a declared key");
+        let mut short = [0u8; 16];
+        let mut stores = 0usize;
+        let mut on = |_: &[u8]| {
+            stores += 1;
+            Ok(())
+        };
+        for mut out in [
+            Layout::window(&mut short),
+            Layout::count(),
+            Layout::in_turn(crate::tx_buf::InTurn::new(&mut on)),
+        ] {
+            assert_eq!(
+                head.write(&mut out, &value),
+                Err(CodecError::LengthOutOfRange)
+            );
+            assert_eq!(out.counted(), 0, "told no length");
+        }
+        assert_eq!(short, [0; 16]);
+        assert_eq!(stores, 0);
     }
 
     /// The one run reaches from a put as long as its word to a front that fills it: a byte shorter,
