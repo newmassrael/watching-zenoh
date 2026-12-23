@@ -292,6 +292,7 @@ mod tests {
         (code, out)
     }
 
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     fn listening(locator: &str) -> ConfigState {
         let mut cfg = ConfigState::default();
         assert_eq!(cfg.insert(crate::Z_CONFIG_LISTEN_KEY, locator), Z_OK);
