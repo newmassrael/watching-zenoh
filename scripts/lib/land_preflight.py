@@ -63,7 +63,8 @@ before submission: nothing of them has to wait for the integrator.
      list of pico functions not compared with zenoh-pico for a function the item's drawing of
      zenoh-pico did not gain (`capi_pico_differential.py --added`, gate `pico-diff`); the size
      steps whose change the item carries and files nowhere (`size_register_gate.py --unfiled`, gate
-     `size`); whether a script of the item writes an object no ref names outside a scope of its
+     `size`); the legs whose test filter the item leaves naming no test (`leg_filter_gate.py --range`, gate
+     `legs`); whether a script of the item writes an object no ref names outside a scope of its
      own (`git_tree.py --check`, gate `scopes`); and what the item puts into the tree that the gates
      the commit hook asks refuse (`wz-verify change`, gate `change`), where a binary of them is kept;
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
@@ -328,6 +329,14 @@ TIP_GATES = (
     TipGate("size", "scripts/lib/size_register_gate.py",
             ("python3", "-I", "-B", "scripts/lib/size_register_gate.py", "--unfiled", "{range}"),
             judge="Layer C0 judges it after the landing"),
+    # No gate of the hook: a leg whose filter the item leaves naming no test, by a move of the tests or a
+    # row it writes (leg_filter_gate.py). Layer C0s says so of main after the landing, and until then a leg
+    # that lists no test judges nothing. It took 15 s of one package and 31 s of a landing of several
+    # (2026-12-24, a load of 40 on 32 CPUs), past what the others are given, so it is waited for.
+    TipGate("legs", "scripts/lib/leg_filter_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/leg_filter_gate.py", "--range", "{range}"),
+            reads=("crates", "scripts/lib/nondefault_test_legs.toml", "scripts/run-ci.sh"),
+            judge="Layer C0s judges it after the landing", waited=True),
     # No gate of the hook: a script that writes a git object no ref names outside a scope of its own
     # (git_tree.py's scope rule), where it stays a loose object of the shared clone until gc.
     TipGate("scopes", "scripts/lib/git_tree.py", ("python3", "-I", "-B", "scripts/lib/git_tree.py", "--check", "{head}"),
@@ -1570,8 +1579,8 @@ def selftest() -> int:
         # Red when a gate that is waited for is given up like another, and its refusal reads as a pass.
         expect("a gate that is waited for refuses past the time of the others",
                [(g.name, text) for g, text in got] == [("1j", "undeclared")] and said == [], (got, said))
-        expect("the capability macros and the feature models are waited for",
-               [g.name for g in TIP_GATES if g.waited] == ["1j", "model"],
+        expect("the capability macros, the feature models and the legs' filters are waited for",
+               [g.name for g in TIP_GATES if g.waited] == ["1j", "model", "legs"],
                [g.name for g in TIP_GATES if g.waited])
         lanes = TipGate("arms", "gate.sh", ("bash", "-c", "sleep 600", "{range}"), judge="the lanes judge it")
         got, said = tip_gates(root, start, judged, (lanes,), 0.0)
