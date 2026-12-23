@@ -758,7 +758,7 @@ A name hashed in place of its text (a perfect hash with a fingerprint) would tak
 of the doors too, but would admit an unknown name whose fingerprint matches; the doors keep the
 text and compare it exactly.
 
-#### 7.3.1 The open call: each value read once, where it is stated (RL-10, steps 3 to 6)
+#### 7.3.1 The open call: each value read once, where it is stated (RL-10, steps A to K)
 
 Read on core 98dec28b606, session 2, self instructions: the open call is 70,552 against
 zenoh-pico's 41,437 and the reference's 41,269. Bodies that read the configuration are 22,128 of
@@ -779,47 +779,51 @@ What the code does (read at the tip of step 1):
 - Each key the open asks for walks the config's rows (`entries::Walk::next`).
 - A policy's name is found by comparing the table's names in turn (`PolicySet::state`).
 
-| Body | Ir | Step 1 | Left to |
-|---|---:|---|---|
-| `write_layer` | 2,502 | the ids and the second search of the value go; the walk stays | step 3 |
-| `write_limits` | 1,898 | the ids go; the walk stays | step 3 |
-| `PolicyEntry::id` | 1,863 | gone from the composition | none, but a refusal written out |
-| `ValueNames::position` | 975 | gone from the composition; the door's own search stays | step 6 |
-| `read_endpoint`, `read_link_config` | 4,890 | not reached | step 4 |
-| `entries::Walk::next` | 2,054 | not reached | step 5 |
-| `PolicySet::state` | 1,788 | not reached | step 6 |
-| `from_utf8` | 2,879 | not reached | step 6, its callers split first |
-| `walk_string_body`, `read_node` | 3,279 | not reached | none: the document's one reading |
+Measured again at 6a5fb28f9dd (the call's whole path, by the measuring session): 69,332 against the
+reference's 40,616, so 28,716 to go. The parts, with what they call: the document's door 17,582,
+`z_open` 40,047 (`read_open` 10,911, `assemble_unpublished` 15,374, `open_links` 9,544, the rest of
+`place_session` 4,131), the subscriber and the queryable 9,352, the rest 2,351. The list below
+goes past the configuration's reading, and is in the order its steps are made. "Now" is measured,
+"saves" estimated.
 
-The steps. Step 2 is 7.3's (the names out of the refusals, the narrow rows): bytes, no Ir.
+| Order | Step | What goes | Now | Saves |
+|---|---|---|---:|---:|
+| 1 | C | an endpoint is read 13 times, its pairs with it: the open cuts and judges it once and hands on the view and the pairs. Deleted: the later `read_endpoint` and `read_link_config` calls | 4,890 | 4,500 |
+| 1 | E | the address given to the program's transport is read to an `IpLocator` and written back to text (`EndpointText::write` under `begin_at`): the transport is handed the config's own text | 2,802 | 2,800 |
+| 2 | F | one `memset` of 3,304 B in `engine_of`, at every open | 3,321 | 3,250 |
+| 3 | A1 | a document's string read a character at a time (`walk_string_body`, 46 `write_str`, 92 `from_utf8`): the text is checked once at its door, and a run with no escape is one slice | 4,564 | 4,060 |
+| 4 | B | `compose_snapshots` in `read_open`: the open copies the config's snapshot | 3,106 | 2,950 |
+| 4 | A3 | `judge_document` composing every layer: a door judges its own statements | 3,215 | 2,900 |
+| 5 | A2 | a policy's name compared with the table's in turn (106 `PolicyEntry::id`, `PolicySet::state`, `holds`): found by halving a sorted table | 4,300 | 4,100 |
+| 6 | D | the walk of the config's rows for each key: one walk fills `OpenConfig` | 2,054 | 1,700 |
+| 7 | G | the plan put a row at a time (53 `ArenaPlan::put`), then laid out: one fold over the rows | 2,113 | 1,450 |
+| 8 | H | `tls_config::resolve` for a session with no TLS endpoint: the endpoints' kinds first | 960 | 900 |
+| 9 | I | `pico_uuid_wire`: a nibble table | 954 | 500 |
+| 10 | J | `getenv` for the clock's delta at each open: read where the first stamp is made | 654 | 600 |
+| 11 | K | `tell_groups_declared`, 6 calls in a session that joins no group | 1,147 | 1,100 |
+| | | sum | | 30,810 |
 
-3. One composed snapshot in the config. A config keeps the policies and the limits its layers
-   compose, and beside each the layer it came from, in place of the document's set, the caller's
-   set and the document's limits. A door judges the statements it is handed, each once, and
-   writes those no higher layer holds; a second document or profile first gives back what the
-   layer it replaces had written. The open copies the snapshot. Deleted: `resolve_placed_into`,
-   `PlacedLayers`, `write_policy_set`, `write_limit_set`, `write_placed_limits`, the
-   `resolve_snapshots` of `amend` and of `judge_document`, `compose_into`'s resolution. The
-   tables then leave the open, and the 123 rows with it: the 1,840 B of 7.3 go too. A refusal
-   keeps its code and its door. To settle before its code: a config must not grow by it.
-4. One reading of an endpoint. The open cuts and judges each endpoint once and hands the
-   readers after it the view and the pairs, not the text. Deleted: the `read_endpoint` and
-   `read_link_config` calls of the readers named above, the group tests' own among them.
-5. One walk of the config's rows, which fills `OpenConfig`. Deleted: the walk a key.
-6. The doors' search. A name found by halving a table in the order of its names, in place of
-   the comparison in turn, and text checked as UTF-8 once where it enters.
+The end is 38,500 (estimate), 5 % under the reference, which is less than these estimates can
+promise. So each step is measured at its tip, the call of both sessions and the images, and a step
+that saves less than its line stops the list until the table is corrected. Step 1 of RL-10 was not
+in the measured core and takes part of B and A3 ahead of them. Complete at 40,000 or less, with no
+second reader of an endpoint's text left. Steps are RL-10's by these letters; step 2 is 7.3's (the
+names out of the refusals, the narrow rows): bytes, no instructions.
 
-| After | Open call, target Ir (estimate) | over the reference |
-|---|---:|---:|
-| today | 70,552 | 1.71 |
-| steps 1 and 3 | 64,000 | 1.55 |
-| step 4 | 60,000 | 1.45 |
-| step 5 | 58,500 | 1.42 |
-| step 6 | 55,000 | 1.33 |
+B and A3 are one structure, the composed snapshot in the config. A config keeps the policies and
+the limits its layers compose, and beside each the layer it came from, in place of the document's
+set, the caller's set and the document's limits. A door judges the statements it is handed, each
+once, and writes those no higher layer holds; a second document or profile first gives back what
+the layer it replaces had written. Deleted: `resolve_placed_into`, `PlacedLayers`,
+`write_policy_set`, `write_limit_set`, `write_placed_limits`, the `resolve_snapshots` of `amend`
+and of `judge_document`, `compose_into`'s resolution. The tables then leave the open, and the 123
+rows with it: the 1,840 B of 7.3 go too. A refusal keeps its code and its door. To settle before
+its code: a config must not grow by it.
 
-These are estimates from the self counts above, and no step is measured. They do not win the
-cell: were all 22,128 gone it would stand at 48,424, over both. The rest is outside RL-10 and
-has no step here: `memset` 3,666, `memcpy` 2,833 and `ArenaPlan::put` 2,113 are the largest.
+F is proved before its code, not assumed. The room is said to be judged by each row's own mark;
+the step lists every place that reads the room and shows for each that the mark is written before
+the row is read, a drop, a close of an open that failed and an unwind among them. A reader that has
+no such mark keeps its fill. No byte is read that was not written.
 
 Tests: a statement of a lower layer leaves a higher one's value; a second document gives back
 what the first stated and no more; a refused door leaves the snapshot as it was; every order of
@@ -1095,7 +1099,7 @@ RL-12, and its other items are the steps' and the lanes' named above.
 Read on 7.9's table, whose every byte has an owner; 7.5's 8,603 B counted the lines it had not
 read as staying whole. From 34,543 B: RL-10 steps 1 and 2 take 8,284 (7.3's 7,948 and the
 runtime ids 336), RL-12 4,296 and `core::fmt`'s 232, the SCE request 1,048, the initializers'
-lane 1,500. That leaves 19,183 B, 5,387 over the reference; RL-10 step 3 (7.3.1) takes 1,840
+lane 1,500. That leaves 19,183 B, 5,387 over the reference; RL-10 steps B and A3 (7.3.1) take 1,840
 more, which leaves 3,547. All of it is estimated.
 
 | Over the reference | Bytes | Covered by |
