@@ -44,7 +44,7 @@ use crate::byte_run::ReplyRun;
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF};
 use crate::lent_layout::{chained, Layout};
-use crate::reply_stage::{PartsKind, ReplyParts};
+use crate::reply_stage::{PartsKind, ReplyParts, WireReply};
 use crate::sample::QosLevel;
 
 /// The Reply body's header: `_Z_MID_Z_REPLY`, with no consolidation and no
@@ -77,7 +77,7 @@ struct KeyName<'a> {
 pub enum ResponseRefusal {
     /// The reply names no keyexpr. A literal reply carries its key inline, and the
     /// owned builder refuses a reply with none; an Err alone goes with none
-    /// (`ReplyParts::is_keyless_err`).
+    /// (`WireReply::is_keyless_err`).
     EmptyKeyexpr,
     /// The responder identity's zid is empty or longer than 16 bytes, which the wire
     /// cannot hold: the refusal of an identity, never a truncated one.
@@ -88,28 +88,34 @@ pub enum ResponseRefusal {
 #[cfg(all(test, feature = "alloc", feature = "query-reply-err"))]
 type ErrEncoding<'a> = Option<(u32, Option<&'a [u8]>)>;
 
-/// A reply, ready to encode: the description it borrows.
+/// A reply, ready to encode: its form on the wire, over the description it borrows.
 pub struct ResponseWriter<'a> {
-    parts: ReplyParts<'a>,
+    reply: WireReply<'a>,
     // How a link that shares key ids with its peer names the reply's key; the literal elsewhere.
     #[cfg(feature = "shared-key-ids")]
     key: crate::shared_key_ids::ReplyKey<'a>,
 }
 
 impl<'a> ResponseWriter<'a> {
-    /// The writer for `parts`, or the refusal of a reply the wire cannot carry.
-    pub fn new(parts: ReplyParts<'a>) -> Result<Self, ResponseRefusal> {
-        if parts.keyexpr.is_empty() && !parts.is_keyless_err() {
+    /// The writer for `parts` as they are, or the refusal of a reply the wire cannot carry.
+    pub fn new(parts: &'a ReplyParts<'a>) -> Result<Self, ResponseRefusal> {
+        Self::on_wire(WireReply::of(parts))
+    }
+
+    /// The writer for `reply`, or the refusal of a reply the wire cannot carry.
+    pub fn on_wire(reply: WireReply<'a>) -> Result<Self, ResponseRefusal> {
+        if reply.keyexpr.is_empty() && !reply.is_keyless_err() {
             return Err(ResponseRefusal::EmptyKeyexpr);
         }
-        if parts
+        if reply
+            .parts
             .responder
             .is_some_and(|(zid, _)| !(1..=16).contains(&zid.len()))
         {
             return Err(ResponseRefusal::ResponderIdentity);
         }
         Ok(Self {
-            parts,
+            reply,
             #[cfg(feature = "shared-key-ids")]
             key: crate::shared_key_ids::ReplyKey::Literal,
         })
@@ -125,7 +131,7 @@ impl<'a> ResponseWriter<'a> {
     #[cfg(feature = "shared-key-ids")]
     pub fn naming(mut self, key: crate::shared_key_ids::ReplyKey<'a>) -> Self {
         // An Err that names no key names none by any id either.
-        if !self.parts.keyexpr.is_empty() && self.parts.keyexpr.len() <= usize::from(u16::MAX) {
+        if !self.reply.keyexpr.is_empty() && self.reply.keyexpr.len() <= usize::from(u16::MAX) {
             self.key = key;
         }
         self
@@ -150,7 +156,7 @@ impl<'a> ResponseWriter<'a> {
         // (`vendor/zenoh-pico/include/zenoh-pico/protocol/core.h` @ `_z_wireexpr_t expr = {0};`).
         KeyName {
             id: 0,
-            suffix: (!self.parts.keyexpr.is_empty()).then_some(self.parts.keyexpr),
+            suffix: (!self.reply.keyexpr.is_empty()).then_some(self.reply.keyexpr),
             sender_mapping: true,
         }
     }
@@ -185,7 +191,7 @@ impl<'a> ResponseWriter<'a> {
     /// of shared memory is the heap profile's to take: a reply of this build goes out as the
     /// buffer's bytes, which is what a face that cannot map the segment is owed.
     fn reply_body(&self) -> Result<ReplyBody<'_>, CodecError> {
-        let body = match &self.parts.kind {
+        let body = match self.reply.kind {
             PartsKind::Reply {
                 body,
                 encoding,
@@ -258,7 +264,7 @@ impl ResponseWriter<'_> {
     /// extensions (module doc); the codec's writer replaces it then.
     #[inline(never)]
     pub fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
-        let parts = &self.parts;
+        let parts = self.reply.parts;
         let name = self.key_name();
         // Every refusal comes before the first byte, so a sink in turn holds nothing of a refused
         // reply.
@@ -276,7 +282,7 @@ impl ResponseWriter<'_> {
         }
         let body = self.reply_body()?;
 
-        let qos = (parts.qos != QosLevel::DEFAULT).then_some(parts.qos.raw);
+        let qos = (self.reply.qos != QosLevel::DEFAULT).then_some(self.reply.qos.raw);
         let mut left = usize::from(qos.is_some())
             .saturating_add(usize::from(parts.responder.is_some()))
             .saturating_add(usize::from(stack.is_some()));
@@ -478,7 +484,7 @@ mod codec_parts {
             &self,
             write: impl FnOnce(&ResponseEnvelopeParts<'_>, ArmParts<'_>) -> R,
         ) -> Result<R, CodecError> {
-            match &self.parts.kind {
+            match self.reply.kind {
                 PartsKind::Reply {
                     body,
                     encoding,
@@ -503,9 +509,9 @@ mod codec_parts {
             arm: ArmParts<'_>,
             write: impl FnOnce(&ResponseEnvelopeParts<'_>, ArmParts<'_>) -> R,
         ) -> Result<R, CodecError> {
-            let parts = &self.parts;
+            let parts = self.reply.parts;
             let qos = ExtZintParts {
-                value: u64::from(parts.qos.raw),
+                value: u64::from(self.reply.qos.raw),
             };
             let responder_bytes = parts
                 .responder
@@ -514,7 +520,7 @@ mod codec_parts {
             let responder: Bytes<'_, 4294967295> =
                 crate::codec_owned::sent(responder_bytes.as_slice())?;
             let qos_entry =
-                (parts.qos != QosLevel::DEFAULT).then_some(zint_entry(QOS_EXT_HEADER, qos));
+                (self.reply.qos != QosLevel::DEFAULT).then_some(zint_entry(QOS_EXT_HEADER, qos));
             let responder_entry = parts.responder.is_some().then_some(ExtEntryParts {
                 header: RESPONDER_EXT_HEADER,
                 body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
@@ -647,7 +653,7 @@ mod codec_parts {
 
             // The body's extension chain: the source info, then the attachment.
             #[cfg(feature = "reply-source-info")]
-            let source_info_bytes = match self.parts.kind {
+            let source_info_bytes = match *self.reply.kind {
                 PartsKind::Reply {
                     source_info: Some(info),
                     ..
@@ -822,7 +828,7 @@ mod tests {
 
     /// The bytes the writer writes for `parts`.
     fn lent_bytes(parts: ReplyParts<'_>) -> Vec<u8> {
-        let writer = ResponseWriter::new(parts).expect("the reply is writable");
+        let writer = ResponseWriter::new(&parts).expect("the reply is writable");
         let mut buffer = [0u8; 1024];
         let mut sink = SliceSink::new(&mut buffer);
         writer.encode(&mut sink).expect("the buffer holds it");
@@ -949,7 +955,7 @@ mod tests {
                                     source_info: None,
                                 },
                             };
-                            let writer = ResponseWriter::new(parts).expect("writable");
+                            let writer = ResponseWriter::new(&parts).expect("writable");
                             let mut generic = [0u8; 2048];
                             let mut sink = SliceSink::new(&mut generic);
                             writer.encode_generic(&mut sink).expect("fits");
@@ -993,7 +999,7 @@ mod tests {
                 source_info: None,
             },
         };
-        let writer = ResponseWriter::new(parts).expect("writable");
+        let writer = ResponseWriter::new(&parts).expect("writable");
         let whole = writer.direct_len();
         for room in [0, 1, whole - 1] {
             let mut storage = [0u8; 256];
@@ -1039,7 +1045,7 @@ mod tests {
                     source_info: None,
                 },
             };
-            let writer = ResponseWriter::new(parts).expect("writable");
+            let writer = ResponseWriter::new(&parts).expect("writable");
             let mut vector: Vec<u8> = Vec::new();
             let direct = over_vec(&mut vector, |out| writer.write_wire(out)).err();
             assert!(vector.is_empty(), "nothing of a refused reply is kept");
@@ -1096,7 +1102,7 @@ mod tests {
                 source_info: None,
             },
         };
-        let writer = ResponseWriter::new(parts).expect("writable");
+        let writer = ResponseWriter::new(&parts).expect("writable");
         let mut vector: Vec<u8> = Vec::new();
         over_vec(&mut vector, |out| writer.write_wire(out)).expect("a key at the bound is written");
         assert_eq!(vector.len(), writer.direct_len());
@@ -1237,12 +1243,12 @@ mod tests {
                 qos,
             });
             assert_eq!(keyed.keyexpr, key);
-            assert!(!keyed.is_keyless_err());
+            assert!(!WireReply::of(&keyed).is_keyless_err());
             let keyless = parts.with_err_form(ErrForm {
                 key: ReplyErrKey::Empty,
                 qos,
             });
-            assert!(keyless.is_keyless_err());
+            assert!(WireReply::of(&keyless).is_keyless_err());
             let with_key = lent_bytes(keyed);
             let without = lent_bytes(keyless);
             assert_eq!(
@@ -1301,7 +1307,7 @@ mod tests {
             key
         );
         assert!(
-            ResponseWriter::new(ReplyParts {
+            ResponseWriter::new(&ReplyParts {
                 keyexpr: "",
                 ..reply
             })
@@ -1314,7 +1320,7 @@ mod tests {
     /// The bytes the direct path writes for `parts` against the codec's own encoder, through a window
     /// of a slice buffer; the measure equals the length written.
     fn direct_matches_generic(parts: ReplyParts<'_>) {
-        let writer = ResponseWriter::new(parts).expect("writable");
+        let writer = ResponseWriter::new(&parts).expect("writable");
         let mut generic = [0u8; 2048];
         let mut sink = SliceSink::new(&mut generic);
         writer.encode_generic(&mut sink).expect("fits");
@@ -1435,7 +1441,7 @@ mod tests {
                                 },
                             };
                             direct_matches_generic(parts);
-                            let writer = ResponseWriter::new(parts).expect("writable");
+                            let writer = ResponseWriter::new(&parts).expect("writable");
                             let mut generic = [0u8; 2048];
                             let mut reference = SliceSink::new(&mut generic);
                             writer.encode_generic(&mut reference).expect("fits");
@@ -1511,18 +1517,18 @@ mod tests {
             kind,
         };
         assert!(matches!(
-            ResponseWriter::new(parts("", None)),
+            ResponseWriter::new(&parts("", None)),
             Err(ResponseRefusal::EmptyKeyexpr)
         ));
         assert!(matches!(
-            ResponseWriter::new(parts("demo/a", Some((&[], 1)))),
+            ResponseWriter::new(&parts("demo/a", Some((&[], 1)))),
             Err(ResponseRefusal::ResponderIdentity)
         ));
         assert!(matches!(
-            ResponseWriter::new(parts("demo/a", Some((&[0u8; 17], 1)))),
+            ResponseWriter::new(&parts("demo/a", Some((&[0u8; 17], 1)))),
             Err(ResponseRefusal::ResponderIdentity)
         ));
-        assert!(ResponseWriter::new(parts("demo/a", Some((&[0u8; 16], 1)))).is_ok());
+        assert!(ResponseWriter::new(&parts("demo/a", Some((&[0u8; 16], 1)))).is_ok());
     }
 
     /// A reply named by the request's id and rest, in either space, is written as the owned reply
@@ -1610,7 +1616,7 @@ mod tests {
                                 .expect("the key is named");
                             }
                             let expected = owned.try_as_borrowed().expect("a view").encode_to_vec();
-                            let writer = ResponseWriter::new(parts).expect("writable").naming(key);
+                            let writer = ResponseWriter::new(&parts).expect("writable").naming(key);
                             let mut buffer = [0u8; 1024];
                             let mut sink = SliceSink::new(&mut buffer);
                             writer.encode(&mut sink).expect("the buffer holds it");
@@ -1648,7 +1654,7 @@ mod tests {
             QueryReply::from_parts(&parts).into_response().is_err(),
             "CONTROL: the owned reply refuses the key"
         );
-        let writer = ResponseWriter::new(parts)
+        let writer = ResponseWriter::new(&parts)
             .expect("writable")
             .naming(ReplyKey::Mirrored {
                 id: 43,

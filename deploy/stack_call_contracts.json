@@ -229,7 +229,7 @@
     },
     {
       "id": "reply-writer",
-      "where": {"file": "query.rs", "anchor": "replies.stage_reply(ReplyParts {"},
+      "where": {"file": "query.rs", "anchor": "replies.stage_reply(&ReplyParts {"},
       "callees": "reply_stage::StagesReplies>::stage_reply$",
       "why": "a responder writes each reply through the writer it is lent, held as a StagesReplies so whatever its session writes replies with serves: a pass that writes each onward as it is made (ReplyPass), or one that refuses a reply made where none may leave (NoReplyUnderLock)"
     },

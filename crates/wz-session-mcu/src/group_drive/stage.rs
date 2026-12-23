@@ -1083,7 +1083,7 @@ mod tests {
             let placed = joined(&wire, &SessionLimits::defaults());
             let stage = &placed.core;
             MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.err_form())
-                .send_reply_parts(parts);
+                .send_reply_parts(&parts);
             let seen = wire.borrow().seen.clone();
             (seen, stage.counts().unwritable_replies(), stage.dropped())
         };

@@ -8349,7 +8349,7 @@ fn a_sessions_reply_bounds_are_the_ones_its_creator_stated() {
     let mut handed = 0usize;
     // The pass borrows the count for as long as it stands, so it stands in this block alone.
     {
-        let mut replies = ReplyPass::new(session.reply_bounds, |_parts: ReplyParts<'_>| {
+        let mut replies = ReplyPass::new(session.reply_bounds, |_parts: &ReplyParts<'_>| {
             handed += 1;
         });
         let mut responder = wz_session_core::query::QueryResponder::new(

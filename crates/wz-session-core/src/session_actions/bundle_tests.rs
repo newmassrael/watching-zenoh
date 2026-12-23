@@ -7164,14 +7164,14 @@ mod staged_replies {
     #[test]
     fn a_staged_reply_the_writer_refuses_is_skipped_and_one_it_takes_is_written() {
         let (actions, link) = established_bundle();
-        actions.send_reply_parts(staged("demo/asked", Some((&[], 1))));
+        actions.send_reply_parts(&staged("demo/asked", Some((&[], 1))));
         assert_eq!(
             link.written.load(Ordering::SeqCst),
             0,
             "nothing of a refused reply reaches the link, nor an Err of the identity it names"
         );
         assert_eq!(actions.unwritable_replies(), 1, "counted once");
-        actions.send_reply_parts(staged("", None));
+        actions.send_reply_parts(&staged("", None));
         // An Err alone goes with no key, so the reply that names none is answered by one.
         #[cfg(feature = "query-reply-err")]
         assert_eq!(
@@ -7187,7 +7187,7 @@ mod staged_replies {
         );
         assert_eq!(actions.unwritable_replies(), 2, "each counted once");
         let before = link.written.load(Ordering::SeqCst);
-        actions.send_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
+        actions.send_reply_parts(&staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
         assert_ne!(
             link.written.load(Ordering::SeqCst),
             before,
@@ -7233,7 +7233,7 @@ mod staged_replies {
         let schema = [b's'; 300];
         let refused = past_its_schema(&schema);
         let (actions, link) = established_bundle();
-        actions.send_reply_parts(refused);
+        actions.send_reply_parts(&refused);
         assert_eq!(
             actions.unwritable_replies(),
             1,
@@ -7241,7 +7241,7 @@ mod staged_replies {
         );
         let sent = link.frames.lock().expect("no write panicked").clone();
         let (control, control_link) = established_bundle();
-        control.send_reply_parts(ReplyParts {
+        control.send_reply_parts(&ReplyParts {
             kind: PartsKind::Err {
                 encoding: None,
                 payload: ReplyParts::UNWRITABLE_PAYLOAD,
@@ -7381,7 +7381,7 @@ mod staged_replies {
     fn a_reply_the_codec_refuses_is_counted_where_no_err_is_written() {
         let schema = [b's'; 300];
         let (actions, link) = established_bundle();
-        actions.send_reply_parts(past_its_schema(&schema));
+        actions.send_reply_parts(&past_its_schema(&schema));
         assert_eq!(
             actions.unwritable_replies(),
             1,
@@ -7419,7 +7419,7 @@ mod staged_replies {
                 )
                 .expect("the heap has room");
             actions.enter_established();
-            actions.send_reply_parts(ReplyParts {
+            actions.send_reply_parts(&ReplyParts {
                 kind: PartsKind::Err {
                     encoding: None,
                     payload: b"refused",
@@ -7493,7 +7493,7 @@ mod staged_replies {
             #[cfg(feature = "transport-batching")]
             {
                 assert_eq!(actions.batch_start(), Ok(()));
-                actions.send_reply_parts(err);
+                actions.send_reply_parts(&err);
                 assert_eq!(
                     link.written.load(Ordering::SeqCst),
                     usize::from(named.is_express()),
@@ -7522,7 +7522,7 @@ mod staged_replies {
         ] {
             let parts = staged(keyexpr, Some((&[1, 2, 3, 4], 5)));
             let lent = counted_as(StatMessage::Reply, space, |actions| {
-                actions.send_reply_parts(parts);
+                actions.send_reply_parts(&parts);
             });
             let owned = counted_as(StatMessage::Reply, space, |actions| {
                 let response = crate::query::QueryReply::from_parts(&parts)
@@ -14687,7 +14687,7 @@ mod room_ask {
         use crate::response_sink::ResponseSink;
         type Answer = fn(&dyn ResponseSink);
         let reply: Answer = |sink| {
-            sink.send_reply_parts(super::staged_replies::staged("demo/asked", None));
+            sink.send_reply_parts(&super::staged_replies::staged("demo/asked", None));
         };
         let last: Answer = |sink| {
             sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);

@@ -7068,9 +7068,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     observer.with_parts(|app, face| {
                         let mut pass = wz_session_core::reply_pass::ReplyPass::new(
                             bounds,
-                            |parts: wz_session_core::reply_stage::ReplyParts<'_>| {
+                            |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
                                 let inbound: InboundReply =
-                                    wz_session_core::query::QueryReply::from_parts(&parts).into();
+                                    wz_session_core::query::QueryReply::from_parts(parts).into();
                                 face.replies.deliver_local_reply(&inbound.record());
                             },
                         );
