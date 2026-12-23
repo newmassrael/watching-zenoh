@@ -1111,7 +1111,7 @@ def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, r
     table = ["", "| unit | reused from run | at commit |", "|---|---|---|"]
     table += [f"| {p.unit.id} | {p.reused.get('run')} | {str(p.reused.get('commit', ''))[:12]} |"
               for p in reused if p.reused] or ["| none | | |"]
-    table += ["", "Units a pass is held for that run again, drawn for the audit:"] + \
+    table += ["", "Units a pass is held for that run again, drawn for the audit or repeated:"] + \
         ([f"- {p.unit.id}: {p.why}" for p in planned if p.audit] or ["- none"])
     table += ["", f"Jobs that do not run: {', '.join(j for j in every if j not in jobs) or 'none'}"]
     table += ["", "Units with no key, which always run:"] + [f"- {n} x {w}" for w, n in sorted(why.items())]
