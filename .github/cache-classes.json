@@ -492,6 +492,23 @@
       "note": "The push runs whose verdict push-range-verdict.yml has set on their commits, and those that ran no job, kept as read-runs-judged keeps its own and bounded as it is. Losing it costs setting the last two days' statuses again, to what they are."
     },
     {
+      "id": "read-runs-tests",
+      "kind": "actions-cache",
+      "prefixes": ["read-runs-tests-"],
+      "owners": ["lane-verdicts.yml:tests"],
+      "readers": [],
+      "budget_mb": 1,
+      "measured_mb": null,
+      "measured_on": "2026-12-24",
+      "churn": "run",
+      "generation_suffix": "-[0-9]+-[0-9]+$",
+      "keep": 1,
+      "protect": false,
+      "evict_priority": 40,
+      "allow_run_scoped": true,
+      "note": "The runs lane-verdicts.yml has read for the tests their layers ran (scripts/lib/test_sets.py --gather), kept as read-runs-judged keeps its own and bounded as it is; its 1 MB came from fuzz-corpus's headroom (33 to 32 MB). Losing it costs reading the last days' job logs again."
+    },
+    {
       "id": "verdict-ledger-runs",
       "kind": "actions-cache",
       "prefixes": ["verdict-ledger-runs-"],
@@ -513,7 +530,7 @@
       "kind": "actions-cache",
       "prefixes": ["fuzz-corpus-"],
       "owners": ["fuzz.yml:fuzz", "fuzz.yml:fuzz-windows"],
-      "budget_mb": 33,
+      "budget_mb": 32,
       "measured_mb": 11.4,
       "measured_on": "2026-11-02",
       "churn": "run",

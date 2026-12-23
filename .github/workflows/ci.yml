@@ -7512,6 +7512,7 @@ jobs:
       actions: read
       checks: read
       contents: read
+      statuses: read
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -7577,6 +7578,16 @@ jobs:
               echo "nightly-verdict: the jobs $wf run $id meant to run could not be read (exit $unread)" \
                 | tee -a "$GITHUB_STEP_SUMMARY"
             fi
+            # A test its record holds and the night's legs list no more is a red no job of the night
+            # shows: the reading of its logs says it on the commit (test_sets.py --gather, which
+            # lane-verdicts.yml runs when the night ends), with the night's run as its target.
+            lost="$(RUN="/actions/runs/$id" gh api "repos/$REPO/commits/$sha/statuses?per_page=100" \
+              --jq '[.[] | select((.context | startswith("tests kept (")) and (.target_url | endswith(env.RUN)))][0] | select(. != null and .state == "failure") | .description')"
+            if [ -n "$lost" ]; then
+              line="nightly red: $lost, $wf run $id (${sha:0:10}); its lane-verdicts.yml reading names them"
+              echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=nightly red::$line"
+            fi
             unjudged=0
             while IFS= read -r line; do
               case "$line" in
@@ -7589,7 +7600,7 @@ jobs:
               esac
             done < "$RUNNER_TEMP/nightly-unjudged.txt"
             if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
-              if [ "$unjudged" = 0 ] && [ "$unread" -le 1 ]; then
+              if [ "$unjudged" = 0 ] && [ "$unread" -le 1 ] && [ -z "$lost" ]; then
                 echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
               fi
               continue

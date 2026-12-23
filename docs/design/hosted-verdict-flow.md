@@ -465,6 +465,13 @@ ran on, with its verdict; a unit that ran and judged nothing (cancelled, skipped
 same artifact: a step or a job the plan skipped for a reused pass is that pass, named with the run
 and the commit it is from, never `masked`.
 
+**The tests.** A second job of `lane-verdicts.yml` reads the same runs for the names their layers
+printed (`scripts/lib/test_sets.py --gather`) and keeps what main's records of `deploy/test-sets` lack
+as the artifact `test-records`. The next landing with a round carries it (`scripts/land.sh`,
+`--carry`), and the queue files it. A recorded test a layer that passed lists no more is carried by
+no landing: it fails that job and sets the status `tests kept (<workflow>)` on the commit the run
+judged, which `nightly-verdict` names among the night's reds.
+
 **Red is never reused.** A red (failed, timed out) enters the manifest as the verdict at its key,
 which says what that key was judged and is never reused: the plan runs the unit again at its next
 run whatever its digest, and names the run whose red it is. A skipped or cancelled unit enters
