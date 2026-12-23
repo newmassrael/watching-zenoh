@@ -66,13 +66,12 @@ use wz_session_core::face_table::FaceKind;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use wz_session_core::filter_verdicts::FilterWays;
 /// The put each write filter's plan prepared, the faces it goes to a set of the session's places:
-/// kept and read under the session's send lock where every send is made under it, and under the
-/// puts' own lock where each face's send is apart (`Session::prepared_lock`).
+/// kept by a take, under the session's lock, and read by a put with nothing of the session taken.
 #[cfg(wz_prepared_puts)]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
-type KeptPut = wz_session_core::filter_verdicts::Kept<{ crate::arena::FACE_SLOT_WORDS }>;
+type Kept = wz_session_core::filter_verdicts::Kept<{ crate::arena::FACE_SLOT_WORDS }>;
 use wz_session_core::filter_verdicts::FilterVerdicts;
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
@@ -3050,12 +3049,6 @@ pub struct Session<
     readers_waiting: crate::atomic::AtomicUsize,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
-    /// The lock every keep and read of the prepared puts is made under where each face's send is
-    /// apart: held for a copy of one slot and nothing more, under the session's lock by a take
-    /// that keeps one, and alone by a put that reads one, as zenoh-pico's put reads its
-    /// publisher's facts under no lock but its transmit lock.
-    #[cfg(all(wz_prepared_puts, wz_face_places))]
-    prepared_lock: wz_host_sync::in_place::Mutex<()>,
     /// Where the session keeps its own entries in the reader's seat, the session's own due
     /// (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it lets
     /// go and the read task reads with nothing of the session held.
@@ -4679,9 +4672,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PreparedPuts::init_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at.as_ptr()).prepared
             )));
-            #[cfg(all(wz_prepared_puts, wz_face_places))]
-            addr_of_mut!((*at.as_ptr()).prepared_lock)
-                .write(wz_host_sync::in_place::Mutex::new(()));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(feature = "threads")]
@@ -16383,8 +16373,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ways: _,
                 #[cfg(wz_prepared_puts)]
                     prepared: _,
-                #[cfg(all(wz_prepared_puts, wz_face_places))]
-                    prepared_lock: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     due: _,
                 #[cfg(all(test, feature = "std"))]
@@ -17264,13 +17252,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// forget it.
     #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) fn prepared_stands(&self, filter: FilterId) -> bool {
-        #[cfg(wz_send_lock)]
-        let _send = self.send_held();
-        #[cfg(wz_face_places)]
-        let _puts = self.prepared_lock.lock();
-        // SAFETY: the test holds the filter's entity across the reads, as a put of it does, and the
-        // puts' lock is held: the send lock where the faces share one.
-        row_of(filter).is_some_and(|row| unsafe { self.prepared.read(row).is_some() })
+        row_of(filter).is_some_and(|row| self.prepared.read(row).is_some())
     }
 
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter
