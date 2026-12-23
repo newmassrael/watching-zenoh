@@ -1802,14 +1802,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.row().row)?;
-            super::query::QueryableCall::<Abi>::begin(
-                tables(&held.0.app).subscriber(handle)?.callback(),
-            )
+            tables(&held.0.app)
+                .subscriber(handle)?
+                .callback()
+                .begin_of(ListenerKind::Queries)
         });
         match call {
             Some(call) => {
-                self.run_queryable(&call, &query.record(), ROUTED_QUERY);
-                self.entity_call_ended(call.end());
+                let call = super::EntityInHand::new(self, call);
+                self.run_queryable(call.row(), &query.record(), ROUTED_QUERY);
             }
             None => self.release_routed(query.rid(), super::query::Release::Hold),
         }

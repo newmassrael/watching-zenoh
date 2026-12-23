@@ -249,8 +249,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_query(held, records, query);
     }
 
-    /// Hand `query`, which `from` says where it came from, to the queryable `call` was begun for
-    /// ([`Self::ask_queryable`]). The call holds nothing of the query: its dispatch holds the
+    /// Hand `query`, which `from` says where it came from, to the queryable `entity`, a call begun
+    /// on it ([`Self::ask_queryable`]). The call holds nothing of the query: its dispatch holds the
     /// query's Final until every call of it returned (`RecordsLent::owe_query_final`), so a call's end
     /// sends none. What a reply of the call may leave, from this thread or another, is the hold on
     /// the link's replies, which another thread's turn kept the walk from raising
@@ -264,7 +264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn run_peer_queryable(
         &self,
-        call: &super::query::QueryableCall<Abi>,
+        entity: &super::EntityLatched<Abi>,
         query: &PinnedQuery<'_>,
         from: &QueryFrom,
     ) {
@@ -281,7 +281,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane
                 .with_holds(|holds| holds.calling(from.generation, rid));
         }
-        self.ask_queryable(call, &record, from.generation);
+        self.ask_queryable(entity, &record, from.generation);
         if MARKS
             && self
                 .plane

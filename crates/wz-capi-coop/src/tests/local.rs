@@ -812,6 +812,90 @@ fn a_handed_session_let_go_as_its_callback_unwinds_ends_the_test_with_what_it_sa
     );
 }
 
+/// A panic that unwinds out of a subscriber's callback, where a caller catches it, ends every call
+/// the put's pin began: the one that panicked and those left in the room for the subscribers after
+/// it, none of which is made. A subscriber undeclared from inside the callback before it panicked is
+/// let go of by the end of its call left in the room, a later put reaches the subscribers that
+/// stand, and the close returns. The CONTROL is the put's unwind. Turned red by a hand-out that ends
+/// a call only as its callback returns (`CallsLeft`'s drop in `engine/pinned.rs`), whose close waits
+/// for good; the count of the calls running fails first.
+#[test]
+fn a_panic_inside_a_call_ends_the_calls_left_and_the_close_returns() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let weak = EngineHold::downgrade(&engine);
+        let session = sim.hand(engine);
+        let handed = Arc::new(Mutex::new(Vec::new()));
+        let last: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+        let drops: [Arc<AtomicUsize>; 3] = Default::default();
+        for (index, dropped) in drops.iter().enumerate() {
+            let (handed, taken, weak) = (handed.clone(), last.clone(), weak.clone());
+            let owned = Dropped(dropped.clone());
+            let id = session
+                .declare_entity_on_wire(
+                    "demo/unwinds",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            let _owned = &owned;
+                            handed.lock().unwrap().push(index);
+                            let row = taken.lock().unwrap().take();
+                            if let (Some(row), Some(engine)) = (row, weak.upgrade()) {
+                                engine.undeclare_entity(row);
+                                drop(engine);
+                                panic!("the subscriber's own panic");
+                            }
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber")
+                .id;
+            if index == 2 {
+                *last.lock().unwrap() = Some(id);
+            }
+        }
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            put_own(&session, "demo/unwinds", b"x")
+        }));
+        assert!(
+            unwound.is_err(),
+            "CONTROL: the callback's panic unwinds the put"
+        );
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [0],
+            "no call left in the room is made"
+        );
+        let running = session.read_tables(|tables| {
+            tables
+                .entity_rows()
+                .filter(|(_, row)| row.callback().running())
+                .count()
+        });
+        assert_eq!(running, 0, "every call begun is ended");
+        let dropped = || drops.each_ref().map(|count| count.load(Ordering::SeqCst));
+        assert_eq!(
+            dropped(),
+            [0, 0, 1],
+            "the subscriber undeclared inside the call goes with its last call"
+        );
+
+        assert_eq!(
+            put_own(&session, "demo/unwinds", b"y"),
+            Ok(2),
+            "the session stands, its next put reaching both subscribers left"
+        );
+        assert_eq!(*handed.lock().unwrap(), [0, 0, 1]);
+        drop(session);
+        assert_eq!(dropped(), [1, 1, 1], "the close returned, every row let go");
+    });
+}
+
 /// Counts its own drop: what the callback of a subscriber holds, to tell when it was let go of.
 struct Dropped(Arc<AtomicUsize>);
 
