@@ -1466,6 +1466,15 @@ fn read_span<'a>(
     rule: PairRule,
     words: WordsAt<'_, 'a>,
 ) -> SpanRead<'a> {
+    // Most endpoints state no config, and each is read by the open and by each link made of it:
+    // the words hold none and stay so, and no key's row is looked for among them.
+    if config.is_empty() {
+        return SpanRead {
+            extent: ConfigExtent::default(),
+            row: LinkConfigRow::default(),
+            bad: None,
+        };
+    }
     let WordsAt { keys: kept, words } = words;
     let extent = walk_pairs(
         config,
@@ -2530,6 +2539,19 @@ mod tests {
             }
             assert_eq!(picked.get(LinkKey::SoSndbuf), None, "a key not asked for");
             assert_eq!(rows, (whole.row, whole.bad));
+        }
+        // A span of nothing states nothing, as one that holds a separator alone does.
+        for config in ["", ";"] {
+            let mut picked = PickedWords::<KEYS, 5>::new();
+            let rows = picked.read_in(config, PairRule::ZENOH);
+            assert_eq!(rows, (super::LinkConfigRow::default(), None), "{config:?}");
+            assert_eq!(picked, PickedWords::new(), "{config:?}");
+            let whole = read_link_config(config, keys, PairRule::ZENOH);
+            assert_eq!(
+                (whole.left, whole.taken),
+                (false, config.len()),
+                "{config:?}"
+            );
         }
         // A value a row refuses is told as it is of a reading of every key, and states nothing.
         let refused = "batching=on;batch_size=0;retry_period_init_ms=5";
