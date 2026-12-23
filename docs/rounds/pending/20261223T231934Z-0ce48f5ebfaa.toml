@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The feature models the state machines are gated by (sources/features) are written by the landing queue, as the generated Rust is. A model is a function of its crate's cargo features, and the item that added a feature had to carry it, while the command that writes it is not one a lane may run: such an item was refused by the landing preflight with no way to repair it. The queue now writes the model on each candidate that moves the crate's manifest, before it regenerates out, whose machines import it. A commit carries the manifest alone. The preflight names the model the landing writes and refuses nothing for it; it refuses a manifest the landing could write no model from.
+'''
+changes = '''
+- bx.toml: [actions.feature-models], cached by its inputs, before regen-codegen in [land] derive; its inputs are the one manifest, the script and its budget
+- scripts/lib/sce_feature_model.py: manifest_features reads a manifest alone as cargo metadata gives it, for --write; --owed holds the two readings to one another and names what the landing writes; --check, which no caller ran since the port, is gone
+- scripts/lib/derive_outputs_gate.py: reads what the action writes, and holds its manifests to the crates of MODELS
+- scripts/lib/land_preflight.py: gate model asks --owed, and a passing gate's words on what the landing writes are shown
+'''
+verification = '''
+- sce_feature_model --selftest rc 0: the manifest read alone gives the features cargo metadata gives on this tree; refused shapes, a cycle and a missing model each have an arm
+- derive_outputs_gate --selftest OK, --check rc 0 over 11 derive actions with no cycle; land_preflight --selftest OK; bx-fleet decl validate took the bx.toml at the commit
+- not run before the landing: the action in the fleet, and Layer C0's check of the model on main
+'''
+carry = '''
+- the words of the ported check still tell its reader to commit the model with the manifest; they change when the port next does
+'''
