@@ -111,7 +111,7 @@ mod host {
     pub(super) type Clock = wz_runtime_posix::host::Clock;
     /// The host's random source, which the session's links draw from.
     #[cfg(not(all(
-        test,
+        any(test, feature = "test-support"),
         feature = "app-transport",
         feature = "program-driver",
         feature = "time-base"
@@ -120,7 +120,7 @@ mod host {
     /// The tests' own in a build that has their simulated world: the host's source but for a
     /// session of the world, which draws from the world's seed.
     #[cfg(all(
-        test,
+        any(test, feature = "test-support"),
         feature = "app-transport",
         feature = "program-driver",
         feature = "time-base"
@@ -153,7 +153,7 @@ mod host {
     }
 
     #[cfg(not(all(
-        test,
+        any(test, feature = "test-support"),
         feature = "app-transport",
         feature = "program-driver",
         feature = "time-base"
@@ -163,7 +163,7 @@ mod host {
     }
 
     #[cfg(all(
-        test,
+        any(test, feature = "test-support"),
         feature = "app-transport",
         feature = "program-driver",
         feature = "time-base"
