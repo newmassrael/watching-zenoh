@@ -18479,6 +18479,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.seat.waiting()
     }
 
+    /// Whether the lock at `at` is one of the session's own: its seat, its send lock or its lock,
+    /// which lie in the session, or a read slot or a send place, which lie in its rows.
+    #[cfg(all(
+        test,
+        feature = "std",
+        debug_assertions,
+        any(
+            feature = "push",
+            feature = "listen",
+            wz_initial_final,
+            all(feature = "driven-reader", wz_owners)
+        )
+    ))]
+    pub(crate) fn owns_lock(&self, at: usize) -> bool {
+        fn holds<T>(value: &T, at: usize) -> bool {
+            let from = core::ptr::from_ref(value) as usize;
+            (from..from.saturating_add(core::mem::size_of::<T>())).contains(&at)
+        }
+        holds(self, at) || self.direct.slots().flatten().any(|row| holds(row, at))
+    }
+
     /// How many sits were made in the reader's seat (`seat::ReaderSeat::sits_made`).
     #[cfg(all(
         test,

@@ -1758,6 +1758,60 @@ impl RankHeld {
     }
 }
 
+/// What the calls of two sessions that one thread makes inside one another are checked by: a build
+/// that ships keeps no marks and has none of this.
+#[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
+impl RankHeld {
+    /// Hand `each` every lock the calling thread's marks name, by address, in the order it took
+    /// them: whether every mark names one. Whose lock an unnamed mark is of cannot be told.
+    pub fn each_lock_held(mut each: impl FnMut(usize)) -> bool {
+        let mut named = 0_usize;
+        for lock in crate::lockset::held().iter() {
+            named = named.saturating_add(1);
+            each(lock);
+        }
+        ranks_held().iter().sum::<usize>() == named
+    }
+
+    /// Run `f` as the step of another thread: with none of the calling thread's marks, which are
+    /// put back once it returns or unwinds. For a test's world that steps one session inside a wait
+    /// of another's, on the one thread of both, where a program's threads step them: the locks the
+    /// outer call holds are none the inner step waits for. What `f` takes itself is marked and
+    /// checked as on any thread. The caller answers for the locks held being none of the stepped
+    /// session's ([`Self::each_lock_held`]).
+    pub fn on_another_thread<R>(f: impl FnOnce() -> R) -> R {
+        let _aside = MarksAside::set();
+        f()
+    }
+}
+
+/// The marks of the calling thread set aside ([`RankHeld::on_another_thread`]), put back as this
+/// drops.
+#[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
+struct MarksAside {
+    ranks: [usize; RANKS],
+    locks: crate::lockset::Locks,
+}
+
+#[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
+impl MarksAside {
+    fn set() -> Self {
+        Self {
+            ranks: ranks_held::HELD.with(|held| held.replace([0; RANKS])),
+            locks: crate::lockset::exchange(crate::lockset::Locks::new()),
+        }
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
+impl Drop for MarksAside {
+    fn drop(&mut self) {
+        ranks_held::HELD.with(|held| held.set(self.ranks));
+        let own = core::mem::replace(&mut self.locks, crate::lockset::Locks::new());
+        let _ = crate::lockset::exchange(own);
+    }
+}
+
 #[cfg(all(debug_assertions, feature = "std"))]
 impl Drop for RankHeld {
     fn drop(&mut self) {
@@ -2259,7 +2313,7 @@ mod held_by_threads_tests {
         /// KeepAlive) each write it under the face's send place, the one lock both hold, and the
         /// lockset check passes both; a write made holding none of it fails the check at once.
         /// Turned red by a check that fails a write under the place, or passes one under none.
-        #[cfg(all(debug_assertions, feature = "std", feature = "alloc"))]
+        #[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
         #[test]
         fn a_conduit_written_under_the_faces_place_alone_passes_the_lockset_check() {
             use super::super::FacePlace;
@@ -2514,6 +2568,47 @@ mod face_place_tests {
                 "{rank:?} waited on with every mark dropped"
             );
         }
+    }
+
+    /// A step run as another thread's (`RankHeld::on_another_thread`) waits on a lock the marks of
+    /// its caller bar, and is failed by its own marks as any thread is; the caller's marks, ranks
+    /// and locks both, stand again after a step that returned and after one that unwound. Turned
+    /// red by a step that keeps its caller's marks, one whose own takes are not checked, or marks
+    /// that are not put back.
+    #[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
+    #[test]
+    fn a_step_run_as_another_threads_is_checked_by_its_own_marks_alone() {
+        extern crate std;
+        use super::{HoldRank, RankHeld};
+        use std::panic::catch_unwind;
+        let (outer, inner) = (0_u8, 0_u16);
+        let outer_at = core::ptr::from_ref(&outer) as usize;
+        let _held = RankHeld::waited_on(HoldRank::Session, &outer);
+        let held = || {
+            let mut locks = std::vec::Vec::new();
+            let named = RankHeld::each_lock_held(|at| locks.push(at));
+            (locks, named)
+        };
+        let stands = || {
+            assert_eq!(held(), (std::vec![outer_at], true));
+            assert!(RankHeld::later_held(HoldRank::SendPlace));
+        };
+        stands();
+        RankHeld::on_another_thread(|| {
+            assert_eq!(held(), (std::vec::Vec::new(), true));
+            drop(RankHeld::waited(HoldRank::SendPlace));
+        });
+        stands();
+        let against_its_own = catch_unwind(|| {
+            RankHeld::on_another_thread(|| {
+                let _own = RankHeld::waited_on(HoldRank::Session, &inner);
+                drop(RankHeld::waited(HoldRank::SendPlace));
+            });
+        });
+        assert!(against_its_own.is_err(), "a place under its own session");
+        stands();
+        let _unnamed = RankHeld::tried(HoldRank::ReadSlot);
+        assert!(!held().1, "a mark that names no lock");
     }
 
     /// A place lends nothing before its link is up, lends what it holds after, and keeps what a

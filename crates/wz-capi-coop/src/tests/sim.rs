@@ -2781,6 +2781,9 @@ struct World {
     beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
+    /// The steps made inside a wait of another session's call (`Sim::note_steps_inside`).
+    #[cfg(all(feature = "router", debug_assertions))]
+    steps_inside: RefCell<Option<Vec<(OwnsLock, usize)>>>,
     /// The host each engine the simulation opened is on, by where the engine lies
     /// ([`engine_key`]): where what waits for it is read.
     hosts: RefCell<BTreeMap<usize, IpAddr>>,
@@ -2957,8 +2960,15 @@ struct Handed {
     ))]
     id: usize,
     step: Rc<dyn Fn()>,
+    /// Which locks are the engine's own, by address (`Session::owns_lock`).
+    #[cfg(debug_assertions)]
+    owns: OwnsLock,
     rests: Rc<dyn Fn() -> bool>,
 }
+
+/// Whether the lock at an address is one of an engine's own.
+#[cfg(debug_assertions)]
+pub(super) type OwnsLock = Rc<dyn Fn(usize) -> bool>;
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
 pub(super) fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
@@ -3054,7 +3064,36 @@ enum Turned {
     StandIn(Rc<StandInInner>),
     #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
     Responder(Rc<ResponderInner>),
-    Engine(Rc<dyn Fn()>),
+    Engine {
+        step: Rc<dyn Fn()>,
+        #[cfg(debug_assertions)]
+        owns: OwnsLock,
+    },
+}
+
+/// Step a session the world turns. Inside a wait of another session's call the step stands for one
+/// another thread of the program makes, so it runs with the marks of the locks that call holds set
+/// aside (`RankHeld::on_another_thread`): the marks are the thread's, and a step made on the
+/// thread of the wait would be failed for the order of two sessions' locks, which have none. Where
+/// one of the locks is the stepped session's, or a mark names none, the marks stay and the step is
+/// checked under them.
+fn step_turned(step: &dyn Fn(), #[cfg(debug_assertions)] owns: &OwnsLock) {
+    #[cfg(debug_assertions)]
+    {
+        use wz_runtime_coop::sync::RankHeld;
+        let mut held = Vec::new();
+        let named = RankHeld::each_lock_held(|at| held.push(at));
+        if named && !held.is_empty() && !held.iter().any(|&at| owns(at)) {
+            #[cfg(feature = "router")]
+            WORLD.with(|world| {
+                if let Some(noted) = world.steps_inside.borrow_mut().as_mut() {
+                    noted.extend(held.iter().map(|&at| (Rc::clone(owns), at)));
+                }
+            });
+            return RankHeld::on_another_thread(step);
+        }
+    }
+    step();
 }
 
 /// Turn every stand-in of this thread's world and step every engine handed to it once, bounded at
@@ -3077,13 +3116,11 @@ fn turn_world() -> bool {
                 .filter_map(Weak::upgrade)
                 .map(Turned::Responder),
         );
-        turned.extend(
-            world
-                .engines
-                .borrow()
-                .iter()
-                .map(|handed| Turned::Engine(Rc::clone(&handed.step))),
-        );
+        turned.extend(world.engines.borrow().iter().map(|handed| Turned::Engine {
+            step: Rc::clone(&handed.step),
+            #[cfg(debug_assertions)]
+            owns: Rc::clone(&handed.owns),
+        }));
         (turned, world.net.borrow().clone())
     });
     // The schedule draws which of them turns first.
@@ -3096,9 +3133,17 @@ fn turn_world() -> bool {
             Turned::StandIn(stand_in) => stand_in.turn(),
             #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
             Turned::Responder(responder) => responder.turn(),
-            Turned::Engine(step) => {
+            Turned::Engine {
+                step,
+                #[cfg(debug_assertions)]
+                owns,
+            } => {
                 let before = net.as_ref().map(Net::moves);
-                step();
+                step_turned(
+                    &**step,
+                    #[cfg(debug_assertions)]
+                    owns,
+                );
                 net.as_ref().map(Net::moves) != before
             }
         };
@@ -3195,6 +3240,8 @@ impl Sim {
             world.blocks.set(false);
             world.keeps_nothing.set(false);
             world.read_ons.set(0);
+            #[cfg(all(feature = "router", debug_assertions))]
+            drop(world.steps_inside.take());
             (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
@@ -3644,13 +3691,18 @@ impl Sim {
         wz_initial_final,
         all(feature = "driven-reader", wz_owners)
     ))]
-    fn beside_stepping<L: CoopLinks + 'static>(
+    pub(super) fn beside_stepping<L: CoopLinks + 'static>(
         &self,
         engine: &EngineHold<Session<L, SetClock>>,
         step: Rc<dyn Fn()>,
     ) -> Beside {
         let (read, net, host) = (engine.clone(), self.net.clone(), host_of(engine));
         let rests: Rc<dyn Fn() -> bool> = Rc::new(move || engine_rests(&read, &net, host));
+        #[cfg(debug_assertions)]
+        let owns: OwnsLock = {
+            let engine = engine.clone();
+            Rc::new(move |at| engine.owns_lock(at))
+        };
         WORLD.with(|world| {
             let id = world.next_engine.get();
             world.next_engine.set(id.wrapping_add(1));
@@ -3664,6 +3716,8 @@ impl Sim {
                 ))]
                 id,
                 step,
+                #[cfg(debug_assertions)]
+                owns,
                 rests,
             });
             Beside { id }
@@ -4610,10 +4664,27 @@ impl Sim {
             world.engines.borrow_mut().push(Handed {
                 id,
                 step: Rc::new(turn),
+                // What the test runs may reach any session, so no mark is set aside for it.
+                #[cfg(debug_assertions)]
+                owns: Rc::new(|_| true),
                 rests: Rc::new(|| true),
             });
             Beside { id }
         })
+    }
+
+    /// Note from here on each step of a session the world makes inside a wait of another session's
+    /// call (`step_turned`), until [`Self::steps_inside`] takes the notes.
+    #[cfg(all(feature = "router", debug_assertions))]
+    pub(super) fn note_steps_inside(&self) {
+        WORLD.with(|world| *world.steps_inside.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// The steps noted since [`Self::note_steps_inside`]: for each lock the call around a step
+    /// held, which locks are the stepped session's and where that lock lies.
+    #[cfg(all(feature = "router", debug_assertions))]
+    pub(super) fn steps_inside(&self) -> Vec<(OwnsLock, usize)> {
+        WORLD.with(|world| world.steps_inside.take().unwrap_or_default())
     }
 
     /// The simulation's clock: the one every session and stand-in of the world runs on, handed out
