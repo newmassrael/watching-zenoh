@@ -483,3 +483,61 @@ where
         tree
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ke(text: &str) -> &keyexpr {
+        keyexpr::new(text).unwrap()
+    }
+
+    /// Each node reaches its parent through a raw pointer made as the node was, and the tree has
+    /// moved on since: a sibling was put beside it, and the tree itself was moved.
+    #[test]
+    fn a_node_reads_its_parent_after_the_tree_grew_and_moved() {
+        let mut tree = KeBoxTree::new();
+        for i in 0..20 {
+            tree.insert(ke(&alloc::format!("a/{i}")), i);
+        }
+        let moved = tree;
+        let node = moved.node(ke("a/0")).unwrap();
+        assert_eq!(node.parent().unwrap().keyexpr().as_str(), "a");
+        assert_eq!(node.keyexpr().as_str(), "a/0");
+    }
+
+    #[test]
+    fn a_leaf_leaves_the_children_of_its_parent() {
+        let mut tree = KeBoxTree::new();
+        tree.insert(ke("a/b"), 1);
+        tree.insert(ke("a/c"), 2);
+        assert_eq!(tree.remove(ke("a/b")), Some(1));
+        assert!(tree.node(ke("a/b")).is_none());
+        assert_eq!(tree.weight_at(ke("a/c")), Some(&2));
+    }
+
+    #[test]
+    fn a_parent_is_written_from_its_node() {
+        let mut tree = KeBoxTree::new();
+        tree.insert(ke("a/b"), 1);
+        let parent = tree.node_mut(ke("a/b")).unwrap().parent_mut().unwrap();
+        assert_eq!(parent.insert_weight(3), None);
+        assert_eq!(tree.weight_at(ke("a")), Some(&3));
+    }
+
+    #[test]
+    fn every_node_is_written_and_the_empty_ones_are_pruned() {
+        let mut tree = KeBoxTree::new();
+        tree.insert(ke("a/b"), 1);
+        tree.insert(ke("a/b/c"), 2);
+        for node in tree.tree_iter_mut() {
+            if let Some(weight) = node.weight_mut() {
+                *weight += 1;
+            }
+        }
+        tree.node_mut(ke("a/b/c")).unwrap().take_weight();
+        tree.prune();
+        assert!(tree.node(ke("a/b/c")).is_none());
+        assert_eq!(tree.weight_at(ke("a/b")), Some(&2));
+    }
+}
