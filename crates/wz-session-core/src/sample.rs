@@ -86,7 +86,7 @@ use wz_codecs::lent::{ExtEntry, ExtEntryVariant};
 /// `_Z_DEBUG("Attempted to encode invalid ID 0");`), and a zenoh peer cannot read one
 /// (`commons/zenoh-codec/src/core/timestamp.rs` @
 /// `let id = uhlc::ID::try_from(&id[..size]).map_err(|_| DidntRead)?;`).
-// Out of line: each door that refuses such a timestamp inlined the walk of its id's bytes.
+// Out of line: each place that refuses a reply so stamped inlined the walk of its id's bytes.
 #[inline(never)]
 pub fn names_a_clock(zid: &[u8]) -> bool {
     zid.iter().any(|byte| *byte != 0)
@@ -140,9 +140,9 @@ impl TimestampZid {
     }
 
     /// Whether the id names a clock, as [`names_a_clock`] judges its bytes: those past its length
-    /// are zero, so all sixteen are judged.
+    /// are zero, so the sixteen are read as one word, which is less code than the call.
     pub fn names_a_clock(&self) -> bool {
-        names_a_clock(&self.bytes)
+        u128::from_ne_bytes(self.bytes) != 0
     }
 
     /// The entity `eid` of the session this id names; `None` for the empty id, which names none.
