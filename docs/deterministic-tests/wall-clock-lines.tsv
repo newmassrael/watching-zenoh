@@ -91,7 +91,7 @@ crates/wz-capi-pico/src/time_base.rs::tests	2
 crates/wz-capi-port/src/cancellation.rs::tests	3
 crates/wz-capture/src/agg.rs::tests	6
 crates/wz-conformance-lt/src/adapter.rs::tests	1
-crates/wz-conformance-lt/src/stream_link.rs::tests	2
+crates/wz-conformance-lt/src/stream_link.rs::tests	1
 crates/wz-dgram-dest/src/lib.rs::tests	1
 crates/wz-dgram-dest/src/windows.rs::tests	2
 crates/wz-driver-tokio/src/lib.rs::tests	3
