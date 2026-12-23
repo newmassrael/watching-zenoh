@@ -587,9 +587,62 @@ questions of 2.8.
 
 **Of a receive of 1,024 B**, 263 more than one of 64 B, 206 is `memcpy`: the payload is copied into the
 link's ring (`RxRing::push`) and out of it (`RxRing::take_into`), 103 more each way. `read_vle_inner`
-is 36 of the rest and `walk_lent` 21. The reference reads into its window and grows by 9. The step after this one
-has the bytes go straight to the window where ring and window are empty. Reading the program's own
-bytes in place is not taken: the door would then hold the program to memory that outlives its call.
+is 36 of the rest and `walk_lent` 21. The reference reads into its window and grows by 9. The step after
+this one is 2.10.
+
+### 2.10 A payload is copied once (rxs-R), before any code
+
+Of the 263 a receive of 1,024 B costs over one of 64 B, 206 is the second copy and the first one's
+length: `RxRing::push` into the link's ring, `RxRing::take_into` out of it into the stream's buffer.
+Two forms copy once.
+
+| | the reader's empty window posted | the run lent where the ring holds it |
+|---|---|---|
+| who copies | the program's call, into the window | the program's call, into the ring |
+| a link whose buffer is a pool's | cannot post: a posted read keeps the buffer for as long as the peer is quiet (`StreamFlow::read_room`), and the other links have none | the pool's buffer is not taken at all |
+| when | the look after a turn posts, the next hand-in fills | the read that finds a batch whole lends it |
+| a read's hold of the table | none | one, as now |
+| RAM a link | about 12 B | 4 B |
+| the body left beside it | the ring, for what the window does not hold | the copy out, for a batch the ring cuts at its end or holds in part |
+
+**The run lent is the form.** The builds whose tables lie in lent memory share one pool of receive
+buffers among their links, so a posted window reaches only the builds that take their memory on use;
+the lent run reaches both.
+
+**Who waits when the reader takes back what it lent: nobody.** The hand-in writes under the table's lock
+and only past the ring's last byte. The run lent is still counted in the ring, so no hand-in writes in it, and
+the reader reads it with no lock. It gives the run back by one store in the link's row; the next holder
+of the table's lock takes that count and moves the ring's head. A read never waits for a hand-in's
+copy but at the lock it takes today.
+
+**The word that orders the bytes** is the ring's length, written under the table's lock alone. The count
+given back moves the head and never the length's end, so a byte handed in lies behind every byte handed in
+before it, lent or not.
+
+| what overlaps | what holds | the test |
+|---|---|---|
+| a hand-in beside a run being read | the run's bytes do not change | model: the reader's bytes in order, over every order of two hand-ins and one read |
+| a run given back beside a hand-in | the head moves before the room is counted, or the next hand-in counts it | the same; its control gives back by a store of the head itself |
+| the link let go of while a run is lent | the row is not freed until the run is back | a unit test of the table |
+| a payload kept past the callback | copied by its keeper, as from a datagram lent in place | the test of a datagram's, over a stream |
+
+**What changes for a program.** A hand-in made from inside the callback of a sample still lent finds the
+ring holding it: a chunk that does not fit beside it is answered full, and the program is told when
+the link drained, as for any full queue. Now an empty ring takes it.
+
+**RAM first.** The count is 4 B a row. `Link::accepted_order` is a `u64` that only orders the links waiting on
+one listener; as a `u32` compared by its difference it gives the 4 B back. That goes in first, alone.
+
+**Estimate**, not measured, by the counts of `docs/size/steps/decl-receive.md` 8.1: of a receive of 64 B
+107 of `take_into` less about 25 to lend and give back, 80; of one of 1,024 B 103 more, 180. It stands on
+rxs-L1 and rxs-L3, which write the same calls, and comes after them.
+
+**The program's own bytes are not read in place.** The door would then hold the program to memory
+that outlives its call.
+
+**Over sockets** none of this and none of 2.9 is reached: a socket's bytes wait in its stack and are read
+once into the window, and a socket's stack keeps no mark. The hardware cell is a line not to lose, not one
+these two steps move.
 
 ## 3. Axis 1: the read of the link
 
