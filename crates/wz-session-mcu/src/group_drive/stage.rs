@@ -63,7 +63,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             return (PushOutcome::Congested, false);
         }
         // Another sender inside the place is the dropping send's held lock; a refusal past the
-        // codec, which a group with no reassembly bound does not meet, is lost with the message.
+        // codec, which a group does not meet, is lost with the message.
         let (outcome, open) = self
             .with_place(|place, wire| {
                 let placed = PlaceMessage::of(&message.outbound, &self.params.tx_queue);

@@ -553,10 +553,9 @@ async fn an_exhausted_fragment_budget_abandons_the_chain_and_says_so_on_the_wire
 ///
 /// The gate reads the reliable channel's counter, through the same mint every
 /// frame draws from: the SN the channel hands out after a refusal is the SN right
-/// after the one it handed out before it. Two refusals are driven, because they
-/// leave through two arms of the chain (the size limit, and an empty fragment
-/// budget), and a control shows the counter is not simply insensitive: a chain
-/// that WAS sent moves it by its fragments.
+/// after the one it handed out before it. The refusal is driven by an empty
+/// fragment budget, and a control shows the counter is not simply insensitive: a
+/// chain that WAS sent moves it by its fragments.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_publish_refused_before_it_left_gives_its_sequence_number_back() {
     let payload: Vec<u8> = (0..200u32).map(|i| (i * 13) as u8).collect();
@@ -598,7 +597,7 @@ async fn a_publish_refused_before_it_left_gives_its_sequence_number_back() {
     assert_eq!(
         opened_init.actions.negotiated_batch_mtu(),
         BATCH_SIZE as usize,
-        "the 200-byte put must need a chain, or neither refusal is reachable"
+        "the 200-byte put must need a chain, or the refusal is not reachable"
     );
 
     let actions = opened_init.actions.clone();
@@ -614,23 +613,7 @@ async fn a_publish_refused_before_it_left_gives_its_sequence_number_back() {
     let next =
         || actions.next_outbound_frame_sn(Priority::DEFAULT, true, wz_session_core::sn::Sn::MAX);
 
-    // The size limit: a message past it is refused with nothing sent.
-    actions.set_max_reassembly_bytes(100);
-    let before = next();
-    let refused = publisher.publish(KEYEXPR, &payload, PublishOptions::put());
-    assert!(
-        matches!(refused, Err(PublishError::ExceedsCapacity)),
-        "a message past the limit is refused as ExceedsCapacity; got {refused:?}"
-    );
-    assert_eq!(
-        next(),
-        before + 1,
-        "the refusal used a sequence number: the next frame on the reliable channel \
-         would leave a hole its peer closes the session at"
-    );
-
     // An empty fragment budget: refused before the first fragment, nothing sent.
-    actions.set_max_reassembly_bytes(usize::MAX);
     actions.set_fragment_tx_budget(0);
     let before = next();
     let abandoned = publisher.publish(KEYEXPR, &payload, PublishOptions::put());
@@ -641,11 +624,12 @@ async fn a_publish_refused_before_it_left_gives_its_sequence_number_back() {
     assert_eq!(
         next(),
         before + 1,
-        "the refusal for an empty budget used a sequence number"
+        "the refusal used a sequence number: the next frame on the reliable channel \
+         would leave a hole its peer closes the session at"
     );
 
     // The control: a chain that is sent moves the counter by its fragments, so the
-    // two equalities above are not a counter that nothing moves.
+    // equality above is not a counter that nothing moves.
     actions.set_fragment_tx_budget(usize::MAX);
     let before = next();
     publisher

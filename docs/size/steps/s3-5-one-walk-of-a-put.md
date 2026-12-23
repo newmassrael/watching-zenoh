@@ -186,7 +186,7 @@ Each can change between two puts, so none is kept by the walk:
 
 Fixed for a session once it is established, and read from the face's state as they are now, not
 again per layer: `conduit_priority` (whether QoS was negotiated), `is_lowlatency`, the wire
-reliability, `max_reassembly_bytes`, the queue's waits (`params.tx_queue`, which
+reliability, the queue's waits (`params.tx_queue`, which
 `PushDeadline::new`, `probe` and `spent` read), whether a put may be dropped
 (`Outbound::droppable`), the take of the conduit (`ConduitTake::Try`, `Once`, `Wait`), the
 block-first schedule and the control barrier (`drain_conduits`, `tx_fence`).

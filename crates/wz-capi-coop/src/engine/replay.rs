@@ -4343,7 +4343,6 @@ mod tests {
                     false,
                 ),
                 (SendWireError::TransportUnavailable, false),
-                (SendWireError::ExceedsReassemblyCap, false),
                 (SendWireError::FragmentTxBudgetExhausted, false),
                 (SendWireError::Expired, false),
             ] {
