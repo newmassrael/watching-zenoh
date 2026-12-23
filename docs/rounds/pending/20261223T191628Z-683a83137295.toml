@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A host test's verdict may no longer be a time, by structure. A list of refused deadlines is evaded by the next shape, so the rule is the other way round: one function, until of wz-host-test-support's stall module, is where test code reads the wall clock, sleeps or bounds a wait. It returns what came or fails the run as a stall that names the event, so its caller holds no time and no answer that it did not come.
+
+Every other clock read, sleep, bounded wait, call of a helper with a deadline of its own, log line read as readiness, written port, port handed back and thread order read as an answer is a site. host_test_rule_gate reads them on the syntax tree of two trees, this one and the commit it left main at (on main, its first parent), and refuses a crate that has more sites of a rule than before. No table holds the count: it is the code's, and rows of it would make two changes that each take sites out contradict each other. A clone that has no such commit fails the gate, which says so.
+
+The gate has no types. A clock handed in as an argument passes, and so does a stall bound shorter than the product's own; the design note says both.
+'''
+changes = '''
+- wz-host-test-support stall.rs: STALL and until, the one wait of a host test; the cooperative engine's tests take it, and their own host_guard.rs is deleted
+- tools/wz-verify host_test_rule_gate.rs: nine rules counted in two trees, with --check, --selftest, --rows and --census; a file both trees hold alike is parsed once
+- deterministic_test_layer_gate.rs: the guard is a clock source of the module that names it, and no harness module but the simulated world is left out of the ratchet
+- Layer C0 runs the gate and its selftest; pre-push gate 1m and the land preflight refuse a landing it refuses
+- docs/design/flake-zero.md 5.4 and the notes that name the guard
+'''
+verification = '''
+- cargo test on 683a8313729: wz-verify, host_test_rule and hook_default_region with the ignored holds over this repository, 18 passed; the gate's --check of the two trees took 24.4 s in the test profile, where one tree took 15.4 to 16.4 s
+- cargo test on 9341eb9c3f2: wz-verify, the two filters above with round_fed_gate_reach and change_, 50 passed
+- cargo test on a32e9bdee1a, no file under crates changed since: wz-host-test-support stall, 3 passed; wz-capi-coop --lib with listen, query, queryable, threads and push, listen_host, mutual_room and program_order, 35 passed and 1 ignored
+- cargo clippy --all-targets with -D warnings, default form: wz-verify on 683a8313729, wz-host-test-support and wz-capi-coop on a32e9bdee1a, exit 0
+- Mutation on 9341eb9c3f2: a sleep added to wz-host-sync tests/model_locks.rs; the gate's hold over the repository failed and named the crate, 24 from 23, and the line; undone
+- A repository with a shallow history fails the gate, and one whose main is HEAD counts against the first parent: unit tests on scratch repositories
+- Static gates: 15 python gates' arms on 683a8313729 and 4 wz-verify gates' --check on 9341eb9c3f2, exit 0; fact_owner_gate --entities exits 1 on entities this change does not touch
+- Not run: the Layer C0 legs and pre-push gate 1m themselves, any whole suite, other feature forms, a mutation of each of the nine rules on its own
+'''
+carry = '''
+- The sites the gate counts fall as each crate's modules move: 391 pending and 505 system modules of the layer table hold most of them, and --census prints them by crate
+- Flake-zero F4, repeated runs at one digest, and F6, readiness by a handed socket, are not begun
+- The locks of std::sync the model checker does not see are not judged yet: 14 places in product hooks and 275 in files that call the checker
+'''
