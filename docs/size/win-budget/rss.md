@@ -93,7 +93,7 @@ The crate's default features are the Kconfig defaults, not zenoh-pico's own defa
 reference zenoh-pico of that run was built with each switch the declaration answers set from those
 features (`wz_config.pico_reference`), so arm P carried the advanced publisher and subscriber, the
 unstable API and the connectivity events too, which pico's default build does not, and arm W carried
-three planes of its own no pico switch has. Read from `vendor/zenoh-pico/cmake/feature_config.cmake`
+three planes of its own no pico switch has. Read from `vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_UNSTABLE_API 0`
 (pico's defaults), the declaration's `upstream_switch` rows (`deploy/wz-config.toml`) and
 `configs/zenoh-pico_defconfig` (zenoh-pico's preset in wz, generated from the same declaration):
 
