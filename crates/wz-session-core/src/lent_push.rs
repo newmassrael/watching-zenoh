@@ -930,6 +930,41 @@ mod tests {
         assert_eq!(compared, 5 * 4 * 134 * 2);
     }
 
+    /// The one run reaches from a put as long as its word to a front that fills it: a byte shorter,
+    /// or a front a byte longer, is the direct writer's. Turned red by either bound moved, which
+    /// leaves the bytes the same.
+    #[cfg(feature = "pubsub-qos")]
+    #[test]
+    fn a_heads_one_run_starts_and_ends_with_its_word() {
+        use crate::byte_run::RunRef;
+        let bytes = [0x5au8; 128];
+        // The id, the QoS byte, the head's length, and what the direct writer runs for a payload.
+        for (id, raw, head_len, len, direct) in [
+            (
+                1u16,
+                crate::sample::QosLevel::DEFAULT.raw,
+                3u8,
+                3usize,
+                1usize,
+            ),
+            (1, crate::sample::QosLevel::DEFAULT.raw, 3, 4, 0),
+            (128, 0x1a, 6, 128, 0),
+            (65_535, 0x1a, 7, 127, 0),
+            (65_535, 0x1a, 7, 128, 1),
+        ] {
+            let head = PutHead::new(id, crate::sample::QosLevel::from_raw(raw))
+                .expect("an id that is not the literal's");
+            assert_eq!(head.len, head_len, "the head of id {id}, qos {raw:#04x}");
+            let value = RunRef::of(&bytes[..len]);
+            let mut out = alloc::vec![0u8; head.len_with(&value)];
+            let before = WRITER_RUNS.with(core::cell::Cell::get);
+            let laid = crate::tx_buf::over_slice(&mut out, |out| head.write(out, &value));
+            assert_eq!(laid, Ok(out.len()));
+            let ran = WRITER_RUNS.with(core::cell::Cell::get) - before;
+            assert_eq!(ran, direct, "id {id}, qos {raw:#04x}, {len} payload bytes");
+        }
+    }
+
     /// A flat payload goes down behind its head in one run, with no run of the direct writer, to the
     /// last length of two VLE bytes; the first of three, and a payload of pieces, are the direct
     /// writer's. Turned red by a run that ends at a shorter length, whose bytes are the same and
