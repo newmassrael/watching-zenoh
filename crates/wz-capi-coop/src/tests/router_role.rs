@@ -6011,9 +6011,9 @@ mod searches {
         the_close_ends(&SENT, |test| drawn_schedules(test));
     }
 
-    /// The close ends (`the_close_ends`) in every schedule of one preemption: what is run by name
-    /// where the close, a face's sends or the read's turn change.
-    #[ignore = "minutes long, run by name with --ignored"]
+    /// The close ends (`the_close_ends`) in every schedule of one preemption. A search of minutes,
+    /// which Layer C1mc runs by name.
+    #[ignore = "minutes long, run by name in Layer C1mc"]
     #[test]
     fn a_hubs_close_ends_in_every_schedule_of_one_preemption() {
         static SENT: AtomicUsize = AtomicUsize::new(0);

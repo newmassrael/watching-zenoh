@@ -191,8 +191,8 @@ two. A test lane is parted this way when its legs are independent calls; one who
 build step joins them with `--after`, and they stay one part.
 
 Layer C1mc is the second, and it is parted for time rather than for what its parts read: its legs
-are the scenarios of the pico C ABI's sessions under the model checker, each a search of minutes
-in a process of its own, one crate and one feature set for all of them. Run whole it is a quarter
+are the scenarios of the pico C ABI's sessions under the model checker, and one of the engine's
+own, each a search of minutes in a process of its own. Run whole it is a quarter
 of an hour on one test thread; parted, no part is longer than its slowest scenario.
 
 Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
