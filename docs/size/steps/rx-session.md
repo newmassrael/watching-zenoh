@@ -180,7 +180,7 @@ not pay (111 against 546), as good as the two harnesses joined.
 |---|---:|---:|---:|
 | undecl/pub, once the declaration lane's first step is in | 5,588 | 3,541 | 2,047 |
 | warm open, second session | 34,712 | 32,533 | 2,179 |
-| recover, second session | 3,486,436 | 898,916 | 2,587,520, of which rxs-W3 is expected to take 2,051,000 |
+| recover, second session | 1,319,589 | 828,118 | 491,471 |
 | receive/8, instructions | 5,186 | 3,669 | 1,517 |
 | receive/8, L1 misses | 242.3 | 227.7 | 14.6 |
 
@@ -202,17 +202,26 @@ put's. A step that comes out over its target says what of the rest it leaves to 
 warm open the six bodies and `wait_ready` are 9,637, so a cut of 23 % closes it; the target is 77 %.
 
 **A step that finds nothing.** The reference's usual one is 873 in the open's settle and 364 in the
-recover. wz's is 1,460 where the pass turns the rows, 1,168 where it ends at the wait, and 3,170
-while a lost link waits to be dialled again.
+recover. wz's was 1,460 where the pass turned the rows, 1,168 where it ended at the wait, and 3,170
+while a lost link waited to be dialled again.
 
-**The recover, counted again.** rxs-W3 leaves its steps in number: the program makes one each
-millisecond, and each still costs the 1,168 of a step that ends at its wait. Of the 3,486,436,
-124,600 is not a usual step's (the work between steps, and the steps that do dial and shake hands).
-The other 1,122 steps at 1,168 come to 1,310,500, so the cell is expected at about 1,435,000. The
-reference is 898,916 with the work between steps in it, and 828,000 as first measured. wz is under
-the lower one when a step that finds nothing costs less than 627, and under the other below 690.
-One-read 5's target of 500 for that step leaves the cell at about 686,000. Fewer steps would do
-it too: with the reference's 440 of the 1,008, at 1,168 each, it is about 772,000.
+**What rxs-W3 measured**, at `d93ec7c8d69` against main at `6a5fb28f9dd`, second session:
+
+| what | main | rxs-W3 | reference |
+|---|---:|---:|---:|
+| a step in the open's settle | 1,459 | 1,224 | 873 |
+| a step before the time to dial again | 3,169 | 1,050 | 364 |
+| a step after a message | 1,168 | 1,190 | 977 |
+| the recover | about 3,485,000 | 1,319,589 | 828,118 |
+| receive/8, instructions | 5,186 | 5,302 | 3,669 |
+| receive/8, L1 misses | 242.25 | 270.25 | 227.7 |
+| receive of 1,024 B, L1 misses | 260 | 285 | 246 |
+
+The recover's steps stay in number, 1,122, as the program makes one each millisecond, so it still
+loses; it breaks even at about 623 a step. **Receiving got worse**, by 116 instructions and by 28 and
+25 misses, in `pump` and `row_turn`, which grew. These bytes and lines are owed: one-read 4 and
+rxs-L1 are judged on giving them back as well as on their own targets, from main's 5,186 and 242.25
+and not from the figures here.
 
 - **Before the time to dial again.** The end of a lost link stood until the next link was placed,
   and each pass that found it standing looked at the face's life. A row with no link was also owed
@@ -223,13 +232,12 @@ it too: with the reference's 440 of the 1,008, at 1,168 each, it is about 772,00
 - **Links up.** A program that moves the clock rings the session's wake at each move. The step's
   look found that wake ready and had the rows turned for it. With rxs-W3 a look of no time that
   finds the wake alone ends there: the dues were read by the moved clock as the look was gathered.
-  This is read in the code, and that it is the whole of the 1,460 is not measured yet.
 
 | what | step | from | to | how it is known |
 |---|---|---:|---:|---|
-| a look or a turn with nothing due | rxs-W3 | 3,170 and 1,460 | 1,168 | the two kinds, measured; the result is not |
-| four passes over the wait's entries | rxs-L2 | 1,168 | ~1,050 | estimated |
-| the seat, the pump, the door and the report in one loop | one-read 5 | ~1,050 | 500 | target |
+| a look or a turn with nothing due | rxs-W3 | 3,169 and 1,459 | 1,050 and 1,224 | measured |
+| four passes over the wait's entries | rxs-L2 | 1,224 | ~1,110 | estimated |
+| the seat, the pump, the door and the report in one loop | one-read 5 | ~1,110 | 500 | target |
 
 **Tried and left out.** A dial's answer waited on by name cost +1 a settle step and +12 a dialling
 one; the due handed from the wait to the report cost +30 and +25 and saved 48 in the steps that end
@@ -429,7 +437,7 @@ where it is made, and a received key is made by the peer.
 | one-read 4 | turn | `one-read` | yes | receive/8 dispatch |
 | one-read 5 | turn | `one-read` | yes | dispatch in every case; the bodies of `one-read.md` section 5 gone |
 | rxs-L1 | link | `rxs-L1` | yes | link read, receive/8 and decl/sub |
-| rxs-W3 | turn | `rxs-W3` | yes | a step that finds nothing, 1,460 and 3,170 to 1,168 |
+| rxs-W3 | turn | `rxs-W3` | yes | a step that finds nothing, 1,459 and 3,169 to 1,224 and 1,050 |
 | rxs-L2 | link | `rxs-L2` | yes | the wait of the program's transport |
 | rxs-T1 | tables | `rxs-T1`, after `LG-2` | yes | tables, decl/sub, decl/qbl, undecl/sub |
 | rxs-T3 | tables | `rxs-T3` | yes | `relate`, decl/sub, decl/qbl, undecl/sub |
