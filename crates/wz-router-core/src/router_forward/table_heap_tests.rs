@@ -11,6 +11,7 @@ use super::test_engine::TestLocks;
 use super::test_session::TestRouter as RouterForwarder;
 use super::test_session::{recording_actions, RecordingLinkDriver, SessionLinkActions, TestFace};
 use super::*;
+use crate::persistent_map::PersistentMap;
 use crate::test_heap::kept_by;
 
 /// How many of a kind the readings are taken at: the first of a table pays for the table, and the
@@ -159,9 +160,7 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
             println!("{count} {plane}: {} blocks, {} bytes", kept.0, kept.1);
             assert!(kept.0 > 0, "{plane}: a declaration is held in blocks");
             // A token is kept once more, among what the router told, and so is a future interest.
-            let most = if plane.starts_with("token") {
-                4
-            } else if plane.starts_with("future") {
+            let most = if plane.starts_with("token") || plane.starts_with("future") {
                 3
             } else {
                 2

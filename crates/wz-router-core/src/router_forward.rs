@@ -431,6 +431,8 @@ use crate::interceptor::{
     InterceptorChain, InterceptorConfig, InterceptorContext, InterceptorFlow, InterceptorVerdict,
     JudgedFacts,
 };
+#[cfg(feature = "routing-token-tables")]
+use crate::keyexpr_index::KeyexprIndex;
 use crate::linkstate_routes::{
     absorb_keyexpr_into, all_query_directions, bring_client_routes, bring_mesh_routes,
     build_declare_queryable_with_info, client_inputs, client_query_route, client_route,
@@ -441,8 +443,6 @@ use crate::linkstate_routes::{
     synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryable, ClientSubStore,
     QueryCandidate,
 };
-#[cfg(feature = "routing-token-tables")]
-use crate::persistent_map::{PersistentMap, PersistentSet};
 #[cfg(feature = "router-multicast-faces")]
 use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
@@ -1935,11 +1935,7 @@ impl DeclPlane for TokenPlane {
         keyexpr: &str,
         derived: Option<()>,
     ) -> Option<()> {
-        let sent = fwd
-            .tables
-            .advertised_tokens
-            .get(&target.to_string())
-            .is_some_and(|keys| keys.contains(keyexpr));
+        let sent = fwd.tables.advertised_tokens.contains(keyexpr, &target);
         (sent || derived.is_some()).then_some(())
     }
     fn remember<
@@ -1953,24 +1949,17 @@ impl DeclPlane for TokenPlane {
         keyexpr: &str,
         value: Option<()>,
     ) {
-        // Read before writing: a write to a persistent map copies its path even when it changes
-        // nothing, and most declarations leave the record as it was.
-        let region = target.to_string();
+        // Read before writing: a write copies the index where a version shares it even when it
+        // changes nothing, and most declarations leave the record as it was.
         let all = &mut fwd.tables.advertised_tokens;
-        let recorded = all.get(&region).is_some_and(|keys| keys.contains(keyexpr));
-        match value {
-            Some(()) if !recorded => {
-                let keys = *all.hasher();
-                all.get_mut_or_insert_with(region, || PersistentSet::with_hasher(keys))
-                    .insert(keyexpr.to_owned());
-            }
-            None if recorded => {
-                if let Some(keys) = all.get_mut(&region) {
-                    keys.remove(keyexpr);
-                }
-            }
-            _ => {}
+        if all.contains(keyexpr, &target) == value.is_some() {
+            return;
         }
+        let all = Arc::make_mut(all);
+        match value {
+            Some(()) => all.insert(keyexpr, target),
+            None => all.remove(keyexpr, &target),
+        };
     }
 }
 
@@ -6133,7 +6122,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     local_queryables: Arc::new(Vec::new()),
                     local_subscribers: Arc::new(Vec::new()),
                     #[cfg(feature = "routing-token-tables")]
-                    advertised_tokens: PersistentMap::with_hasher(keys),
+                    advertised_tokens: Arc::new(KeyexprIndex::new(keys)),
                     future_subs: Arc::new(FutureSubStore::new(keys)),
                     own_interests: Arc::new(Vec::new()),
                     future_qabls: Arc::new(FutureQablStore::new(keys)),
@@ -12393,19 +12382,20 @@ impl<
                 .derived_cross_tier_tokens_into(target)
                 .into_iter()
                 .collect();
-            // A copy of a persistent set is one pointer, and it keeps what was sent while the
-            // loops below record what is sent now.
-            let sent: PersistentSet<String> = self
-                .tables
-                .advertised_tokens
-                .get(&target.to_string())
-                .cloned()
-                .unwrap_or_else(|| PersistentSet::with_hasher(self.tables.keys));
-            for keyexpr in desired.iter().filter(|keyexpr| !sent.contains(*keyexpr)) {
+            // A copy of the pointer keeps what was sent while the loops below record what is sent
+            // now.
+            let sent = Arc::clone(&self.tables.advertised_tokens);
+            for keyexpr in desired
+                .iter()
+                .filter(|keyexpr| !sent.contains(keyexpr, &target))
+            {
                 TokenPlane::remember(self, target, keyexpr, Some(()));
                 self.advertise_change::<TokenPlane>(target, keyexpr, Some(()));
             }
-            for keyexpr in sent.iter().filter(|keyexpr| !desired.contains(*keyexpr)) {
+            for keyexpr in sent
+                .keyexprs_of(&target)
+                .filter(|keyexpr| !desired.contains(&***keyexpr))
+            {
                 TokenPlane::remember(self, target, keyexpr, None);
                 self.advertise_change::<TokenPlane>(target, keyexpr, None);
             }

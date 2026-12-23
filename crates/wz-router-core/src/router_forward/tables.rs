@@ -135,10 +135,10 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// advertised, so the map needs no lock of its own.
     ///
     /// It grows by one key per token a client holds, and every token declaration records into it,
-    /// so it is persistent as the client stores are: a write under the snapshot value copies one
-    /// path of it and not every key advertised before (`docs/router-table-snapshots.md` § 6.5).
+    /// so it lies in rows as the client stores do: a write under the snapshot value copies the
+    /// leaves it touches and not every key advertised before (`docs/router-table-snapshots.md` § 6.5).
     #[cfg(feature = "routing-token-tables")]
-    pub(super) advertised_tokens: PersistentMap<String, PersistentSet<String>>,
+    pub(super) advertised_tokens: Arc<KeyexprIndex<Region>>,
     /// FUTURE-mode subscriber-interest store (R311y146) — which CLIENT faces
     /// declared a FUTURE (`f()`) subscriber `Interest`, and which
     /// `DeclareSubscriber`s wz has pushed back to them (zenoh's per-`FaceState`
