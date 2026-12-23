@@ -285,3 +285,74 @@ impl<P: Storage> PeerNaming<P> {
         }
     }
 }
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::SubscriberPeer;
+    use crate::bounded::InlineKeys;
+    use wz_codecs::lent::{
+        DeclKexpr, DeclareVariant, UndeclKexpr, Wireexpr, WireexprLocal, WireexprVariant,
+    };
+
+    /// Take `body`, as a peer's `Declare` carries it, into the side's alias table.
+    fn absorb(
+        peer: &mut SubscriberPeer<crate::bounded::Profile>,
+        keys: &InlineKeys,
+        body: DeclareVariant<'_>,
+    ) {
+        let body = body
+            .try_into_owned_in::<crate::transport_profile::TransportStorage>()
+            .unwrap();
+        peer.absorb_declare(
+            keys,
+            &body,
+            None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+        );
+    }
+
+    /// The declaration of `id` as the whole key `key`.
+    fn declared(id: u64, key: &str) -> DeclareVariant<'_> {
+        DeclareVariant::CodecZenohDeclKexpr(DeclKexpr {
+            id,
+            keyexpr: Wireexpr {
+                body: WireexprVariant::WireexprLocal(WireexprLocal {
+                    id: 0,
+                    suffix_len: Some(key.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(key).unwrap()).into(),
+                }),
+            },
+            ..Default::default()
+        })
+    }
+
+    /// A peer's alias is bound by its declaration, replaced by another of the same id and gone
+    /// with its undeclaration, which touches no other. Turned red by a write of the table that
+    /// lands on another row or leaves one behind.
+    #[test]
+    fn a_peers_alias_is_bound_replaced_and_unbound_in_its_table() {
+        let keys = InlineKeys;
+        let mut peer = SubscriberPeer::new();
+        absorb(&mut peer, &keys, declared(7, "home/a"));
+        absorb(&mut peer, &keys, declared(8, "home/b"));
+        absorb(&mut peer, &keys, declared(7, "home/c"));
+        assert_eq!(peer.alias_count(&keys), 2, "a redeclared id takes no row");
+        assert_eq!(
+            peer.resolve_inbound_mapping(&keys, 7).as_deref(),
+            Some("home/c")
+        );
+        absorb(
+            &mut peer,
+            &keys,
+            DeclareVariant::CodecZenohUndeclKexpr(UndeclKexpr {
+                id: 7,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(peer.alias_count(&keys), 1);
+        assert_eq!(peer.resolve_inbound_mapping(&keys, 7), None);
+        assert_eq!(
+            peer.resolve_inbound_mapping(&keys, 8).as_deref(),
+            Some("home/b")
+        );
+    }
+}
