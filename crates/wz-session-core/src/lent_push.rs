@@ -484,10 +484,6 @@ pub fn write_publication(
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const SUFFIX_MAX: usize = u16::MAX as usize;
 
-/// The bytes of a timestamp's identity at most.
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const TIMESTAMP_ZID_MAX: usize = 16;
-
 /// The bytes of an encoding's schema at most: its length is the protocol's `u8`.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const SCHEMA_MAX: usize = u8::MAX as usize;
@@ -508,7 +504,7 @@ fn past_u32(len: usize) -> bool {
 /// the QoS and the timestamp stack) and the body (its header, the timestamp, a Put's encoding, the
 /// source info and the attachment, and a Put's payload). `LengthOutOfRange`, with nothing laid
 /// out, for a field past its protocol bound: the key's `u16` length, a payload's and an
-/// attachment's `u32`, a timestamp's identity past 16 bytes, a schema past 255.
+/// attachment's `u32`, a schema past 255, and for a timestamp whose id names no clock.
 ///
 /// Out of line, so the count, the store into a slot and the store in turn are one compiled body.
 /// Written by hand until the codec writes a chain's known extensions from typed fields (SCE request
@@ -538,7 +534,7 @@ fn lay_push(
         || stack.is_some_and(|stack| past_u32(stack.len()))
         || body
             .timestamp
-            .is_some_and(|stamp| stamp.zid_prefix().len() > TIMESTAMP_ZID_MAX)
+            .is_some_and(|stamp| !stamp.zid.names_a_clock())
     {
         return Err(CodecError::LengthOutOfRange);
     }
@@ -1609,8 +1605,9 @@ mod tests {
 
     /// What the owned builders refuse the writer refuses before it writes a byte, and what they
     /// build it writes: a key past the protocol's `u16` length and a schema past 255, the schema
-    /// refused only in a build that carries the field. A timestamp's id past 16 bytes is no hint
-    /// at all: it cannot be made, so neither builder is handed one.
+    /// refused only in a build that carries the field, and so a timestamp whose id names no clock,
+    /// which no peer can read. An id past 16 bytes is no hint at all: it cannot be made, so neither
+    /// builder is handed one.
     #[test]
     fn a_publication_the_owned_builders_refuse_is_refused_with_nothing_written() {
         use crate::metadata::PushMetadata;
@@ -1623,6 +1620,10 @@ mod tests {
             "an id past 16 bytes is no timestamp"
         );
         let stamp_at = TimestampHint::new(1, &[1; 16]).unwrap();
+        let (unnamed, empty) = (
+            TimestampHint::new(1, &[0; 16]).unwrap(),
+            TimestampHint::default(),
+        );
         let encoding = |len: usize| EncodingHint {
             packed_id: 2,
             schema: Some(alloc::vec![b's'; len]),
@@ -1636,9 +1637,19 @@ mod tests {
             encoding: Some(hint),
             ..PushMetadata::default()
         };
-        let cases: [(Option<&str>, PushMetadata, bool); 4] = [
+        let cases: [(Option<&str>, PushMetadata, bool); 6] = [
             (Some(past.as_str()), PushMetadata::default(), true),
             (Some("k"), stamped(&stamp_at), false),
+            (
+                Some("k"),
+                stamped(&unnamed),
+                cfg!(feature = "pubsub-timestamp"),
+            ),
+            (
+                Some("k"),
+                stamped(&empty),
+                cfg!(feature = "pubsub-timestamp"),
+            ),
             (
                 Some("k"),
                 encoded(encoding_past.view()),
