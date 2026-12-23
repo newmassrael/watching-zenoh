@@ -710,11 +710,11 @@ the first row an estimate:
 | cell | takes | owner |
 |------|------:|-------|
 | a further dialling session now (read) | 76 | |
-| the engine's fields the open leaves zero gathered at its end (pages 8-13) | -12 to -16 | proposed to the open's lane, no row yet |
+| the engine's fields the open leaves zero gathered at its end (pages 8-13, `AO-engine-tail`) | -12 to -16 | proposed to the open's lane |
 | `AO-block-rows` (pages 629-631 and 864) | -8 | the open's lane |
 | `AO-link-page` (pages 642 and 643) | -4 | the open's lane |
 | `AO-rx-stack`, 3 pages to 2 | -4 | AO |
-| the written fields of the face's row gathered | -4 | proposed to the open's lane, no row yet |
+| the written fields of the face's row gathered (`AO-face-front`) | -4 | proposed to the open's lane |
 | left after them | 40 to 44 | |
 | over zenoh-pico's 36, taken by no step | 4 to 8 | none |
 
