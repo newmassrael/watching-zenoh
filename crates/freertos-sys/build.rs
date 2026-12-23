@@ -94,6 +94,9 @@ fn main() {
         build.file(kernel.join(f));
     }
     build.file(port_dir.join("port.c"));
+    let abi_check = manifest_dir.join("abi_check.c");
+    println!("cargo:rerun-if-changed={}", abi_check.display());
+    build.file(abi_check);
     build.file(&heap);
 
     // cc::Build derives arm-none-eabi-gcc + the -mcpu/-mthumb flags from TARGET

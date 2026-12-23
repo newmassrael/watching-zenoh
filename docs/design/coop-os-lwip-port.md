@@ -46,8 +46,8 @@ into the port and stays), **delete** (a body of the second engine, deleted with 
 | `datagram.rs:413-`, `links.rs:148-`, `stream.rs:442-`, `multicast_drive.rs:619-` | the tests of the bodies above | as their bodies | the port rows' tests move with them; the rest are deleted |
 
 The three other values of the port are already written and stay where they are:
-`crates/wz-runtime-freertos/src/lib.rs:53` `FreertosClock` (`ClockSource`, `:55`), `:99`
-`FreertosEntropy`, `:135` `FreertosEpoch`, and `:166` `FreertosAllocator`.
+`crates/wz-runtime-freertos/src/lib.rs:53` `FreertosClock` (`ClockSource`, `:55`), `:114`
+`FreertosEntropy`, `:154` `FreertosEpoch`, and `:185` `FreertosAllocator`.
 
 The port's bodies move into `wz-link-lwip`, lwIP's own crate, as Zephyr's sockets are
 `wz-runtime-zephyr`'s (`net.rs`, `stream.rs`): lwIP is the stack of a FreeRTOS image and of a
@@ -102,7 +102,7 @@ Each is stated by file and line; none is designed here.
   arm counts a link's handles in one task's form (`OneTask`), which they fit; the arm of many
   threads does not. It follows G1.
 - **G5, the random source.** `FreertosEntropy` reads the board's `xApplicationGetRandomNumber`
-  (`crates/wz-runtime-freertos/src/lib.rs:77-82`), the hook of FreeRTOS+TCP; zenoh-pico's
+  (`crates/wz-runtime-freertos/src/lib.rs:92-97`), the hook of FreeRTOS+TCP; zenoh-pico's
   `freertos_lwip` reads `LWIP_RAND()` (section 4). Both are a board's; which one the port names is
   stated with the port.
 - **G6, the heap.** `IpLinks` is of the heap form (`ip_stack.rs:248`, `alloc` and not
@@ -127,7 +127,7 @@ zenoh-pico's FreeRTOS and lwIP platform is `cmake/platforms/freertos_lwip.cmake`
 
 | zenoh-pico `path` @ needle | what | wz |
 |---|---|---|
-| `src/system/freertos/system.c` @ `z_clock_t z_clock_now(void) { return xTaskGetTickCount(); }` | the clock: the kernel tick | `FreertosClock`, `wz-runtime-freertos/src/lib.rs:55` |
+| `src/system/freertos/system.c` @ `z_clock_t z_clock_now(void) { return xTaskGetTickCount(); }` | the clock: the kernel tick, with its overflow count in wz | `FreertosClock`, `wz-runtime-freertos/src/lib.rs:55` |
 | `src/system/freertos/system.c` @ `return LWIP_RAND();` | the random source on lwIP | `FreertosEntropy` reads another hook (G5) |
 | `src/system/freertos/system.c` @ `return pvPortMalloc(size);` | the heap | `FreertosAllocator`, `:166` |
 | `src/system/freertos/system.c` @ `gettimeofday(&now, NULL);` | the wall clock | `FreertosEpoch` over the board's `wzApplicationGetTimeSinceEpoch`, `:127-145` |

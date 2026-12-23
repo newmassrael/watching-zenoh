@@ -181,7 +181,7 @@ mod coop_autoconnect_tests {
 // which the target-triple + no_std select with no toggle = FOUNDATIONAL).
 //
 // ON pulls wz-runtime-freertos under `wz::runtime_freertos`: FreertosClock
-// (a ClockSource over xTaskGetTickCount), the heap_4 FreertosAllocator, and
+// (a ClockSource over the kernel's ticks), the heap_4 FreertosAllocator, and
 // FreertosRuntime = CoopRuntime<FreertosClock> — the runtime axis stays
 // orthogonal (the deploy composes this with `runtime-coop`, which supplies the
 // reused wz-runtime-coop executor). The profile runs that executor inside ONE
