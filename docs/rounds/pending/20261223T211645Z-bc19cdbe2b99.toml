@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A configured access-control chain is judged as shared state on the test's own thread. The test spawned host threads to show that the chain may be shared, and what it asserted was the policy's verdicts, which do not depend on them: the compiler answers that the chain is Send and Sync, and the verdicts are read through the shared hold. The row that listed the test among those owed a move off the host's threads is gone with them.
+'''
+changes = '''
+- crates/wz-router-core/src/interceptor/access_control.rs: the test of a shared chain asks the compiler for Send and Sync and reads the policy's verdicts through the shared hold, with no thread of its own
+- docs/deterministic-tests/system-layer.tsv: the test's row is dropped
+'''
+verification = '''
+- cargo test -p wz-router-core --all-features --lib -- access_control: ran 23, 23 passed, the changed test among them
+- clippy -p wz-router-core --all-features --all-targets with warnings denied: rc 0
+- the static gates the lane may run: rc 0; the entity-holders verdict is rc 1 and is about no file of this change, which touches one test and one table
+- not shown: the test turned red by a change of the policy's verdict; the lane ran no whole suite
+'''
+carry = '''
+- The other tests of the crate that wait for the host's threads keep their rows; the ones whose locks move to the modelled ones follow in changes of their own.
+'''
