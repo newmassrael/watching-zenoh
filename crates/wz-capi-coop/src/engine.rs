@@ -14481,33 +14481,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         place: ValuePlace<'p, SessionInitParams>,
     ) -> ValueWritten<'p, SessionInitParams> {
         // The parameters the tokio engine gives a session (`wz-capi-core`'s `init_params`), with a
-        // cookie key of its own per attempt.
-        place.write(SessionInitParams {
-            whatami: self.config.whatami,
-            zid: self.transport.wire_zid,
-            seq_num_res: self.config.sn_resolution,
-            req_id_res: 2,
-            batch_size: self.config.batch_size,
-            lease_ms: self.config.lease_ms,
-            keep_alive: self.config.keep_alive,
-            initial_sn: 0,
-            cookie: Default::default(),
-            // A message that may not be dropped waits for its link's room within what the lease the
-            // link is held for leaves its KeepAlive, which the session core reads of the link
-            // (`SessionLinkActions::lease_left_us`).
-            tx_queue: self.config.tx_queue,
-            link_rx: self.config.link_rx,
-            policy: self.policy,
-            // The snapshot the registry's tables were held to: the open decides it from the
-            // config alone.
-            limits: self.limits,
-            cookie_signing_key,
-            #[cfg(feature = "region-name")]
-            region: self.config.region.clone(),
-            #[cfg(not(feature = "region-name"))]
-            region: None,
-            // A key is judged where it is made, so a link's session sends it as it is held.
-        })
+        // cookie key of its own per attempt. Written field by field: a value of them is the policy
+        // and the limits on this frame, copied from the session and again to the place.
+        let write = |at: *mut SessionInitParams| {
+            wz_session_core::write_fields!(at, SessionInitParams {
+                whatami: self.config.whatami,
+                zid: self.transport.wire_zid,
+                seq_num_res: self.config.sn_resolution,
+                req_id_res: 2,
+                batch_size: self.config.batch_size,
+                lease_ms: self.config.lease_ms,
+                keep_alive: self.config.keep_alive,
+                initial_sn: 0,
+                cookie: Default::default(),
+                // A message that may not be dropped waits for its link's room within what the lease
+                // the link is held for leaves its KeepAlive, which the session core reads of the
+                // link (`SessionLinkActions::lease_left_us`).
+                tx_queue: self.config.tx_queue,
+                link_rx: self.config.link_rx,
+                policy: self.policy,
+                // The snapshot the registry's tables were held to: the open decides it from the
+                // config alone.
+                limits: self.limits,
+                cookie_signing_key: cookie_signing_key,
+                #[cfg(feature = "region-name")]
+                region: self.config.region.clone(),
+                #[cfg(not(feature = "region-name"))]
+                region: None,
+                // A key is judged where it is made, so a link's session sends it as it is held.
+            } in_place {});
+        };
+        // SAFETY: `write` names every field, or it does not compile, and writes each at the
+        // pointer it is given.
+        unsafe { place.write_with(write) }
     }
 }
 
