@@ -12,7 +12,6 @@
 //! The session dials the router stand-in and is stepped by its read task.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::{PeerLists, SessionApi, SessionDrive, WireKey};
 use wz_session_core::locality::Locality;
@@ -20,14 +19,13 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::wire_id::ExprId;
 
+use super::host_guard::until;
 use super::{config, open_with, CatchAll, Router};
 
 /// The key expressions the ordered thread declares, each followed by a put on its id.
 const KEYS: usize = 8;
 /// The puts the other thread makes on a key of its own meanwhile.
 const BESIDE: usize = 256;
-/// How long the router may take to see every put before the test calls the run stalled.
-const STALL: Duration = Duration::from_secs(20);
 
 /// A blocking put that reaches the session's peers alone.
 fn blocking() -> PublishOptions<'static> {
@@ -46,14 +44,9 @@ fn one_threads_declaration_reaches_the_wire_before_its_next_put_beside_another_t
     let router = Router::start(CatchAll::None);
     let engine = open_with(config(&router));
     SessionDrive::start_read_task(&*engine).expect("the read task starts");
-    let up = Instant::now() + STALL;
-    while engine.peer_identities().is_empty() {
-        assert!(
-            Instant::now() < up,
-            "STALL: the session to come up with the router"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the session to come up with the router", || {
+        !engine.peer_identities().is_empty()
+    });
     let beside = AtomicUsize::new(0);
     let keys: Vec<String> = (0..KEYS).map(|n| format!("order/key/{n}")).collect();
     let (holds, ids): (Vec<_>, Vec<ExprId>) = std::thread::scope(|scope| {
@@ -90,16 +83,9 @@ fn one_threads_declaration_reaches_the_wire_before_its_next_put_beside_another_t
             .filter(|id| ids.contains(id))
             .collect()
     };
-    let stalled = Instant::now() + STALL;
-    while router.seen(|seen| named(seen).len() < KEYS || seen.pushes < KEYS + BESIDE) {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: the router saw {} of the {KEYS} puts on declared ids and {} pushes in all",
-            router.seen(|seen| named(seen).len()),
-            router.seen(|seen| seen.pushes)
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the router to see every put of both threads", || {
+        router.seen(|seen| named(seen).len() >= KEYS && seen.pushes >= KEYS + BESIDE)
+    });
     assert_eq!(
         beside.load(Ordering::SeqCst),
         BESIDE,

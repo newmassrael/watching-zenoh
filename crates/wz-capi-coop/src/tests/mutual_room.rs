@@ -16,7 +16,6 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
@@ -27,13 +26,10 @@ use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::host_guard::{until, STALL};
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
 
-/// How long a wait for an event of the read tasks may take before the test calls the run
-/// stalled: a guard against a hang, and the verdict of the guard itself, as a read that waits
-/// behind a send never ends its wait.
-const STALL: Duration = Duration::from_secs(20);
 /// The puts each side's program makes, each of [`SIZE`] bytes: far more than two loopback
 /// sockets and a session's queue hold, so each link fills. A put fits one of the build's batches,
 /// so no form's fragmentation decides whether it is sent.
@@ -42,9 +38,11 @@ const SIZE: usize = 1024;
 /// The changes of its declarations each side's second program thread makes while the links are
 /// full.
 const CHANGES: usize = 8;
-/// How long a count of puts made stands still before the test reads its putter as waiting for
-/// room: the CONTROL that the link filled, never the verdict.
-const STILL: Duration = Duration::from_millis(300);
+/// The looks in a row at which the counts of puts made stand still before the test reads each
+/// putter as waiting for room: the CONTROL that the links filled, never the verdict.
+const STILL: usize = 300;
+/// The looks a change's thread is given to reach its wait before the reads go on; not a verdict.
+const REACH: usize = 100;
 /// The first byte of a put of the fill; a probe's is 0.
 const FILL: u8 = 1;
 
@@ -131,16 +129,14 @@ impl Drop for Side {
     }
 }
 
-/// Wait until `done`; past [`STALL`] the run stalled, and the panic says `state`.
-fn until(what: &str, mut done: impl FnMut() -> bool, state: impl Fn() -> String) {
-    let stalled = Instant::now() + STALL;
-    while !done() {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: waiting for {what}: {}",
-            state()
-        );
-        std::thread::sleep(Duration::from_millis(1));
+/// Says `state` beside the panic of a run that stalled.
+struct Says<F: Fn() -> String>(F);
+
+impl<F: Fn() -> String> Drop for Says<F> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", (self.0)());
+        }
     }
 }
 
@@ -164,17 +160,12 @@ fn tuned(config: CoopConfig) -> CoopConfig {
 /// Probe `from` with puts on `key` until `to`'s subscriber heard one: its declaration reached
 /// `from`, so the fill's puts are sent.
 fn until_known(from: &Side, to: &Side, key: &str) {
-    until(
-        "a probe to be heard",
-        || {
-            let _ = from
-                .engine
-                .publish_on_wire_all(key, &WireKey::literal(), &[0], &blocking());
-            std::thread::sleep(Duration::from_millis(5));
-            to.probes.load(Ordering::SeqCst) > 0
-        },
-        String::new,
-    );
+    until("a probe to be heard", || {
+        let _ = from
+            .engine
+            .publish_on_wire_all(key, &WireKey::literal(), &[0], &blocking());
+        to.probes.load(Ordering::SeqCst) > 0
+    });
 }
 
 /// Two sessions whose program threads fill each other's links with blocking puts, while each
@@ -219,6 +210,8 @@ fn two_sessions_whose_programs_fill_each_others_links_keep_reading_them() {
         )
     };
     std::thread::scope(|scope| {
+        // Said before the scope waits for a putter that a stall leaves behind.
+        let _says = Says(state);
         for (n, (side, to)) in sides.into_iter().enumerate() {
             let (made, refused) = (&made[n], &refused[n]);
             scope.spawn(move || {
@@ -238,28 +231,19 @@ fn two_sessions_whose_programs_fill_each_others_links_keep_reading_them() {
                 }
             });
         }
-        until(
-            "each read to be held at the fill's first put",
-            || {
-                listener.gate.entered.load(Ordering::SeqCst)
-                    && client.gate.entered.load(Ordering::SeqCst)
-            },
-            state,
-        );
+        until("each read to be held at the fill's first put", || {
+            listener.gate.entered.load(Ordering::SeqCst)
+                && client.gate.entered.load(Ordering::SeqCst)
+        });
         // Each putter waits for room once its count stands still while the other's read is held.
         let mut last = [usize::MAX; 2];
-        let mut since = Instant::now();
-        until(
-            "CONTROL: each side's puts to stand still",
-            || {
-                let now = made.each_ref().map(|n| n.load(Ordering::SeqCst));
-                if now != last {
-                    (last, since) = (now, Instant::now());
-                }
-                since.elapsed() >= STILL
-            },
-            state,
-        );
+        let mut still = 0;
+        until("CONTROL: each side's puts to stand still", || {
+            let now = made.each_ref().map(|n| n.load(Ordering::SeqCst));
+            still = if now == last { still + 1 } else { 0 };
+            last = now;
+            still >= STILL
+        });
         assert!(
             last.iter().all(|&n| n < PUTS),
             "CONTROL: each side's puts filled its link short of their count: {}",
@@ -286,24 +270,23 @@ fn two_sessions_whose_programs_fill_each_others_links_keep_reading_them() {
                 }
             });
         }
-        // Room for a change's thread to reach its wait before the reads go on; not a verdict.
-        std::thread::sleep(Duration::from_millis(100));
+        let mut looks = 0;
+        until("each change's thread to reach its wait", || {
+            looks += 1;
+            looks > REACH
+        });
         listener.gate.open();
         client.gate.open();
-        until(
-            "every put and change made and every put heard",
-            || {
-                made.iter()
-                    .chain(&refused)
-                    .map(|n| n.load(Ordering::SeqCst))
-                    .sum::<usize>()
-                    == 2 * PUTS
-                    && changed.iter().all(|n| n.load(Ordering::SeqCst) == CHANGES)
-                    && listener.heard.load(Ordering::SeqCst) == PUTS
-                    && client.heard.load(Ordering::SeqCst) == PUTS
-            },
-            state,
-        );
+        until("every put and change made and every put heard", || {
+            made.iter()
+                .chain(&refused)
+                .map(|n| n.load(Ordering::SeqCst))
+                .sum::<usize>()
+                == 2 * PUTS
+                && changed.iter().all(|n| n.load(Ordering::SeqCst) == CHANGES)
+                && listener.heard.load(Ordering::SeqCst) == PUTS
+                && client.heard.load(Ordering::SeqCst) == PUTS
+        });
     });
     assert!(
         refused.iter().all(|n| n.load(Ordering::SeqCst) == 0),
