@@ -3,7 +3,7 @@ decision = '''
 The conformance suite answers its proforma for zenoh and zenoh-pico, each answer citing the source that shows it, and the citation gate resolves zenoh-pico's CMake files.
 '''
 changes = '''
-- tools/wz-verify and scripts/lib: the pico axis of the citation gate reads .cmake files; --lines prints each anchor's path and line at the pin
+- tools/wz-verify: the pico axis of the citation gate reads .cmake files; --lines prints each anchor's path and line at the pin
 - conformance suite: cited answer files for zenoh and zenoh-pico, held to the proforma once per item
 - six CMake citations anchored
 '''
