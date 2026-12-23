@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 131,
+ "revision": 132,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2251,6 +2251,7 @@
   "zext_pfn_transfer_endpoint_options_default_t": "typedef zext_pfn_transfer_endpoint_options_default_t = void (*)(zext_transfer_endpoint_options_t *)",
   "zext_pfn_transfer_endpoint_poll_t": "typedef zext_pfn_transfer_endpoint_poll_t = z_result_t (*)(const zext_loaned_transfer_endpoint_t *, uint64_t)",
   "zext_pfn_transfer_endpoint_receive_t": "typedef zext_pfn_transfer_endpoint_receive_t = z_result_t (*)(const zext_loaned_transfer_endpoint_t *, size_t, const uint8_t *, size_t, const z_id_t *, uint64_t)",
+  "zext_pfn_transfer_endpoint_reject_t": "typedef zext_pfn_transfer_endpoint_reject_t = z_result_t (*)(const zext_loaned_transfer_endpoint_t *, uint32_t, uint64_t, uint64_t)",
   "zext_pfn_transfer_endpoint_send_keyed_t": "typedef zext_pfn_transfer_endpoint_send_keyed_t = z_result_t (*)(const zext_loaned_transfer_endpoint_t *, const uint8_t *, size_t, uint64_t, uint64_t, const zext_transfer_recipient_t *, size_t, uint32_t *, z_owned_string_t *)",
   "zext_pfn_transfer_endpoint_send_t": "typedef zext_pfn_transfer_endpoint_send_t = z_result_t (*)(const zext_loaned_transfer_endpoint_t *, const uint8_t *, size_t, uint64_t, const zext_transfer_recipient_t *, size_t, uint32_t *, z_owned_string_t *)",
   "zext_pfn_transfer_endpoint_settle_t": "typedef zext_pfn_transfer_endpoint_settle_t = z_result_t (*)(const zext_loaned_transfer_endpoint_t *, zext_transfer_put_outcome_t, uint64_t)",
@@ -2382,7 +2383,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 131",
+  "ZEXT_ABI_REVISION": "= 132",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2925,6 +2926,7 @@
   "ZEXT_LINK_CARRIER_PROGRAM": "= 2",
   "ZEXT_LINK_CARRIER_SYSTEM": "= 1",
   "ZEXT_LINK_CAUSE_CLOSED_BY_PEER": "= 5",
+  "ZEXT_LINK_CAUSE_CLOSED_HERE": "= 7",
   "ZEXT_LINK_CAUSE_OTHER": "= 255",
   "ZEXT_LINK_CAUSE_REFUSED": "= 1",
   "ZEXT_LINK_CAUSE_RESET": "= 2",

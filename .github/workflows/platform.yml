@@ -1661,8 +1661,9 @@ jobs:
   # Each is the DLL of the package build with its import library (no debug build is packaged, owner
   # 2026-12-08; the symbols are kept apart), zenoh-pico's
   # headers with the config.h of the DLL's build and zext.h, the examples, a configuration sample,
-  # the usage and release notes, the licence and the notices derived from the dependency graph, and
-  # a manifest of every file's SHA-256, as one deterministic zip. The feature set is the registered
+  # the licence and the notices derived from the dependency graph, and a manifest of every file's
+  # SHA-256, as one deterministic zip. It carries no usage or release notes: those are the package
+  # maker's input (`--notes`), and these builds give none. The feature set is the registered
   # profile `host-peer-ext-admin` (configs/profiles/), resolved by the pinned Kconfig interpreter, which
   # is installed here by the hashes scripts/requirements-kconfig.txt pins. The Rust target of each
   # width is installed with the toolchain, from rust-toolchain.toml.

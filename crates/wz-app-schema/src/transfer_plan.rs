@@ -538,7 +538,8 @@ impl<'t> TransferPlan<'t> {
         self.reasons[reason as usize]
     }
 
-    /// The result `value` is, when the protocol names one so.
+    /// The result `value` is, when the protocol names one so. A value `not_held` shares with
+    /// another is that other's, whose answer to an end comes to a refusal as `not_held`'s does.
     // Out of line: an answer's result is looked up where it is kept and where it is weighed.
     #[inline(never)]
     pub fn result_of(&self, value: u64) -> Option<OfferResult> {

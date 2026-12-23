@@ -204,11 +204,21 @@ pub(in crate::engine) fn lend_session<
     }
     // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
-    let transport = plan.transport().laid(&laid);
+    let transport = plan.transport().laid(
+        &laid,
+        #[cfg(feature = "reassembly-router")]
+        policy.reassembly_router(),
+    );
     #[cfg(feature = "grow-with-peers")]
-    let transport = plan
-        .transport()
-        .laid(&laid, plan.transport().growing_chains()?);
+    let transport = plan.transport().laid(
+        &laid,
+        #[cfg(feature = "reassembly-router")]
+        policy.reassembly_router(),
+        plan.transport().growing_chains(
+            #[cfg(feature = "reassembly-router")]
+            policy.reassembly_router(),
+        )?,
+    );
     // The ports' rows and slots, apart from the transport's tables: handed back beside the lend
     // (`PortsLent`).
     #[cfg(feature = "udp-listen")]
