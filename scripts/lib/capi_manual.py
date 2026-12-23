@@ -115,7 +115,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # its version (`schema_version_findings`).
 REFERENCE_SCHEMA = Path("deploy/capi-reference.schema.json")
 REFERENCE_VERSIONS = Path("deploy/capi-reference-versions.json")
-EXPORT_SCHEMA = "wz-capi-reference/1"
+EXPORT_SCHEMA = "wz-capi-reference/2"
 CATALOG_SCHEMA = Path("deploy/message-catalog.schema.json")
 WORKSPACE_MANIFEST = Path("Cargo.toml")
 ERRORS_HEADER = "zext/errors.h"
@@ -129,13 +129,13 @@ PICO_INCLUDE = Path("vendor/zenoh-pico/include")
 # example reads, say) is one a page may name, as the package carries it.
 EXAMPLES = Path("crates/wz-capi-pico/examples/c")
 # The other texts of a library's contract a package carries beside its headers and EXAMPLES: the
-# program-supplied transport and the single-threaded program it carries as examples, the
-# configuration documents and the usage and release notes it renders (pico_windows_package.py's
-# TRANSPORT_EXAMPLE, SINGLE_THREAD_EXAMPLE, FIXED_FILES and PACKAGE_DOCS), read for the words of the
-# implementation as the headers are.
+# program-supplied transport and the single-threaded program it carries as examples and the
+# configuration documents (pico_windows_package.py's TRANSPORT_EXAMPLE, SINGLE_THREAD_EXAMPLE and
+# FIXED_FILES), read for the words of the implementation as the headers are. The usage and release
+# notes a package carries are its maker's (pico_windows_package.py's NOTES_OPTION), as its manual is,
+# and read where the maker writes them.
 CONTRACT_TEXTS = (Path("crates/wz-capi-pico/tests/c/pico_app_transport.c"), Path("deploy/wz-config.schema.json"),
-                  CATALOG_SCHEMA, Path("crates/wz-capi-pico/package/README.md"),
-                  Path("crates/wz-capi-pico/package/RELEASE-NOTES.md"),
+                  CATALOG_SCHEMA,
                   Path("crates/wz-capi-pico/tests/c/pico_single_thread.c"),
                   Path("crates/wz-app-frame/catalog/synthetic.json5"))
 SCHEMA = "wz-manual/1"
@@ -2772,6 +2772,9 @@ def selftest() -> int:
             recorded = versions.read_text(encoding="utf-8")
             schema_path = root / REFERENCE_SCHEMA
             schema_text = schema_path.read_text(encoding="utf-8")
+            # The version the export is of, and the record of every version before it, as the tree holds them.
+            number = int(EXPORT_SCHEMA.rsplit("/", 1)[-1])
+            earlier = {key: value for key, value in json.loads(recorded)["versions"].items() if int(key) != number}
             expect("a schema read as its version was recorded holds, at a base that recorded it so",
                    schema_version_findings(root, recorded) == [] and schema_version_findings(root, None) == [])
             put(schema_path, schema_text.replace('"title"', '"title" ', 1))
@@ -2779,17 +2782,19 @@ def selftest() -> int:
             expect("a schema that changed under its version is a finding, and --check exits 1",
                    has(changed, "a schema that changes takes the next version")
                    and run(["--check"], root, sink, sink, base_versions=no_base) == 1, changed)
-            put(versions, json.dumps({"versions": {"1": sha256(schema_path.read_text(encoding="utf-8"))}}))
+            put(versions, json.dumps({"versions": {**earlier,
+                                                   str(number): sha256(schema_path.read_text(encoding="utf-8"))}}))
             moved = schema_version_findings(root, recorded)
             expect("a recorded version's digest written over is a finding against the merge base",
-                   has(moved, "version 1 was recorded as", "never changes"), moved)
-            put(versions, json.dumps({"versions": {"1": sha256(schema_text), "2": "f" * 64}}))
+                   has(moved, f"version {number} was recorded as", "never changes"), moved)
+            put(versions, json.dumps({"versions": {**earlier, str(number): sha256(schema_text),
+                                                   str(number + 1): "f" * 64}}))
             ahead = schema_version_findings(root, recorded)
             expect("a version recorded past the export's is a finding",
-                   has(ahead, "the newest version recorded is 2"), ahead)
+                   has(ahead, f"the newest version recorded is {number + 1}"), ahead)
             put(schema_path, schema_text)
             put(versions, recorded)
-            overwritten = json.dumps({"versions": {"1": "0" * 64}})
+            overwritten = json.dumps({"versions": {**earlier, str(number): "0" * 64}})
             expect("--check holds the versions file to the record its base reader hands",
                    run(["--check"], root, sink, sink, base_versions=lambda _root: recorded) == 0
                    and run(["--check"], root, sink, sink, base_versions=lambda _root: overwritten) == 1)
