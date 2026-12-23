@@ -1658,7 +1658,7 @@ pub(crate) unsafe fn get_on_session(
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
     let options = unsafe { options.as_ref() };
-    let at = options.map_or(MovedAt::NONE, z_get_options_t::moved_at);
+    let at = options.map_or(MovedAt::NONE, |options| options.moved_at());
     // SAFETY: as above: each moved field is null or a moved value of its kind.
     let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
     // Named by the order until the session is read, which names the key's wire form.
@@ -1742,10 +1742,8 @@ pub(crate) unsafe fn get_on_querier(
     callback: *mut z_moved_closure_reply_t,
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
-    let at = unsafe { options.as_ref() }.map_or(
-        MovedAt::NONE,
-        crate::querier::z_querier_get_options_t::moved_at,
-    );
+    let options = unsafe { options.as_ref() };
+    let at = options.map_or(MovedAt::NONE, |options| options.moved_at());
     // SAFETY: as above: each moved field is null or a moved value of its kind.
     let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
     // SAFETY: the caller's.
@@ -1814,12 +1812,7 @@ pub(crate) unsafe fn snapshot_on_session(
     // SAFETY: the caller's: null or a live struct of this door.
     let options = unsafe { options.as_ref() };
     // SAFETY: as above: its token is null or a moved token.
-    let token = unsafe {
-        taken_token(options.map_or(
-            MovedAt::NONE,
-            crate::liveliness::z_liveliness_get_options_t::moved_at,
-        ))
-    };
+    let token = unsafe { taken_token(options.map_or(MovedAt::NONE, |options| options.moved_at())) };
     let standing_ms = options.map_or(0, |options| options.timeout_ms);
     // SAFETY: the caller's.
     let closure = or_answer!(unsafe { adopted(callback) });
