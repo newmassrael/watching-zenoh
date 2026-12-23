@@ -133,7 +133,8 @@ larger, which is the later reading: as with the names, order and repetition do n
 The census of Layer C1cn runs as one hosted job a shard, each dealt its units by measured cost
 (`census_shard_plan --units`), and how many there are is derived, never chosen:
 `deploy/test-sets/shards/C1cn.txt` holds the count, `"hosted-ubuntu22" = "<jobs>"`, and
-`--file-pending` writes it again from the record it has just filed, in the same landing. The count
+the landing queue writes it again (`COUNT_RUN`, the action `census-shards` of bx.toml) after the records
+are filed, in the same landing. The count
 is the least whose heaviest job, dealt as the jobs deal the units the legs and the record name,
 fits what a job holds (`CENSUS_BUDGET`); a unit no run has timed is planned at the largest of its
 kind, so a record that some units never reached does not give a count that leaves them unreached
@@ -142,8 +143,11 @@ least that fits `CENSUS_SHRINK` of it, so a reading's jitter does not move it. T
 no count: its plan job reads the file of the commit it judges (`--census-shards --list --rev REV`,
 the shards as a JSON list) and the census job takes its matrix from that output and its
 `WZ_CENSUS_SHARDS` from its own rows (`strategy.job-total`), so a change that moves the count moves
-the file alone, which the landing queue derives. `--check` holds the file to that rule and the
-workflow's census job to that form and to the timeout the budget is of.
+the file alone, which the landing queue derives on every candidate that moves the legs, the crate rows
+or a record. `--check` holds the file to that rule and the workflow's census job to that form and to
+the timeout the budget is of. A commit is asked it only of a count it writes itself (`--check --tree :`):
+until 2026-12-24 a commit that added a leg had to state the count too, which a lane may not write, and the
+queue ran the action for pending files alone.
 
 Usage:
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
@@ -830,6 +834,8 @@ SHARDS_FILE = _SHARDS_FILE
 #: The census job's form: its matrix is the plan job's output `CENSUS_OUTPUT`, which the plan job's
 #: step writes with `CENSUS_LIST_CALL` from the commit it judges, and its count is its own rows'.
 CENSUS_OUTPUT = "census_shards"
+#: The command of the landing's action that writes the count.
+COUNT_RUN = "python3 -I scripts/lib/test_sets.py --census-shards --write"
 CENSUS_LIST_CALL = "scripts/lib/test_sets.py --census-shards --list"
 CENSUS_MATRIX = "${{ fromJSON(needs.plan.outputs.%s) }}" % CENSUS_OUTPUT
 CENSUS_COUNT = "${{ strategy.job-total }}"
@@ -984,11 +990,12 @@ def render_shards(count: int) -> str:
     return row_table.render(row_table.Table(SHARDS_HEADER, (row_table.Row(CENSUS_TIER, str(count)),)))
 
 
-def census_shard_findings(files: dict[str, str]) -> list[str]:
+def census_shard_findings(files: dict[str, str], owed: bool = False) -> list[str]:
     """The census's count of jobs: the shards file states the count its derivation keeps
     (`census_count`, held to the count it states), and the one workflow job that states a census
     count takes its shards from the plan job's reading of that file and its count from its own
-    rows, and has the timeout the budget is of."""
+    rows, and has the timeout the budget is of. `owed` says the queue writes the count again before
+    anything reads it, so one the legs have moved past is no finding."""
     jobs = [(rel, *job) for rel in sorted(files) if _WORKFLOWS.match(rel)
             for job in census_jobs(rel, files[rel])]
     if _SHARDS_FILE not in files and not jobs:
@@ -1007,11 +1014,11 @@ def census_shard_findings(files: dict[str, str]) -> list[str]:
         findings.append(f"{_SHARDS_FILE}: {derived}")
     else:
         want, heaviest, units = derived
-        if want != count:
+        if want != count and not owed:
             findings.append(f"{_SHARDS_FILE}: states {count} census job(s), and the record and the legs "
                             f"derive {want}, the heaviest planned at {heaviest:.0f} s of the "
                             f"{CENSUS_BUDGET:.0f} s a job holds ({units} units): {write}")
-        elif heaviest > CENSUS_BUDGET:
+        if heaviest > CENSUS_BUDGET:
             findings.append(f"{_SHARDS_FILE}: a census unit alone is planned at {heaviest:.0f} s, past the "
                             f"{CENSUS_BUDGET:.0f} s a job holds, and no count of jobs fits it: split its legs")
     if len(jobs) != 1:
@@ -1900,8 +1907,17 @@ def batch_texts(wanted: list[str], blob: bytes) -> dict[str, str]:
     return out
 
 
-def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> list[str]:
+def shards_owed(root: pathlib.Path, texts: dict[str, str]) -> bool:
+    """Whether the census's count in `texts`, what a commit carries, is a commit's it stands on: the
+    landing queue derives the file on the candidate (`COUNT_RUN`), so only a count the commit writes
+    itself is judged by it."""
+    held = texts.get(_SHARDS_FILE)
+    return held is not None and any(git_show(root, rev, _SHARDS_FILE)[0] == held for rev in ("HEAD", "MERGE_HEAD"))
+
+
+def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None, owed: bool = False) -> list[str]:
     """The findings over the checked files: `texts` (path -> text) when given, else the checkout's.
+    `owed` is `census_shard_findings`'s.
     The test binaries of the workspace are read from git apart (`alike_findings`)."""
     files = worktree_texts(root) if texts is None else texts
     findings = []
@@ -1927,7 +1943,7 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> lis
         findings += _table_findings("deploy/test-sets/removed.toml",
                                     files["deploy/test-sets/removed.toml"], True)
     findings += unjudged_findings(files)
-    findings += census_shard_findings(files)
+    findings += census_shard_findings(files, owed)
     return findings
 
 
@@ -2394,6 +2410,23 @@ def selftest() -> int:
     # changes of the legs each moved), or if a count the derivation does not keep, another timeout or
     # a second job passes.
     literal = workflow.replace(CENSUS_MATRIX, "[0, 1, 2, 3, 4]").replace(CENSUS_COUNT, '"5"')
+    past = dict(census_files, **{_SHARDS_FILE: render_shards(4)})
+    # Red if a commit that adds a leg is refused for the count the queue derives on its candidate, or
+    # if what the queue does not write is let past with it.
+    expect("a count the legs moved past is no finding where the queue still owes it, and the rest is",
+           census_shard_findings(past, True) == []
+           and len(census_shard_findings(dict(past, **{".github/workflows/n.yml": literal}), True)) == 2,
+           census_shard_findings(past, True))
+    with tempfile.TemporaryDirectory() as scratch:
+        tree = pathlib.Path(scratch)
+        for rel, text in dict(past, **{LEGS_TABLE: legs_text}).items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_text(text, encoding="utf-8")
+        write_census_shards(tree)
+        # Red if the landing's action needs a pending file to count again what a leg alone moved.
+        expect("the count the legs moved past is written again with nothing pending",
+               census_shard_findings(census_files | {_SHARDS_FILE: (tree / _SHARDS_FILE).read_text(encoding="utf-8")}) == []
+               and stated_census_count((tree / _SHARDS_FILE).read_text(encoding="utf-8")) == 5)
     drifted = [census_shard_findings(dict(census_files, **change)) for change in (
         {_SHARDS_FILE: render_shards(4)},
         {".github/workflows/n.yml": literal},
@@ -2702,21 +2735,14 @@ def main(argv: list[str]) -> int:
         return 0
     if args.file_pending is not None:
         said, findings = file_pending(args.file_pending, RECORD_DIR)
-        if not findings:
-            # The record the census's jobs are counted by may have moved: the count moves with it,
-            # in the same landing.
-            try:
-                said.append(write_census_shards(ROOT))
-            except ValueError as err:
-                findings.append(str(err))
         for line in said:
             print(f"test-sets: {line}")
         for line in findings:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
     if args.check:
-        findings = (check(ROOT, index_texts(ROOT) if args.tree == ":" else None)
-                    + alike_findings(ROOT, args.tree))
+        texts = index_texts(ROOT) if args.tree == ":" else None
+        findings = check(ROOT, texts, texts is not None and shards_owed(ROOT, texts)) + alike_findings(ROOT, args.tree)
         for line in findings:
             print(f"test-sets: FAIL {line}")
         if findings:

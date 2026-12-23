@@ -46,7 +46,12 @@ const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] trace <gate> [ARGS...]
        wz-verify [--root DIR] change <tree> <parent>...
        wz-verify list
+       wz-verify sources
 a gate is named by its Python module; `wz-verify list` names them all";
+
+/// The digest of the sources this was built from, which `scripts/wz-verify.sh` gives its build and
+/// asks of a binary before it keeps or runs it.
+const SOURCES: Option<&str> = option_env!("WZ_VERIFY_SOURCES");
 
 fn main() -> ExitCode {
     ExitCode::from(cli(std::env::args().skip(1).collect()))
@@ -72,11 +77,15 @@ fn cli(args: Vec<String>) -> u8 {
     let Some(command) = args.next() else {
         return usage_error(
             "wz-verify",
-            "name a gate, run, parity, trace, change or list",
+            "name a gate, run, parity, trace, change, list or sources",
         );
     };
     if command == "-h" || command == "--help" {
         println!("{USAGE}");
+        return 0;
+    }
+    if command == "sources" {
+        println!("{}", SOURCES.unwrap_or("unknown"));
         return 0;
     }
     let rest: Vec<String> = args.collect();

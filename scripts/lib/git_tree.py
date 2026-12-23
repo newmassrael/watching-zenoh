@@ -1280,6 +1280,11 @@ SCOPE_ALLOWED: dict[tuple[str, str, str], str] = {
         "the empty tree, one fixed object on every machine",
     ("scripts/lib/push-refs.sh", "wz_empty_base", "commit-tree"):
         "one commit of fixed identity and dates: the same object every time",
+    ("scripts/wz-verify.sh", "commit_of", "write-tree"):
+        "a commit handed to bx, whose fleet reads it from other processes of the clone, past a scope's end; "
+        "only for sources that differ from HEAD's",
+    ("scripts/wz-verify.sh", "commit_of", "commit-tree"):
+        "the same commit, of fixed identity and dates: one object for one content",
     ("scripts/lib/tree_run.py", "selftest", "write-tree"):
         "the selftest's own fixture repository",
 }
