@@ -602,13 +602,10 @@ def _gh(*args: str) -> str:
 def _job_log(repo: str, job_id: int) -> str | None:
     """The lines of a job's log that say what its layers ran, which is all a record reads: the logs
     of a night hold gigabytes. None for a job GitHub keeps no log of (one cancelled before a step)."""
-    done = subprocess.run(["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"], check=False,
-                          capture_output=True, text=True, errors="replace")
-    if done.returncode != 0:
-        if "HTTP 404" in done.stderr or "HTTP 410" in done.stderr:
-            return None
-        raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
-    return "".join(line + "\n" for line in done.stdout.splitlines() if "test-sets " in line)
+    import commit_verdict  # noqa: PLC0415 -- the reader of hosted runs; no lane's reading needs it
+
+    text = commit_verdict.job_log(repo, job_id)
+    return None if text is None else "".join(line + "\n" for line in text.splitlines() if "test-sets " in line)
 
 
 def _job_logs(repo: str, jobs: list[dict]) -> dict[int, str]:
@@ -622,6 +619,8 @@ def _job_logs(repo: str, jobs: list[dict]) -> dict[int, str]:
 def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
     """Pend the tests a hosted run printed and commit the pending files, naming the run and its
     commit; the landing files them (`--file-pending`)."""
+    import commit_verdict  # noqa: PLC0415 -- the reader of hosted runs; no lane's reading needs it
+
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True)
@@ -640,7 +639,7 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
             print(f"test-sets: {sha} is not in this clone; fetch {base} first", file=sys.stderr)
             return 2
         logs = _job_logs("{owner}/{repo}", jobs)
-    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as err:
+    except (subprocess.CalledProcessError, commit_verdict.Unreadable, json.JSONDecodeError, KeyError) as err:
         print(f"test-sets: the run could not be read from the hosted API: {err}", file=sys.stderr)
         return 2
     got = hosted_blocks(run, jobs, logs, ancestry == 0)
@@ -838,7 +837,7 @@ def carry(base: str) -> int:
     kind = hosted_artifacts.Kind(HOSTED_NAME, ".txt", 512, 64 << 20)
     try:
         held = records_at(ROOT, base)
-        read, said = hosted_artifacts.fetched(kind, hosted_artifacts.store_of(kind))
+        read, said = hosted_artifacts.kept_by_main(kind)
     except (hosted_artifacts.Refused, ValueError) as why:
         print(f"test-sets: {why}", file=sys.stderr)
         return 2

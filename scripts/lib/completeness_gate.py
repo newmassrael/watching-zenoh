@@ -235,8 +235,7 @@ def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
         tests = file_tests(stem, recorded(layers))
         if not tests:
             raise Fatal(f"the test record of {', '.join(layers) or 'no layer'} holds no test of "
-                        f"{stem} (deploy/test-sets): the next landing carries what a hosted run of main in "
-                        "which it passed ran (scripts/land.sh)")
+                        f"{stem} (deploy/test-sets): `test_sets.py --bootstrap <layer>` lists them")
         if len(tests) != decl.tests():
             raise Fatal(f"the test record of {', '.join(layers)} holds {len(tests)} test(s) of "
                         f"{stem} and the file declares {decl.tests()}")

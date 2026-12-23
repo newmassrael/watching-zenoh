@@ -1289,7 +1289,8 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         (tools / "tests.json").write_text(json.dumps({"artifacts": [{
             "id": 6, "name": test_sets.HOSTED_NAME, "expired": False, "size_in_bytes": 400,
             "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
-        hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n'
+        # It knows no flag for escape bytes, as an older gh does not (`commit_verdict.gh_api_flags`).
+        hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n--*) exit 1 ;;\n'
                        f'*name={test_sets.HOSTED_NAME}*) cat "$here/tests.json" ;;\n'
                        '*name=*) cat "$here/artifacts.json" ;;\n*/6/zip) cat "$here/tests.zip" ;;\n'
                        '*) cat "$here/lowered.zip" ;;\nesac\n', encoding="utf-8")

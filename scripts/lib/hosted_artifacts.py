@@ -10,7 +10,7 @@ run of main has for the tree it keeps as an artifact, and `scripts/land.sh` carr
 the instruction counts read below their rows (opcount_lowered.py) and the tests the layers ran (test_sets.py --carry).
 This is the one reader of both.
 
-`fetched` reads the newest `LISTED` artifacts of a kind's name that a run of this repository's main left, each once a
+`kept_by_main` reads the newest `LISTED` artifacts of a kind's name that a run of this repository's main left, each once a
 clone (the kind's directory of the common git directory). It holds no landing back: what cannot be read in the seconds
 given is said, and the next landing reads it again.
 
@@ -53,9 +53,12 @@ class Refused(Exception):
 
 
 def gh(path: str, secs: float) -> bytes:
-    """What GitHub answers, or Refused with why not."""
+    """What GitHub answers, or Refused with why not. A newer `gh` refuses an answer that holds
+    escape bytes, as an archive may, unless asked for it (`commit_verdict.gh_api_flags`)."""
+    import commit_verdict  # noqa: PLC0415 -- a filing, which asks nothing, runs without it
+
     try:
-        done = subprocess.run(["gh", "api", path], cwd=ROOT, capture_output=True, check=False, timeout=secs)
+        done = subprocess.run(["gh", "api", *commit_verdict.gh_api_flags(), path], cwd=ROOT, capture_output=True, check=False, timeout=secs)
     except (OSError, subprocess.TimeoutExpired) as why:
         raise Refused(f"gh api {path}: {why}") from why
     if done.returncode != 0:
@@ -102,7 +105,12 @@ def store_of(kind: Kind) -> Path:
     return Path(done.stdout.strip()) / f"wz-{kind.name}"
 
 
-def fetched(kind: Kind, store: Path, ask: Ask = gh, secs: float = SECS, now: Callable[[], float] = time.monotonic,
+def kept_by_main(kind: Kind) -> tuple[dict[tuple[int, str], str], list[str]]:
+    """`fetched` from GitHub into this clone's store, in `SECS`."""
+    return fetched(kind, store_of(kind), gh, SECS, time.monotonic)
+
+
+def fetched(kind: Kind, store: Path, ask: Ask, secs: float, now: Callable[[], float],
             ) -> tuple[dict[tuple[int, str], str], list[str]]:
     """The files main's runs kept, by artifact and name, the newest artifact first, and what could not be read of
     them, the time left read off `now`."""

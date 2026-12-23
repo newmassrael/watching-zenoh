@@ -141,7 +141,7 @@ def cmd_pend(base: str, files: list[Path]) -> int:
         texts = {str(path): path.read_text(encoding="utf-8") for path in files}
     else:
         try:
-            read, said = hosted_artifacts.fetched(HOSTED, hosted_artifacts.store_of(HOSTED))
+            read, said = hosted_artifacts.kept_by_main(HOSTED)
         except hosted_artifacts.Refused as why:
             raise Refused(str(why)) from why
         texts = {f"run artifact {one}, {name}": text for (one, name), text in read.items()}
