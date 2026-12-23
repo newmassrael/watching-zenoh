@@ -1604,6 +1604,13 @@ mod tests {
     mod handshake;
     mod interceptors;
     #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod known_tokens;
+    #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",
         feature = "time-base"
