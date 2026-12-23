@@ -263,6 +263,29 @@ read at its tip):
 - the walk's lend in place, for a sink that hands Requests apart where its caller set no stop,
   is then a call of that one body, read at S2Q-1d's tip before it is taken further.
 
+Images at S2Q-2a with S2Q-5 and the calls a panic leaves ended (`3bb1d7749c0`), against the merge
+base `cd00a9bd7de` **M**: nostd +2,328 B of flash, RAM 0. S2Q-1d did not pay it back. By body, with
+S2Q-1e's target:
+
+| body | base | tip | why it grew | target |
+|---|---:|---:|---|---:|
+| `lend_view` of an Interest | 478 | 1,024 | `report_lent_record` asks each record whether it is a kept Request, and is inlined in the read of each kind: each kind got a second hand, of a record only a Request can be | 478 |
+| `lend_view` of a Declare, an Oam, a Push | 4,470 | 4,804 | the same | 4,470 |
+| `lend_view` of a Request | 393 | 505 | the same, with the kept key's write | about 450 |
+| `DirectSink::kept_request` | 0 | 411 | the default, the hand of a record of any kind, in a build that keeps no Request | 0 |
+| `DirectSink::walk_lent`, with `hand_records` | 635 | 889 | the lend in place, which a sink that hands Requests apart reaches only where a caller set no stop | about 650 |
+| `fragment_in_face` | 1,238 | 1,585 | `walk_lending_requests` inlined | about 1,250 |
+| `walk_lending_requests` | 0 | 0 | one body out of line, for a rejoined message, a lean batch, a member's frame and a dropped one | about 250 |
+| `DirectSink::lend_request`, `lend_left_request` | 306 | 437 | the lend of a Request a body of its own | 437 |
+| `pin_walk` and others | | +173 | the fence of S2Q-2a and the calls a panic leaves ended | read at the tip |
+
+No kind has an instance it had not: `lend_view` is one body for each kind's own reader, at the base
+as at the tip, and each reader decodes another view. One body for all of them would put the largest
+view under every hand, which is the stack S2Q-1 took. What is written again is the hand, not the
+read, and a hand of a kept record belongs to one kind. S2Q-1e leaves it there, and has every walk of
+a sink that hands Requests apart stop before each, whoever called it, so that sink's walk is built
+with no lend in place.
+
 The +680 is `join_patch`, `named_body`, `read_join` and `judge_join` read out of line from the
 group's step since the step's closure is smaller; their one caller is the step, and with its
 closure's -482 the move is +198. The +231 is S2Q-5's (`AppLinks::begin`). Stack: session 2's
@@ -342,6 +365,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-1b | a rejoined message's Request lent apart from its walk (`walk_lending_requests`), and the store's kept Requests read by the lend's one read (`pull::lend_request`), the kept key written into the lent view (`LentView::name`, asked by `EachRecord::kept_key`) | the hand of a rejoined Request under the walk of its message; `lend_kept_request`'s own read of a Request (`read_request_view` inlined in `hand_kept_of`) and its rewrite of the key, `lend_kept_request` left the store's entry to the lend | images down |
 | S2Q-1c | every Request lent by the sink's one lend (`EventSink::lend_request`): the walk of a sink stops before each, unread, and lends it in its place, or leaves it to its caller where the sink hands Requests apart; a group's walk of a datagram its transport keeps lends its member's apart (`KeptUnits`, `lend_member_request`); the store lends its kept Requests by the same lend (`LentWalk::kept`, `KeptHand`) | the walk's Request arm in every build (`EachRecord::READS_REQUESTS`); the hand of a group member's Request under the walk of its frame; `lend_kept_request` and `KeptRequest` | images down |
 | S2Q-1d | the sink's lend of one Request one body for each sink (`EventSink::lend_request` out of line), which every walk and the store call; the store's kept Request lent through `DirectSink`, handed to its hand of a kept one (`EventSink::kept_request`) | the lend written again in `walk_lent`, `walk_rejoined_records`, `lend_member_records` and `lend_left_request`; `KeptHand` with its lend and its `lend_view` instance | -1,600 to -800 **E** |
+| S2Q-1e | a kept Request's hand in the Request's read alone, none in a build that keeps none; every walk of a sink that hands Requests apart stops before each, and one body lends them for the callers that hold the whole payload (`walk_lending_requests`) | the kept record's hand in every other kind's read; the lend in place in that sink's walk; `LentWalk::apart` | -2,300 to -1,300 **E**, stack unchanged |
 | S2Q-2a | ST-8g: the pin's room a chunk of 8, no more than the most rows of a kind; a walk that fills it fenced at the last entity id handed out then, so its later pins reach the rows its first pin saw, as zenoh-pico's list taken under its lock; an aggregate's holders pinned a room at a time | the room of every row of a kind in each delivery's frame (808 to 80 B); `hand_routed_sample`'s one room for every holder | stack about -726 **E**, images +16 to +64 **E** |
 | S2Q-2b | the key read where the lent record holds it | the key's room in `DirectSink::request` | stack about -210 **E** |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
