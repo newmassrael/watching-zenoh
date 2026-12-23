@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session that scouts for nobody and connects to nobody, for the tests of the doors that declare
+//! A session that scouts for nobody, listens nowhere and connects to nobody, for the tests of the doors that declare
 //! on a session, on the engine the build runs its sessions on.
 
 use std::ffi::CString;
@@ -21,7 +21,7 @@ pub(crate) unsafe fn open() -> z_owned_session_t {
     open_as("peer")
 }
 
-/// Open a session of `mode`, listening on a loopback port of its own.
+/// Open a session of `mode`, listening nowhere.
 ///
 /// # Safety
 /// As [`open`].
@@ -29,7 +29,7 @@ pub(crate) unsafe fn open_as(mode: &str) -> z_owned_session_t {
     open_stating(mode, &[])
 }
 
-/// Open a session of `mode`, listening on a loopback port of its own, whose configuration states
+/// Open a session of `mode`, listening nowhere, whose configuration states
 /// each of `entries` besides, a key and its JSON5 value.
 ///
 /// # Safety
@@ -37,12 +37,11 @@ pub(crate) unsafe fn open_as(mode: &str) -> z_owned_session_t {
 pub(crate) unsafe fn open_stating(mode: &str, entries: &[(&str, &str)]) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
     let stated = entries.iter().map(|&(key, value)| (key, value.to_owned()));
     for (key, value) in [
         ("scouting/multicast/enabled", "false".to_owned()),
         ("mode", format!("\"{mode}\"")),
-        ("listen/endpoints", listen),
+        ("listen/endpoints", "[]".to_owned()),
     ]
     .into_iter()
     .chain(stated)

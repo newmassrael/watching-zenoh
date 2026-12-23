@@ -637,8 +637,10 @@ const LINK_ROWS: usize = 3 * cfg!(wz_links_lent) as usize;
 const REASSEMBLY_ROWS: usize = !(cfg!(wz_on_use) || cfg!(feature = "grow-with-peers")) as usize;
 /// The receive buffers of the groups the session may join and the transmit rings of their links
 /// (`group`): none where
-/// the tables take their memory on use, whose groups take their own as they are joined.
-const GROUP_BUFFER_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
+/// the tables take their memory on use, whose groups take their own as they are joined, and no
+/// rings where a link's records are its pipeline's, of the heap.
+const GROUP_BUFFER_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize
+    + cfg!(all(feature = "group", wz_links_lent)) as usize;
 /// The rows of the groups the session may join (`group`), laid out at the open
 /// ([`ArenaPlan::lay_group_rows`]): none where the tables take their memory on use, whose table
 /// of groups the open takes of the allocator.
@@ -788,7 +790,7 @@ pub(crate) enum TableRecord {
     #[cfg(feature = "group")]
     GroupReceive,
     /// The transmit rings of the groups' links.
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", wz_links_lent))]
     GroupTransmit,
     /// The udp ports' datagram slots.
     #[cfg(feature = "udp-listen")]
@@ -1646,7 +1648,7 @@ pub struct TransportRows {
     #[cfg(all(feature = "group", not(wz_on_use)))]
     group_rx_at: At,
     /// The transmit rings of the groups' links.
-    #[cfg(all(feature = "group", not(wz_on_use)))]
+    #[cfg(all(feature = "group", wz_links_lent))]
     group_tx_at: At,
     /// The ports' datagram slots, then their peers' rows, then their queue's.
     #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
@@ -1773,7 +1775,7 @@ impl TransportRows {
         cells_at: At::START,
         #[cfg(all(feature = "group", not(wz_on_use)))]
         group_rx_at: At::START,
-        #[cfg(all(feature = "group", not(wz_on_use)))]
+        #[cfg(all(feature = "group", wz_links_lent))]
         group_tx_at: At::START,
         #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
         ports_at: At::START,
@@ -2039,20 +2041,12 @@ impl TransportRows {
 
     /// The length of the transmit ring of the link a group sends through: [`LINK_TX_SLOTS`]
     /// slots.
-    #[cfg(all(feature = "group", any(not(wz_on_use), feature = "memory-rows")))]
+    #[cfg(all(
+        feature = "group",
+        any(wz_links_lent, all(wz_on_use, feature = "memory-rows"))
+    ))]
     const fn group_ring_bytes(&self) -> usize {
         self.group_slot_bytes.saturating_mul(LINK_TX_SLOTS)
-    }
-
-    /// The transmit rings laid out for the groups' links: one for each group, and none where a
-    /// link's records are its pipeline's, of the heap (`BufferSource::group_ring`).
-    #[cfg(all(feature = "group", not(wz_on_use)))]
-    const fn group_rings(&self) -> usize {
-        if cfg!(wz_link_pipeline) {
-            0
-        } else {
-            self.group_rx.0
-        }
     }
 
     /// The cells of the links' table: one for each link the session may hold, where its links
@@ -2119,12 +2113,11 @@ impl TransportRows {
     /// rings of their links: a buffer of the
     /// groups' batch and a ring for each group the plan counts, which a group claims when it is
     /// joined, so a joined group's datagrams are read and framed where the session's memory holds
-    /// them. `None` for a plan that counts no group, which laid no table of them out.
+    /// them; where a link's records are its pipeline's, of the heap, no table of rings but the
+    /// length of their frames (`BufferSource::group_ring`). `None` for a plan that counts no
+    /// group, which laid no table of them out.
     #[cfg(all(feature = "group", not(wz_on_use)))]
-    pub(crate) fn groups_from(
-        &self,
-        laid: &Laid,
-    ) -> Option<(LentByteCells<LinkCellFlag>, LentByteCells<LinkCellFlag>)> {
+    pub(crate) fn groups_from(&self, laid: &Laid) -> <crate::LinkCount as CountKind>::Groups {
         let (buffers, bytes) = self.group_rx;
         (buffers > 0).then(|| {
             (
@@ -2133,11 +2126,14 @@ impl TransportRows {
                     bytes,
                     buffers,
                 ),
+                #[cfg(wz_links_lent)]
                 laid.byte_cells_of(
                     TableRecord::GroupTransmit.of(self.group_tx_at),
                     self.group_ring_bytes(),
-                    self.group_rings(),
+                    buffers,
                 ),
+                #[cfg(wz_link_pipeline)]
+                self.group_slot_bytes,
             )
         })
     }
@@ -2258,9 +2254,6 @@ pub struct SessionRows {
     /// Where it laid the face table's places out and their bytes ([`ArenaPlan::lay_face_rows`]).
     #[cfg(wz_face_spans)]
     face_rows_at: (At, usize),
-    /// Where it laid the blocks of the session's keys out ([`ArenaPlan::lay_keys`]).
-    #[cfg(not(wz_on_use))]
-    keys_at: At,
 }
 
 impl SessionRows {
@@ -2285,8 +2278,6 @@ impl SessionRows {
         pools_at: (At::START, 0),
         #[cfg(wz_face_spans)]
         face_rows_at: (At::START, 0),
-        #[cfg(not(wz_on_use))]
-        keys_at: At::START,
     };
 
     /// Where the plan laid the kept Requests' place out.
@@ -2311,12 +2302,6 @@ impl SessionRows {
     #[cfg(wz_face_spans)]
     pub(crate) const fn face_rows_at(&self) -> (At, usize) {
         self.face_rows_at
-    }
-
-    /// Where the plan laid the blocks of the session's keys out ([`ArenaPlan::lay_keys`]).
-    #[cfg(not(wz_on_use))]
-    pub(crate) const fn keys_at(&self) -> At {
-        self.keys_at
     }
 
     /// The bytes of the place the Requests read while their links owe answers are kept in
@@ -2761,7 +2746,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             cells_at: At::START,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_rx_at: At::START,
-            #[cfg(all(feature = "group", not(wz_on_use)))]
+            #[cfg(all(feature = "group", wz_links_lent))]
             group_tx_at: At::START,
             #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
             ports_at: At::START,
@@ -2878,11 +2863,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let (buffers, bytes) = self.transport.group_rx;
             self.transport.group_rx_at =
                 self.put_table(ArenaPart::LinkGroupReceiveBuffers, buffers, bytes);
-            self.transport.group_tx_at = self.put_table(
-                ArenaPart::LinkGroupTransmitSlots,
-                self.transport.group_rings(),
-                self.transport.group_ring_bytes(),
-            );
+            #[cfg(wz_links_lent)]
+            {
+                self.transport.group_tx_at = self.put_table(
+                    ArenaPart::LinkGroupTransmitSlots,
+                    buffers,
+                    self.transport.group_ring_bytes(),
+                );
+            }
         }
         // The slots the udp ports of a session that listens read their datagrams into and hold
         // them in until the links of their peers take them, lent after the groups' buffers
@@ -3601,8 +3589,23 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_keys(&mut self, limits: &SessionLimits) {
         if let Ok(bytes) = key_bytes(limits) {
-            self.session.keys_at = self.put(ArenaPart::SessionKeys, bytes, 1);
+            self.put(ArenaPart::SessionKeys, bytes, 1);
         }
+    }
+
+    /// Where the plan of an open laid the `bytes` of the session's keys out ([`Self::lay_keys`]):
+    /// the last row of the body but the program's queues, so it ends where they start, or where the
+    /// body does for a plan that laid none, and the plan keeps no word of its own for it. Read of
+    /// a plan whose queues were laid out or refused a row ([`Self::lay_program_queues`]).
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn keys_at(&self, bytes: usize) -> At {
+        let end = self.body as usize;
+        #[cfg(feature = "app-transport")]
+        let end = match self.transport.program_queues {
+            (_, _, Some(_)) => self.transport.program_queues_at.offset(),
+            _ => end,
+        };
+        At::ending_in_body(end, bytes)
     }
 
     /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
@@ -6876,8 +6879,10 @@ mod tests {
 
     /// The blocks of the session's keys are one row of the body, of the bytes the limits state,
     /// which the plan says where it laid, so they lie past every row the open writes; a lowered
-    /// value lays fewer. Turned red by keys laid in the head, of other bytes than the limit's, or
-    /// at another offset than the plan says.
+    /// value lays fewer. The plan reckons their place from the row's end, so it stands whether the
+    /// program's queues follow them or none do. Turned red by keys laid in the head, of other bytes
+    /// than the limit's, or at another offset than the plan says, as one reckoned from the body's
+    /// end past the queues.
     #[cfg(not(wz_on_use))]
     #[test]
     fn a_plans_session_keys_are_one_body_row_of_the_limits_bytes() {
@@ -6890,6 +6895,15 @@ mod tests {
             let mut plan = ArenaPlan::planned(PlanShape::dial_only(1, 2048, &policy), &limits)
                 .expect("the build's limits");
             plan.lay_keys(&limits);
+            #[cfg(feature = "app-transport")]
+            let queued = {
+                let mut queued = plan.clone();
+                queued.transport.program_queues = (3, 1, Some(Quota::at_most(64)));
+                queued.lay_program_queues(true);
+                queued
+            };
+            #[cfg(feature = "app-transport")]
+            plan.lay_program_queues(false);
             assert_eq!(plan.settled(), Ok(()));
             let rows = plan
                 .rows()
@@ -6903,9 +6917,18 @@ mod tests {
                     entry_bytes: 1,
                 }]
             );
-            let at = plan.session().keys_at();
+            let at = plan.keys_at(limits.key_arena_bytes());
             assert_eq!(offset_of(&plan, ArenaPart::SessionKeys), Some(at));
             assert!(at.is_body(), "the open writes no byte of the keys' blocks");
+            #[cfg(feature = "app-transport")]
+            {
+                assert_eq!(queued.settled(), Ok(()));
+                assert!(
+                    offset_of(&queued, ArenaPart::ProgramLinkQueues).is_some(),
+                    "CONTROL: the queues are a row past the keys"
+                );
+                assert_eq!(queued.keys_at(limits.key_arena_bytes()), at);
+            }
         }
     }
 
