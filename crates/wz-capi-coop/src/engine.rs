@@ -631,7 +631,7 @@ use {
     wz_capi_port::PortReply,
     wz_session_core::query_parts::QueryAsk,
     wz_session_core::reply_acceptance::ReplyAcceptance,
-    wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
+    wz_session_core::reply_sink::ReplyRef,
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
         EndsGets, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
@@ -10476,7 +10476,7 @@ fn snapshot_of_test(wire: &WireKey) -> wz_capi_port::GetOrder<'_> {
         wire,
         wz_capi_port::GetOf::Tokens {
             timeout_ms: 0,
-            told: DeadlineTold::Reply,
+            told: wz_session_core::reply_sink::DeadlineTold::Reply,
         },
     )
 }
@@ -19377,7 +19377,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // `"{}:{} Didn't receive DeclareFinal for interest {:?}:{}: Timeout({:#?})!",`). In a
             // session whose interests are bound no other get is told silently of its deadline.
             #[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
-            if let (true, GetFate::TimedOut, DeadlineTold::Silent, Some(bound)) = (
+            if let (
+                true,
+                GetFate::TimedOut,
+                wz_session_core::reply_sink::DeadlineTold::Silent,
+                Some(bound),
+            ) = (
                 ended_walk,
                 taken.end,
                 taken.told,
@@ -20450,7 +20455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "interceptors")]
                 answered_now: core::cell::Cell::new(false),
                 #[cfg(feature = "transport-shm")]
-                shm: shm,
+                shm,
                 #[cfg(feature = "link-report")]
                 cut_now: core::cell::Cell::new(false),
                 #[cfg(feature = "link-report")]
@@ -20535,7 +20540,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 {
                     Some(ms) => (
                         Some(leg_deadline_us(core.engine.clock.now_us(), ms)),
-                        DeadlineTold::Silent,
+                        wz_session_core::reply_sink::DeadlineTold::Silent,
                     ),
                     None => (deadline_us, told),
                 };
