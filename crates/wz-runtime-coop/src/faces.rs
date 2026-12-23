@@ -11534,29 +11534,15 @@ mod tests {
     }
 
     /// The dial role's face of a table of two that keeps what its dial made, its life dialing.
-    fn keeping() -> Supervised<Net, Keeping> {
-        keeping_over(Net)
-    }
-
-    /// [`keeping`] over a network that makes each link as its dial begins, counting in `gone` the
-    /// times one is let go of.
+    /// Its network makes each link as its dial begins, counting in `gone` the times one is let go of.
     fn keeping_at_once(gone: &Rc<Cell<u32>>) -> Supervised<AtOnce, Keeping> {
-        let mut faces = keeping_over(AtOnce(gone.clone()));
-        faces.texts = texts_of("tcp/127.0.0.1:7447");
-        faces
-    }
-
-    /// [`keeping`] over `links`.
-    fn keeping_over<L: SessionLinks<Pump = OwnedHeapLink, Dial = Answer>>(
-        links: L,
-    ) -> Supervised<L, Keeping> {
         let face = TestFace {
             id: 100,
             link: Link::Idle,
             life: life_in(&[LinkInput::Open]),
         };
-        Supervised::new(
-            links,
+        let mut faces = Supervised::new(
+            AtOnce(gone.clone()),
             Keeping {
                 face,
                 link: Link::Idle,
@@ -11564,7 +11550,9 @@ mod tests {
             2,
             2,
         )
-        .expect("the heap holds two waits")
+        .expect("the heap holds two waits");
+        faces.texts = texts_of("tcp/127.0.0.1:7447");
+        faces
     }
 
     /// A link the stack made as its dial began is held by its face in place of the dial it held.
