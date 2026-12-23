@@ -224,8 +224,8 @@ The first estimate, 101 a record, was wrong. The hand's own path was read in the
 | **together** | | **37** | **17** |
 
 The kind is not handed on to `dispatch_declare_record`. It is one byte of the body, which that function
-compares once whatever else it asks, so an argument is one compare more: a first form with one read 28
-bytes larger there and 42 at its call, in nostd (M).
+compares once whatever else it asks, so an argument is one compare more, read in the nostd code of a first
+form that had one (D).
 
 By item (E), from what DRX-2 measured. A two-record item holds one of each:
 
@@ -345,10 +345,10 @@ the two readers in the wake's half. Measured (5): -2,563, -2,566 and -2,570 in t
 switch does. No declaration plane is handed it, and DRX-1's arm in the remote table goes with its
 test. What the record says of the Interest it answers is read before the return. Stage D.
 
-**DRX-2b. A Declare is handed by its kind once.** `DirectSink::declare` reads the kind and
-makes a `TokenRoom` for a token's record alone, and `lend_token` is called for such a one alone. The places beside a face are read where its lookup answers them, and the session's
-own key space is lent for a key declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the
-same body.
+**DRX-2b. A token's room for a token's record alone.** `DirectSink::declare` reads the kind and makes a
+`TokenRoom` for a token's record alone, and `lend_token` is called for such a one alone. The places
+beside a face are read where its lookup answers them, and the session's own key space is lent for a key
+declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the same body.
 
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole
