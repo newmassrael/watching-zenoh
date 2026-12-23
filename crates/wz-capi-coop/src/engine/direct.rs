@@ -11718,13 +11718,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // listeners were last read.
             let written = core.matching.written();
             if core.matching.moved(written) {
-                matching = self.read_matching(core);
+                matching = self.read_matching_in_turn(core);
             }
             #[cfg(feature = "listen")]
             self.wake_standing_by(core, now_us);
             core.settle_ledger();
         }
         matching
+    }
+
+    /// [`Self::read_matching`] for a turn. Never inlined: most turns read no verdict, and the walk
+    /// inlined there costs each of them its frame and the registers it takes.
+    #[inline(never)]
+    fn read_matching_in_turn(&self, core: &EngineState<L, C, Abi>) -> bool {
+        self.read_matching(core)
     }
 
     /// The pass's own entry where the dial role's face is the only face (`Self::turn_rows`,
