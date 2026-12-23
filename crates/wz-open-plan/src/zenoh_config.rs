@@ -131,6 +131,7 @@ pub use wz_routing_graph::{AutoConnectStrategies, AutoConnectStrategy};
 use core::num::NonZeroU16;
 use wz_routing_graph::Zid;
 pub use wz_routing_graph::{link_weights_from_config, DuplicateLinkWeight, TransportWeight};
+use wz_session_core::endpoint::ShownEndpoint;
 use wz_session_core::json::escape_into;
 use wz_session_core::json5::{number_as_u64, Json5Value};
 use wz_session_core::limit_binding::{LimitValue, Quota, UNBOUNDED};
@@ -240,7 +241,8 @@ impl EndpointList {
     }
 }
 
-/// A reason a topology cannot work, stated before anything is started.
+/// A reason a topology cannot work, stated before anything is started. An endpoint in it is as the
+/// document gives it but for its secrets, which it holds as [`ShownEndpoint`] shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigDefect {
     /// An endpoint with no `<proto>/<address>` split at all.
@@ -780,12 +782,12 @@ pub fn validate_labelled_topology(
     // does not parse is named rather than dropped: dropping it would widen
     // nothing while the operator believes it did.
     let mut outside: Vec<(String, EndpointFace)> = Vec::new();
+    // Every endpoint a verdict names is held as it is shown, since a verdict is what gets printed.
     for endpoint in external {
+        let shown = ShownEndpoint(endpoint).to_string();
         match EndpointFace::of(endpoint) {
-            Some(face) => outside.push((endpoint.clone(), face)),
-            None => out.push(TopologyDefect::MalformedExternalListener {
-                endpoint: endpoint.clone(),
-            }),
+            Some(face) => outside.push((shown, face)),
+            None => out.push(TopologyDefect::MalformedExternalListener { endpoint: shown }),
         }
     }
     // A declaration the set already answers is reported against the node that
@@ -842,12 +844,12 @@ pub fn validate_labelled_topology(
             if reached {
                 externally_answered.push(ExternallyAnswered {
                     node: name.clone(),
-                    endpoint: endpoint.clone(),
+                    endpoint: ShownEndpoint(endpoint).to_string(),
                 });
             } else {
                 out.push(TopologyDefect::DanglingConnectTarget {
                     node: name.clone(),
-                    endpoint: endpoint.clone(),
+                    endpoint: ShownEndpoint(endpoint).to_string(),
                 });
             }
         }
@@ -885,7 +887,7 @@ pub fn validate_labelled_topology(
                         claimants.push(index);
                     }
                 }
-                None => seen.push((face, endpoint.clone(), vec![index])),
+                None => seen.push((face, ShownEndpoint(endpoint).to_string(), vec![index])),
             }
         }
     }
@@ -975,7 +977,7 @@ pub struct AdminspaceConfig {
 }
 
 // Held where every reader of a credential reaches it, the document's typed form among them.
-pub use crate::secret_text::SecretText;
+pub use crate::secret_text::{EndpointTexts, SecretText};
 
 /// The topology-and-transport subset of a stock zenoh node's config.
 ///
@@ -998,9 +1000,9 @@ pub struct ZenohNodeConfig {
     /// `mode`.
     pub mode: WhatAmI,
     /// `listen/endpoints`.
-    pub listen: Vec<String>,
+    pub listen: EndpointTexts,
     /// `connect/endpoints`.
-    pub connect: Vec<String>,
+    pub connect: EndpointTexts,
     /// `scouting/multicast/enabled`.
     pub multicast_scouting: bool,
     /// R2567 — `transport/auth/usrpwd/dictionary_file`, the responder-side
@@ -1044,7 +1046,7 @@ pub struct ZenohNodeConfig {
     /// accepts.
     pub pubkey_public_key_pem: Option<String>,
     /// R2627 — `transport/auth/pubkey/private_key_pem`. See `pubkey_public_key_pem`.
-    pub pubkey_private_key_pem: Option<String>,
+    pub pubkey_private_key_pem: Option<SecretText>,
     /// R2627 — `transport/auth/pubkey/public_key_file`. See `pubkey_public_key_pem`.
     pub pubkey_public_key_file: Option<String>,
     /// R2627 — `transport/auth/pubkey/private_key_file`. See `pubkey_public_key_pem`.
@@ -1612,8 +1614,8 @@ impl Default for ZenohNodeConfig {
             // resolves to, and [`LIBRARY_DEFAULT_MODE`] is where that fact is
             // graded against upstream.
             mode: LIBRARY_DEFAULT_MODE,
-            listen: Vec::new(),
-            connect: Vec::new(),
+            listen: EndpointTexts::default(),
+            connect: EndpointTexts::default(),
             multicast_scouting: true,
             // R2567 — absent, which is upstream's default too: `UsrPwdConf`'s
             // dictionary_file is an `Option` with no default path, and a node
@@ -1808,7 +1810,7 @@ impl ZenohNodeConfig {
     pub fn pubkey_pem_config(&self) -> crate::pubkey_pem::PubKeyPemConfig<'_> {
         crate::pubkey_pem::PubKeyPemConfig {
             public_key_pem: self.pubkey_public_key_pem.as_deref(),
-            private_key_pem: self.pubkey_private_key_pem.as_deref(),
+            private_key_pem: self.pubkey_private_key_pem.as_ref().map(SecretText::expose),
             public_key_file: self.pubkey_public_key_file.as_deref(),
             private_key_file: self.pubkey_private_key_file.as_deref(),
         }
@@ -1890,19 +1892,19 @@ impl ZenohNodeConfig {
             for endpoint in endpoints {
                 match endpoint.split_once('/') {
                     None => out.push(ConfigDefect::MalformedEndpoint {
-                        endpoint: endpoint.clone(),
+                        endpoint: ShownEndpoint(endpoint).to_string(),
                         list,
                     }),
                     Some((proto, _)) => {
                         if !ZENOH_LINK_PROTOCOLS.contains(&proto) {
                             out.push(ConfigDefect::UnknownProtocol {
-                                endpoint: endpoint.clone(),
-                                protocol: String::from(proto),
+                                endpoint: ShownEndpoint(endpoint).to_string(),
+                                protocol: ShownEndpoint(proto).to_string(),
                                 list,
                             });
                         } else if compiled_in_schemes.is_some_and(|s| !s.contains(&proto)) {
                             out.push(ConfigDefect::ProtocolNotCompiledIn {
-                                endpoint: endpoint.clone(),
+                                endpoint: ShownEndpoint(endpoint).to_string(),
                                 protocol: String::from(proto),
                                 list,
                             });
@@ -1914,7 +1916,7 @@ impl ZenohNodeConfig {
         for (i, endpoint) in self.listen.iter().enumerate() {
             if self.listen[..i].contains(endpoint) {
                 out.push(ConfigDefect::DuplicateListenEndpoint {
-                    endpoint: endpoint.clone(),
+                    endpoint: ShownEndpoint(endpoint).to_string(),
                 });
             }
         }
@@ -8462,8 +8464,10 @@ impl ZenohNodeConfig {
         source: &str,
         reading: ConfigReading,
     ) -> Result<ZenohConfigIngest, ConfigIngestError> {
-        let mut doc = wz_session_core::json5::parse(source).map_err(ConfigIngestError::Syntax)?;
-        let Json5Value::Object(members) = &mut doc else {
+        let mut doc = crate::secret_text::WipedDocument(
+            wz_session_core::json5::parse(source).map_err(ConfigIngestError::Syntax)?,
+        );
+        let Json5Value::Object(members) = &mut doc.0 else {
             return Err(ConfigIngestError::NotAnObject);
         };
         // wz's own member is no key of zenoh's: it is taken out before the boundary below, which
@@ -8531,7 +8535,7 @@ impl ZenohNodeConfig {
             ModeRead::Value(v) => {
                 // The limits the `zext` member resolved above bound the list.
                 admit_connect_list(v.len(), &out.policies.limits.runtime)?;
-                out.connect = v;
+                out.connect = v.into();
                 named.push("connect/endpoints");
             }
             ModeRead::ForOtherModes => other_modes.push("connect/endpoints"),
@@ -8587,7 +8591,7 @@ impl ZenohNodeConfig {
             EndpointElements::Strings,
         )? {
             ModeRead::Value(v) => {
-                out.listen = v;
+                out.listen = v.into();
                 named.push("listen/endpoints");
             }
             ModeRead::ForOtherModes => other_modes.push("listen/endpoints"),
@@ -8697,7 +8701,7 @@ impl ZenohNodeConfig {
             "transport/auth/pubkey/private_key_pem",
             "an RSA private key as PKCS#1 PEM text",
         )? {
-            out.pubkey_private_key_pem = Some(v);
+            out.pubkey_private_key_pem = Some(SecretText::new(v));
             named.push("transport/auth/pubkey/private_key_pem");
         }
         if let Some(v) = want_string(
@@ -10640,6 +10644,50 @@ mod tests {
             "{json}"
         );
         assert!(c.validate().is_empty(), "{:?}", c.validate());
+    }
+
+    /// No verdict on a document, and no print of it, holds a key an endpoint's config states.
+    /// Turned red by any of the endpoints a defect is made with taken as it stands.
+    #[test]
+    fn no_verdict_and_no_print_holds_an_endpoints_key() {
+        const KEY: &str = "0badc0de";
+        let keyed = |endpoint: &str| format!("{endpoint}#psk={KEY}");
+        let node = ZenohNodeConfig {
+            id: Some(String::from("A")),
+            ..Default::default()
+        }
+        .listening_on(keyed("no-slash"))
+        .listening_on(format!("bad#psk={KEY}/x"))
+        .listening_on(keyed("tls/10.0.0.1:1"))
+        .listening_on(keyed("tls/10.0.0.1:1"))
+        .connecting_to(keyed("tls/10.0.0.9:1"))
+        .connecting_to(keyed("tls/10.0.0.8:1"));
+        let other = ZenohNodeConfig {
+            id: Some(String::from("B")),
+            ..Default::default()
+        }
+        .listening_on(keyed("tls/10.0.0.1:1"));
+
+        let mut verdicts = vec![format!("{node:?}")];
+        let own = node.validate_for_build(Some(&["tcp"]));
+        assert_eq!(own.len(), 7, "{own:?}");
+        verdicts.extend(own.iter().map(|d| format!("{d:?} {d}")));
+        let topology = validate_topology_with_external(
+            &[node, other],
+            &[
+                keyed("tls/10.0.0.8:1"),
+                keyed("tls/10.0.0.1:1"),
+                keyed("tls/10.0.0.7:1"),
+                keyed("nowhere"),
+            ],
+        );
+        assert_eq!(topology.externally_answered.len(), 1, "{topology:?}");
+        assert_eq!(topology.defects.len(), 5, "{topology:?}");
+        verdicts.push(format!("{topology:?}"));
+        for verdict in verdicts {
+            assert!(!verdict.contains(KEY), "{verdict}");
+            assert!(verdict.contains("bytes>"), "{verdict}");
+        }
     }
 
     #[test]
@@ -13576,7 +13624,12 @@ mod tests {
         assert!(ingest.ignored.is_empty(), "{:?}", ingest.ignored);
         let c = &ingest.config;
         assert_eq!(c.pubkey_public_key_pem.as_deref(), Some("PUB-PEM"));
-        assert_eq!(c.pubkey_private_key_pem.as_deref(), Some("PRI-PEM"));
+        assert_eq!(
+            c.pubkey_private_key_pem.as_ref().map(SecretText::expose),
+            Some("PRI-PEM")
+        );
+        let printed = format!("{c:?}");
+        assert!(!printed.contains("PRI-PEM"), "{printed}");
         assert_eq!(c.pubkey_public_key_file.as_deref(), Some("/pub.pem"));
         assert_eq!(c.pubkey_private_key_file.as_deref(), Some("/pri.pem"));
 

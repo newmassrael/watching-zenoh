@@ -4299,11 +4299,6 @@ mod mandatory_extension_seam_tests {
                 self.0 += 1;
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -4402,11 +4397,6 @@ mod walk_admission_tests {
 
         fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
             self.handed += 1;
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -4627,11 +4617,6 @@ mod walk_frame_tests {
                     .frame()
                     .is_some_and(|held| core::ptr::eq(held, self.frame)),
             );
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}

@@ -1,0 +1,11 @@
+title = "the program's transport's wait passes over its entries once, not four times"
+design = "docs/size/steps/rx-session.md"
+section = "2.4"
+status = "not-started"
+families = ["transport", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Instructions of the wait, the application link's: receive/8's wait_ready and to_front, 300 to
+# about 180 (note 2.4), estimated.
+estimate = [-200, 50]
+deletes = ["the walk of AppWaits::bound for another stack's entries", "the walk of Found::pending for an entry that waits for room", "the walk of AppWaits::wait_ready for another stack's entries"]

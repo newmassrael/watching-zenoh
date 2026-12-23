@@ -837,11 +837,23 @@ measured get states none of them.
 Step S4c, S4a's image paid back. S4a left three walks in `faces_reached`: the refill of the kept set
 (`FacesUp::at`), and the walk that judged a reach over it, which the compiler made twice, once for
 each answer of its every-face test. The body was out of line and called, not copied to its callers.
-Now one walk of the placed faces (`up_wires_on`) serves both: a reach of every face whose generation
-has moved fills the set by it and keeps it, and a reach that states a set, a filter, a node or a gate
-judges the placed faces by it, as before S4a. That reach gives up the kept set, which saved it only
-the up judgement of the faces placed and not up. Deleted: `FacesUp::at`, `FaceWires::faces_up`,
-`FaceWires::reaches_face`.
+Its first form had one walk of the placed faces serve both, and a reach that stated a set, a filter,
+a node or a gate gave the kept set up for it, on the reading that the set saved such a reach only the
+up judgement of the faces placed and not up. That reading was wrong: a get on a set of links took 88
+Ir more (`faces_reached` 158.0 to 246.0), since the kept set also spares the walk of the face table,
+one place at a time. So every reach reads the kept set now. One loop walks its bits, or every place
+where a link has changed since the set was kept, judges each face by `FaceWires::reaches_face` where
+the reach states something, and keeps the faces up again. Deleted: `FacesUp::at`,
+`FaceWires::faces_up` and the second compiled copy of the judging walk.
+
+The images of the first form alone against its merge base 8a91d32cad9, RAM 0 in each:
+
+| | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| flash | -16 | -688 | -608 | -608 |
+| `faces_reached` | none | -623 | -605 | -611 |
+
+So S4c gives back most of what S4a added to the body (751, 727, 723).
 
 S4 is complete when a get's op side costs no more than zenoh-pico's in the same run, and when no
 judged image is larger than at its base. S1 measured the op side at 11,255 Ir against 10,553
@@ -1045,8 +1057,8 @@ written in `deploy/size-steps/register/GET.toml`. Judged when finished: the four
 
 Counted at `101af0bce23` against its base `f296cfbac0f` (opcount, host-peer-admin, tcp, 8 B, zenoh-pico
 1.10.2; both trees with the measuring lane's uncommitted change of `op_probe.c`). The base holds none of
-S4a, S4b, S2 and S4c, so the asking side's 11,297.9 to 11,106.9 is the four together, and S4c alone is
-not told apart. zenoh-pico is at 10,553.2 asking and 8,970.2 answering; wz at 11,106.9 and 9,488.8.
+S4a, S4b, S2 and S4c, so the asking side's 11,297.9 to 11,106.9 is the four together; S4c alone is in
+10.9. zenoh-pico is at 10,553.2 asking and 8,970.2 answering; wz at 11,106.9 and 9,488.8.
 
 | cell | zenoh-pico | wz | over | step | takes | whose |
 |---|---:|---:|---:|---|---:|---|
@@ -1077,3 +1089,36 @@ not told apart. zenoh-pico is at 10,553.2 asking and 8,970.2 answering; wz at 11
   divides is theirs. `RD-1-P2`'s first step (`e37bec855c3`) is in both trees counted, so the +218 is
   what is left with it in. GET-X is their result and no body of its own.
 - **The decode's steps**, and which are measured, are `dec.md` 8.2's.
+
+### 10.9 S4c alone, and what each build switch adds to a get
+
+Counted on main `bd712704361` (tcp, 8 B, 800 gets by difference). S4c's first form takes 14 Ir off the
+asking side of the default form, 11,117.6 to 11,103.6 (the register 19 less), and added 86 to a get on
+a set of links; the kept set read by every reach (10.2.3) is to take that back, and is not counted yet.
+
+What a switch adds to the get, against a form with none of them (asking 11,253.8, answering 9,357.9):
+
+| form | asking | answering |
+|---|---:|---:|
+| `reader-never-waits` | +555 | +1,323 |
+| `reader-never-waits` and `face-send-places` | +461 | +1,466 |
+| those of `app-transport`, which brings `reader-never-waits` | +735 | +1,410 |
+| `shared-key-ids` | +135 | +135 |
+
+`app-transport`'s own part is 181 asking and 87 answering. The answering side's largest new bodies
+under `reader-never-waits` are `write_owed` 340, `send_answers_owed` 181 and `send_owed_at` 135, and
+`read_request_view` 300 beside the 286 `read_request` loses.
+
+### 10.10 A candidate: a Final written in place under `reader-never-waits`
+
+Not a step yet. Under the switch a reply already goes where the face's place is free
+(`reply_behind_owed`). The Final alone goes round: it is left unsent in its row, the face is marked, and
+the same record's end walks the marked faces and writes it (`mark_left_unsent`, `send_answers_owed`,
+`send_owed_at`, `write_owed`). Writing it at once where the place is free would spare that walk; the 656
+Ir of the three bodies in 10.9 are the most it can take. To settle first:
+
+- the order of a Final written at once against one still left in a row of the same face;
+- an answer cut short, which is owed no Final;
+- the link's generation, read inside the place as every send reads it (`FaceGate::link`), and the rule
+  for a face whose link closes meanwhile;
+- the form with a send lock, where the try is of that lock.

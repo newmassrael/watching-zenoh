@@ -1813,23 +1813,15 @@ pub trait EventSink {
     /// to nothing.
     fn end_records(&mut self) {}
 
-    /// Whether a walk of a face's read reads another unit of the link's input
-    /// (`face_read::FaceRead::walk`): a sink whose session closed reads none past the unit it was
-    /// handed. Asked only by a walk, between two units. Defaults to `true`.
+    /// Whether the read of a face's input hands this sink another unit, in the same take
+    /// (`face_read::FaceRx::take_held`) or by the walk's next one: a sink whose session closed
+    /// reads none past the unit it was handed. Asked between two units. Defaults to `true`.
     fn reads_on(&self) -> bool {
         true
     }
 
-    /// Whether the take that just handed this sink a unit's records hands it the next whole unit its
-    /// link holds as well (`face_read::FaceRx::take_held`), the session's clock not read between: a
-    /// sink that reads on ([`Self::reads_on`]) and that called nothing of the program with what it
-    /// was handed since it was last asked, so no more time passed than the receive itself spent.
-    /// Asked once a unit. No default: a sink around another passes the asking on, and one that
-    /// hands nothing on answers `false` itself, so each of its units is a take of its own.
-    fn runs_on(&mut self) -> bool;
-
     /// A take of whole units begins (`begun`) or ended: between the two this sink is handed what
-    /// the link already holds, one unit after another while it runs on ([`Self::runs_on`]), and
+    /// the link already holds, one unit after another while it reads on ([`Self::reads_on`]), and
     /// the link is neither read nor waited for. A host that keeps something from one unit to the
     /// next lets go of it as the take ends. A sink around another that does not pass this on leaves
     /// its host keeping nothing. No default, for that reason: a sink around another passes it on.
@@ -1923,11 +1915,6 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
         self(event)
     }
 
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
-    }
-
     fn takes_units(&mut self, _begun: bool) {}
 }
 
@@ -1994,11 +1981,6 @@ impl EventSink for Unread {
         walk: LentWalk<'_>,
     ) -> Result<usize, crate::parse_error::InboundParseError> {
         Ok(walk.payload.len())
-    }
-
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
     }
 
     fn takes_units(&mut self, _begun: bool) {}
@@ -2397,6 +2379,22 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
             _ => return false,
         };
         matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
+    }
+
+    /// Whether it declares a key under an id, of whichever space: the wire says no space for a
+    /// declared key's scope, so a dispatch lends the reader's own for one that has a scope. A key
+    /// spelt out and an undeclaration have none.
+    #[inline(always)]
+    pub fn declares_under_an_id(self) -> bool {
+        use wz_codecs::wireexpr::WireexprViewVariant;
+        let wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(decl) = &self.declare.body
+        else {
+            return false;
+        };
+        match &decl.keyexpr.body {
+            WireexprViewVariant::WireexprLocal(key) => key.id != 0,
+            WireexprViewVariant::WireexprNonlocal(key) => key.id != 0,
+        }
     }
 
     /// The record it is, for a reader of every kind.
@@ -4210,6 +4208,10 @@ mod record_view_tests {
             !told.names_own_space(),
             "a key spelt out names no id of the reader's"
         );
+        assert!(
+            !told.declares_under_an_id(),
+            "a subscriber's declaration declares no key"
+        );
         match record.to_message() {
             Some(crate::network_message::NetworkMessage::Declare(declare)) => {
                 assert_eq!(
@@ -4330,11 +4332,6 @@ mod repeats_tests {
 
         fn takes_another(&mut self) -> bool {
             self.handed + self.repeated < self.room
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -4494,11 +4491,6 @@ mod repeats_tests {
                 self.0 += 1;
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
         let known = push("demo/known");
@@ -4650,11 +4642,6 @@ mod admission_tests {
             self.handed += 1;
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -4700,11 +4687,6 @@ mod admission_tests {
 
         fn record(&mut self, record: InPlaceRecord<'_, '_>) {
             self.handed = Some(record.effective_qos());
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -4911,11 +4893,6 @@ mod rejoined_frame_tests {
                 (self.0, self.1) = (false, self.1 + 1);
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -4984,11 +4961,6 @@ mod lending_walk_tests {
 
         fn end_records(&mut self) {
             self.ended += 1;
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -5154,11 +5126,6 @@ mod kept_request_tests {
 
         fn kept_request(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
             self.kept.push(record.kind());
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
