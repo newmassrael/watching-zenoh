@@ -761,242 +761,286 @@ mod tests {
         let turn = unsafe { place.assume_init_ref() };
         assert_eq!(turn.try_run(|value| *value), Ok(7));
     }
+}
 
-    #[cfg(not(feature = "one-thread"))]
-    mod threads {
-        use core::pin::pin;
-        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::mpsc;
-        use std::thread;
-        use std::time::{Duration, Instant};
+/// The turn between threads, under every schedule of them the model checker searches.
+#[cfg(all(
+    test,
+    any(unix, windows),
+    feature = "model",
+    not(feature = "one-thread")
+))]
+mod models {
+    use core::pin::pin;
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::vec::Vec;
 
-        use std::sync::Arc;
-        use std::vec::Vec;
+    use super::Turn;
+    use crate::model::{check, scope};
+    use crate::{current_thread, sleep_ms, until_the_others_sleep, RawCondvar, SLEEPER, WAITERS};
 
-        use crate::turn::Turn;
-        use crate::{RawCondvar, SLEEPER, WAITERS};
-
-        /// Wait, at most five seconds, until `done` reads true.
-        fn until(what: &str, done: impl Fn() -> bool) {
-            let since = Instant::now();
-            while !done() {
-                assert!(since.elapsed() < Duration::from_secs(5), "{what}");
-                thread::yield_now();
-            }
-        }
-
-        /// A record posted while another thread holds the turn does not run on the poster's
-        /// thread and waits for nothing: the holder runs it as it lets go. Turned red by a post
-        /// that waits for the turn, or runs the record on the poster's thread.
-        #[test]
-        fn a_record_posted_to_another_threads_turn_runs_on_the_holder() {
-            let turn = &Turn::new(0u32);
-            let (held, holding) = mpsc::channel();
-            let (posted, was_posted) = mpsc::channel();
-            thread::scope(|scope| {
-                let holder = scope.spawn(move || {
+    /// A record posted while another thread holds the turn does not run on the poster's thread and
+    /// waits for nothing: the holder runs it as it lets go. Turned red by a post that waits for the
+    /// turn, or runs the record on the poster's thread.
+    #[test]
+    fn a_record_posted_to_another_threads_turn_runs_on_the_holder() {
+        check(|| {
+            let turn = Turn::new(0u32);
+            scope(|threads| {
+                let holder = threads.spawn(|| {
                     turn.run(|value| {
-                        held.send(()).unwrap();
-                        was_posted.recv().unwrap();
+                        sleep_ms(2);
                         *value = 1;
                     });
-                    thread::current().id()
+                    current_thread()
                 });
-                holding.recv().unwrap();
+                // The holder sleeps with the turn, and is the one thread that does.
+                until_the_others_sleep();
                 let ran = AtomicBool::new(false);
                 let record = pin!(turn.record(|value: &mut u32| {
                     ran.store(true, Ordering::Relaxed);
-                    (*value, thread::current().id())
+                    (*value, current_thread())
                 }));
                 turn.post(record.as_ref());
                 assert!(
                     !ran.load(Ordering::Relaxed),
                     "not run while another thread holds it"
                 );
-                posted.send(()).unwrap();
-                let holder = holder.join().unwrap();
+                let holder = holder.join();
                 assert!(ran.load(Ordering::Relaxed), "run by the holder's let-go");
                 assert_eq!(record.as_ref().wait(), Some((1, holder)));
             });
-        }
+        });
+    }
 
-        /// Records posted from two threads while a third takes and lets go of the turn all run,
-        /// none waited for by its poster: a record pushed as the holder lets go is run by that
-        /// let-go's second look or by the poster's try. Turned red by a let-go that does not look
-        /// at the list after its release, which leaves a record that no take follows.
-        #[test]
-        fn a_record_pushed_as_the_holder_lets_go_is_run() {
-            const ROUNDS: usize = if cfg!(miri) { 12 } else { 2_000 };
-            let turn = &Turn::new(0usize);
-            let runs = &AtomicUsize::new(0);
-            thread::scope(|scope| {
-                scope.spawn(move || {
-                    for _ in 0..ROUNDS {
-                        turn.run(|value| *value += 1);
-                    }
-                });
-                for _ in 0..2 {
-                    scope.spawn(move || {
-                        for _ in 0..ROUNDS {
-                            let done = AtomicBool::new(false);
-                            let record = pin!(turn.record(|value: &mut usize| {
-                                *value += 1;
-                                done.store(true, Ordering::Release);
-                            }));
-                            turn.post(record.as_ref());
-                            let since = Instant::now();
-                            while !done.load(Ordering::Acquire) {
-                                assert!(
-                                    since.elapsed() < Duration::from_secs(30),
-                                    "a posted record was left in the list"
-                                );
-                                thread::yield_now();
-                            }
-                            runs.fetch_add(1, Ordering::Relaxed);
-                        }
-                    });
-                }
+    /// Records posted from two threads while a third takes and lets go of the turn all run, with no
+    /// take after them: a record pushed as the holder lets go is run by that let-go's second look or
+    /// by the poster's try. Turned red by a let-go that does not look at the list after its release,
+    /// which leaves a record that no take follows.
+    #[test]
+    fn a_record_pushed_as_the_holder_lets_go_is_run() {
+        check(|| {
+            let turn = Turn::new(0usize);
+            let runs = AtomicUsize::new(0);
+            let post = || {
+                let done = AtomicBool::new(false);
+                let record = pin!(turn.record(|value: &mut usize| {
+                    *value += 1;
+                    done.store(true, Ordering::Relaxed);
+                }));
+                turn.post(record.as_ref());
+                // Every take of the turn has ended once every other thread sleeps or has ended.
+                until_the_others_sleep();
+                assert!(
+                    done.load(Ordering::Relaxed),
+                    "a posted record was left in the list"
+                );
+                runs.fetch_add(1, Ordering::Relaxed);
+            };
+            scope(|threads| {
+                threads.spawn(|| turn.run(|value| *value += 1));
+                threads.spawn(post);
+                post();
             });
-            assert_eq!(runs.load(Ordering::Relaxed), 2 * ROUNDS);
-            assert_eq!(turn.run(|value| *value), 3 * ROUNDS);
-        }
+            assert_eq!(runs.load(Ordering::Relaxed), 2);
+            assert_eq!(turn.run(|value| *value), 3);
+        });
+    }
 
-        /// A wait returns once its record has run, with its answer. Turned red by a wait that
-        /// does not take the turn (its answer is not there yet).
-        #[test]
-        fn a_wait_returns_after_its_record_ran() {
-            let turn = &Turn::new(0u32);
-            let (held, holding) = mpsc::channel();
-            let (posted, was_posted) = mpsc::channel();
-            thread::scope(|scope| {
-                scope.spawn(move || {
+    /// A wait returns once its record has run, with its answer, and a record dropped without a wait
+    /// waits for its run, so its frame stays while it is in the list. Turned red by a wait or a drop
+    /// that does not take the turn (the answer is not there yet, and the flag not raised).
+    #[test]
+    fn a_wait_and_a_drop_return_after_their_record_ran() {
+        check(|| {
+            let turn = Turn::new(0u32);
+            let ran = AtomicBool::new(false);
+            scope(|threads| {
+                threads.spawn(|| {
                     turn.run(|value| {
-                        held.send(()).unwrap();
-                        was_posted.recv().unwrap();
-                        thread::sleep(Duration::from_millis(20));
+                        sleep_ms(2);
                         *value = 1;
                     });
                 });
-                holding.recv().unwrap();
+                until_the_others_sleep();
+                {
+                    let dropped = pin!(turn.record(|value: &mut u32| {
+                        *value += 1;
+                        ran.store(true, Ordering::Relaxed);
+                    }));
+                    turn.post(dropped.as_ref());
+                    assert!(
+                        !ran.load(Ordering::Relaxed),
+                        "CONTROL: posted to a held turn"
+                    );
+                }
+                assert!(ran.load(Ordering::Relaxed), "the drop waited for the run");
+                threads.spawn(|| turn.run(|_| sleep_ms(2)));
+                until_the_others_sleep();
                 let record = pin!(turn.record(|value: &mut u32| {
                     *value += 10;
                     *value
                 }));
                 turn.post(record.as_ref());
-                posted.send(()).unwrap();
-                assert_eq!(record.as_ref().wait(), Some(11));
+                assert_eq!(record.as_ref().wait(), Some(12));
             });
-        }
+        });
+    }
 
-        /// A record dropped without a wait waits for its run, so its frame stays while it is in
-        /// the list. Turned red by a drop that does not take the turn (the flag is read before the
-        /// holder lets go, and the interpreter finds the holder writing a frame that has gone).
-        #[test]
-        fn a_dropped_wait_waits_for_its_record() {
-            let turn = &Turn::new(0u32);
-            let (held, holding) = mpsc::channel();
-            let (posted, was_posted) = mpsc::channel();
-            let ran = AtomicBool::new(false);
-            thread::scope(|scope| {
-                scope.spawn(move || {
-                    turn.run(|_| {
-                        held.send(()).unwrap();
-                        was_posted.recv().unwrap();
-                        thread::sleep(Duration::from_millis(20));
-                    });
+    /// A holder waits with the turn let go: another thread takes it, changes the value and
+    /// notifies, and the waiter comes back holding the turn and reading the change, whether the
+    /// change comes before its wait, as it goes to sleep or once it sleeps. Turned red by a wait that
+    /// sleeps with the turn held (the other thread never takes it), or one that sleeps past a
+    /// notification given after it let the turn go, each a deadlock.
+    #[test]
+    fn a_waiter_lets_the_turn_go_and_wakes_holding_it_on_the_change() {
+        for asleep in [true, false] {
+            check(move || {
+                let turn = Turn::new(0u32);
+                let cond = RawCondvar::new();
+                scope(|threads| {
+                    let waiter =
+                        threads.spawn(|| *turn.hold().wait_while(&cond, |value| *value == 0));
+                    if asleep {
+                        until_the_others_sleep();
+                        assert_ne!(
+                            cond.epoch.load(Ordering::SeqCst) & WAITERS,
+                            0,
+                            "the waiter marked itself"
+                        );
+                    }
+                    turn.run(|value| *value = 5);
+                    cond.notify_all();
+                    assert_eq!(waiter.join(), 5);
                 });
-                holding.recv().unwrap();
-                {
-                    let record = pin!(turn.record(|value: &mut u32| {
-                        *value += 1;
-                        ran.store(true, Ordering::Relaxed);
-                    }));
-                    turn.post(record.as_ref());
-                    posted.send(()).unwrap();
-                }
-                assert!(ran.load(Ordering::Relaxed), "the drop waited for the run");
             });
-            assert_eq!(turn.run(|value| *value), 1);
         }
+    }
 
-        /// A holder waits with the turn let go: another thread takes it, changes the value and
-        /// notifies, and the waiter comes back holding the turn and reading the change. Turned red
-        /// by a wait that sleeps with the turn held (the other thread's try never takes it) or
-        /// that does not take the turn again (the waiter reads before the change is let go).
-        #[test]
-        fn a_waiter_lets_the_turn_go_and_wakes_holding_it_on_the_change() {
-            let turn = Arc::new(Turn::new(0u32));
-            let cond = Arc::new(RawCondvar::new());
-            let waiter = {
-                let (turn, cond) = (turn.clone(), cond.clone());
-                thread::spawn(move || *turn.hold().wait_while(&*cond, |value| *value == 0))
-            };
-            until("the waiter never marked itself", || {
-                cond.epoch.load(Ordering::SeqCst) & WAITERS != 0
-            });
-            until("the waiting holder never let the turn go", || {
-                turn.try_run(|value| *value = 5).is_ok()
-            });
-            cond.notify_all();
-            until("the waiter never woke", || waiter.is_finished());
-            assert_eq!(waiter.join().unwrap(), 5);
-        }
-
-        /// A record posted while the holder waits runs, the turn being free, and its notification
-        /// wakes the waiter, which reads what the record wrote. Turned red by a wait that keeps
-        /// the turn (the record is left for a let-go that never comes).
-        #[test]
-        fn a_record_posted_while_its_holder_waits_runs_and_wakes_it() {
-            let turn = Arc::new(Turn::new(0u32));
-            let cond = Arc::new(RawCondvar::new());
-            let waiter = {
-                let (turn, cond) = (turn.clone(), cond.clone());
-                thread::spawn(move || *turn.hold().wait_while(&*cond, |value| *value == 0))
-            };
-            until("the waiter never marked itself", || {
-                cond.epoch.load(Ordering::SeqCst) & WAITERS != 0
-            });
-            let ran = AtomicBool::new(false);
-            {
+    /// A record posted while the holder waits runs at once, the turn being free, and its
+    /// notification wakes the waiter, which reads what the record wrote. Turned red by a wait that
+    /// keeps the turn (the record is left for a let-go that never comes).
+    #[test]
+    fn a_record_posted_while_its_holder_waits_runs_and_wakes_it() {
+        check(|| {
+            let turn = Turn::new(0u32);
+            let cond = RawCondvar::new();
+            scope(|threads| {
+                let waiter = threads.spawn(|| *turn.hold().wait_while(&cond, |value| *value == 0));
+                until_the_others_sleep();
+                let ran = AtomicBool::new(false);
                 let record = pin!(turn.record(|value: &mut u32| {
                     *value = 3;
                     ran.store(true, Ordering::Relaxed);
                     cond.notify_all();
                 }));
                 turn.post(record.as_ref());
-                until("the record never ran", || ran.load(Ordering::Relaxed));
-            }
-            until("the waiter never woke", || waiter.is_finished());
-            assert_eq!(waiter.join().unwrap(), 3);
-        }
-
-        /// A holder that lets the turn go and takes it again and again, as a loop of puts does,
-        /// with a thread asleep on the turn, comes after that thread: the release hands the turn to
-        /// the sleeper and the take that follows waits behind it. Turned red by a turn whose
-        /// release frees the lock with a sleeper counted, or a let-go that takes the turn back by a
-        /// wait rather than a try (the puts come first).
-        #[test]
-        fn puts_one_after_another_do_not_take_the_turn_ahead_of_its_sleeper() {
-            let turn = Arc::new(Turn::new(Vec::<&'static str>::new()));
-            let hold = turn.hold();
-            let sleeper = {
-                let turn = turn.clone();
-                thread::spawn(move || turn.run(|value| value.push("sleeper")))
-            };
-            until("the sleeper never counted itself on the turn", || {
-                turn.raw.state.load(Ordering::SeqCst) >= SLEEPER
+                assert!(ran.load(Ordering::Relaxed), "the free turn ran it");
+                assert_eq!(waiter.join(), 3);
             });
-            drop(hold);
-            for _ in 0..100 {
-                turn.run(|value| value.push("put"));
+        });
+    }
+
+    /// A holder that lets the turn go and takes it again and again, as a loop of puts does, with a
+    /// thread asleep on the turn, comes after that thread: the release hands the turn to the
+    /// sleeper and the take that follows waits behind it. Turned red by a turn whose release frees
+    /// the lock with a sleeper counted, or a let-go that takes the turn back by a wait rather than a
+    /// try (the puts come first).
+    #[test]
+    fn puts_one_after_another_do_not_take_the_turn_ahead_of_its_sleeper() {
+        check(|| {
+            let turn = Turn::new(Vec::<&'static str>::new());
+            let hold = turn.hold();
+            scope(|threads| {
+                threads.spawn(|| turn.run(|value| value.push("sleeper")));
+                until_the_others_sleep();
+                assert!(
+                    turn.raw.state.load(Ordering::SeqCst) >= SLEEPER,
+                    "the sleeper counted itself on the turn"
+                );
+                drop(hold);
+                for _ in 0..2 {
+                    turn.run(|value| value.push("put"));
+                }
+            });
+            assert_eq!(turn.run(|value| value.clone()), ["sleeper", "put", "put"]);
+        });
+    }
+}
+
+/// Records handed between threads, read by the interpreter alone (the `miri` lane), which runs its
+/// threads one at a time by a seeded order: a record lies in its poster's frame, and a run of it
+/// after that frame has gone, or beside its poster's own reach of it, is a fact of the memory the
+/// model checker cannot see. Clippy compiles it too, so it is kept.
+#[cfg(all(test, any(unix, windows), not(feature = "one-thread")))]
+#[cfg(any(miri, clippy))]
+mod interpreted {
+    use core::pin::pin;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::thread;
+
+    use super::Turn;
+
+    /// Records posted from two threads while a third takes and lets go of the turn: each run is of
+    /// a live frame, and is there to be read when the post's thread sees it. Turned red by a drop
+    /// that does not wait for the record's run.
+    #[test]
+    fn a_record_pushed_as_the_holder_lets_go_is_run() {
+        const ROUNDS: usize = 12;
+        let turn = &Turn::new(0usize);
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                for _ in 0..ROUNDS {
+                    turn.run(|value| *value += 1);
+                }
+            });
+            for _ in 0..2 {
+                scope.spawn(move || {
+                    for _ in 0..ROUNDS {
+                        let done = AtomicBool::new(false);
+                        let record = pin!(turn.record(|value: &mut usize| {
+                            *value += 1;
+                            done.store(true, Ordering::Release);
+                        }));
+                        turn.post(record.as_ref());
+                        while !done.load(Ordering::Acquire) {
+                            thread::yield_now();
+                        }
+                    }
+                });
             }
-            sleeper.join().unwrap();
-            let order = turn.run(|value| value.clone());
-            assert_eq!(order.len(), 101);
-            assert_eq!(
-                order[0], "sleeper",
-                "the sleeper took the turn its release handed it"
-            );
-        }
+        });
+        assert_eq!(turn.run(|value| *value), 3 * ROUNDS);
+    }
+
+    /// A record posted to a turn another thread holds and dropped without a wait: the frame stays
+    /// until the holder has run it. Turned red by a drop that does not take the turn (the holder
+    /// writes a frame that has gone).
+    #[test]
+    fn a_dropped_wait_waits_for_its_record() {
+        let turn = &Turn::new(0u32);
+        let (held, holding) = mpsc::channel();
+        let (posted, was_posted) = mpsc::channel();
+        let ran = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                turn.run(|_| {
+                    held.send(()).unwrap();
+                    was_posted.recv().unwrap();
+                });
+            });
+            holding.recv().unwrap();
+            {
+                let record = pin!(turn.record(|value: &mut u32| {
+                    *value += 1;
+                    ran.store(true, Ordering::Relaxed);
+                }));
+                turn.post(record.as_ref());
+                posted.send(()).unwrap();
+            }
+            assert!(ran.load(Ordering::Relaxed), "the drop waited for the run");
+        });
+        assert_eq!(turn.run(|value| *value), 1);
     }
 }

@@ -51,3 +51,41 @@ macro_rules! write_fields {
         };
     }};
 }
+
+#[cfg(test)]
+mod tests {
+    use core::mem::MaybeUninit;
+    use std::string::String;
+
+    struct Kept {
+        count: u32,
+        name: String,
+        table: [u64; 4],
+    }
+
+    /// Every field the list names, by value or in place, is written where the struct is kept, so
+    /// the value read back is the literal's and owns what it holds. Turned red by a field written
+    /// at another field's address or left unwritten.
+    #[test]
+    fn every_field_listed_is_written_where_the_struct_is_kept() {
+        let mut place = MaybeUninit::<Kept>::uninit();
+        write_fields!(
+            place.as_mut_ptr(),
+            Kept {
+                count: 7,
+                name: String::from("kept"),
+            } in_place {
+                table => |field: *mut [u64; 4]| {
+                    // SAFETY: `field` is the address of the struct's own field, written once.
+                    unsafe { field.write([1, 2, 3, 4]) }
+                },
+            }
+        );
+        // SAFETY: the list names every field, so each is written.
+        let kept = unsafe { place.assume_init() };
+        assert_eq!(
+            (kept.count, kept.name.as_str(), kept.table),
+            (7, "kept", [1, 2, 3, 4])
+        );
+    }
+}

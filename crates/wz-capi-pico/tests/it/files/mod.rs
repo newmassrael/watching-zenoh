@@ -94,6 +94,7 @@ mod session_step_report;
 mod session_task_door;
 mod stream_supervision_doors;
 mod teardown_drain;
+mod three_peers_dial_once;
 mod time_base_accept;
 mod tls_coop_roundtrip;
 mod tls_link_auth_identifier;

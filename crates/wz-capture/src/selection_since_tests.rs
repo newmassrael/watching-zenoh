@@ -26,8 +26,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::datagram_tests::{
-    frame_carrying, framed_keepalive, open_datagram, push, sender_space, tcp_packet_on,
-    tcp_packet_reverse, tcp_packet_reverse_on, udp_packet,
+    frame_carrying, framed_keepalive, open_datagram, push, scout_message, sender_space,
+    tcp_packet_on, tcp_packet_reverse, tcp_packet_reverse_on, udp_packet, SCOUT_GROUP,
 };
 use crate::exchange::tests::{request_query, response_final, response_reply};
 use crate::fields_json::RowCoordinates;
@@ -36,36 +36,44 @@ use crate::link::{FlowKey, LINKTYPE_ETHERNET};
 use crate::selection_json::{
     selection_since_json_coordinated, SelectionMemory, SelectionWindow, SelectionWork,
 };
-use crate::{Dissection, DissectionLimits};
+use crate::{Dissection, DissectionLimits, MessageListOrigin};
 
 const LOW: [u8; 4] = [10, 0, 0, 1];
 const HIGH: [u8; 4] = [10, 0, 0, 2];
 
+/// What names a list for good, where its place among the lists does not.
+type ListName = (FlowKey, MessageListOrigin);
+
 /// Row numbers handed out as a handle hands them: every row a list produced and
 /// the numbering has not seen takes the next number, in list order, at each
-/// drain. A list is known by its place, so a fixture adds its stream flows before
-/// its datagram flows, as a capture whose places do not move does.
+/// drain. A list is known by its name, so its rows keep their numbers and it
+/// keeps its id when a flow appears in front of it.
 #[derive(Default)]
-struct Numbering {
-    rows: BTreeMap<(usize, u64), u64>,
-    reached: Vec<u64>,
+pub(crate) struct Numbering {
+    /// The name at each place of the enumeration as it stands.
+    places: Vec<ListName>,
+    /// Each list's id, and the rows of it numbered so far.
+    lists: BTreeMap<ListName, (u64, u64)>,
+    rows: BTreeMap<(ListName, u64), u64>,
     scouting: BTreeMap<(FlowKey, u64), u64>,
     scouting_reached: BTreeMap<FlowKey, u64>,
-    issued: u64,
+    pub(crate) issued: u64,
 }
 
 impl Numbering {
-    fn drain(&mut self, d: &Dissection) {
-        for (list, (_, _, frames)) in d.message_lists_with_origin().enumerate() {
-            if self.reached.len() <= list {
-                self.reached.resize(list + 1, 0);
-            }
+    pub(crate) fn drain(&mut self, d: &Dissection) {
+        self.places.clear();
+        for (flow, origin, frames) in d.message_lists_with_origin() {
+            let name = (flow, origin);
+            self.places.push(name);
+            let next_id = self.lists.len() as u64;
+            let (_, reached) = self.lists.entry(name).or_insert((next_id, 0));
             let first = frames.produced() - frames.len() as u64;
-            for produced in self.reached[list].max(first)..frames.produced() {
+            for produced in (*reached).max(first)..frames.produced() {
                 self.issued += 1;
-                self.rows.insert((list, produced), self.issued);
+                self.rows.insert((name, produced), self.issued);
             }
-            self.reached[list] = frames.produced();
+            *reached = frames.produced();
         }
         for flow in d.datagram_flows() {
             let scouting = flow.scouting();
@@ -82,7 +90,7 @@ impl Numbering {
 
 impl RowCoordinates for Numbering {
     fn list_id(&self, list: usize) -> Option<u64> {
-        Some(list as u64)
+        self.lists.get(self.places.get(list)?).map(|(id, _)| *id)
     }
 
     fn scouting_list_id(&self, _flow: &FlowKey) -> Option<u64> {
@@ -90,7 +98,7 @@ impl RowCoordinates for Numbering {
     }
 
     fn row_seq(&self, list: usize, produced: u64) -> Option<u64> {
-        self.rows.get(&(list, produced)).copied()
+        self.rows.get(&(*self.places.get(list)?, produced)).copied()
     }
 
     fn scouting_row_seq(&self, flow: &FlowKey, produced: u64) -> Option<u64> {
@@ -130,6 +138,12 @@ impl Growing {
         self.packets += 1;
     }
 
+    /// The instant of the next packet, for a step whose packets carry one: the
+    /// first of them is where the capture begins, so every one must.
+    fn clock(&self) -> Option<u64> {
+        Some(self.packets as u64 * 7)
+    }
+
     fn udp_at(&mut self, at: Option<u64>, from_low: bool, sport: u16, record: &[u8]) {
         let wire = frame_carrying(record);
         let packet = if from_low {
@@ -151,7 +165,7 @@ impl Growing {
         } else {
             udp_packet(HIGH, 7447, LOW, 43210, wire)
         };
-        self.raw_at(None, &packet);
+        self.raw_at(self.clock(), &packet);
     }
 
     /// Ask both memories from `after` and require the same bytes; hand back the
@@ -605,7 +619,7 @@ fn a_ceiling_makes_the_planes_give_up_the_rows_it_took() {
 }
 
 /// A transport INIT naming `zid`.
-fn init_wire(zid: &[u8]) -> Vec<u8> {
+pub(crate) fn init_wire(zid: &[u8]) -> Vec<u8> {
     let mut wire = alloc::vec![
         wz_session_core::wire_const::T_MID_INIT,
         0x09,
@@ -697,7 +711,7 @@ fn selectors_over(field: &str) -> Vec<(&'static str, Across)> {
 /// The connections of one client that comes back under another zid each time,
 /// from another port, to the same node: each one's next sequence numbers.
 #[derive(Default)]
-struct Reconnecting {
+pub(crate) struct Reconnecting {
     next: BTreeMap<(u16, bool), u32>,
 }
 
@@ -705,7 +719,7 @@ impl Reconnecting {
     /// The packets of connection `n`, in the order they are sent: its handshake
     /// (two INITs and two OPENs), a put, a query answered and closed, and one
     /// nothing closes.
-    fn connection(n: u8) -> Vec<(bool, Vec<u8>)> {
+    pub(crate) fn connection(n: u8) -> Vec<(bool, Vec<u8>)> {
         let q = || sender_space(0, Some("demo/q"));
         let rid = wz_session_core::wire_id::RequestId::from(n) * 2 + 1;
         alloc::vec![
@@ -724,7 +738,9 @@ impl Reconnecting {
         ]
     }
 
-    fn send(&mut self, g: &mut Growing, n: u8, from_low: bool, message: &[u8]) {
+    /// The packet that carries `message` on connection `n`, after what its
+    /// sender sent on it before.
+    pub(crate) fn packet(&mut self, n: u8, from_low: bool, message: &[u8]) -> Vec<u8> {
         let port = 40_000 + u16::from(n);
         let wire = framed(message);
         let seq = self.next.entry((port, from_low)).or_insert(0);
@@ -734,7 +750,12 @@ impl Reconnecting {
             tcp_packet_reverse_on(port, *seq, &wire)
         };
         *seq += wire.len() as u32;
-        g.raw_at(Some(g.packets as u64 * 7), &packet);
+        packet
+    }
+
+    fn send(&mut self, g: &mut Growing, n: u8, from_low: bool, message: &[u8]) {
+        let packet = self.packet(n, from_low, message);
+        g.raw_at(g.clock(), &packet);
     }
 }
 
@@ -742,10 +763,59 @@ fn produced(d: &Dissection) -> u64 {
     d.message_lists().map(|(_, rows)| rows.produced()).sum()
 }
 
+/// What a capture holds on datagram flows while a peer reconnects over stream
+/// ones: each connection's list comes to stand in front of theirs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    /// No datagram flow.
+    Nothing,
+    /// A node scouting: a flow whose list carries no message.
+    Scouting,
+    /// A session, with a query open while each connection comes.
+    Session,
+}
+
+impl Beside {
+    const ALL: [Self; 3] = [Self::Nothing, Self::Scouting, Self::Session];
+
+    /// The packets before the first connection.
+    fn begin(self, g: &mut Growing) {
+        match self {
+            Self::Nothing => {}
+            Self::Scouting => g.raw_at(
+                g.clock(),
+                &udp_packet(LOW, 50_000, SCOUT_GROUP, 7446, &scout_message()),
+            ),
+            Self::Session => {
+                g.udp_wire(true, &init_wire(&[0x31, 0xC3, 0xC3, 0xC3]));
+                g.udp_wire(false, &init_wire(&[0x42, 0xD4, 0xD4, 0xD4]));
+                g.udp(true, &request_query(1, sender_space(0, Some("demo/q"))));
+            }
+        }
+    }
+
+    /// The messages that follow connection `n`: the query that was open is
+    /// closed, and another opened.
+    fn follow(self, n: u8) -> Vec<(bool, Vec<u8>)> {
+        let rid = wz_session_core::wire_id::RequestId::from(n) + 1;
+        match self {
+            Self::Nothing | Self::Scouting => Vec::new(),
+            Self::Session => alloc::vec![
+                (false, response_final(rid)),
+                (
+                    true,
+                    request_query(rid + 1, sender_space(0, Some("demo/q")))
+                ),
+            ],
+        }
+    }
+}
+
 /// A PEER THAT RECONNECTS COSTS WHAT ARRIVED WITH IT, UNDER EVERY TERM OF THE
-/// LANGUAGE THAT DOES NOT READ WHO IT IS. Four connections, each of a new zid,
-/// asked after every packet, under selectors over every field and a path into
-/// the INIT itself: at every step the document is the one a memory that begins
+/// LANGUAGE THAT DOES NOT READ WHO IT IS, whatever datagram flows the capture
+/// holds beside it ([`Beside`]). Four connections, each of a new zid, asked
+/// after every packet, under selectors over every field and a path into the INIT
+/// itself: at every step the document is the one a memory that begins
 /// again writes, `revised` included ([`Growing::ask`]), and at the end every row
 /// reads as one asked for the first time. A selector that reads no zid folded
 /// each message once and read every row only on its first call; one that does
@@ -769,32 +839,45 @@ fn a_session_that_opens_is_folded_across_unless_the_selector_reads_its_zids() {
             (String::from("Frame.sn >= 0"), Across::GoesOn),
         ])
         .collect();
-    for (selector, across) in &selectors {
+    let cases = selectors
+        .iter()
+        .flat_map(|case| Beside::ALL.map(|beside| (case, beside)));
+    for ((selector, across), beside) in cases {
+        let named = alloc::format!("{selector}, beside {beside:?}");
         let mut g = Growing::new(Dissection::new(), selector);
         let mut wire = Reconnecting::default();
         let (mut revised, mut refolded) = (0usize, 0u64);
+        beside.begin(&mut g);
+        if beside != Beside::Nothing {
+            g.ask(&alloc::format!("{named}: before the first connection"));
+        }
         for n in 0..SESSIONS {
             for (i, (from_low, message)) in Reconnecting::connection(n).iter().enumerate() {
                 let before = produced(&g.d);
                 wire.send(&mut g, n, *from_low, message);
                 let arrived = produced(&g.d) - before;
                 assert_eq!(arrived, 1, "connection {n}, message {i}");
-                let (doc, work) = g.ask(&alloc::format!("{selector}: connection {n}, message {i}"));
+                let (doc, work) = g.ask(&alloc::format!("{named}: connection {n}, message {i}"));
                 revised += doc.matches("\"was\":").count();
                 refolded += work.fold.messages_folded - arrived;
+            }
+            for (from_low, record) in beside.follow(n) {
+                g.udp(from_low, &record);
+                let (_, work) = g.ask(&alloc::format!("{named}: after connection {n}"));
+                refolded += work.fold.messages_folded - 1;
             }
         }
         let work = g.kept.work();
         match across {
             Across::GoesOn => {
-                assert_eq!(work.fold.restarts, 1, "{selector}: {work:?}");
-                assert_eq!(refolded, 0, "{selector}: {work:?}");
-                assert_eq!(work.whole, 1, "{selector}: {work:?}");
+                assert_eq!(work.fold.restarts, 1, "{named}: {work:?}");
+                assert_eq!(refolded, 0, "{named}: {work:?}");
+                assert_eq!(work.whole, 1, "{named}: {work:?}");
             }
             Across::BeginsAgain => {
                 assert!(
                     work.fold.restarts > u64::from(SESSIONS),
-                    "{selector}: {work:?}"
+                    "{named}: {work:?}"
                 );
             }
             Across::Either => {}
@@ -805,7 +888,7 @@ fn a_session_that_opens_is_folded_across_unless_the_selector_reads_its_zids() {
             assert!(revised > 0, "no written row's word moved");
         }
 
-        let (kept, _) = g.ask_from(0, &alloc::format!("{selector}: every row"));
+        let (kept, _) = g.ask_from(0, &alloc::format!("{named}: every row"));
         let window = SelectionWindow {
             after_seq: 0,
             through_seq: g.numbering.issued,
@@ -823,7 +906,7 @@ fn a_session_that_opens_is_folded_across_unless_the_selector_reads_its_zids() {
             let to = doc.find(",\"revised\":").expect("the revised rows");
             String::from(&doc[from..to])
         };
-        assert_eq!(rows(&kept), rows(&first_asked), "{selector}: every row");
+        assert_eq!(rows(&kept), rows(&first_asked), "{named}: every row");
     }
 }
 
@@ -848,6 +931,61 @@ fn a_call_a_reconnection_folds_the_messages_of_that_connection_alone() {
     let mut want = alloc::vec![(0, arrived); 40];
     want[0].0 = 1;
     assert_eq!(folded, want, "(restarts, messages folded) of each call");
+}
+
+/// THE SAME BEHIND A FLOW THAT SCOUTS, which every capture of a node that looks
+/// for its peers holds: each connection's list stands in front of that flow's,
+/// and the call folds the connection's messages and reads its rows alone.
+#[test]
+fn a_reconnection_in_front_of_a_scouting_flow_begins_nothing_again() {
+    let mut g = Growing::new(Dissection::new(), "msg == Init or kind == put");
+    let mut wire = Reconnecting::default();
+    Beside::Scouting.begin(&mut g);
+    g.ask("the scouting flow");
+    let mut folded = Vec::new();
+    for n in 0..40u8 {
+        for (from_low, message) in Reconnecting::connection(n) {
+            wire.send(&mut g, n, from_low, &message);
+        }
+        let (_, work) = g.ask(&alloc::format!("connection {n}"));
+        folded.push((work.fold.restarts, work.fold.messages_folded, work.whole));
+    }
+    let place =
+        g.d.message_lists_with_origin()
+            .position(|(_, origin, _)| origin == MessageListOrigin::Datagram);
+    assert_eq!(place, Some(40), "every connection stands in front of it");
+    let arrived = Reconnecting::connection(0).len() as u64;
+    assert_eq!(
+        folded,
+        alloc::vec![(0, arrived, 0); 40],
+        "(restarts, messages folded, whole readings) of each call"
+    );
+    assert_eq!(g.kept.work().fold.restarts, 1, "{:?}", g.kept.work());
+}
+
+/// A TERM READ AGAINST THE DOCUMENTS' NUMBERS BEGINS AGAIN WHERE WHAT IT PICKS
+/// MOVED: the first row of the documents is the first of the first list,
+/// whichever flow that is. One that picks nothing in front or behind goes on.
+#[test]
+fn a_row_term_that_picks_the_same_place_of_another_flow_begins_again() {
+    let mut g = Growing::new(Dissection::new(), "row == 0");
+    let mut wire = Reconnecting::default();
+    Beside::Session.begin(&mut g);
+    let (doc, _) = g.ask("the session");
+    assert_eq!(doc.matches("\"selected\":\"yes\"").count(), 1, "{doc}");
+    let (from_low, message) = &Reconnecting::connection(0)[0];
+    wire.send(&mut g, 0, *from_low, message);
+    let (doc, work) = g.ask("a connection in front of it");
+    assert_eq!(work.fold.restarts, 1, "{work:?}");
+    assert_eq!(doc.matches("\"was\":\"yes\"").count(), 1, "{doc}");
+
+    let mut g = Growing::new(Dissection::new(), "flow == 99");
+    let mut wire = Reconnecting::default();
+    Beside::Session.begin(&mut g);
+    g.ask("the session");
+    wire.send(&mut g, 0, *from_low, message);
+    let (_, work) = g.ask("a connection in front of it");
+    assert_eq!((work.fold.restarts, work.whole), (0, 0), "{work:?}");
 }
 
 /// A SESSION GIVEN TO A LIST THAT CARRIED A RECORD ALREADY begins the planes

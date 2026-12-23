@@ -78,6 +78,7 @@ use crate::e2e_slots::{
     read_unjudged, Outcome, Reception, SlotLedger, Unjudged, UNREADABLE_PAYLOAD,
 };
 use crate::e2e_words::E2eWords;
+use crate::list_moves::ListMoves;
 use crate::payload::formats::{first_segment_covering, SegmentKey, TransferBinding};
 use crate::rule_list::RuleList;
 use crate::segment_chain::{Carrier, KeyRef, SegmentLedger};
@@ -109,6 +110,14 @@ pub(crate) mod record_key {
                 list,
                 produced,
                 record,
+            }
+        }
+
+        /// The key of the same record, its list where `moves` says it stands.
+        pub(super) fn relisted(self, moves: &crate::list_moves::ListMoves) -> Self {
+            Self {
+                list: moves.list(self.list),
+                ..self
             }
         }
     }
@@ -504,6 +513,35 @@ impl E2eJudgements {
         );
     }
 
+    /// Name every judged record and every transfer's beginning by where `moves`
+    /// says its list stands now.
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            judges_frames: _,
+            kept,
+            #[cfg(feature = "dissect")]
+            begun,
+            #[cfg(feature = "dissect")]
+                unnumbered: _,
+            #[cfg(feature = "dissect")]
+            cut,
+            #[cfg(feature = "dissect")]
+            ending,
+        } = self;
+        kept.rewrite_in_order(|record, _| *record = record.relisted(moves));
+        #[cfg(feature = "dissect")]
+        {
+            begun.rewrite_in_order(|_, met| met.list = moves.list(met.list));
+            for list in cut {
+                *list = moves.list(*list);
+            }
+            *ending = core::mem::take(ending)
+                .into_iter()
+                .map(|(list, last, number)| (moves.list(list), last, number))
+                .collect();
+        }
+    }
+
     /// Let go of the judgements of the rows of the list at `list` older than
     /// `first_held`, which no reader can ask for again.
     #[cfg(feature = "dissect")]
@@ -583,6 +621,22 @@ pub(crate) struct E2eJudging {
 }
 
 impl E2eJudging {
+    /// Name every list the judging keeps something of by where `moves` says it
+    /// stands now.
+    pub(crate) fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            rules: _,
+            frames,
+            pieces,
+            transfers,
+            kept,
+        } = self;
+        frames.relist(moves);
+        pieces.renumber_lists(|list| moves.list(list));
+        transfers.relist(moves);
+        Arc::make_mut(kept).relist(moves);
+    }
+
     /// A judging that has met no sample.
     pub(crate) fn new(rules: JudgingRules) -> Self {
         let judges_frames = rules.judges_frames();

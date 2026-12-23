@@ -329,3 +329,39 @@ fn do_parse<'a>(
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cuts(text: &str) -> Vec<(&str, &str)> {
+        splits_ltr(keyexpr::new(text).unwrap())
+            .into_iter()
+            .map(|(left, right)| (left.as_str(), right.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_cut_is_between_chunks_and_a_double_wildcard_is_on_both_sides_of_its_own() {
+        assert_eq!(cuts("a/b/c"), [("a", "b/c"), ("a/b", "c")]);
+        assert_eq!(cuts("a/**/b"), [("a/**", "**/b")]);
+        assert_eq!(cuts("**"), [("**", "**")]);
+        assert!(cuts("a").is_empty());
+    }
+
+    #[test]
+    fn what_a_spec_took_is_a_part_of_the_target() {
+        let format = KeFormat::new("a/${x:**}/c").unwrap();
+        let target = keyexpr::new("a/b/d/c").unwrap();
+        assert_eq!(format.parse(target).unwrap().get("x").unwrap(), "b/d");
+        assert!(format.parse(keyexpr::new("a/b/d").unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_format_with_no_spec_takes_what_it_meets() {
+        let format = KeFormat::new("a/b").unwrap();
+        let parsed = format.parse(keyexpr::new("a/*").unwrap()).unwrap();
+        assert!(parsed.values().is_empty());
+        assert!(format.parse(keyexpr::new("b").unwrap()).is_err());
+    }
+}
