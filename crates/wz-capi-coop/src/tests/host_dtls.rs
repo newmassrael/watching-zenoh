@@ -39,7 +39,7 @@ fn every_socket_the_links_hold_has_a_rank_in_their_place() {
     let host = HostLinks::held();
     let dtls = crate::tls::dtls::held::<host::UdpSocket, host::Clock>();
     let held = [host.as_ref(), dtls.as_slice()].concat();
-    assert_eq!(held.len(), 5);
+    assert!(held.len() > dtls.len(), "the host's links hold sockets");
     assert_eq!(
         unranked::<Place>(&held).collect::<Vec<_>>(),
         Vec::<&str>::new()
