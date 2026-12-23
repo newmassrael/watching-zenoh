@@ -81,7 +81,7 @@ use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of, MaybeUninit};
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
-use crate::bounded::{Arena, BoundedVec, CapacityFull, FirstSlots, LendRefused, SeqsGrow};
+use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
 #[cfg(feature = "alloc")]
 use crate::bounded::{SeqBacking, SeqGrow};
 use crate::slot_map::{ChainCounts, ChainSlots};
@@ -157,17 +157,16 @@ impl RowShape {
         ChainSlots::bytes(rows, self.slot_bytes)
     }
 
-    /// The bytes `rounds` rounds of `each` of the rows take where the first of every table lie
-    /// together ([`FirstSlots`]).
+    /// The bytes of one row and its metadata: how far apart the rows of a pool of its own lie.
     #[cfg(feature = "peer-row-pools")]
-    pub(crate) const fn first_bytes(&self, rounds: u16, each: u16) -> usize {
-        ChainSlots::first_bytes(rounds, each, self.slot_bytes)
+    pub(crate) const fn slot(&self) -> usize {
+        crate::slot_map::slot_stride(self.slot_bytes)
     }
 
     /// The bytes of [`Self::pool_bytes`] past the head: the rows and their metadata, which a pool
     /// whose head its owner lends takes of its arena ([`ChainSlots::lent_at`]).
     #[cfg(feature = "peer-row-pools")]
-    const fn row_bytes(&self, rows: usize) -> Option<usize> {
+    pub(crate) const fn row_bytes(&self, rows: usize) -> Option<usize> {
         if rows > MAX_POOL_ROWS {
             return None;
         }
@@ -821,10 +820,7 @@ impl<K: RowKind> RowPool<K> {
     ) -> Result<Self, LendRefused> {
         Ok(Self {
             // SAFETY: the caller's.
-            pool: unsafe {
-                let first = (0, &mut FirstSlots::none());
-                Pool::lent_at(head, arena, rows, K::SHAPE.slot_bytes, first)
-            }?,
+            pool: unsafe { Pool::lent_at(head, arena, rows, K::SHAPE.slot_bytes) }?,
             _kind: PhantomData,
         })
     }
@@ -2092,14 +2088,34 @@ impl SlotSpace {
         arena: &mut Arena,
         shape: &'static RowShape,
         rows: usize,
-        first: (u16, &mut FirstSlots),
     ) -> Result<Self, LendRefused> {
         // SAFETY: the caller's.
-        let pool = unsafe { Pool::lent_at(head, arena, rows, shape.slot_bytes, first) }?;
+        let pool = unsafe { Pool::lent_at(head, arena, rows, shape.slot_bytes) }?;
         Ok(Self {
             raw: RawSpace(Some(pool)),
             shape,
         })
+    }
+
+    /// [`Self::lent_at`] with the rows' slots where the caller laid them: the first at `first` and
+    /// each next one `step` bytes on.
+    ///
+    /// # Safety
+    ///
+    /// As [`ChainSlots::over`]'s, the slots those of the rows `shape` lays out.
+    pub(crate) unsafe fn over(
+        head: NonNull<u8>,
+        first: NonNull<u8>,
+        step: i32,
+        shape: &'static RowShape,
+        rows: usize,
+    ) -> Self {
+        // SAFETY: the caller's.
+        let pool = unsafe { Pool::over(head, first, step, rows) };
+        Self {
+            raw: RawSpace(Some(pool)),
+            shape,
+        }
     }
 
     /// The rows, read as rows of `shape`'s layout: none where it is not the one they were laid

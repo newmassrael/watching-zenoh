@@ -108,10 +108,8 @@ pub(crate) use taken_on_use::HeldMemory;
 #[cfg(not(wz_on_use))]
 mod placed {
     use super::*;
-    #[cfg(feature = "app-transport")]
-    use crate::arena::ArenaPart;
-    use crate::arena::{ListedRows, RegionPlan, ARENA_ROWS};
-    use crate::engine::app_table;
+    use crate::arena::{ArenaPart, ListedRows, RegionPlan, ARENA_ROWS, ROWS_BESIDE};
+    use crate::engine::{app_table, AfterArena};
     use core::ptr::addr_of_mut;
     use wz_session_core::byte_cells::LentByteCells;
 
@@ -197,11 +195,17 @@ mod placed {
         }
 
         /// Hand `each` the parts of the block beside the state, in the order they lie in it: the
-        /// arena's, then the application's rows.
+        /// arena's, then the application's rows, those of tables that lie beside one another each
+        /// as if apart and the places they leave unused before them, and then the keys.
         fn parts<Abi: EngineCallbacks>(&self, each: &mut dyn FnMut(MemoryRow)) {
             // A table's links lie in its body beside its cells, which its row counts alone.
             let mut links = 0usize;
+            let mut keys = None;
             for row in self.rows.in_place(self.laid) {
+                if matches!(row.name, ArenaPart::SessionKeys) {
+                    keys = Some(laid_row(&row));
+                    continue;
+                }
                 if row.name.is_table() {
                     links = links.saturating_add(LentByteCells::links_bytes(row.count));
                 }
@@ -210,11 +214,21 @@ mod placed {
             if links != 0 {
                 each(row_of((c"table links", c""), links, 1));
             }
+            if ROWS_BESIDE {
+                each(row_of(
+                    (c"places between tables", c""),
+                    AfterArena::<Abi>::UNUSED,
+                    1,
+                ));
+            }
             let built: &'static [MemoryRow] = const { &build_rows::<Abi>() };
             for row in built {
                 if row.count != 0 && row.entry_bytes != 0 {
                     each(*row);
                 }
+            }
+            if let Some(keys) = keys {
+                each(keys);
             }
         }
 

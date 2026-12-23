@@ -290,9 +290,8 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let _router = sim.stand_in(CatchAll::None);
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         let bytes = plan.reserved_bytes().expect("within the address space");
-        // A session of the region's form asks for its image, its arena and its application half's
-        // rows as one block, each after the one before on a span's alignment, the rows sized by
-        // the build and none of them by the plan; one whose tables take their memory on use
+        // A session of the region's form asks for its image, its plan's rows and what the build lays
+        // past its arena beside its keys as one block, on a span's alignment; one whose tables take their memory on use
         // reserves no arena, and the one block it asks the memory for is its image.
         #[cfg(wz_on_use)]
         let bytes = {
@@ -303,10 +302,7 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         let bytes = bytes
             + wz_session_core::bounded::Arena::span(SimEngine::IMAGE_BYTES)
                 .expect("an image within the address space")
-            + wz_session_core::bounded::Arena::span(crate::engine::app_row_bytes::<
-                wz_capi_port::PortCallbacks,
-            >())
-            .expect("rows within the address space");
+            + crate::engine::AfterArena::<wz_capi_port::PortCallbacks>::BYTES;
         let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
         assert_eq!(
             refused,
@@ -3243,9 +3239,15 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         peer.rows().filter(kept).count(),
         KEPT_PARTS.len() * usize::from(keeps)
     );
-    let of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
-    assert_eq!(of_peer.len(), client.rows().count());
-    for (theirs, ours) in of_peer.into_iter().zip(client.rows()) {
+    let mut of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
+    let mut of_client: Vec<_> = client.rows().collect();
+    assert_eq!(of_peer.len(), of_client.len());
+    // The peer's links' buffers lie past its pools there, and the client's before.
+    if crate::arena::ROWS_BESIDE {
+        of_peer.sort_by_key(|row| row.part());
+        of_client.sort_by_key(|row| row.part());
+    }
+    for (theirs, ours) in of_peer.into_iter().zip(of_client) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
@@ -3483,14 +3485,11 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     // Their one wake, a place of the arena too.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(64);
-    // The run of the tables' first slots, before the blocks of the session's keys, whose space's
-    // state its region keeps.
-    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
-    plan.lay_first_slots(64);
-    #[cfg(not(wz_on_use))]
-    plan.lay_keys(&SessionLimits::defaults());
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(true);
+    // The blocks of the session's keys, whose space's state its region keeps, last.
+    #[cfg(not(wz_on_use))]
+    plan.lay_keys(&SessionLimits::defaults());
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
@@ -4868,64 +4867,74 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
 /// peers' pools and their heads in the arena's head, and in the body the ABI's places, then the
-/// faces' rows, ahead of the pools' rows and the keys' blocks. Turned red by a plan that lays the
-/// pools' rows out in the head, or the first face's row past rows the limits size.
+/// faces' rows, ahead of the pools' rows, and the keys' blocks last, which the open takes off the
+/// arena's end. In a build whose pools lie beside one another a session of many faces lays its links'
+/// receive buffers right past them, and one that dials alone right past its face's row. Turned red by a
+/// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, a row
+/// past the keys, or a buffer the pools' first slots do not meet.
 #[cfg(wz_face_spans)]
 #[test]
 fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
     use crate::arena::ArenaPart;
-    let plan = sim_plan(&client_config()).expect("lays an arena out");
-    let body: Vec<ArenaPart> = plan
-        .rows()
-        .map(|row| row.name)
-        .filter(|name| name.in_body())
-        .collect();
-    let faces = body
-        .iter()
-        .position(|name| matches!(name, ArenaPart::FaceRows))
-        .expect("CONTROL: the plan lays the faces' rows out");
-    assert!(
-        body[..faces]
+    let faces = crate::arena::admitted_faces(&SessionLimits::defaults()).expect("the build's");
+    for max_faces in [0, faces] {
+        let config = client_config().with(|config| CoopConfig {
+            max_faces,
+            ..config
+        });
+        let plan = sim_plan(&config).expect("lays an arena out");
+        let body: Vec<ArenaPart> = plan
+            .rows()
+            .map(|row| row.name)
+            .filter(|name| name.in_body())
+            .collect();
+        let faces = body
             .iter()
-            .all(|name| matches!(name, ArenaPart::AbiPlaces(_))),
-        "only the ABI's places lie ahead of the faces' rows"
-    );
-    let session = plan.session();
-    let (rows, _) = session.face_rows_at();
-    assert!(rows.is_body() && session.keys_at().is_body());
-    assert!(rows.offset() < session.keys_at().offset());
-    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
-    {
-        let (first, bytes) = session.first_at();
-        assert!(first.is_body(), "the open writes no slot of the run");
-        assert_eq!(
-            first.offset() + bytes,
-            session.keys_at().offset(),
-            "the keys' blocks follow the first slots with nothing between"
-        );
-    }
-    if wz_session_core::peer_tables::SHARES_ROWS {
-        let (pools, bytes) = session.pools_at();
-        assert!(bytes > 0, "CONTROL: the plan lays the pools' rows out");
+            .position(|name| matches!(name, ArenaPart::FaceRows))
+            .expect("CONTROL: the plan lays the faces' rows out");
         assert!(
-            !session.directory_at().is_body(),
-            "the directory is written"
+            body[..faces]
+                .iter()
+                .all(|name| matches!(name, ArenaPart::AbiPlaces(_))),
+            "only the ABI's places lie ahead of the faces' rows"
         );
-        assert!(pools.is_body() && rows.offset() < pools.offset());
-        #[cfg(all(feature = "host-pages", not(wz_on_use)))]
-        {
-            let (first, rounds) = session.first_peer_rows();
-            assert!(rounds > 0, "CONTROL: half a page holds a round");
-            let (rows, bytes) = session.face_rows_at();
-            assert!(first.is_body());
-            assert_eq!(first.offset(), rows.offset() + bytes);
+        let session = plan.session();
+        let (rows, _) = session.face_rows_at();
+        assert!(rows.is_body());
+        assert_eq!(body.last(), Some(&ArenaPart::SessionKeys));
+        if wz_session_core::peer_tables::SHARES_ROWS {
+            let (pools, bytes) = session.pools_at();
+            assert!(bytes > 0, "CONTROL: the plan lays the pools' rows out");
             assert!(
-                matches!(
-                    body[faces + 1..],
-                    [ArenaPart::FirstPeerRows, ArenaPart::LinkReceiveBuffers, ..]
-                ),
-                "the peers' first rows lie between the faces' and the links' first buffer"
+                !session.directory_at().is_body(),
+                "the directory is written"
             );
+            assert!(pools.is_body() && rows.offset() < pools.offset());
+            let past = |last: fn(&ArenaPart) -> bool| {
+                let at = body.iter().rposition(last).expect("the plan lays it out");
+                body.get(at + 1).copied()
+            };
+            let of_pools = |name: &ArenaPart| {
+                matches!(
+                    name,
+                    ArenaPart::PeerAliasPool
+                        | ArenaPart::PeerDeclarationPools
+                        | ArenaPart::PeerInterestPool
+                )
+            };
+            let of_faces = |name: &ArenaPart| matches!(name, ArenaPart::FaceRows);
+            #[cfg(wz_links_lent)]
+            assert_eq!(
+                [past(of_pools), past(of_faces)]
+                    .map(|next| next == Some(ArenaPart::LinkReceiveBuffers)),
+                if crate::arena::ROWS_BESIDE && plan.peers().tables > 1 {
+                    [true, false]
+                } else {
+                    [false, true]
+                }
+            );
+            #[cfg(not(wz_links_lent))]
+            let _ = (past, of_pools, of_faces);
         }
     }
 }

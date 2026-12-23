@@ -189,13 +189,17 @@ fn print_where_each_row_of_a_sessions_block_lies() {
         let [head, arena_at, rows_at, block] = crate::engine::image_layout::block_parts(reserved);
         std::println!(
             "block {role}: {block} B, {} pages; head {head} B; arena at {arena_at}, {reserved} B; \
-             application rows at {rows_at}, {} B",
+             application rows from {rows_at} and the keys, {} B",
             block.div_ceil(PAGE),
             block - rows_at,
         );
         let mut at = arena_at;
         for row in plan.rows() {
             let span = row.span().expect("within the address space");
+            // The keys' blocks are the block's end, past the application's rows.
+            if matches!(row.name, crate::arena::ArenaPart::SessionKeys) {
+                at = block - span;
+            }
             std::println!(
                 "block-row: {role} {} at {at} bytes {} pages {}-{} count {} entry {} basis {}",
                 row.part(),

@@ -6,8 +6,8 @@
 //! taken (`ZeroEmpty`), then the place its engine is written in; where the build fixes the
 //! session's shape, the arena of what the open sizes at run time follows on a span's alignment,
 //! and after it the rows of what the build sizes beside the state (the application's half's, whose
-//! bytes are a constant of its callback set). An open writes none of those rows, so what it writes
-//! lies together at the block's start. A size the build knows lies in the image's own layout; the
+//! bytes are a constant of its callback set) and the blocks of the session's keys. An open writes
+//! none of those, so what it writes lies together at the block's start. A size the build knows lies in the image's own layout; the
 //! arena's plan holds only what the open's config sizes.
 //!
 //! One body reserves every image (`take_block`) and one gives it back (`give`), over a size
@@ -195,7 +195,7 @@ pub(crate) fn parts_of<S: ZeroEmpty, E: RetiresFirst>() -> (usize, usize, usize)
 /// The image of the state `S` and the engine `E`, an arena of `bytes` after its head and `rows`
 /// bytes of rows after that, taken from `memory` as one block: the one block of a session whose
 /// shape the build fixes, and where its rows start. The rows are the bytes the build sizes beside
-/// the state, a constant of the caller's, as the memory gave them, zero or not: their owner writes
+/// the state and the keys' blocks, as the memory gave them, zero or not: their owner writes
 /// each row before it reads it. The open writes none, so they lie past everything it does write.
 /// `bytes`, a plan's sum, are whole spans. Refused as [`take`] is, the bytes named being the whole
 /// block's.

@@ -398,7 +398,7 @@ use filter_scope::Reach;
 #[cfg(wz_rows_held)]
 pub(crate) use registry::placed::app_table;
 #[cfg(not(wz_on_use))]
-pub(crate) use registry::placed::{app_row_bytes, RegistryRegion};
+pub(crate) use registry::placed::{app_row_bytes, AfterArena, RegistryRegion};
 // Named only by the tests of a host (`std`), which build a session of no link.
 #[cfg(all(test, feature = "std"))]
 pub(crate) use registry::LinklessParts;
@@ -10973,10 +10973,6 @@ pub(crate) struct OpenHolds {
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
     pub(crate) rooms: usize,
-    /// The bytes of the first slots of the session's tables (`registry::placed::FirstRun::BYTES`),
-    /// which the arena holds together where its untouched pages are the system's to keep.
-    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
-    pub(crate) first_slots: usize,
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
     pub(crate) places: &'static [PlaceRow],
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
@@ -11180,17 +11176,14 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_port_rows(holds.port_rows);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links_wake);
-    // The first slots of the tables, in the body past every row the open writes, and the blocks of
-    // the session's keys after them: the open writes the keys' space's state in the session's region
-    // and none of either.
-    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
-    plan.lay_first_slots(holds.first_slots);
-    #[cfg(not(wz_on_use))]
-    plan.lay_keys(limits);
-    // The program's queues are the last row: a memory that gives each link its own queues takes
-    // the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
+    // The program's queues are the arena's last row: a memory that gives each link its own queues
+    // takes the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(holds.program_queues);
+    // The blocks of the session's keys, which the open lays past the arena and the application's
+    // rows, so they are the plan's last.
+    #[cfg(not(wz_on_use))]
+    plan.lay_keys(limits);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -14722,8 +14715,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links_in_place: false,
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
-            #[cfg(all(feature = "host-pages", not(wz_on_use)))]
-            first_slots: registry::placed::FirstRun::<Abi>::BYTES,
             places: Self::PLACE_ROWS,
             #[cfg(not(wz_on_use))]
             runtime,
@@ -16124,7 +16115,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .send_without_link()
             .fails_unsent(core.engine.config.whatami);
         #[cfg(not(wz_on_use))]
-        let arena_bytes = core.holds.arena.bytes();
+        // The keys' blocks are a row of the plan, laid past the arena's end.
+        let arena_bytes = core.holds.arena.bytes().saturating_add(
+            wz_session_core::bounded::Arena::span(core.engine.limits.key_arena_bytes())
+                .unwrap_or(0),
+        );
         // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
         // taken out of its row at its close and first in its drop, before its place is given
         // back.

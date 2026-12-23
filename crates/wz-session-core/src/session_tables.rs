@@ -72,7 +72,7 @@ use portable_atomic::AtomicU32;
 use crate::bounded::KeyPlans;
 use crate::bounded::{
     ByteBacking, Described, KeyBacking, KeyFound, KeyLength, KeyMaker, KeyUnkept, Profile, Region,
-    RegionLines, RowCount, RowCounts, Storage, ZeroEmpty,
+    RegionLines, RowCount, RowCounts, SlotsLie, Storage, ZeroEmpty,
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
@@ -5345,14 +5345,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// keep write filters.
     const MATCHING_ROWS: bool = <F::FilterPresence as Presence>::KEPT;
 
-    /// How many kinds of entity the one table of entities holds rows of: the rows a session that
-    /// declares one of each takes of it.
-    const ENTITY_KINDS: u16 = 1_u16
-        .saturating_add(Self::LIVELINESS_ROWS as u16)
-        .saturating_add(Self::TOKEN_ROWS as u16)
-        .saturating_add(Self::QUERYABLE_ROWS as u16)
-        .saturating_add(Self::MATCHING_ROWS as u16);
-
     /// Whether the one table of entities holds rows of a kind besides the subscribers'.
     const OTHER_ROWS: bool =
         Self::LIVELINESS_ROWS || Self::TOKEN_ROWS || Self::QUERYABLE_ROWS || Self::MATCHING_ROWS;
@@ -9253,6 +9245,7 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
     /// and a region's open at the build's bounds
     /// ([`write_laid_out`](crate::bounded::write_laid_out)).
     pub const fn places(at: usize) -> RegionLines<SESSION_TABLE_LINES> {
+        // The tables a declaration takes a row of may lie beside one another; a get's lies alone.
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
         let subscriber_rows = if Self::OTHER_ROWS {
@@ -9266,14 +9259,15 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
         lines = lines
             .seq(
                 <Keyexprs<P>>::place(at.wrapping_add(core::mem::offset_of!(Self, keyexprs)))
-                    .counted(RowCount::Keyexprs),
+                    .counted(RowCount::Keyexprs)
+                    .of_slots(SlotsLie::Beside),
             )
             .seq(
                 <Subscribers<F, P>>::place(
                     at.wrapping_add(core::mem::offset_of!(Self, subscribers)),
                 )
                 .counted(subscriber_rows)
-                .first_slots(Self::ENTITY_KINDS),
+                .of_slots(SlotsLie::Beside),
             );
         if <F::FilterPresence as Presence>::KEPT {
             lines = lines.seq(
@@ -9281,8 +9275,7 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
                     at.wrapping_add(core::mem::offset_of!(Self, write_filters)),
                 )
                 .counted(RowCount::WriteFilters)
-                // A publisher's and a querier's.
-                .first_slots(2),
+                .of_slots(SlotsLie::Beside),
             );
         }
         if <F::GetPresence as Presence>::KEPT {
