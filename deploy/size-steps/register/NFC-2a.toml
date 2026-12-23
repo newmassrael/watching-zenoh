@@ -18,9 +18,10 @@ after = ["NFC-1ab"]
 # Walking them is inlined in route_declaration (+2,166), advertise_change and the other walks of a
 # tier; the snapshots give back 6,510. Step 3, which names a face by its place, takes the bits out
 # of that map and with them the instance. The finished replacement is at or below main here.
-# Owed before it is finished: a key found, or missed, by its text costs 16 to 21 instructions more
-# than the map this replaces (338 against 322 for a key of 13 bytes); every other cell read of the
-# declaration_cost test is lower.
+# Owed before it is finished: over declaration_cost's three shapes of key, a key found by its text
+# costs 20 or 21 instructions more than the map this replaces, and one missed 24 or 25. The other
+# six operations are lower: a declaration made and withdrawn 12,458 to 5,933 for the short key, the
+# keys a literal key meets 5,687 to 4,413.
 deletes = [
   "KeyexprIndex's IndexNode, a block a chunk and three maps in it, and its sweep of empty leaves",
   "ClientStore::by_key and the persistent maps of ids in it and in ClientStore::by_face",

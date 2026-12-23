@@ -322,7 +322,7 @@ first client, as memory is taken at the open alone.
    | a. the declaration, its face's list and its key's chunks in rows over the heap | 1.3 | 192 |
 
    The block left is the key's text. A peer node with no face went from 130 blocks and 10,692 bytes
-   to 76 and 8,340 by the same part, and a kept route to one face from 15 and 758 to 7 and 320, as
+   to 83 and 9,084 by the same part, and a kept route to one face from 15 and 758 to 7 and 320, as
    the memo's index is the same tree. A key takes one text whatever its depth, and a chunk's node
    names its key by it. What part a leaves in the maps of before: the ids of a mesh's declarations,
    the interests, what was told of tokens, and the aliases.
