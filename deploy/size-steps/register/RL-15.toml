@@ -9,6 +9,7 @@ cases = ["*"]
 owner = "rl8-3-1223"
 # Read on the shared library at 12b609b2c825: PadAdapter 48 B and the no-op waker 32 B of
 # .data.rel.ro. Neither is on the way of a message: a link's Close and a session's let-go.
+# The four images are not measured yet.
 estimate = [0, 80]
 deletes = [
     "the {:02x?} of the two Close log lines",

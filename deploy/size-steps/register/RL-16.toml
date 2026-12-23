@@ -9,7 +9,7 @@ cases = ["*"]
 owner = "rl8-3-1223"
 # Coordinator's reading at 12b609b2c825: .got.plt -64, code +1,792. A choice of the package form.
 # Not measured yet: the load time under -z now, the code of the four static programs, whose archive
-# holds the same C, and the zenoh-pico reference in the same form.
+# holds the same C, and the zenoh-pico reference in the same form, and the four images.
 estimate = [0, 64]
 deletes = [
     "the stub and the second address of an import the C calls",
