@@ -47,7 +47,8 @@ pub mod session_auth;
 pub mod gossip;
 
 // The allocator of the unit-test binary, which refuses a thread's allocations while a test asks it
-// to: what the gossip rows are held to taking nothing of the heap by.
+// to: what the gossip rows are held to taking nothing of the heap by; and counts what a call of
+// the router keeps of it.
 #[cfg(all(test, feature = "gossip"))]
 mod test_heap;
 

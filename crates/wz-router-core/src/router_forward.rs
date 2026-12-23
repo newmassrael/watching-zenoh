@@ -519,6 +519,8 @@ mod shed;
 #[cfg(test)]
 mod shed_tests;
 #[cfg(test)]
+mod table_heap_tests;
+#[cfg(test)]
 mod table_sharing_pair_tests;
 #[cfg(test)]
 mod table_sharing_tests;
