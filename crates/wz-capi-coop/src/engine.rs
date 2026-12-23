@@ -7998,6 +7998,7 @@ impl BlockedOwner {
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         feature = "listen",
         feature = "query",
@@ -11480,26 +11481,17 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
         actions: LinkHandle<C, D>,
         records: ValuePlace<'r, Self::Dispatch>,
     ) -> (ValueWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
-        let written = records.write(direct::FaceRecords {
+        let written = records.write(direct::FaceRecords::new(
             // The face's record holds its set before its link is made.
-            face: self.face,
-            actions: actions.clone(),
-            abi: core::marker::PhantomData,
+            self.face,
+            actions.clone(),
             // SAFETY: the records are held beside the link's session in the engine's face, which
             // lets them go before the session's state, which owns the plane.
             #[cfg(feature = "queryable")]
-            plane: unsafe { self.plane.share() },
-            #[cfg(all(test, feature = "std", feature = "queryable"))]
-            after_pushes: false,
-            // A new link: nothing of its peer's naming is kept yet.
-            #[cfg(wz_pushes_apart)]
-            apart: push::receive::PushApart::new(),
-            #[cfg(wz_push_runs)]
-            repeats: push::repeats::PushRepeats::new(),
-            // Nor of any answer owed it.
-            #[cfg(feature = "interest-answer")]
-            owed_answer: Default::default(),
-        });
+            unsafe {
+                self.plane.share()
+            },
+        ));
         (written, LinkSession { actions })
     }
 }
@@ -17020,7 +17012,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the session began to tell the peer of its first face whose link is up its
     /// declarations (`UpFacts::declared_to`), `None` while no link is.
-    #[cfg(all(test, feature = "link-loss-detail", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "link-loss-detail",
+        feature = "listen"
+    ))]
     pub(crate) fn declared_to_peer(&self) -> Option<bool> {
         let core = self.live()?;
         let declared_to = core
@@ -17034,7 +17031,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Put each face whose link is up back where its link came up and no turn of its declarations
     /// was made.
-    #[cfg(all(test, feature = "link-loss-detail", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "link-loss-detail",
+        feature = "listen"
+    ))]
     pub(crate) fn forget_declared_to(&self) {
         if let Some(mut core) = self.live() {
             let core = &mut core.0;
@@ -22432,7 +22434,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Move the engine's run of read tasks to `run`, no task running in it: a test reaches a run
     /// as many runs on as a row's mark tells apart (`owners::RUN_MARKS`) at once.
-    #[cfg(all(test, feature = "group-host", wz_owners, target_os = "linux"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group-host",
+        wz_owners,
+        target_os = "linux"
+    ))]
     pub(crate) fn move_run_to(&self, run: usize) {
         self.reader_run.store(run << 1, Ordering::Release);
     }
@@ -24902,7 +24910,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The system's number of the first thread of the session's read task, where the library's
     /// runs: what a test reads the thread's attributes by.
-    #[cfg(all(test, feature = "task-attributes"))]
+    #[cfg(all(test, feature = "std", feature = "task-attributes"))]
     pub(crate) fn read_task_thread(&self) -> Option<usize> {
         match lock(&self.reader).as_ref() {
             Some(ReadTask::Own { id, .. }) => Some(id.word()),
@@ -24915,6 +24923,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         feature = "listen",
         feature = "query",

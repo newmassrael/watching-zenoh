@@ -453,6 +453,7 @@ impl<'t> Reader<'t> {
 #[cfg(test)]
 mod tests {
     use super::{receive_workers, RuntimeVariableRefused as Refused};
+    use crate::prelude::*;
     use core::num::NonZeroUsize;
 
     fn read(text: &str) -> Result<Option<usize>, Refused> {

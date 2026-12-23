@@ -1,0 +1,17 @@
+title = "the state's written bytes and the engine's in one run at the block's start"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.15"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# The owner of what a further dialling session holds over zenoh-pico's 36 KiB once every other step
+# of AO's table (section 8.13) has landed: 4 KiB, or 8 where the engine takes three pages. The
+# state's region writes to byte 6,670 of the block and the engine starts at byte 36,200, so the two
+# runs take a page or two more than one run of their 10,780 B.
+# The rows both keep inline for later go past the arena, with the application's. Estimated, not
+# measured, and it ends even with zenoh-pico, not under. The first task is to read which arrays of
+# the region stand past its written bytes.
+estimate = [-128, 128]
+deletes = ["the region's unwritten arrays between the state's written fields and the engine", "the engine's tables of rows as its own last fields"]
+after = ["AO-engine-tail", "AO-link-page"]

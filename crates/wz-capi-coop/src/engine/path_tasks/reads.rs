@@ -259,7 +259,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-#[cfg(all(test, feature = "listen", feature = "query", feature = "queryable"))]
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
