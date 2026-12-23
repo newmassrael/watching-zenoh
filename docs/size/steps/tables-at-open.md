@@ -129,9 +129,51 @@ stays, and the note of step 2 says under which name.
 
 ## 6. What an open takes, before and after
 
-Filled by step 1 from a run of both moments over one test
-(`crates/wz-capi-pico/tests/open_heap.rs`, which declares one entity of each kind on a listening
-peer and on the client that dials it).
+Read by two tests on a 64-bit Linux host. The heap is `crates/wz-capi-pico/tests/open_heap.rs`'s: a
+listening peer and the client that dials it in one process, each then declaring one key expression,
+subscriber, publisher, queryable, querier, token and liveliness subscriber. The block is what
+`the_record_states_the_block_the_door_plans` prints. On a host it is fresh pages of the system and
+not heap, so the reading of the heap does not see it.
+
+pdef, before step 1 (2da905d33dd) and after it (f601a89a151):
+
+| phase | heap before, B | heap after, B |
+|---|---:|---:|
+| the peer's open | 6,448 | 88 |
+| one of each on the peer | 7,942 | 0 |
+| the client's open, and the face the peer took for it | 21,074 | 88 |
+| the client's read task, and what each side was told | 1,732 | 0 |
+| one of each on the client, and what the peer was told | 9,674 | 0 |
+| the two sessions | 46,870 | 176 |
+
+The block of an open, taken by no session of pdef before step 1:
+
+| image | dialler, B | listener, B | before step 1 |
+|---|---:|---:|---|
+| pdef | 140,576 | 241,552 | none: the heap above |
+| nostd | 100,816 | it takes no listener | the same |
+| api and ship, read with their profile's features and limits | 2,855,120 | 3,260,160 | the same |
+
+So the two sessions of pdef reserve 382,128 B where they took 46,870 B: 8.2 times as much. It is
+address space on a host, where a page never written is not resident; what is resident is the RAM
+reading of the coordinator and is not in this note. On a target with no such pages it would be RAM,
+and no image of one takes the default (section 1). The api and ship figures are of the Linux layout;
+their images are Windows'.
+
+The counts of the build's limits that make it, from the rows `tests/region_pages.rs` prints with
+`session-memory` (which adds 224 B to each block):
+
+| rows | limit | listener, B | dialler, B |
+|---|---|---:|---:|
+| 11 faces, and 1 of a dialler | `MAX_FACES` | 51,744 | 4,704 |
+| 232 subscribers, queryables, tokens and listeners | `MAX_SUBSCRIPTIONS` and the five counts beside it | 40,832 | 40,832 |
+| what peers declared | `SESSION_MAX_REMOTE_DECLS` | 27,120 | 2,928 |
+| 11 transmit slots, and 1 | `MAX_FACES + MAX_ACCEPT_PENDING` | 22,528 | 2,048 |
+| 132 write filters | `MAX_PUBLISHERS + MAX_QUERIERS + MAX_MATCHING_LISTENERS` | 19,008 | 19,008 |
+| 332 declared key expressions | `MAX_DECLARED_KEYEXPRS` | 15,936 | 15,936 |
+| 3 reassembly buffers, and 2 | `REASSEMBLY_CHAINS` | 12,288 | 8,192 |
+| the session's keys | `KEY_ARENA_BYTES` | 11,984 | 11,984 |
+| 8 held replies | `MAX_PENDING_REPLIES` | 11,456 | 11,456 |
 
 ## 7. The steps
 

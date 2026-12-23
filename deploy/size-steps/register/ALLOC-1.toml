@@ -1,7 +1,9 @@
 title = "the default build and the three originals take their tables' memory at the open"
 design = "docs/size/steps/tables-at-open.md"
 section = "7"
-status = "not-started"
+status = "branch"
+branch = "alloc-open-1223"
+change = "Ie7d7dcc64a58b94f8a03042c1bf04606f757b19d"
 families = ["heap"]
 cases = ["pico-client-coop-nostd-on-use", "pico-peer-coop-on-use"]
 owner = "alloc-open-1223"
