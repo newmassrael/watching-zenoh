@@ -10378,6 +10378,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `tx-expiry-keeps-session` policy ([`TxExpiry`]). Upstream's answer closes the session
     /// ([`Self::request_congestion_close`]); the policy's keeps it, and the caller reports the
     /// drop to the sender. The one place both senders ask, so the two cannot disagree.
+    // Out of line: every sender that gave up on a blocking message settles by this one body.
+    #[inline(never)]
     pub fn settle_blocking_expiry(&self) -> TxExpiry {
         let outcome = TxExpiry::of(&self.params.tx_queue);
         match outcome {
