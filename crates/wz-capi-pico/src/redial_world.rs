@@ -522,6 +522,106 @@ fn heard_again(
     heard
 }
 
+/// A payload holding `bytes`, moved.
+fn moved(bytes: &[u8]) -> z_moved_bytes_t {
+    let mut owned = z_owned_bytes_t::null_value();
+    // SAFETY: a place of this frame, and bytes that outlive the call.
+    let copied =
+        unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, bytes.as_ptr(), bytes.len()) };
+    assert_eq!(copied, Z_OK);
+    z_moved_bytes_t { _this: owned }
+}
+
+/// A publisher's put with no options is sent from the plan its publisher kept once a put of it was
+/// heard, spends its payload, and is heard as one with the default options is, which the write
+/// family sends. One with no payload is refused, and sends nothing. Turned red by a bare put that
+/// keeps its payload, is sent twice, or never reaches its plan.
+#[test]
+fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
+    use crate::pubsub::send_rows::kept;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    let heard = AtomicUsize::new(0);
+    let world = World::new();
+    let listening = world.listening();
+    let dialling = world.dialling();
+    world.turns_until("the link to come up", || {
+        faces_up(&dialling) == 1 && faces_up(&listening) == 1
+    });
+    // SAFETY: every pointer is to a live value of this frame or of a session of the world's; each
+    // moved value is moved once; the publisher is let go of before the sessions, and those before
+    // the counter.
+    unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+        let mut closure = crate::pubsub::z_moved_closure_sample_t {
+            _this: crate::pubsub::z_owned_closure_sample_t {
+                context: core::ptr::from_ref(&heard).cast_mut().cast(),
+                call: Some(count_sample),
+                drop: None,
+            },
+        };
+        assert_eq!(
+            crate::z_declare_background_subscriber(
+                z_session_loan(listening.place()),
+                z_view_keyexpr_loan(&key),
+                &mut closure,
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let mut publisher: crate::pubsub::z_owned_publisher_t = core::mem::zeroed();
+        assert_eq!(
+            crate::pubsub::z_declare_publisher(
+                z_session_loan(dialling.place()),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let loaned = crate::pubsub::z_publisher_loan(&publisher);
+        let bare = |bytes: &[u8]| {
+            let mut payload = moved(bytes);
+            let answer = crate::pubsub::z_publisher_put(loaned, &mut payload, core::ptr::null());
+            assert!(payload._this.handle.is_null(), "the payload is spent");
+            answer
+        };
+        world.turns_until("a bare put from its plan", || {
+            assert_eq!(bare(b"v"), Z_OK);
+            kept() > 0
+        });
+        world.turns_until("the puts before it", || {
+            let before = heard.load(Ordering::SeqCst);
+            world.turn();
+            heard.load(Ordering::SeqCst) == before
+        });
+        let (sent, before) = (kept(), heard.load(Ordering::SeqCst));
+        assert_eq!(bare(&[7; 200]), Z_OK);
+        assert_eq!(kept(), sent + 1, "from the plan");
+        world.turns_until("the bare put", || {
+            heard.load(Ordering::SeqCst) == before + 1
+        });
+
+        let mut options = core::mem::zeroed::<crate::pubsub::z_publisher_put_options_t>();
+        crate::pubsub::z_publisher_put_options_default(&mut options);
+        let mut payload = moved(b"v");
+        let answer = crate::pubsub::z_publisher_put(loaned, &mut payload, &options);
+        assert_eq!(answer, Z_OK);
+        world.turns_until("the put with options", || {
+            heard.load(Ordering::SeqCst) == before + 2
+        });
+
+        assert_eq!(
+            crate::pubsub::z_publisher_put(loaned, core::ptr::null_mut(), core::ptr::null()),
+            crate::result::Z_ERR_NULL,
+            "no payload"
+        );
+        assert_eq!(kept(), sent + 1, "neither from the plan");
+        crate::pubsub::z_publisher_drop(crate::pubsub::z_publisher_move(&mut publisher));
+    }
+    world.end([dialling, listening]);
+}
+
 /// A session, a peer or a client, that dialled the listening session and put to its subscriber
 /// loses its stream to each fault of its own program's stack, the connection under the listener
 /// standing with nothing told to it, as a program whose own layer fails a link and leaves the
