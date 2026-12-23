@@ -29,6 +29,12 @@
 //! workers or a blocking pool. A cfg's literal is blanked, so `flavor = "multi_thread"` alone is
 //! not read; the `worker_threads` beside it, or the builder's `new_multi_thread`, is.
 //!
+//! The clock of the async runtime is the host's while it runs and no wall clock while it is paused,
+//! so a module that names it reaches the clock by its tests: `tokio::time` in a test that does not
+//! say it pauses it, or in a function of the module such a test calls. A function whose tests are all
+//! paused reads none. A pause says nothing of the threads: a paused clock goes on while a thread of the
+//! product's own is still at work, which this gate does not see.
+//!
 //! A module under `#[cfg(any(miri, clippy))]` is no module of the population: no test binary holds
 //! it, and the interpreter that runs it (Miri) orders its threads by a seed and keeps a clock of
 //! its own, so what it finds it finds in every run. Clippy compiles it, so it stays well formed.
@@ -271,6 +277,9 @@ pub struct LostSubject(String);
 /// A set of sources, one bit each in the order of [`SOURCES`].
 type Sources = u8;
 
+/// The bit of the source `clock`, the first of [`SOURCES`].
+const CLOCK: Sources = 1;
+
 fn source_names(set: Sources) -> Vec<&'static str> {
     SOURCES
         .iter()
@@ -294,6 +303,133 @@ fn direct(text: &str) -> Sources {
         }
     }
     set
+}
+
+/// A function's head, from its visibility.
+static FN_HEAD: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"(?:\bpub(?:\([^)]*\))?\s+)?(?:\b(?:async|unsafe|const)\s+)*\bfn\s+({IDENT})[^{;]*\{",
+        pyre::NONE,
+    )
+});
+static TEST_ATTR: LazyLock<Re> = LazyLock::new(|| re(r"#\[\s*(?:{IDENT}::)*test\b", pyre::NONE));
+/// What pauses the clock of the runtime a test runs on, in its attribute or its body, and what
+/// lets it go again.
+static PAUSED: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"\bstart_paused\s*(?:=|\()\s*true\b|\btime::pause\s*\(",
+        pyre::NONE,
+    )
+});
+static RESUMED: LazyLock<Re> = LazyLock::new(|| re(r"\btime::resume\s*\(", pyre::NONE));
+/// The functions of the runtime's clock, by their names in `tokio::time`.
+const RUNTIME_WAITS: &str = "sleep|sleep_until|timeout|timeout_at|interval|interval_at";
+
+/// How a text names the clock of the async runtime: its reads of now, and all its calls.
+struct RuntimeClock {
+    now: Re,
+    any: Re,
+}
+
+impl RuntimeClock {
+    /// By the paths the text writes whole and the names its `use`s bind.
+    fn of(text: &str) -> Self {
+        let mut roots = vec![r"\btokio::time::".to_string()];
+        let mut nows = Vec::new();
+        let mut waits = Vec::new();
+        for tree in USE_DECL.findall(text) {
+            for path in expand_use(&tree) {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                match path[..] {
+                    ["tokio", "time"] => roots.push(r"(?<!:)\btime::".to_string()),
+                    ["tokio", "time", "Instant"] => {
+                        nows.push(r"(?<!:)\bInstant::now\b".to_string())
+                    }
+                    ["tokio", "time", wait] if RUNTIME_WAITS.split('|').any(|w| w == wait) => {
+                        waits.push(format!(r"(?<![:.])\b{wait}\s*\("));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for root in &roots {
+            nows.push(format!(r"{root}Instant::now\b"));
+            waits.push(format!(r"{root}(?:{RUNTIME_WAITS})\b"));
+        }
+        let now = nows.join("|");
+        RuntimeClock {
+            any: Re::new(&format!("{now}|{}", waits.join("|")), pyre::NONE),
+            now: Re::new(&now, pyre::NONE),
+        }
+    }
+}
+
+/// The sources a module's own text reaches: its needles', with the async runtime's clock read by
+/// whether each test pauses it. Paused, it moves by what the test's tasks wait for and is no wall
+/// clock; running, it is the host's, in a test that calls it itself or through a function of the
+/// module. The pause has to stand in the test: a clock paused elsewhere is read as the host's.
+fn of_module(text: &str) -> Sources {
+    if !text.contains("tokio") {
+        return direct(text);
+    }
+    let clock = RuntimeClock::of(text);
+    if !clock.any.is_match(text) {
+        return direct(text);
+    }
+    // Each function by its name, its text with the attributes on it, and where that stands.
+    let functions: Vec<(&str, usize, usize)> = FN_HEAD
+        .finditer(text)
+        .iter()
+        .map(|m| {
+            (
+                m.g(1),
+                attrs_before(text, m.start()),
+                span_end(text, m.end() - 1),
+            )
+        })
+        .collect();
+    let mut plain = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut timed: HashSet<&str> = HashSet::new();
+    let mut running: Vec<(&str, HashSet<&str>)> = Vec::new();
+    let mut helpers: Vec<(&str, HashSet<&str>)> = Vec::new();
+    for &(name, start, end) in &functions {
+        let body = &text[start..end];
+        let paused = PAUSED.is_match(body) && !RESUMED.is_match(body);
+        if paused && start >= at {
+            plain.push_str(&text[at..start]);
+            plain.push_str(&clock.now.sub_str(body, ""));
+            at = end;
+        }
+        if paused {
+            continue;
+        }
+        if clock.any.is_match(body) {
+            timed.insert(name);
+        }
+        if TEST_ATTR.is_match(body) {
+            running.push((name, referred(body)));
+        } else {
+            helpers.push((name, referred(body)));
+        }
+    }
+    plain.push_str(&text[at..]);
+    // A helper of a helper that waits, waits.
+    while let Some(more) = helpers
+        .iter()
+        .find(|(name, names)| !timed.contains(name) && !names.is_disjoint(&timed))
+    {
+        timed.insert(more.0);
+    }
+    let waits = running
+        .iter()
+        .any(|(name, names)| timed.contains(name) || !names.is_disjoint(&timed));
+    let set = direct(&plain);
+    if waits {
+        set | CLOCK
+    } else {
+        set
+    }
 }
 
 /// Whether a path below a crate's directory is a test module's.
@@ -1232,7 +1368,7 @@ pub fn reach_of(
 
     let mut result = BTreeMap::new();
     for (pop, path) in sorted.iter().enumerate() {
-        let mut got = direct(pops[pop].text);
+        let mut got = of_module(pops[pop].text);
         for place in places.iter().filter(|p| p.pop == pop) {
             for (module, item) in &place.imports {
                 let key = (place.unit.clone(), module.clone(), item.clone());
@@ -2830,6 +2966,86 @@ fn needle_cases() -> Vec<Case> {
     ]
 }
 
+/// The async runtime's clock, read by whether each test pauses it.
+fn runtime_clock_cases() -> Vec<Case> {
+    let of = |text: &str| Py::strs(&source_names(of_module(text)));
+    let none = || Py::strs::<&str>(&[]);
+    const PAUSED_TEST: &str = "#[tokio::test(start_paused = true)]\nasync fn t() {\n    \
+        let at = tokio::time::Instant::now();\n    tokio::time::sleep(D).await;\n    \
+        assert_eq!(at.elapsed(), D);\n}\n";
+    const HELPER: &str = "async fn until() {\n    tokio::time::sleep(D).await;\n}\n\
+        async fn both() {\n    until().await;\n}\n";
+    const CALLER: &str = "async fn t() {\n    both().await;\n}\n";
+    vec![
+        (
+            "a paused runtime's clock is no wall clock",
+            of(PAUSED_TEST),
+            none(),
+        ),
+        (
+            "the same test without its pause reaches the clock",
+            of(&PAUSED_TEST.replace("(start_paused = true)", "")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a pause said to be off is none",
+            of(&PAUSED_TEST.replace("true", "false")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a test that pauses the clock itself is paused",
+            of(&PAUSED_TEST.replace("(start_paused = true)", "").replace("let at", "tokio::time::pause();\n    let at")),
+            none(),
+        ),
+        (
+            "and one that lets it go again is not",
+            of(&PAUSED_TEST.replace("let at", "tokio::time::resume();\n    let at")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a sleep alone of a running clock reaches it",
+            of("#[tokio::test]\nasync fn t() {\n    tokio::time::sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a paused test beside one that is not hides nothing",
+            of(&format!("{PAUSED_TEST}#[tokio::test]\nasync fn u() {{\n    tokio::time::sleep(D).await;\n}}\n")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a running test waits through the module's helpers",
+            of(&format!("{HELPER}#[tokio::test]\n{CALLER}")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "CONTROL: a paused one through the same helpers does not",
+            of(&format!("{HELPER}#[tokio::test(start_paused = true)]\n{CALLER}")),
+            none(),
+        ),
+        (
+            "a name a `use` binds is the runtime's",
+            of("use tokio::time::{sleep, Duration};\n#[tokio::test]\nasync fn t() {\n    sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "and its clock is paused with the test",
+            of("use tokio::time::Instant;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    Instant::now();\n}\n"),
+            none(),
+        ),
+        (
+            "the host's clock in a paused test is the host's",
+            of("use std::time::Instant;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    \
+                tokio::time::sleep(D).await;\n    Instant::now();\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "CONTROL: a test that never waits reads no clock of a module that does",
+            of(&format!("{HELPER}#[tokio::test]\nasync fn t() {{\n    assert!(true);\n}}\n")),
+            none(),
+        ),
+    ]
+}
+
 /// Every expectation of the selftest, in its order.
 fn cases() -> Vec<Case> {
     let mut all = reach_cases();
@@ -2842,6 +3058,7 @@ fn cases() -> Vec<Case> {
     all.extend(manifest_cases());
     all.extend(inline_cases());
     all.extend(needle_cases());
+    all.extend(runtime_clock_cases());
     all
 }
 
