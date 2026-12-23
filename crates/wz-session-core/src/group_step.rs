@@ -20,6 +20,7 @@ use core::num::NonZeroUsize;
 
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DueLend, DueWord, DUE_READ_ANEW};
+use crate::dues::next_due;
 use crate::face_read::{FaceRead, FaceRx, ReadInput};
 use crate::group_hold::{Held, Hold};
 use crate::handshake_encode::encode_multicast_close_into_slice;
@@ -528,9 +529,8 @@ pub struct StepParts<'p, 't, L: ?Sized, H, Q, const MAX_PEERS: usize, G: TableGr
 /// and whether its link did not open.
 pub struct GroupStep<W: WordCell, P> {
     /// When the beacon is next due, on the session's epoch: a `join_interval_ms` after the last
-    /// JOIN left, as a link's keep-alive is due after what it last sent, and 0 while a JOIN is
-    /// owed at once. An instant and not the last JOIN's, so a step reads its sends' due with no
-    /// parameter.
+    /// was due ([`next_due`]), and 0 while a JOIN is owed at once. An instant and not the last
+    /// JOIN's, so a step reads its sends' due with no parameter.
     beacon_due_ms: u64,
     /// The session's one due, as its last step's end stated it: the first of its sends' due, its
     /// members' first lapse and its chains' first deadline, each held where it is kept. A JOIN
@@ -706,10 +706,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// Whether a step at `now_ms` makes a send of its own, as [`Self::step`] decides it: its
-    /// beacon a `join_interval_ms` after the last, or the end of its keep-alive tick. What a holder
-    /// that holds its send path for a step's own sends holds it for. A due that came for a lapse, a
-    /// chain or a datagram kept owes no send: a member's beacon read between two of the session's
-    /// owes the session's own nothing. The due itself is not read: it is never held past these.
+    /// beacon a `join_interval_ms` after the last was due, or the end of its keep-alive tick. What
+    /// a holder that holds its send path for a step's own sends holds it for. A due that came for a
+    /// lapse, a chain or a datagram kept owes no send: a member's beacon read between two of the
+    /// session's owes the session's own nothing. The due itself is not read: it is never held past
+    /// these.
     pub fn owes_sends(&self, now_ms: u64) -> bool {
         now_ms >= self.sends_due_ms()
     }
@@ -732,7 +733,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// The keep-alive tick of a group whose preset keeps one, at `now`: `Some((end_ms, ends))`
-    /// where a tick begins now, to end at `end_ms`, `ends` where the one before ends at it, which
+    /// where a tick begins, to end at `end_ms` ([`next_due`]), `ends` where the one before ends at it, which
     /// the holder ends ([`OwnSends::end_tick`]); the first step begins the first tick and ends
     /// none. A tick is the group's least lease, its own and its members'
     /// ([`MulticastDispatcher::least_member_lease_ms`]), divided as `params` states, read anew at
@@ -765,8 +766,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             .get(held)
             .least_member_lease_ms()
             .map_or(own_ms, |member_ms| member_ms.min(own_ms));
+        let interval_ms = conf.interval_ms(own_ms, least_ms);
         Some((
-            now.saturating_add(conf.interval_ms(own_ms, least_ms)),
+            next_due(self.alive_due_ms, now, interval_ms),
             self.alive_due_ms != 0,
         ))
     }
@@ -970,7 +972,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         if due_came && !full {
             let join = (now >= self.beacon_due_ms).then_some(params);
             if join.is_some() {
-                self.beacon_due_ms = now.saturating_add(params.join_interval_ms);
+                self.beacon_due_ms = next_due(self.beacon_due_ms, now, params.join_interval_ms);
             }
             // The tick ends after the beacon, whose JOIN is speech in it, as zenoh-pico's JOIN task
             // marks its transport as having transmitted.
@@ -2972,9 +2974,97 @@ mod tests {
         );
         assert_eq!(host.reaches, 3);
         assert!(
-            !step.owes_sends(2 * tick) && step.owes_sends(2 * tick + 1),
-            "the next tick begins where the end was reached"
+            !step.owes_sends(2 * tick - 1) && step.owes_sends(2 * tick),
+            "the next tick begins where the one before was due"
         );
+    }
+
+    /// A group whose steps come late, each by less than a tick, beacons and ends its ticks where one
+    /// stepped on time does, so each of its leases holds as many KeepAlives as the lease is divided
+    /// by: a member that counts whole leases finds none short. The leases are counted from the
+    /// first step; the first, whose first tick the JOIN spoke in, is not judged. The CONTROL is the
+    /// group never late. Turned red by a tick, or a beacon, counted from the step that judged the
+    /// one before (`GroupStep::alive_tick`, `GroupStep::begin`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_group_stepped_late_beacons_and_ends_its_ticks_where_one_on_time_does() {
+        const LEASES: usize = 12;
+        let quiet = MulticastParams {
+            lease_ms: 3_000,
+            join_interval_ms: 1_000_000,
+            ..params([0xAA, 0xBB, 0xCC, 0xDD])
+        };
+        let conf = quiet.keep_alive().expect("a pico group keeps alive");
+        let tick = conf.interval_ms(quiet.lease_ms, quiet.lease_ms);
+        for late in (0..tick).step_by(37).chain([tick - 1]) {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let mut host = Alive::default();
+            alive_at(&quiet, &mut dispatcher, &mut wire, &mut step, &mut host, 0);
+            let mut held = [0usize; LEASES];
+            loop {
+                let now_ms = step.sends_due_ms() + late;
+                let Some(lease) = held.get_mut(((now_ms - 1) / quiet.lease_ms) as usize) else {
+                    break;
+                };
+                let before = keep_alives(&wire);
+                alive_at(
+                    &quiet,
+                    &mut dispatcher,
+                    &mut wire,
+                    &mut step,
+                    &mut host,
+                    now_ms,
+                );
+                *lease += keep_alives(&wire) - before;
+            }
+            assert!(
+                held[1..]
+                    .iter()
+                    .all(|&held| held >= conf.per_lease as usize),
+                "stepped {late} ms late: {held:?}"
+            );
+        }
+
+        let beacons = MulticastParams {
+            lease_ms: 1_000_000,
+            join_interval_ms: 2_500,
+            ..quiet
+        };
+        for late in [0, 1, 900, 2_499] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let mut host = Alive::default();
+            alive_at(
+                &beacons,
+                &mut dispatcher,
+                &mut wire,
+                &mut step,
+                &mut host,
+                0,
+            );
+            for beacon in 1..=20 {
+                let due_ms = step.sends_due_ms();
+                assert_eq!(
+                    due_ms,
+                    beacon * beacons.join_interval_ms,
+                    "beacon {beacon}, each stepped {late} ms late"
+                );
+                alive_at(
+                    &beacons,
+                    &mut dispatcher,
+                    &mut wire,
+                    &mut step,
+                    &mut host,
+                    due_ms + late,
+                );
+            }
+            assert_eq!(wire.sent.len(), 21, "a JOIN each and nothing else");
+        }
     }
 
     /// A zenoh group keeps no tick: it sends its JOINs and nothing between them, however long it is
