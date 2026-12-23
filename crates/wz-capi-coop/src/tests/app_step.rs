@@ -30,7 +30,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{SeededEntropy, SetClock, Sim};
 use super::{app_links, client_config, config_zid, AppLinks};
-use crate::{CoopConfig, EngineHold, Session};
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
@@ -44,6 +44,9 @@ const KEY: &str = "demo/held";
 /// The most steps a test takes for what it waits for: past them the run stalled.
 const STEPS: usize = 4_096;
 
+/// How long a peer waits before it dials a lost link again.
+const REDIAL_MS: u64 = 50;
+
 /// The place of the session reported on among the sessions of a [`Net`]; each peer's follows it.
 const SUBJECT: usize = 0;
 
@@ -56,11 +59,41 @@ struct Net {
     transports: Mutex<Vec<Option<Loose<AppTransport>>>>,
     port: Mutex<Option<LinkHandle>>,
     far: Mutex<HashMap<(usize, LinkHandle), (usize, LinkHandle)>>,
+    /// Whether the program leaves a dial it is asked unanswered, and the last it left so: the
+    /// session that asked and its link.
+    late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
 }
 
 impl Net {
+    /// The far end of the dial `link` of `session`, accepted on the port of the session that
+    /// listens: whether that session took it.
+    fn joins(&self, session: usize, link: LinkHandle) -> bool {
+        let port = self.port.lock().unwrap().expect("the session listens");
+        let Ok(accepted) = self
+            .transport(SUBJECT)
+            .accepted(port, "tcp/198.51.100.3:50000")
+        else {
+            return false;
+        };
+        let mut far = self.far.lock().unwrap();
+        far.insert((session, link), (SUBJECT, accepted));
+        far.insert((SUBJECT, accepted), (session, link));
+        true
+    }
+
+    /// The transport of the next session, bound to the test's thread.
+    fn joined_by(self: &Arc<Self>) -> TransportHold {
+        let mut transports = self.transports.lock().unwrap();
+        let end = End(Arc::clone(self), transports.len());
+        let transport = AppTransport::over_port(AppLinkTable::new(), end, Some(this_thread));
+        transports.push(Some(TransportHold::loose(&transport)));
+        drop(transports);
+        transport.bind_drive().expect("the test's thread binds");
+        transport
+    }
+
     fn transport(&self, session: usize) -> TransportHold {
         let transports = self.transports.lock().unwrap();
         // SAFETY: a session's place names its transport while its storage stands (`End`'s drop
@@ -123,17 +156,16 @@ impl AppPort for End {
                 ProgramOpen::Up
             }
             AppLinkKind::StreamDial => {
-                let port = net.port.lock().unwrap().expect("the session listens");
-                let Ok(accepted) = net
-                    .transport(SUBJECT)
-                    .accepted(port, "tcp/198.51.100.3:50000")
-                else {
-                    return ProgramOpen::Refused;
-                };
-                let mut far = net.far.lock().unwrap();
-                far.insert((*session, link), (SUBJECT, accepted));
-                far.insert((SUBJECT, accepted), (*session, link));
-                ProgramOpen::Up
+                let mut late = net.late.lock().unwrap();
+                if late.0 {
+                    late.1 = Some((*session, link));
+                    return ProgramOpen::Pending;
+                }
+                if net.joins(*session, link) {
+                    ProgramOpen::Up
+                } else {
+                    ProgramOpen::Refused
+                }
             }
             _ => ProgramOpen::Refused,
         }
@@ -204,14 +236,7 @@ impl Driven {
         owner_waits: bool,
     ) -> Self {
         use crate::open_source::OpenSource;
-        let transport = {
-            let mut transports = net.transports.lock().unwrap();
-            let end = End(Arc::clone(net), transports.len());
-            let transport = AppTransport::over_port(AppLinkTable::new(), end, Some(this_thread));
-            transports.push(Some(TransportHold::loose(&transport)));
-            transport
-        };
-        transport.bind_drive().expect("the test's thread binds");
+        let transport = net.joined_by();
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -306,6 +331,7 @@ struct World {
     net: Arc<Net>,
     subject: Driven,
     peers: Vec<Driven>,
+    clock: SetClock,
 }
 
 impl World {
@@ -343,6 +369,7 @@ impl World {
             net,
             subject,
             peers: Vec::new(),
+            clock: sim.clock(),
         };
         for peer in 0..peers {
             world.peers.push(Driven::open(
@@ -351,6 +378,7 @@ impl World {
                 client_config()
                     .with(|config| CoopConfig {
                         zid: config_zid(0xc1 + peer as u8),
+                        redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
                         clock_moves: moves(),
                         ..config
                     })
@@ -412,24 +440,7 @@ impl World {
     /// Subscribe the session reported on to [`KEY`]: the first byte of each sample it is handed,
     /// in the order handed, once each peer's first put was heard.
     fn subscribed(&self) -> Arc<Mutex<Vec<u8>>> {
-        let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
-        let into = Arc::clone(&heard);
-        self.subject
-            .engine
-            .declare_entity_on_wire(
-                KEY,
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock()
-                            .unwrap()
-                            .push(sample.payload.first().copied().unwrap_or(0));
-                    }),
-                ),
-            )
-            .expect("the session declares the subscriber");
+        let heard = hears(&self.subject.engine);
         self.settles("the declaration to cross", |_| true);
         for peer in &self.peers {
             peer.put(b"first");
@@ -440,6 +451,28 @@ impl World {
         heard.lock().unwrap().clear();
         heard
     }
+}
+
+/// Subscribe `engine` to [`KEY`]: the first byte of each sample it is handed, in the order handed.
+fn hears<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<Mutex<Vec<u8>>> {
+    let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let into = Arc::clone(&heard);
+    engine
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push(sample.payload.first().copied().unwrap_or(0));
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    heard
 }
 
 /// Whatever a peer sent while the session was not stepped, a program that steps until a report is
@@ -693,4 +726,474 @@ fn a_step_of_a_quiet_session_turns_no_row_though_its_clock_moved_on() {
         turned.is_empty(),
         "the passes over the rows and the holds in {STEPS} steps: {turned:?}"
     );
+}
+
+/// What a session's steps came to since the counts were last read: the waits gathered, the holds of
+/// the session, and the rows its passes walked.
+fn step_counts(engine: &Engine) -> [usize; 3] {
+    let takes = &engine.takes;
+    [&takes.pass_gathers, &takes.core, &takes.face_passes].map(|count| count.load(Ordering::SeqCst))
+}
+
+/// What `steps` steps of `session` came to (`step_counts`), and the last one's due.
+fn counted(session: &Driven, steps: usize) -> ([usize; 3], u32) {
+    let before = step_counts(&session.engine);
+    let mut due_ms = 0;
+    for _ in 0..steps {
+        due_ms = session.step();
+    }
+    let after = step_counts(&session.engine);
+    (
+        core::array::from_fn(|at| after[at].saturating_sub(before[at])),
+        due_ms,
+    )
+}
+
+/// A step of a session with nothing to do gathers no wait, takes the session not once and walks no
+/// row, whether the session dialled or listens, and reports the due a report read off every row
+/// reports. The one that reads what was brought between two such steps gathers none either, and
+/// hands it out. The CONTROLs are the rows that step walks and a due that is neither now nor never.
+/// Turned red by a step that gathers its wait to find nothing (`Session::step_asks` left out, or
+/// answering `Asked::Untold`), by one that reads no mark of its links, whose sample never comes, and
+/// by one that leaves a due of the rows out of what it reports.
+#[test]
+fn a_step_with_nothing_to_do_gathers_no_wait_and_misses_nothing_brought_between_two() {
+    const STEPS: usize = 50;
+    let world = World::new(2, client_config().limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    // The wait that names what the session waits on beside its links' input is gathered once.
+    let _ = (world.subject.step(), world.peers[0].step());
+    for (who, session) in [("listens", &world.subject), ("dialled", &world.peers[0])] {
+        let (came, due_ms) = counted(session, STEPS);
+        assert_eq!(
+            came, [0; 3],
+            "{who}: waits, holds and rows in {STEPS} steps"
+        );
+        let (whole_ms, _) = session.engine.report_read(Default::default());
+        assert_eq!(due_ms, whole_ms, "{who}: the due read off every row");
+        assert!(
+            due_ms != 0 && due_ms != u32::MAX,
+            "CONTROL: {who}: a link is due its keep-alive: {due_ms}"
+        );
+    }
+    for sample in 1..=3_u8 {
+        world.peers[usize::from(sample) % 2].put(&[sample]);
+        let (came, _) = counted(&world.subject, 1);
+        assert_eq!(
+            heard.lock().unwrap().last(),
+            Some(&sample),
+            "the step after the put hands it out"
+        );
+        assert_eq!(came[0], 0, "and gathers no wait");
+        assert!(came[2] > 0, "CONTROL: it walks the rows");
+        world.settles("the sample's step to be over", |_| true);
+    }
+}
+
+/// A due that came is served by the step that finds it come, and no step before it walks a row:
+/// steps made a millisecond short of the reported due do nothing, and the one past it turns the
+/// rows. The CONTROL is the due the next report gives, which is later again. Turned red by a step
+/// that asks its links' marks alone (`Session::step_asks` without the rows' dues).
+#[test]
+fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let _heard = world.subscribed();
+    let due_ms = world.subject.step();
+    assert!(due_ms > 1 && due_ms != u32::MAX, "CONTROL: {due_ms}");
+    let moves = |ms: u32| {
+        world
+            .clock
+            .0
+            .fetch_add(u64::from(ms) * 1_000, Ordering::SeqCst)
+    };
+    moves(due_ms - 1);
+    let (came, left_ms) = counted(&world.subject, 5);
+    assert_eq!((came, left_ms), ([0; 3], 1), "a millisecond short of it");
+    moves(1);
+    let (came, _) = counted(&world.subject, 1);
+    assert!(came[2] > 0, "the step past it turns no row");
+    world.subject.steps_until_not_due("the due to be served");
+}
+
+/// While a dial the program has not answered is under way, a step gathers no wait and walks no row,
+/// and the one after the program answers takes the link. The CONTROLs are the dial asked and the
+/// link down until then. Turned red by a step that gathers its wait anew for the dial's entry
+/// (`ReaderOwn::dials_named`), and by one that passes the entry over, whose dial is asked only at
+/// its own time, on a clock that stands still here.
+#[test]
+fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
+    const STEPS: usize = 50;
+    const PEER: usize = 1;
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let peer = &world.peers[0];
+    world.net.late.lock().unwrap().0 = true;
+    let link = world
+        .net
+        .far
+        .lock()
+        .unwrap()
+        .keys()
+        .find(|(of, _)| *of == PEER)
+        .map(|(_, link)| *link)
+        .expect("the peer's link");
+    let _ = world.net.transport(PEER).event(link, ProgramEvent::Closed);
+    for _ in 0..STEPS {
+        let _ = peer.step();
+        world.clock.0.fetch_add(REDIAL_MS * 1_000, Ordering::SeqCst);
+        if world.net.late.lock().unwrap().1.is_some() {
+            break;
+        }
+    }
+    let asked = world.net.late.lock().unwrap().1;
+    let (session, link) = asked.expect("CONTROL: the lost link is dialled again");
+    assert_eq!(session, PEER, "CONTROL: by the peer");
+    peer.steps_until_not_due("the dial to be begun");
+    let _ = peer.step();
+    let (came, _) = counted(peer, STEPS);
+    assert_eq!(came, [0; 3], "waits, holds and rows in {STEPS} steps");
+    assert_eq!(peer.engine.faces_up(), 0, "CONTROL: the link is down");
+    assert!(world.net.joins(session, link), "the far end is taken");
+    let _ = world
+        .net
+        .transport(PEER)
+        .event(link, ProgramEvent::Connected);
+    world.settles("the link to come up again", |world| {
+        world.peers[0].engine.faces_up() == 1
+    });
+}
+
+/// Steps of sessions whose build holds the system's sockets and the program's transport as one
+/// type, which only the transport tells of with no call of the system's.
+#[cfg(feature = "link-settings")]
+mod two_stacks {
+    use core::net::{IpAddr, Ipv4Addr};
+
+    use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
+
+    use super::*;
+    use crate::either_links::EitherLinks;
+    use crate::tests::sim::{SimIpLinks, SESSION_HOST};
+    use crate::tests::Stated;
+    use crate::ComposedLinks;
+
+    /// The place every socket of the two stacks fits.
+    type Place = crate::OneOf<<SimIpLinks as ComposedLinks>::Place, crate::app_link::AppSockets>;
+    type Sockets = <SimIpLinks as ComposedLinks>::PlacedIn<Place>;
+    type Program = crate::app_link::AppLinks<crate::LinkCount, Place, SeededEntropy>;
+    type Engine = Session<EitherLinks<Sockets, Program>, SetClock>;
+
+    /// Where the session reported on listens on the world's sockets.
+    const ON_SOCKETS: &str = "tcp/10.0.0.2:7447";
+
+    /// The steps each count is read over.
+    const IDLE_STEPS: usize = 50;
+
+    fn open(sim: &Sim, config: Stated, links: EitherLinks<Sockets, Program>) -> EngineHold<Engine> {
+        use crate::open_source::OpenSource;
+        let storage = crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        };
+        config
+            .open_with(|input| {
+                Session::assemble(
+                    links,
+                    sim.clock(),
+                    sim.entropy(),
+                    input,
+                    SessionPolicy::defaults(),
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            })
+            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
+            .expect("the session opens")
+    }
+
+    fn sockets(sim: &Sim, host: IpAddr) -> Sockets {
+        sim.ip_links::<SeededEntropy>(host).placed_in::<Place>()
+    }
+
+    /// The session reported on: it listens on `at`, for `faces` peers.
+    fn listening(faces: usize, at: &[&str]) -> Stated {
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa0),
+                max_faces: faces + 1,
+                ..config
+            })
+            .listen(at.iter().copied())
+    }
+
+    /// Peer `peer`, which dials the session reported on over the world's sockets.
+    fn dialler(sim: &Sim, peer: u8) -> EngineHold<Engine> {
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9 + peer));
+        let config = client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xd1 + peer),
+                ..config
+            })
+            .dial([ON_SOCKETS]);
+        open(sim, config, EitherLinks::Left(sockets(sim, host)))
+    }
+
+    fn step(engine: &Engine) -> u32 {
+        engine
+            .step_reported(0)
+            .expect("a session the program drives steps")
+            .next_due_ms
+    }
+
+    fn put(engine: &Engine, payload: u8) {
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        engine
+            .publish_on_wire_all(KEY, &WireKey::literal(), &[payload], &remote)
+            .expect("a put the link carries");
+    }
+
+    /// Step `engines`, and `beside`, until `done` holds and none is due at once.
+    fn settles(engines: &[&Engine], beside: Option<&Driven>, what: &str, done: impl Fn() -> bool) {
+        for _ in 0..STEPS {
+            let mut rests = beside.is_none_or(|driven| driven.step() != 0);
+            for engine in engines {
+                rests &= step(engine) != 0;
+            }
+            if rests && done() {
+                return;
+            }
+        }
+        panic!("STALL: {what} never came about");
+    }
+
+    /// What [`IDLE_STEPS`] steps of `engine` with nothing to do came to: the rows its passes
+    /// walked, the reads of the world's streams, the steps that asked its links' stack, and the
+    /// walks of its rows for their dues alone, which a report makes where its step left it none.
+    fn idle(sim: &Sim, engine: &Engine) -> [usize; 4] {
+        let read = || {
+            [
+                engine.takes.face_passes.load(Ordering::SeqCst),
+                sim.stream_reads(),
+                engine.takes.links_asked.load(Ordering::SeqCst),
+                engine.takes.dues_walked.load(Ordering::SeqCst),
+            ]
+        };
+        // The wait that names what the session waits on is gathered, and its links asked, once.
+        for _ in 0..2 {
+            let _ = step(engine);
+        }
+        let before = read();
+        for _ in 0..IDLE_STEPS {
+            let _ = step(engine);
+        }
+        let after = read();
+        core::array::from_fn(|at| after[at] - before[at])
+    }
+
+    /// A step with nothing to do of a session over sockets turns no row, reads no socket and does
+    /// not ask again what the stack cannot tell, whether it dialled or listens, with one link and
+    /// with several. The CONTROL is the put each peer sends after, which the listener's steps read
+    /// off its socket and hand out. Turned red by a stack that cannot tell read as one that holds
+    /// input (`LinkHolds::Untold` read as `LinkHolds::Something` in `Session::step_asks`), whose
+    /// every step reads every socket, by a session that asks at each step (`ReaderOwn::untold`),
+    /// and by a look that leaves the report to read the rows' dues again (`StepRead::left_us`).
+    #[test]
+    fn an_idle_step_over_sockets_turns_no_row_and_reads_no_socket() {
+        for faces in [1_u8, 4] {
+            let sim = Sim::new(SEED);
+            let subject = open(
+                &sim,
+                listening(usize::from(faces), &[ON_SOCKETS]),
+                EitherLinks::Left(sockets(&sim, SESSION_HOST)),
+            );
+            let peers: Vec<_> = (0..faces).map(|peer| dialler(&sim, peer)).collect();
+            let heard = hears(&subject);
+            let all: Vec<&Engine> = core::iter::once(&*subject)
+                .chain(peers.iter().map(|peer| &**peer))
+                .collect();
+            settles(&all, None, "every link to come up", || {
+                subject.faces_up() == usize::from(faces)
+            });
+            for (who, engine) in [("listens", all[0]), ("dialled", all[1])] {
+                assert_eq!(
+                    idle(&sim, engine),
+                    [0; 4],
+                    "{who}, {faces} peers: rows, reads, asks and dues in {IDLE_STEPS} steps"
+                );
+            }
+            let reads = sim.stream_reads();
+            for (peer, engine) in (0..faces).zip(&all[1..]) {
+                put(engine, peer);
+            }
+            settles(&all, None, "CONTROL: each peer's put", || {
+                heard.lock().unwrap().len() == usize::from(faces)
+            });
+            assert!(sim.stream_reads() > reads, "CONTROL: read off the sockets");
+            for engine in all {
+                wz_capi_port::SessionDrive::close(engine);
+            }
+        }
+    }
+
+    /// The listener and `faces` sessions that dial it, none stepped yet, on a listener that holds no
+    /// face more and takes `pending` of them in their handshake at once.
+    fn dialled_at_once(
+        sim: &Sim,
+        faces: u8,
+        pending: usize,
+    ) -> (EngineHold<Engine>, Vec<EngineHold<Engine>>) {
+        let config = listening(usize::from(faces), &[ON_SOCKETS]).with(|config| CoopConfig {
+            max_faces: usize::from(faces),
+            accept_pending: pending,
+            ..config
+        });
+        let subject = open(sim, config, EitherLinks::Left(sockets(sim, SESSION_HOST)));
+        let peers = (0..faces).map(|peer| dialler(sim, peer)).collect();
+        (subject, peers)
+    }
+
+    /// Step the listener and its peers in turn, `pass_ms` between two rounds, until every peer is a
+    /// face of the listener's: the rounds it took, `None` where [`STEPS`] of them did not do.
+    fn rounds_to_attach(
+        sim: &Sim,
+        subject: &Engine,
+        peers: &[EngineHold<Engine>],
+        pass_ms: u64,
+    ) -> Option<usize> {
+        (0..STEPS).find(|_| {
+            let _ = step(subject);
+            for peer in peers {
+                let _ = step(peer);
+            }
+            sim.advance_ms(pass_ms);
+            subject.faces_up() == peers.len() && peers.iter().all(|peer| peer.faces_up() == 1)
+        })
+    }
+
+    /// Every session that dials a listener at the same time becomes a face of it, up to as many as
+    /// it holds, whether it takes one handshake at once, some or all of them, with the clock
+    /// standing still and with time passing between the steps. Turned red by a step that answers
+    /// it has nothing to do while a connection waits on its port (`Session::step_asks`).
+    #[test]
+    fn as_many_as_a_listener_holds_attach_when_they_dial_at_once() {
+        for faces in [2_u8, 9, 10] {
+            for pending in [1, usize::from(faces) / 2, usize::from(faces)] {
+                for pass_ms in [0, 1, 40] {
+                    let sim = Sim::new(SEED);
+                    let (subject, peers) = dialled_at_once(&sim, faces, pending);
+                    let rounds = rounds_to_attach(&sim, &subject, &peers, pass_ms);
+                    assert!(
+                        rounds.is_some(),
+                        "{} of {faces} attached, {pending} handshakes at once, {pass_ms} ms a round",
+                        subject.faces_up()
+                    );
+                    for engine in core::iter::once(&subject).chain(&peers) {
+                        wz_capi_port::SessionDrive::close(&**engine);
+                    }
+                }
+            }
+        }
+    }
+
+    /// From every order in which a listener and two sessions that dial it take their first steps,
+    /// both attach: no order leaves a step of the listener's answering that nothing is to do while
+    /// one is still to attach. Every order of [`FIRST_STEPS`] steps among the three is run, then
+    /// the three in turn. Turned red as
+    /// [`as_many_as_a_listener_holds_attach_when_they_dial_at_once`] is, by the orders that reach
+    /// it.
+    #[test]
+    fn from_every_order_of_the_first_steps_each_that_dials_attaches() {
+        const FIRST_STEPS: u32 = 6;
+        for pending in [1, 2] {
+            for order in 0..3_usize.pow(FIRST_STEPS) {
+                let sim = Sim::new(SEED);
+                let (subject, peers) = dialled_at_once(&sim, 2, pending);
+                let mut left = order;
+                for _ in 0..FIRST_STEPS {
+                    let _ = match left % 3 {
+                        0 => step(&subject),
+                        peer => step(&peers[peer - 1]),
+                    };
+                    left /= 3;
+                }
+                assert!(
+                    rounds_to_attach(&sim, &subject, &peers, 0).is_some(),
+                    "order {order}, {pending} handshakes at once: {} attached",
+                    subject.faces_up()
+                );
+                for engine in core::iter::once(&subject).chain(&peers) {
+                    wz_capi_port::SessionDrive::close(&**engine);
+                }
+            }
+        }
+    }
+
+    /// A session with a link of each stack turns no row and reads no socket at a step with nothing
+    /// to do, and hands out what comes on either. Turned red by a socket's untold answer read as
+    /// input beside a program's link that tells.
+    #[test]
+    fn an_idle_step_over_both_stacks_turns_no_row_and_hands_out_what_either_brings() {
+        let sim = Sim::new(SEED);
+        let net = Arc::new(Net::default());
+        let transport = net.joined_by();
+        let mut statements = LinkStatements::new();
+        statements
+            .state(
+                ON_SOCKETS,
+                LinkSettings::default().with_carrier(LinkCarrier::System),
+            )
+            .expect("a carrier");
+        let config = listening(2, &[AT, ON_SOCKETS]).stating(statements);
+        let program = crate::app_link::AppLinks::new(SessionTransport::new(
+            transport.clone(),
+            &config.limits,
+        ))
+        .counted_by::<crate::LinkCount>()
+        .drawing::<SeededEntropy>()
+        .waited_by_owner()
+        .placed_in::<Place>();
+        let subject = open(
+            &sim,
+            config,
+            EitherLinks::both(sockets(&sim, SESSION_HOST), program),
+        );
+        let near = Driven::open(
+            &net,
+            &sim,
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    ..config
+                })
+                .dial([AT]),
+            SessionPolicy::defaults(),
+            true,
+        );
+        let far = dialler(&sim, 0);
+        let heard = hears(&subject);
+        settles(
+            &[&subject, &far],
+            Some(&near),
+            "both links to come up",
+            || subject.faces_up() == 2,
+        );
+        assert_eq!(
+            idle(&sim, &subject),
+            [0; 4],
+            "rows, reads, asks and dues in {IDLE_STEPS} steps"
+        );
+        near.put(&[1]);
+        settles(&[&subject, &far], Some(&near), "the program's put", || {
+            *heard.lock().unwrap() == [1]
+        });
+        put(&far, 2);
+        settles(&[&subject, &far], Some(&near), "the socket's put", || {
+            *heard.lock().unwrap() == [1, 2]
+        });
+        for engine in [&subject, &far] {
+            wz_capi_port::SessionDrive::close(&**engine);
+        }
+        drop(near);
+        transport.release_drive(this_thread());
+    }
 }
