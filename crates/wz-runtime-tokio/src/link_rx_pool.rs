@@ -102,7 +102,7 @@ pub fn heap_pool() -> Box<crate::session_rx_pool_ap::SessionRxPoolAp> {
         }
         Box::from_raw(raw)
     };
-    // In every build, not only debug: a release build is where a renumbered emit would ship
+    // In every build, not only debug: a release build is where a renumbered emit would pass
     // unseen, and the check is one scan of the slot states, made once when the pool is built.
     assert_eq!(
         pool.free_count(),
