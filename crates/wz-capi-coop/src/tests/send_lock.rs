@@ -829,9 +829,11 @@ mod read_beside_a_put {
     #[test]
     fn two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive() {
         use super::super::sim::IpEngine;
-        use super::super::sim::{beside_the_next_withheld_room, unbound_streams, Sim};
-        use std::cell::Cell;
+        use super::super::sim::{
+            beside_the_next_withheld_room, unbound_streams, Sim, WorldOnThread,
+        };
         use std::net::{IpAddr, Ipv4Addr};
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
         use wz_capi_port::{FilterPlane, SubscriberSink, WireKey};
@@ -955,46 +957,57 @@ mod read_beside_a_put {
             };
             let written = written_beside();
 
-            let stalled = Rc::new(Cell::new(None));
-            let others = Rc::new(Cell::new(None));
-            let (begun, sent) = (Rc::clone(&stalled), Rc::clone(&others));
+            let stalled = Arc::new(Mutex::new(None));
+            let others = Arc::new(AtomicBool::new(false));
+            let (begun, sent) = (Arc::clone(&stalled), Arc::clone(&others));
             let (read_a, read_b) = (a.clone(), b.clone());
+            // On a thread of its own, joined before a's wait goes on, as a program's second thread
+            // puts: b's put waits for its send lock under none of the locks a's put holds.
+            let world = sim.world_net();
             sim.beside_withheld_room(move || {
-                let putting = read_b.clone();
-                beside_the_next_withheld_room(move || {
-                    let reads = [read_a, read_b].map(|session| {
-                        std::thread::spawn(move || {
-                            for _ in 0..STEPS {
-                                SessionDrive::step_once(&*session, 0).expect("the session stands");
-                            }
-                        })
+                let second = std::thread::spawn(move || {
+                    let _world = WorldOnThread::enter(world);
+                    let putting = read_b.clone();
+                    beside_the_next_withheld_room(move || {
+                        let reads = [read_a, read_b].map(|session| {
+                            std::thread::spawn(move || {
+                                for _ in 0..STEPS {
+                                    SessionDrive::step_once(&*session, 0)
+                                        .expect("the session stands");
+                                }
+                            })
+                        });
+                        let deadline = Instant::now() + STALL;
+                        while Instant::now() < deadline
+                            && reads.iter().any(|read| !read.is_finished())
+                        {
+                            std::thread::yield_now();
+                        }
+                        let stood = reads.iter().filter(|read| !read.is_finished()).count();
+                        // The stand-ins are sent the puts too and read nothing while a put
+                        // waits: their streams take the rest once the two reads are judged.
+                        if stood == 0 {
+                            unbound_streams();
+                        }
+                        *begun.lock().unwrap() = Some(stood);
                     });
-                    let deadline = Instant::now() + STALL;
-                    while Instant::now() < deadline && reads.iter().any(|read| !read.is_finished())
-                    {
-                        std::thread::yield_now();
-                    }
-                    let stood = reads.iter().filter(|read| !read.is_finished()).count();
-                    // The stand-ins are sent the puts too and read nothing while a put waits: their
-                    // streams take the rest once the two reads are judged.
-                    if stood == 0 {
-                        unbound_streams();
-                    }
-                    begun.set(Some(stood));
+                    sent.store(put(&putting).is_ok(), Ordering::SeqCst);
                 });
-                sent.set(put(&putting).ok());
+                if let Err(panic) = second.join() {
+                    std::panic::resume_unwind(panic);
+                }
             });
             let from = sim.clock().now_us();
             let made = put(&a);
             let waited_us = sim.clock().now_us() - from;
             assert_eq!(
-            (stalled.get(), waited_us),
+            (*stalled.lock().unwrap(), waited_us),
             (Some(0), 0),
             "the reads that stood behind their session's put, and what the puts waited of their \
              bound (seed {seed:#x})"
         );
             assert!(
-                others.get().is_some() && made.is_ok(),
+                others.load(Ordering::SeqCst) && made.is_ok(),
                 "each put is sent (seed {seed:#x})"
             );
             for _ in 0..STEPS {

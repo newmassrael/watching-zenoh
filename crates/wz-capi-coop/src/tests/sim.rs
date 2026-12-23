@@ -1767,13 +1767,69 @@ pub(crate) fn beside_a_retry_pause() {
     }
 }
 
-/// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once, as
-/// the second thread it stands for: apart from the locks the waiting thread holds, which a lock
-/// of another session it takes comes in no order with.
+/// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
     if let Some(beside) = beside {
-        wz_runtime_coop::sync::RankHeld::apart(beside);
+        beside();
+    }
+}
+
+/// This world's network, handed to a thread a test starts beside a wait
+/// (`WorldOnThread::enter`).
+#[cfg(all(
+    wz_send_lock,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    not(wz_runtime_link_owes)
+))]
+pub(super) struct WorldNet(Net);
+
+/// The world of a thread a test starts beside a wait, made of the network it was handed: the
+/// world's helpers reach that network there. As it drops, on return and on unwind, it lets go of
+/// what was set beside a wait of that thread and never ran, while its world stands, as
+/// `Sim::drop` does on the test's own.
+#[cfg(all(
+    wz_send_lock,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    not(wz_runtime_link_owes)
+))]
+pub(super) struct WorldOnThread;
+
+#[cfg(all(
+    wz_send_lock,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    not(wz_runtime_link_owes)
+))]
+impl WorldOnThread {
+    pub(super) fn enter(net: WorldNet) -> Self {
+        WORLD.with(|world| *world.net.borrow_mut() = Some(net.0));
+        Self
+    }
+}
+
+#[cfg(all(
+    wz_send_lock,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    not(wz_runtime_link_owes)
+))]
+impl Drop for WorldOnThread {
+    fn drop(&mut self) {
+        let left = WORLD.with(|world| {
+            (
+                world.beside.borrow_mut().take(),
+                world.beside_receive.borrow_mut().take(),
+                world.net.borrow_mut().take(),
+            )
+        });
+        drop(left);
     }
 }
 
@@ -4366,6 +4422,19 @@ impl Sim {
     /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         beside_the_next_withheld_room(beside);
+    }
+
+    /// This world's network, for a thread a test starts beside a wait to reach it
+    /// (`WorldOnThread`).
+    #[cfg(all(
+        wz_send_lock,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        not(wz_runtime_link_owes)
+    ))]
+    pub(super) fn world_net(&self) -> WorldNet {
+        WorldNet(self.net.clone())
     }
 
     /// Run `beside` once, on this thread, inside the next pause a put that states an admission
