@@ -225,14 +225,14 @@
           "ratio": 1.4163,
           "row": null,
           "run": "20261212T151641Z (pc5, tree af60188f9b, 5 alternating repetitions of each engine)",
-          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 1 core",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 1 core, each engine's router reading its faces on 1 thread",
           "tokio": 665109.7378856397,
           "unit": "messages/s"
         },
         "core-scaling-2-cores": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 2 cores",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 2 cores, each engine's router reading its faces on 2 threads",
           "row": null,
           "tokio": null,
           "coop": null,
@@ -247,7 +247,7 @@
         "core-scaling-4-cores": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 4 cores",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 4 cores, each engine's router reading its faces on 4 threads",
           "row": null,
           "tokio": null,
           "coop": null,
@@ -262,7 +262,7 @@
         "core-scaling-8-cores": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 8 cores",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 8 cores, each engine's router reading its faces on 8 threads",
           "row": null,
           "tokio": null,
           "coop": null,

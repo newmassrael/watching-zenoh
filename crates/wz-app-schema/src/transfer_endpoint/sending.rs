@@ -10,6 +10,7 @@ use wz_session_core::transfer_procedure::{
     Peer, PeerEvent, PeerState, Sending, SendingEvent, SendingState,
 };
 
+use super::receiving::given_up_by;
 use super::{End, Endpoint, Event, Heard, Node, Outcome, Owed, Receiver, Says, SendRefused, Slots};
 use crate::transfer_message::{
     self, Answered, Class, IdCount, Message, Numbers, OfferResult, PieceSize, Role, To,
@@ -956,6 +957,7 @@ impl<'w> Endpoint<'_, 'w> {
         let mut numbers = message.numbers.of_transfer();
         numbers.set(Role::Sender, self.options.me);
         numbers.set(Role::Receiver, receiver);
+        numbers.set(Role::Initiator, given_up_by(message, receiver));
         self.reply(class, node, numbers, says);
     }
 
