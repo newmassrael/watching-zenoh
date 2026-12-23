@@ -227,9 +227,9 @@ impl<'a> ResponseWriter<'a> {
             },
         };
         if body.payload.is_some_and(|payload| past_u32(payload.len()))
-            || body
-                .timestamp
-                .is_some_and(|stamp| stamp.zid.len() > TIMESTAMP_ZID_MAX)
+            || body.timestamp.is_some_and(|stamp| {
+                stamp.zid.len() > TIMESTAMP_ZID_MAX || !crate::sample::names_a_clock(stamp.zid)
+            })
             || body
                 .encoding
                 .and_then(|encoding| encoding.schema)
@@ -251,7 +251,7 @@ impl ResponseWriter<'_> {
     /// `if let Some(ts_stack) = ext_ts_stack.as_ref() {`)) and the arm it holds, a Reply's Put or
     /// Del or an Err. `LengthOutOfRange`, with nothing laid out, for a field past its protocol
     /// bound: the key's `u16` length, a schema's `u8`, a payload's and an attachment's `u32`, a
-    /// timestamp's identity of more than 16 bytes.
+    /// timestamp's identity of more than 16 bytes, and for a timestamp whose id names no clock.
     ///
     /// The one body of the reply's bytes, for its count, its window and its sink alike: out of
     /// line, so no caller holds a copy of it. Written by hand until the codec writes typed
@@ -606,7 +606,12 @@ mod codec_parts {
 
             #[cfg(feature = "pubsub-timestamp")]
             let stamp_zid: Option<Bytes<'_, 16>> = timestamp
-                .map(|ts| crate::codec_owned::sent(ts.zid))
+                .map(|ts| {
+                    if !crate::sample::names_a_clock(ts.zid) {
+                        return Err(CodecError::LengthOutOfRange);
+                    }
+                    crate::codec_owned::sent(ts.zid)
+                })
                 .transpose()?;
             #[cfg(feature = "pubsub-timestamp")]
             let timestamp = || {
@@ -1009,12 +1014,16 @@ mod tests {
         );
     }
 
-    /// A reply with a field past its protocol bound is refused with `LengthOutOfRange` by the
-    /// direct path and by the codec's encoder alike, and nothing of it reaches the buffer; the
-    /// same reply at the bound is written.
+    /// A reply with a field past its protocol bound, or a timestamp whose id names no clock, is
+    /// refused with `LengthOutOfRange` by the direct path and by the codec's encoder alike, and
+    /// nothing of it reaches the buffer; the same reply at the bound is written.
     #[test]
     fn a_reply_past_a_protocol_bound_is_refused_by_both_paths() {
-        fn refused(keyexpr: &str, encoding: Option<EncodingParts<'_>>) -> Option<CodecError> {
+        fn refused(
+            keyexpr: &str,
+            encoding: Option<EncodingParts<'_>>,
+            timestamp: Option<TimestampParts<'_>>,
+        ) -> Option<CodecError> {
             let parts = ReplyParts {
                 rid: 1,
                 keyexpr,
@@ -1025,7 +1034,7 @@ mod tests {
                 kind: PartsKind::Reply {
                     body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
                     encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
-                    timestamp: None,
+                    timestamp,
                     attachment: None,
                     source_info: None,
                 },
@@ -1046,7 +1055,19 @@ mod tests {
             direct
         }
         let past_key = "k".repeat(usize::from(u16::MAX) + 1);
-        assert_eq!(refused(&past_key, None), Some(CodecError::LengthOutOfRange));
+        assert_eq!(
+            refused(&past_key, None, None),
+            Some(CodecError::LengthOutOfRange)
+        );
+        #[cfg(feature = "pubsub-timestamp")]
+        for len in [0, 1, 15, 16] {
+            let zid = &[0; 16][..len];
+            assert_eq!(
+                refused("demo/a", None, Some(TimestampParts { time: 1, zid })),
+                Some(CodecError::LengthOutOfRange),
+                "a timestamp whose id names no clock: {zid:?}"
+            );
+        }
         #[cfg(feature = "pubsub-encoding")]
         {
             let past_schema = alloc::vec![b's'; usize::from(u8::MAX) + 1];
@@ -1055,7 +1076,7 @@ mod tests {
                 schema: Some(past_schema.as_slice()),
             };
             assert_eq!(
-                refused("demo/a", Some(encoding)),
+                refused("demo/a", Some(encoding), None),
                 Some(CodecError::LengthOutOfRange)
             );
         }

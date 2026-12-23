@@ -21303,6 +21303,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Ok(());
         }
+        // Refused before anything of it is sent, as zenoh-pico's reply fails in its encoding and
+        // answers the failed send
+        // (`vendor/zenoh-pico/src/net/primitives.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_TX_FAILED);`).
+        if parts.stamped_by_no_clock() {
+            return Err(ReplyError::UnnamedClock);
+        }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
         // dropped and counted once it holds another, whose peer never asked it.
