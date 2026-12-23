@@ -3177,7 +3177,7 @@ mod asked {
     /// the other member's reply and Final, sent on the same group and first (the addressed member
     /// answers late), are dropped. The CONTROLs are the same get with no fallback, which asks
     /// nobody, and a get addressed to no node, which both members answer. Turned red by a fallback
-    /// leg not narrowed to its node (`Session::ask_legs`, `admit_answers_only_of`), by a reply
+    /// leg not narrowed to its node (`Session::issue_order`, `admit_answers_only_of`), by a reply
     /// or a Final admitted without the member it came from (`DirectSink::sender`), or by a group
     /// asked that does not hold the node (`GroupFace::holds_member`).
     #[cfg(feature = "get-to-peer")]
@@ -3402,7 +3402,7 @@ mod asked {
     /// returns, and the member is asked nothing. The CONTROL is a get of no token asked after it,
     /// which the member answers. Turned red by an issue that asks the group after the cancel (the
     /// member counts a query), or that reads the ended row as a want of room (the settle of
-    /// `Session::ask_legs`'s groups; the call answers `GroupsPastBound`). Run under each seed of
+    /// `Session::issue_order`'s groups; the call answers `GroupsPastBound`). Run under each seed of
     /// `SEEDS`, both members stepped by the test's turns.
     #[cfg(all(feature = "std", feature = "local-queryable"))]
     #[test]
@@ -3497,7 +3497,7 @@ mod asked {
     /// A get's leg to a group holds the group row's send place, as a put's leg does, before it
     /// takes the session and writes the query, and the get is answered as before. Turned red by a
     /// leg written through the join's stage with the row's place not held
-    /// (`Session::ask_legs`). Run under each seed of `SEEDS`, both members stepped by the
+    /// (`Session::issue_order`). Run under each seed of `SEEDS`, both members stepped by the
     /// test's turns.
     #[test]
     fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {
@@ -3531,7 +3531,7 @@ mod asked {
     /// groups were asked (`registry::ISSUE_PLACE`), the member is asked, and its reply and Final
     /// end the get. The CONTROL is the hand-out, which runs inside the issue. Turned red by an
     /// issue whose first hold leaves the row owed nothing before its group is asked
-    /// (`Session::ask_legs`): the hand-out retires the get, the group is asked of no row, and the
+    /// (`Session::issue_order`): the hand-out retires the get, the group is asked of no row, and the
     /// get ends with no reply. Run under each seed of `SEEDS`, both members stepped by the test's
     /// turns.
     #[cfg(feature = "std")]
@@ -3578,7 +3578,7 @@ mod asked {
 
     /// A get of the group whose member leaves between the issue's first hold, of a group of two
     /// members, and the group's write, is owed the Final of the member left alone: the members are
-    /// counted in the hold that writes to them (`Session::ask_legs`), so the get ends with that
+    /// counted in the hold that writes to them (`Session::issue_order`), so the get ends with that
     /// member's answer and Final, long before its deadline. The CONTROL is the leave, which the
     /// asker heard inside the issue. Turned red by Finals counted in the first hold: the get waits
     /// for the gone member's Final until its deadline, past the test's wait.
@@ -3638,7 +3638,7 @@ mod asked {
 
     /// A get of the group a member joins between the issue's first hold, of a group of one member,
     /// and the group's write, is owed the Finals of both: the members are counted in the hold that
-    /// writes to them (`Session::ask_legs`), so the get stands until the joined member's answer and
+    /// writes to them (`Session::issue_order`), so the get stands until the joined member's answer and
     /// Final come, in every order the three members are stepped. Where the other member, which has
     /// no queryable for the key and owes its Final alone, and the asker are stepped ahead of the
     /// joined one, a get owed the first count alone has ended by the joined member's answer, and
@@ -5308,6 +5308,128 @@ mod cut {
 
     /// How long a test's socket stays full under a put that waits for it.
     const FULL_FOR: Duration = Duration::from_millis(100);
+
+    /// A reply a member's queryable makes while its group's socket is full and the group's link has
+    /// no room left to keep it is refused to the queryable in its call (`ReplyError::NoRoom`), as
+    /// a link's is, and the query's Final still leaves once the socket takes datagrams again: the
+    /// get hears every reply answered `Ok`, which the link kept, and none refused. The CONTROL is
+    /// a reply made with room, answered `Ok` and heard. Turned red by a group's reply answered
+    /// `Ok` though it was dropped (`GroupPush::reply`).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_reply_the_groups_socket_has_no_room_for_is_refused_to_its_queryable() {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::{AnswerParts, ReplyError};
+        use wz_session_core::reply_sink::ReplyRef;
+
+        /// What a get heard, its callback gone once the get is over.
+        type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        // The datagram its full socket refuses is held for it, so a reply answered `Ok` leaves.
+        let second = GatedMember::open(&network, 2, MulticastSendHold::On);
+        SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
+        let answers: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = Arc::clone(&answers);
+        second
+            .engine
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&second.engine, move |query, out| {
+                        // Past what the link keeps of a full socket: a batch of 2,048 B.
+                        let replies = if query.keyexpr.ends_with("full") {
+                            64
+                        } else {
+                            1
+                        };
+                        for at in 0..replies {
+                            let payload = [at; 512];
+                            let answered = out.send(AnswerParts::put(&payload));
+                            let refused = answered.is_err();
+                            into.lock().unwrap().push(answered);
+                            if refused {
+                                break;
+                            }
+                        }
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        until_members_know_each_other(&first, &second.engine);
+        let ask = |keyexpr: &str| {
+            let heard = Heard::default();
+            let into = Arc::clone(&heard);
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            // Past every wait below, so only the Final ends the get.
+            opts.timeout_ms = 60_000;
+            let issued = first.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    keyexpr,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(opts.ask()),
+                ),
+                None,
+                ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                    into.lock().unwrap().push(view.payload.to_vec());
+                }),
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            heard
+        };
+
+        let heard = ask("demo/group/room");
+        eventually("the get with room to end", || {
+            Arc::strong_count(&heard) == 1
+        });
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [[0u8; 512].to_vec()],
+            "CONTROL: heard"
+        );
+        assert_eq!(
+            *answers.lock().unwrap(),
+            [Ok(())],
+            "CONTROL: a reply with room"
+        );
+
+        answers.lock().unwrap().clear();
+        second.full.store(true, Ordering::SeqCst);
+        let heard = ask("demo/group/full");
+        eventually("the queryable to be refused a reply", || {
+            answers.lock().unwrap().last().is_some_and(Result::is_err)
+        });
+        let answered = std::mem::take(&mut *answers.lock().unwrap());
+        let (refused, went) = answered.split_last().expect("one answer at least");
+        assert_eq!(
+            *refused,
+            Err(ReplyError::NoRoom),
+            "after {} answered",
+            went.len()
+        );
+        assert!(went.iter().all(Result::is_ok), "{answered:?}");
+        second.writable();
+        eventually("the get to end by its Final", || {
+            Arc::strong_count(&heard) == 1
+        });
+        let kept: Vec<Vec<u8>> = (0..went.len()).map(|at| [at as u8; 512].to_vec()).collect();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            kept,
+            "every reply answered Ok, and none refused, was heard"
+        );
+        SessionDrive::close(&*second.engine);
+        SessionDrive::close(&*first);
+    }
 
     /// A group's Requests are never kept for room, so where its socket has no room for the Final of
     /// a Request refused for want of a row, the Final waits in the group's row, and a Request

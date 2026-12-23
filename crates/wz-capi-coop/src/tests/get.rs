@@ -330,7 +330,7 @@ fn a_get_is_answered_and_ends_with_its_final() {
 /// A get's consolidation goes out in the numbering the session's `consolidation-numbering`
 /// states: `Latest` is 3 in zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is.
 /// The CONTROL is zenoh's byte. Turned red by an engine that writes a get's consolidation in one
-/// numbering whatever its policy states (the form `ask_legs` in `engine.rs` writes in).
+/// numbering whatever its policy states (the form `issue_order` in `engine.rs` writes in).
 #[test]
 fn a_gets_consolidation_goes_out_in_the_sessions_numbering() {
     use wz_session_core::policy::{ConsolidationNumbering, SessionPolicy};
@@ -1312,7 +1312,7 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
 /// One token cancels each get registered on it, each link naming its own get's row, and no get of
 /// another token: two gets under one token both end with its cancel, and a third under another
 /// token stands until that token's. The CONTROL is the third get, open after the first cancel.
-/// Turned red by a link that names a row other than its own get's (`Session::ask_legs`),
+/// Turned red by a link that names a row other than its own get's (`Session::issue_order`),
 /// which leaves one of the token's gets open or ends the other token's.
 #[test]
 fn a_token_ends_each_get_its_fans_name_and_no_other() {
@@ -1346,7 +1346,7 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
 /// One token reaches the gets of two sessions, each link naming its get by its own session: the
 /// cancel ends both gets, which lie in the same row of their sessions' tables. The CONTROL is a
 /// get of the second session under no token, open after the cancel. Turned red by a link that
-/// names a session other than the one its get was asked of (`Session::ask_legs`), which leaves
+/// names a session other than the one its get was asked of (`Session::issue_order`), which leaves
 /// one of the two gets open.
 #[test]
 fn a_token_over_two_sessions_ends_the_get_of_each() {
@@ -1685,7 +1685,7 @@ fn the_close_ends_every_owners_gets_once() {
 /// refused under the hold every get begins in. The CONTROL is the get asked before the mark,
 /// standing. Turned red by a reading of what the session owes that passes over a standing get
 /// (`Session::owes_the_program`), or a get that reads the mark only before its hold
-/// (`Session::ask_legs`).
+/// (`Session::issue_order`).
 #[test]
 fn a_close_that_waits_for_the_gets_closes_once_none_stands() {
     each_seed(|seed| {
@@ -2290,7 +2290,7 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 /// the get answered and the issue hands out what its holds ended between that hold and the call's
 /// return (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued on the whole
 /// link and open; the link's writer is lost after it (`Sim::lose_writes_to`). Turned red by a refusal not marked in the hold whose forget ended the get
-/// (`refuse_get_in` in `Session::ask_legs`'s walk of the links, or in its hold of the legs
+/// (`refuse_get_in` in `Session::issue_order`'s walk of the links, or in its hold of the legs
 /// no link took): the hand-out tells the get answered.
 #[test]
 fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_between() {
@@ -2331,7 +2331,7 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
 /// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued on the whole link and
 /// open; the link's writer is lost after it (`Sim::lose_writes_to`). Turned red by
 /// the asker's end after the groups' walk not refusing a get the call answers an error for
-/// (`Session::ask_legs`): the hand-out tells the get answered.
+/// (`Session::issue_order`): the hand-out tells the get answered.
 #[cfg(feature = "group")]
 #[test]
 fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
@@ -2368,7 +2368,7 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
 /// (`Takes::hands_out_mid_issue`) stands through them while its leg is owed: the call
 /// answers one leg, the get is open at its return, and the stand-in's reply and Final end it
 /// later. The CONTROL is the hand-out itself, which runs inside the issue. Turned red by an issue
-/// that ends its row in a hold where a leg is still owed (`Session::ask_legs`, the row's end read
+/// that ends its row in a hold where a leg is still owed (`Session::issue_order`, the row's end read
 /// before the plan's legs are owed): the hand-out retires the get before its answer comes.
 #[cfg(feature = "std")]
 #[test]
@@ -2410,7 +2410,7 @@ fn a_get_handed_out_between_its_issues_holds_stands_while_its_leg_is_owed() {
 /// ends that leg, as a get of no token is: its callback is told it was refused and handed nothing.
 /// The CONTROL is the first get, issued on the whole link and open; the link's writer is lost
 /// after it (`Sim::lose_writes_to`). Turned red by a refusal not marked in the hold whose forget
-/// ended the get (`refuse_get_in` in `Session::ask_legs`): the hand-out after it
+/// ended the get (`refuse_get_in` in `Session::issue_order`): the hand-out after it
 /// tells the get answered.
 #[test]
 fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
@@ -2852,8 +2852,8 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
 /// refused is told it was refused, its refusal being the call's answer. The CONTROLs are the get
 /// that asked nobody, answered `Ok(0)`, and the refused get's callback, dropped in the call all
 /// the same. Turned red by the issue dropping a callback its cancelled token never let stand
-/// without noting it (`Session::ask_legs`), by a get that reached nobody let go of with no
-/// end noted (`Session::ask_legs`), or by a refusal told as an end the get never had.
+/// without noting it (`Session::issue_order`), by a get that reached nobody let go of with no
+/// end noted (`Session::issue_order`), or by a refusal told as an end the get never had.
 #[test]
 fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_refused() {
     each_seed(|seed| {

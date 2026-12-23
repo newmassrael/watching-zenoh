@@ -95,7 +95,8 @@ use super::direct::PlaceKey;
 use wz_session_core::face::{member_link_kind, EndpointId, FaceLinkRow};
 #[cfg(feature = "connectivity")]
 use wz_session_core::face_plane::FaceReports;
-use wz_session_core::session_init_params::{SessionInitParams, TxQueueConf};
+use wz_session_core::placed::{ValuePlace, ValueWritten};
+use wz_session_core::session_init_params::{CookieKey, SessionInitParams, TxQueueConf};
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_mcu::group_drive::ReplyOffer;
 #[cfg(feature = "query")]
@@ -1661,6 +1662,57 @@ pub(super) struct GroupFace<
     sent: Cell<wz_session_core::stats::TransportStatsReport>,
 }
 
+/// What a join's link's parameters hold apart from a link's of the session: the width, batch,
+/// lease and waits its JOIN states, the origin its endpoint states, and its own cookie key. Written
+/// over a link's parameters where the join's kernel lies ([`Self::write`]), so the join's frames
+/// hold these alone, never the whole of the parameters.
+pub(super) struct JoinParams {
+    /// The origin its conduits start at, where its endpoint states it.
+    #[cfg(feature = "link-settings")]
+    initial_sn: u64,
+    seq_num_res: wz_session_core::policy::SnResolution,
+    batch_size: u16,
+    lease_ms: u64,
+    tx_queue: TxQueueConf,
+    key: CookieKey,
+}
+
+impl JoinParams {
+    /// The join's parameters, written at `place`, its kernel's: a link's of `engine`'s session
+    /// with these over them.
+    #[inline(always)]
+    pub(super) fn write<'p, L, C, Abi>(
+        self,
+        engine: &super::EngineHalf<L, C, Abi>,
+        place: ValuePlace<'p, SessionInitParams>,
+    ) -> ValueWritten<'p, SessionInitParams>
+    where
+        L: super::CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    {
+        let Self {
+            #[cfg(feature = "link-settings")]
+            initial_sn,
+            seq_num_res,
+            batch_size,
+            lease_ms,
+            tx_queue,
+            key,
+        } = self;
+        let mut params = engine.link_params(key, place);
+        #[cfg(feature = "link-settings")]
+        {
+            params.initial_sn = initial_sn;
+        }
+        params.seq_num_res = seq_num_res;
+        params.batch_size = batch_size;
+        params.lease_ms = lease_ms;
+        params.tx_queue = tx_queue;
+        params
+    }
+}
+
 /// A group's face: made over the column of its join, and each of its members' rows.
 pub(super) trait GroupFaces<
     L: super::CoopLinks + 'static,
@@ -1703,7 +1755,7 @@ pub(super) trait GroupFaces<
             &mut super::EngineState<L, C, Abi>,
             SlotRef<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
             super::GroupOf<L>,
-            SessionInitParams,
+            JoinParams,
         ) -> Result<super::LinkHandle<C, super::SinkOf<L>>, LinkOpenError>,
     ) -> Result<(), super::TransportRefusal>
     where
@@ -1755,7 +1807,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             &mut super::EngineState<L, C, Abi>,
             SlotRef<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
             super::GroupOf<L>,
-            SessionInitParams,
+            JoinParams,
         ) -> Result<super::LinkHandle<C, super::SinkOf<L>>, LinkOpenError>,
     ) -> Result<(), super::TransportRefusal>
     where
@@ -1817,10 +1869,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         #[cfg(feature = "queryable")]
         let generation = self.plane.next_generation();
         // The group's link runs on the parameters a link of the session does, of the width, batch,
-        // lease and waits its JOIN states. A group's message past its wait is dropped alone, as
-        // zenoh-pico's group send drops one.
-        let session = SessionInitParams {
-            // The origin its conduits start at, where its endpoint states it.
+        // lease and waits its JOIN states, written where its kernel lies (`JoinParams::write`). A
+        // group's message past its wait is dropped alone, as zenoh-pico's group send drops one.
+        let session = JoinParams {
             #[cfg(feature = "link-settings")]
             initial_sn: plan.stated().initial_sn().unwrap_or_default(),
             seq_num_res: wz_session_core::policy::SnResolution::from_wire_code(params.seq_num_res),
@@ -1830,7 +1881,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 expiry_keeps_session: true,
                 ..params.tx_queue
             },
-            ..self.engine.link_params()?
+            key: self.engine.link_key()?,
         };
         let transport = halves.transport;
         let receive = halves.receive;
@@ -2942,14 +2993,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Offer `message`, a reply lent for the call, at once, with no wait for the socket.
     fn offer(&self, message: &OutboundMessage<'_>) -> ReplyOffer {
-        match self.send(message, true) {
-            // One sent on a link that went is lost with it, as what is sent after it is.
-            PushOutcome::Pushed | PushOutcome::Lost => ReplyOffer::Taken,
-            PushOutcome::Refused(_) => ReplyOffer::Unwritten,
-            PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
-                ReplyOffer::Refused
-            }
-        }
+        reply_offer(self.send(message, true))
     }
 
     /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
@@ -2961,6 +3005,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             wz_capi_port::BatchStep::Flush => self.actions.batch_flush(),
             wz_capi_port::BatchStep::Stop => self.actions.batch_stop(),
         };
+    }
+}
+
+/// What became of a reply whose send was `sent`.
+fn reply_offer(sent: PushOutcome) -> ReplyOffer {
+    match sent {
+        // One sent on a link that went is lost with it, as what is sent after it is.
+        PushOutcome::Pushed | PushOutcome::Lost => ReplyOffer::Taken,
+        PushOutcome::Refused(_) => ReplyOffer::Unwritten,
+        PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
+            ReplyOffer::Refused
+        }
     }
 }
 
@@ -3047,15 +3103,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Send one reply to a member's query, its `parts` lent for the call, at once: dropped and
     /// counted where the socket has no room for it, and answered by the Err in its place where its
-    /// own bytes cannot be written (`MulticastReplySink`).
+    /// own bytes cannot be written (`MulticastReplySink`). Whether what was written went: not where
+    /// it was dropped, lost with the link, or nothing could be written, which its caller is
+    /// refused, as a link's reply is
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
     #[cfg(feature = "queryable")]
-    pub(super) fn reply(&self, parts: &ReplyParts<'_>) {
-        MulticastReplySink::new(
-            StageReplies(self),
+    pub(super) fn reply(&self, parts: &ReplyParts<'_>) -> bool {
+        let sink = MulticastReplySink::new(
+            StageReplies::of(self),
             self.actions.declare_form(),
             wz_session_core::policy::ErrForm::of(&self.actions.params.policy),
-        )
-        .send_reply_parts(*parts);
+        );
+        sink.send_reply_parts(*parts);
+        sink.queue().1.get()
     }
 
     /// Offer the Final of the query `rid`, of `qos`, at once: whether it is over, taken by the
@@ -3075,12 +3135,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         };
         #[cfg(wz_owes_answers)]
         {
-            StageReplies(self).offer(last) != ReplyOffer::Refused
+            StageReplies::of(self).offer(last) != ReplyOffer::Refused
         }
         // No row keeps it: sent as a reply is, dropped and counted where one is.
         #[cfg(not(wz_owes_answers))]
         {
-            let _ = StageReplies(self).enqueue_reply(last);
+            let _ = StageReplies::of(self).enqueue_reply(last);
             true
         }
     }
@@ -3090,8 +3150,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 /// once (`GroupTx::offer`). A member's answer (`replay::answer_member`) counts a
 /// refusal nowhere, as the answer it stops is owed whole; a query's answer and a reply of the
 /// group's session count it as the replies' drop (`MulticastReplyEnqueue`). A query's reply the
-/// wire cannot carry is answered by the Err in its place (`MulticastReplySink`).
-struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(&'t GroupTx<K, C>);
+/// wire cannot carry is answered by the Err in its place (`MulticastReplySink`). Beside it, whether
+/// the last reply offered went (`GroupTx::reply`).
+struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(&'t GroupTx<K, C>, Cell<bool>);
+
+impl<'t, K: ?Sized + DynSink, C: ClockSource> StageReplies<'t, K, C> {
+    fn of(tx: &'t GroupTx<K, C>) -> Self {
+        Self(tx, Cell::new(true))
+    }
+}
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
     // Out of line: the one body that encodes every kind of reply onto the group, whichever door
@@ -3109,9 +3176,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
                 Some(true) => {}
             }
         }
-        reply
-            .encoded(|message| self.0.offer(message))
-            .unwrap_or(ReplyOffer::Unwritten)
+        let sent = reply.encoded(|message| self.0.send(message, true));
+        self.1.set(matches!(sent, Some(PushOutcome::Pushed)));
+        sent.map_or(ReplyOffer::Unwritten, reply_offer)
     }
 }
 
@@ -3852,7 +3919,7 @@ impl<
                 ask,
                 &mut AnswerProgress::start(tables),
                 self.slot.row().facts().answering,
-                MemberReplies::new(&|reply| StageReplies(tx).offer(reply)),
+                MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
             );
             return;
         }
@@ -3980,7 +4047,7 @@ impl<
             &ask,
             progress,
             self.slot.row().facts().answering,
-            MemberReplies::new(&|reply| StageReplies(tx).offer(reply)),
+            MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
         );
         // Without `group-answer-resume` an answer put off to its frame's end is written there
         // once, and stops at the reply the socket refused as one written at once does.

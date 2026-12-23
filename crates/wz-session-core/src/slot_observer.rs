@@ -3517,13 +3517,14 @@ mod tests {
     /// A Declare's own entry answers whether it moved what the session reads the peer's
     /// declarations for (`Told::moves`): a subscriber on a key none of the session's write filters
     /// meets moves nothing, nor does its undeclaration; one on a key a publisher's filter meets
-    /// moves it, as does its undeclaration; and so do a key's declaration, which no plane takes as
-    /// its kind's, and the first record that tells the peer answers Interests, whatever its key.
+    /// moves it, as does its undeclaration; a key's own declaration and undeclaration move nothing,
+    /// though a filter meets the key; and the first record that tells the peer answers Interests
+    /// moves it, whatever it declares.
     /// The CONTROL is the subscriber on a key the filter meets. Turned red by an entry that answers
     /// a move whatever key it read, tables that read every key as met
     /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
     /// (`SessionTables::filter_moves`), or a declaration naming a key of our own space handed none
-    /// of it (`LentDeclare::names_own_space`).
+    /// of it (`LentDeclare::names_own_space`), or a key's record read as one that may move a row.
     #[cfg(feature = "rx-control")]
     #[test]
     fn a_declares_own_entry_moves_the_filters_only_where_its_key_meets_one() {
@@ -3531,6 +3532,7 @@ mod tests {
         use wz_codecs::decl_kexpr::DeclKexprView;
         use wz_codecs::decl_subscriber::DeclSubscriberView;
         use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+        use wz_codecs::undecl_kexpr::UndeclKexprView;
         use wz_codecs::undecl_subscriber::UndeclSubscriberView;
         use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
         use wz_codecs::wireexpr_local::WireexprLocalView;
@@ -3602,17 +3604,27 @@ mod tests {
             moves(&mut observer, undeclare(2), None),
             "the met one's undeclaration moves it"
         );
-        let kexpr = DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
+        let kexpr = |id| {
+            DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
+                id,
+                keyexpr: key("topic/a"),
+                ..Default::default()
+            })
+        };
+        assert!(
+            !moves(&mut observer, kexpr(9), None),
+            "a key's declaration moves no row, though a filter meets the key"
+        );
+        let unkexpr = DeclareViewVariant::CodecZenohUndeclKexpr(UndeclKexprView {
             id: 9,
-            keyexpr: key("other/k"),
             ..Default::default()
         });
         assert!(
-            moves(&mut observer, kexpr, None),
-            "a key's declaration is no plane's kind"
+            !moves(&mut observer, unkexpr, None),
+            "nor does its undeclaration"
         );
         assert!(
-            moves(&mut observer, subscriber(3, "other/c"), Some(5)),
+            moves(&mut observer, kexpr(10), Some(5)),
             "the first record that tells the peer answers Interests"
         );
         assert!(

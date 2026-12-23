@@ -41,9 +41,9 @@ use wz_session_core::shared_key_ids::LinkKeyForms;
 ))]
 use wz_session_core::transport_mode::SessionOffer;
 
+use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
-use super::{LinkCalls, RecordsPlace, RecordsWritten};
 use crate::dial::BegunDial;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
@@ -72,6 +72,7 @@ use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::runtime_cell::WordCell;
@@ -500,12 +501,30 @@ pub struct RowLend<'g, T: TransportFaces> {
     pub gate: &'g RowGate<DueWordOf<T>>,
 }
 
-/// Write at `at` the actions of a link over the transport of `T` that send through `place`,
-/// opened with `params` on `clock` in the namespace `made_in`, and beside them the two halves they
-/// hold, the link's due kept in its owner's row where `due` lends one.
+/// The place of the parameters of the kernel of the session a row lends at `session`
+/// ([`RowLend::session`]), zeroed: the making of the row's link writes them there, as its one
+/// value of them, and its statements over them where they lie; the kernel is made around them
+/// ([`TransportState::place_actions`]).
 ///
 /// # Safety
-/// `at` is the place of a whole [`RowSession`], aligned and holding nothing, which stays where
+/// `session` is the place of a whole [`RowSession`] that holds nothing, which nothing else reaches
+/// for `'p`.
+#[inline(always)]
+pub unsafe fn kernel_params<'p, T: TransportFaces>(
+    session: NonNull<RowSessionOf<T>>,
+) -> ValuePlace<'p, SessionInitParams> {
+    // SAFETY: the caller's contract; the kernel is a field of the session's place.
+    unsafe { SessionCore::params_place(core::ptr::addr_of_mut!((*session.as_ptr()).kernel)) }
+}
+
+/// Write at `at` the actions of a link over the transport of `T` that send through `place`,
+/// opened with `params` on `clock` in the namespace `made_in`, and beside them the two halves they
+/// hold, the link's due kept in its owner's row where `due` lends one. The parameters lie in the
+/// kernel's place already ([`kernel_params`]), which holds them from here.
+///
+/// # Safety
+/// `at` is the place of a whole [`RowSession`], aligned and holding nothing but `params`, written
+/// in its kernel ([`kernel_params`]), which stays where
 /// it lies and whose values are dropped only once every handle on the actions is let go of: the
 /// halves are written whole before the handles on them are made, the handles are kept by the
 /// actions alone, and the place neither moves nor drops the halves while a handle on the actions
@@ -515,7 +534,7 @@ pub struct RowLend<'g, T: TransportFaces> {
 unsafe fn write_actions<T: TransportFaces>(
     at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
-    (params, made_in): (SessionInitParams, MadeIn),
+    (params, made_in): (ValueWritten<'_, SessionInitParams>, MadeIn),
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
@@ -694,7 +713,7 @@ struct WireBuilt<'r, T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLin
     fields: LinkFields<T, LinkOf<T>>,
     // Before the session and the link's hold, so a refused making drops the records' handle on
     // the actions first.
-    records: RecordsWritten<'r, K::Dispatch>,
+    records: ValueWritten<'r, K::Dispatch>,
     session: K::Session,
     input_wait: Option<WaitOn>,
     room_wait: Option<WaitOn>,
@@ -771,7 +790,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn place_actions(
         &self,
         sink: PlacedOf<T>,
-        (params, made_in): (SessionInitParams, MadeIn),
+        (params, made_in): (ValueWritten<'_, SessionInitParams>, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
@@ -1091,8 +1110,9 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// The session of the link `opened` as face `face`, in `role`, dialled to or taken on
-    /// `endpoint` and opened with `params`, the caller's one value of them, moved down to the link's
-    /// actions with the endpoint's statements written over it, built in `place`, which its owner holds
+    /// `endpoint` and opened with `params`, the caller's one value of them, written in the kernel's
+    /// place of the owner's row ([`kernel_params`]) with the endpoint's statements written over it
+    /// there, built in `place`, which its owner holds
     /// and steps itself ([`Self::place_link`]): its actions placed with their
     /// halves in the owner's row and its pump behind the gates the session puts it behind
     /// (`calls`). What the session's tables keep of the link is the session's to do
@@ -1109,9 +1129,9 @@ impl<T: TransportFaces> TransportState<T> {
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
-        params: SessionInitParams,
+        params: ValueWritten<'_, SessionInitParams>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        (place, records): (PumpPlace<'p, T>, RecordsPlace<'r, K::Dispatch>),
+        (place, records): (PumpPlace<'p, T>, ValuePlace<'r, K::Dispatch>),
     ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>
     where
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
@@ -1165,12 +1185,12 @@ impl<T: TransportFaces> TransportState<T> {
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
-        params: SessionInitParams,
+        params: ValueWritten<'_, SessionInitParams>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         (row, written, records): (
             RowLend<'_, T>,
             &mut RowWritten<T>,
-            RecordsPlace<'r, K::Dispatch>,
+            ValuePlace<'r, K::Dispatch>,
         ),
     ) -> Result<WireBuilt<'r, T, K>, TransportRefusal> {
         let OpenedAs {
@@ -1227,8 +1247,8 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-times")]
         let no_progress_us = stated.no_progress_us();
         // The endpoint's statements and the session's offer are written over the parameters where
-        // they lie, the caller's one value of them moved down to the link's actions, so no second
-        // value of them is made here.
+        // they lie, in the kernel's place of the owner's row ([`kernel_params`]), so no value of
+        // them is made here.
         #[cfg(any(feature = "link-settings", feature = "handshake-offer"))]
         let mut params = params;
         #[cfg(feature = "link-settings")]
