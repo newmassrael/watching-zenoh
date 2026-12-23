@@ -11781,16 +11781,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_joins_apart, wz_in_place))]
         let mut parting_send = None;
         #[cfg(wz_joins_apart)]
-        let Some(mut held) = self.lock_parting(
+        let Ok(mut held) = self.lock_parting(
             face,
             &mut placing,
             &mut joined_to,
             #[cfg(wz_in_place)]
             &mut parting_send,
-            || Some(self.lock_called()),
-        ) else {
-            unreachable!("the session's lock is taken whatever the session's state")
-        };
+            || Ok::<_, core::convert::Infallible>(self.lock_called()),
+        );
         #[cfg(not(wz_joins_apart))]
         let mut held = self.lock_called();
         let core = &mut held.0;
@@ -13056,14 +13054,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_joins_apart, wz_in_place))]
         let mut parting_send = None;
         #[cfg(wz_joins_apart)]
-        let mut held = self.lock_parting(
-            face,
-            &mut placing,
-            &mut joined_to,
-            #[cfg(wz_in_place)]
-            &mut parting_send,
-            || self.live(),
-        )?;
+        let mut held = self
+            .lock_parting(
+                face,
+                &mut placing,
+                &mut joined_to,
+                #[cfg(wz_in_place)]
+                &mut parting_send,
+                || self.live().ok_or(SessionClosed),
+            )
+            .ok()?;
         #[cfg(not(wz_joins_apart))]
         let mut held = self.live()?;
         let core = &mut held.0;
@@ -15061,17 +15061,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read again under the lock, as another read's look may have joined a link to the face since:
     /// a reading that asks a place not held lets go of the lock and takes the place first. Where
     /// every send ends in its call the session's send lock is taken before the place, in `send`
-    /// (`Self::hold_parting`). A look of a row with no joined link takes nothing more. `None`
-    /// where `lock` is.
+    /// (`Self::hold_parting`). A look of a row with no joined link takes nothing more. Fails as
+    /// `lock` does.
     #[cfg(wz_joins_apart)]
-    fn lock_parting<'p, H>(
+    fn lock_parting<'p, H, E>(
         &'p self,
         face: &'p DirectFace<L, C, Abi>,
         placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
         joined_to: &mut Option<JoinedHold<'p, L, C, Abi>>,
         #[cfg(wz_in_place)] send: &mut Option<super::SendHeld<'p>>,
-        mut lock: impl FnMut() -> Option<H>,
-    ) -> Option<H> {
+        mut lock: impl FnMut() -> Result<H, E>,
+    ) -> Result<H, E> {
         loop {
             self.hold_parting(
                 face,
@@ -15082,7 +15082,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             let held = lock()?;
             if Self::parting_held(face, placing.as_ref(), joined_to.as_ref()) {
-                return Some(held);
+                return Ok(held);
             }
             drop(held);
             #[cfg(test)]
