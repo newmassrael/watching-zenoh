@@ -2,7 +2,7 @@ title = "a step that finds nothing asks its links' stack and reads the dues once
 design = "docs/size/steps/rx-session.md"
 section = "2.5"
 status = "branch"
-branch = "idle-fix-1223"
+branch = "idle-1-2-1224"
 change = "Idaff2f05ffb7033db1febc5e4e374ded5c43e7e1"
 families = ["read-turn", "open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
@@ -10,7 +10,7 @@ owner = "rx-session-1223"
 # Judged on instructions (note 2.5). Measured on the program's transport in its first form: the
 # recover 1,322,024 to 805,507 against 828,118, the settle 135,119 to 81,410 against 97,711,
 # receive/8 5,300 to 4,331 against 3,669. Over sockets that form read a stack that keeps no word of an
-# entry as input, and an idle step rose from 1,124 to 2,020; the form of the branch is to be measured.
+# entry as input, and an idle step rose from 1,124 to 2,020; at 12b9af43127 it is 1,022.
 estimate = [-600, 200]
 deletes = ["the wait of a step whose link holds input or whose links hold nothing", "the second walk of the rows' dues for the report of a step that found nothing"]
 after = ["rxs-W3"]
