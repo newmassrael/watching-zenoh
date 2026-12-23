@@ -629,6 +629,59 @@ fn the_publisher_doors_refuse_by_name() {
     }
 }
 
+/// A publisher whose link was lost and stood up again is asked again: what it sent while the link
+/// was down is in its ring and reached no one. The CONTROL is the first answer, and that nothing
+/// is handed on twice. Turned red by a round that holds the publisher for answered until its
+/// queryable is undeclared, which a lost link never does.
+#[cfg(feature = "link-tcp")]
+#[test]
+fn a_publisher_whose_link_was_lost_and_stood_up_again_is_asked_again() {
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: as the test above.
+    unsafe {
+        let peer = Peer::on(streams.open_listening(&world, &mut config()));
+        peer.record(1, 10);
+        peer.serve();
+        // A client dials its node again once the link to it is lost.
+        let mut cfg = config();
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(&mut cfg),
+                wz_capi_pico::Z_CONFIG_MODE_KEY,
+                c"client".as_ptr(),
+            ),
+            Z_OK
+        );
+        let listener = Listener::on(streams.open_dialling(&world, &mut cfg));
+        listener.wait(&world, "the first answer", |got| replays(got) == [1]);
+        listener.wait(&world, "the first round over", |_| {
+            listener.phase() == ZEXT_REPLAY_ROUND_LIVE
+        });
+
+        streams.lose();
+        world.until("the publisher's session to see its link go", || {
+            world.faces_up(&peer.session) == 0
+        });
+        peer.record(2, 20);
+        peer.record(3, 30);
+        world.until("the link to stand up again", || {
+            world.faces_up(&peer.session) > 0
+        });
+        let got = listener.wait(&world, "what was sent while the link was down", |got| {
+            replays(got).len() >= 3
+        });
+        assert_eq!(replays(&got), [1, 2, 3], "each once");
+        assert_eq!(got.len(), 3);
+        listener.wait(&world, "the second round over", |_| {
+            listener.phase() == ZEXT_REPLAY_ROUND_LIVE
+        });
+        listener.finish(&world);
+        peer.finish(&world);
+    }
+}
+
 /// What the replay doors read of a session they read through the extension interface: the
 /// session's own snapshot of the build's policies, the querier's bound and the replay depth's,
 /// open and then closed.

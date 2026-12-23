@@ -550,6 +550,14 @@ impl<'s, Storage: IKeFormatStorage<'s>> KeFormatter<'s, Storage> {
 
 /// A [`KeFormat`] that owns its format-string.
 pub struct OwnedKeFormat<Storage: IKeFormatStorage<'static> + 'static = Vec<Segment<'static>>> {
+    /// The string and the format that borrows it, in a type of their own: its `Drop`, `Send` and
+    /// `Sync` are written by hand, and an impl on this type is a line of the public surface, which
+    /// upstream's has not.
+    held: Held<Storage>,
+}
+
+/// A format-string and the format made of it.
+struct Held<Storage: IKeFormatStorage<'static> + 'static> {
     /// The format-string, held by the pointer a box gave up and not as the box: a box is a unique
     /// borrow of its bytes, asserted again at each move of the value, and that would end the
     /// borrows of the format, which are taken from this pointer.
@@ -560,18 +568,18 @@ pub struct OwnedKeFormat<Storage: IKeFormatStorage<'static> + 'static = Vec<Segm
 
 // SAFETY: the string is owned as its box owned it, and only read, so the value may be sent and
 // shared as one holding a `Box<str>` beside its format may.
-unsafe impl<Storage: IKeFormatStorage<'static> + 'static> Send for OwnedKeFormat<Storage> where
+unsafe impl<Storage: IKeFormatStorage<'static> + 'static> Send for Held<Storage> where
     KeFormat<'static, Storage>: Send
 {
 }
 
 // SAFETY: as `Send`.
-unsafe impl<Storage: IKeFormatStorage<'static> + 'static> Sync for OwnedKeFormat<Storage> where
+unsafe impl<Storage: IKeFormatStorage<'static> + 'static> Sync for Held<Storage> where
     KeFormat<'static, Storage>: Sync
 {
 }
 
-impl<Storage: IKeFormatStorage<'static> + 'static> OwnedKeFormat<Storage> {
+impl<Storage: IKeFormatStorage<'static> + 'static> Held<Storage> {
     /// The format-string.
     fn owner(&self) -> &str {
         // SAFETY: the string a box gave up, which lives until `Drop` and is never written.
@@ -579,16 +587,7 @@ impl<Storage: IKeFormatStorage<'static> + 'static> OwnedKeFormat<Storage> {
     }
 }
 
-impl<Storage: IKeFormatStorage<'static> + Debug + 'static> Debug for OwnedKeFormat<Storage> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("OwnedKeFormat")
-            .field("_owner", &self.owner())
-            .field("format", &*self.format)
-            .finish()
-    }
-}
-
-impl<Storage: IKeFormatStorage<'static> + 'static> Drop for OwnedKeFormat<Storage> {
+impl<Storage: IKeFormatStorage<'static> + 'static> Drop for Held<Storage> {
     fn drop(&mut self) {
         // SAFETY: the format goes first and is not used again; the string is the box's, which
         // nothing borrows once the format is gone.
@@ -599,10 +598,19 @@ impl<Storage: IKeFormatStorage<'static> + 'static> Drop for OwnedKeFormat<Storag
     }
 }
 
+impl<Storage: IKeFormatStorage<'static> + Debug + 'static> Debug for OwnedKeFormat<Storage> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OwnedKeFormat")
+            .field("_owner", &self.held.owner())
+            .field("format", &*self.held.format)
+            .finish()
+    }
+}
+
 impl<Storage: IKeFormatStorage<'static> + 'static> core::ops::Deref for OwnedKeFormat<Storage> {
     type Target = KeFormat<'static, Storage>;
     fn deref(&self) -> &Self::Target {
-        &self.format
+        &self.held.format
     }
 }
 
@@ -615,8 +623,10 @@ impl<Storage: IKeFormatStorage<'static> + 'static> TryFrom<Box<str>> for OwnedKe
         let text: &'static str = unsafe { owner.as_ref() };
         match KeFormat::<'static, Storage>::try_from(text) {
             Ok(format) => Ok(Self {
-                owner,
-                format: ManuallyDrop::new(format),
+                held: Held {
+                    owner,
+                    format: ManuallyDrop::new(format),
+                },
             }),
             Err(error) => {
                 // SAFETY: the box's pointer, which nothing borrows now that no format was made.

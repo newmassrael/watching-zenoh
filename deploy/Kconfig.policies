@@ -3333,8 +3333,9 @@ config WZ_POLICY_REASSEMBLY_ROUTER
 	  Where a session's links rejoin their fragmented messages. Off, as zenoh-pico,
 	  each link rejoins its messages in one buffer for each reliability, claimed of
 	  the session's chain buffers at a message's first fragment, with no quota and no
-	  deadline, and a first fragment that finds none free closes the session; a
-	  group's members rejoin theirs in buffers of their own in the group's row. On,
+	  deadline; the session holds a buffer for every chain its links claim at once,
+	  so a first fragment always finds one; a group's members rejoin theirs in
+	  buffers of their own in the group's row. On,
 	  each face's reassembly Router rejoins them: the session's chain buffers shared
 	  by its faces, a quota of chains a face, a deadline a chain, and a reliable first
 	  fragment that finds no buffer free left unread on its link until one is given

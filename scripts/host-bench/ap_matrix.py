@@ -26,7 +26,9 @@ off zenoh-c's own headers: the tokio engine is read in the last tree that has it
 cooperative engine of the tree being judged. Each is opened on the router document by
 scripts/host-bench/router_node.c, compiled here against those headers, which holds that the library
 read the document as written and that a client of its port finds the router it says it is. The
-programs around it are upstream's, as in the router pair. It measures the cells the router's swap in
+programs around it are upstream's, as in the router pair. A core-scaling cell of N cores gives each
+router one CPU of N physical cores and has it read its faces on N threads (ENGINE_WIDTH_OF_ARM); every
+other cell reads each engine at the width it takes unnamed, two threads. It measures the cells the router's swap in
 deploy/engine_swap_perf.json is read on (ENGINE_SWAP_CELLS) and no other, is judged by no table here,
 and writes DIR/engine_swap.json: those cells as that table holds them (each engine's median over the
 repetitions, their ratio and its bootstrap interval), which engine_swap_perf_gate.py --fill puts in it.
@@ -253,6 +255,11 @@ LAYOUT_HEADER = pathlib.Path("include") / "zenoh_configure.h"
 #: without it reads every face of its router on one thread beside an arm U with a thread each.
 ENGINE_ROUTER_CAPABILITIES = ("concurrent-reads",)
 ENGINE_OF_ARM = {"U": "the tokio engine", "W": "the cooperative engine"}
+#: How each engine's router is told how many threads read its faces: the variable the library reads at
+#: its first open, and the text of it for a width of {width}. Unnamed, either engine takes two whatever
+#: the CPUs it runs on.
+ENGINE_WIDTH_OF_ARM = {"U": ("WZ_CAPI_WORKER_THREADS", "{width}"),
+                       "W": ("ZENOH_RUNTIME", "(rx: (worker_threads: {width}))")}
 #: The program that opens each engine's router node on the router document.
 ROUTER_NODE = HERE / "router_node.c"
 #: The table of the engine swaps, whose router swap the engine form measures.
@@ -1009,6 +1016,20 @@ def scaling_cpus(layout: cpu_layout.Layout, cores: int) -> str:
     return ",".join(map(str, layout.spread("router")[:cores]))
 
 
+def cell_width(cell: str) -> int | None:
+    """The threads each engine's router reads its faces on in `cell`: a core-scaling cell of N cores names N,
+    as the cell reads what each engine makes of the cores it is given, and two threads fill two cores at the
+    most; None for every other cell, which reads each engine at its default."""
+    _, workload, _, param = cell.split("/")
+    return int(param) if workload == "scaling" else None
+
+
+def router_width(arm: str, width: int) -> dict[str, str]:
+    """The environment that has the engine router of `arm` read its faces on `width` threads."""
+    variable, text = ENGINE_WIDTH_OF_ARM[arm]
+    return {variable: text.format(width=width)}
+
+
 def flows_figures(sink: list[str], driver: list[str]) -> dict[str, float]:
     """The flows cell from two windows' lines: the sink's median delivery rate under the whole load, and the 99th
     percentile of the round trips of the probes the driver mixed into the paced keys alone (`--paced-only`). Under
@@ -1601,6 +1622,9 @@ class Runner:
         self.sizes = run / "sizes"
         self.serial = 0
         self.engines = bool(getattr(args, "router_engines", False))
+        # The threads the engine routers of the cell being measured are told to read their faces on: a
+        # core-scaling cell's cores, None where the cell leaves each engine its own default.
+        self.width: int | None = None
         # The CPU seconds of the processes a timed run starts beside its workload (an engine
         # router's probe), counted as the run's own and not as something else on its CPUs.
         self.side_s = 0.0
@@ -1617,18 +1641,22 @@ class Runner:
         return self.layout.spec(role)
 
     def place(self, cell: str) -> None:
-        """Puts the cell's own layout in force, or the run's when it asked none."""
+        """Puts the cell's own layout in force, or the run's when it asked none, and the width the cell's
+        engine routers are told."""
         self.layout = self.cell_layouts.get(cell, self.base)
+        self.width = cell_width(cell) if self.engines else None
 
     def log(self, label: str) -> pathlib.Path:
         self.serial += 1
         return self.logs / f"{self.serial:05d}.{label}.out"
 
-    def start(self, program: str, arm: str, argv: list[str], cpus: str, label: str, heap: bool = False) -> Process:
+    def start(self, program: str, arm: str, argv: list[str], cpus: str, label: str, heap: bool = False,
+              also: dict[str, str] | None = None) -> Process:
+        """`program` of `arm` on `cpus`, with the environment `also` names over the run's own."""
         out = self.log(label)
-        env = {}
+        env = dict(also or {})
         if heap:
-            env = {"LD_PRELOAD": str(self.bins["heap_peak.so"]), "HEAP_PEAK_FILE": str(out.with_suffix(".heap"))}
+            env.update(LD_PRELOAD=str(self.bins["heap_peak.so"]), HEAP_PEAK_FILE=str(out.with_suffix(".heap")))
         return Process([str(self.bins[f"{program}_{arm}"]), *argv], cpus, out, env, str(self.bins["fork_rss"]))
 
     def router(self, arm: str, port: int, connect: int | None, label: str, cpus: str | None = None,
@@ -1637,7 +1665,8 @@ class Runner:
         doc.write_text(json.dumps(router_document(port, connect) if document is None else document),
                        encoding="utf-8")
         argv = router_argv(arm, doc, port, connect, self.engines)
-        proc = self.start("router", arm, argv, cpus or self.side("router"), label, heap)
+        named = router_width(arm, self.width) if self.engines and self.width is not None else None
+        proc = self.start("router", arm, argv, cpus or self.side("router"), label, heap, named)
         deadline = time.monotonic() + ROUTER_WAIT_S
         while True:
             try:
@@ -2137,6 +2166,8 @@ def measure_one(runner: Runner, cell: str, arm: str, rep: int, sink) -> dict:
         record.update(status="lost", why=str(why))
     if runner.sides is not None:
         record["sides"] = runner.sides
+    if runner.width is not None:
+        record["router_threads"] = runner.width
     sink(record)
     return record
 
@@ -2782,6 +2813,11 @@ def cmd_selftest() -> int:
     routed = cpu_layout.derive(wide, "routed", tuple(LAYOUT_FLAGS))
     expect("a core-scaling cell takes one CPU of each of its cores, never two threads of one",
            scaling_cpus(routed, 2) == "5,6" and scaling_cpus(routed, 8) == "5,6,7,8,9,10,11,12")
+    expect("a core-scaling cell names its cores as the width of either engine's router, and no other cell names one",
+           [cell_width(f"router/scaling/r1/{n}") for n in CORES] == list(CORES)
+           and all(cell_width(c) is None for c in cells if kind_of(c) == TIMED and workload_of(c) != "scaling")
+           and router_width("U", 4) == {"WZ_CAPI_WORKER_THREADS": "4"}
+           and router_width("W", 4) == {"ZENOH_RUNTIME": "(rx: (worker_threads: 4))"})
     one_core = cpu_layout.derive(small, "routed", tuple(LAYOUT_FLAGS))
     expect("a core-scaling cell of more cores than the router side has is skipped, though it has the CPUs",
            len(one_core.cpus("router")) == 2 and raises(Skipped, lambda: scaling_cpus(one_core, 2))
