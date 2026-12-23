@@ -145,6 +145,19 @@ owner = "link-pick-1221"
 #   the step's writes and the parting look wait for a send that held it before. So the owed parts
 #   (Left::JoinedOwed, FaceMarks::owes_parts, pay_owed_parts, l3-W1-L7a) are reached in that last
 #   window alone; paying them before the parting look lets the place go would leave them none.
+# Images of the part landed first (fe1e5bcba4b, 7a to 7c-5, against 7d37a7fe347): nostd -384,
+#   pdef +16, api +96, ship -76 B of flash, RAM 0 in each. The api's +96 is all .rodata (14,986 to
+#   15,082, .text +0), as is the pdef's (+96 beside .text -80) and the DLL's unnamed .rdata
+#   (+96). By the symbol diff no named .rodata symbol came, went or changed size in the api, so
+#   the 96 B are constants no symbol names; which function reads them is not read yet: a receipt
+#   keeps sizes and no addresses, so it asks the two images' references into .rodata compared.
+# What the 7c-6 tip reaches of the 8 B cells (rate 0.73, processor a message 1.20; the sending
+#   thread's 573 cycles against 306, 361 stores against 193, 10.8 locked RMW against 6.0, counted
+#   on fc4d44604c0): not met, by the bodies it holds. Locked RMW: the conduit's pair goes (3b), so
+#   d9's later 9.03 is expected at about 7; prepared_lock's pair (7c-8) and the sender's name
+#   minted for every put (7c-7) stand, and take it to about 4. Stores: the push's arguments
+#   (7c-3/4) and a leg's two-word answer (7c-3w) are in the tip, their count not taken; nothing
+#   here says 193 is reached. Cycles, stores, RMW and both cells: d9's, on this tip.
 # Finished only when send_prepared's `reached.only()` branch is gone (by 7c's end): the walk of
 #   a set costs in the faces it reaches (one face, one turn and done), and held_past_first is
 #   read inside that walk, so no put has a fast path of its own.
