@@ -105,6 +105,40 @@ fn an_operation_waits_for_the_send_lock_and_the_session_lock_stays_free() {
     SessionDrive::close(&*engine);
 }
 
+/// A close made on another thread while a read's step holds the session's send lock, as the read
+/// holds it for its KeepAlive where every send ends in its call, waits for the lock before it writes
+/// a link's Close: the close and the read's own writes share that lock, and no Close is written
+/// beside the read's. Once the lock is let go the close ends, the CONTROL that the waiting thread
+/// was the close's. No read task runs: the close would wait for it to stop instead. Turned red by
+/// a close that does not take the send lock before the session's (`Session::close`).
+#[cfg(wz_in_place)]
+#[test]
+fn a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let session = &*engine;
+    let closed = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let closing = session.holding_the_send_lock(|| {
+            let closing = scope.spawn(|| {
+                SessionDrive::close(session);
+                closed.store(true, Ordering::SeqCst);
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                !closed.load(Ordering::SeqCst),
+                "the close waits for the send lock a read's step holds"
+            );
+            closing
+        });
+        closing.join().expect("the closing thread ends");
+    });
+    assert!(
+        closed.load(Ordering::SeqCst),
+        "CONTROL: the close ends once the send lock is let go"
+    );
+}
+
 /// How long a scenario of the send-lock form may run before the test calls it stalled: a guard
 /// against a send lock taken again on its own thread or never let go, never a verdict of speed.
 #[cfg(all(
