@@ -1,7 +1,8 @@
 # RX: the wait of a received message's read, against the reference's and zenoh-pico's
 
-Status: step 0, design, 2026-12-22. Kind: structural replacement `RX`, step 0 of 2 (this note; no
-code). Lane: `rx-1222`. Register row: `deploy/size-steps/register/RX.toml`.
+Status: 2026-12-23, step 1 on main (4.1), step 2 built (4.2) and read (4.2a), step 3 a design held
+on that reading (4.3). Kind: structural replacement `RX`, of 3 steps. Lane: `rx-1222`. Register
+rows: `deploy/size-steps/register/RX.toml`, `RX-2.toml`, `RX-3.toml`.
 
 The receive cell of the multi-threaded pico C library was read on the measuring lane's reading of
 2026-12-22: callgrind of the receiving thread with every inline chain resolved, the machine's own
@@ -215,7 +216,7 @@ Not this step's: the multi-threaded engine of `wz-runtime-tokio` (`PushedRx` in
 `crates/wz-runtime-tokio/src/session_glue.rs`) implements `FaceRx` and takes the provided
 `takes_on`; that engine was retired, and what is left of it is named here and not read.
 
-### 4.1b RX step 1b, on step 1's reading: one read before the wait
+### 4.1b RX step 1b, on step 1's reading: one read before the wait (not taken, 4.1c)
 
 A run that ends at a read that took all the stack held tries the stack once more before the pass
 ends, the textbook's read until it would block: where the sender wrote meanwhile the `poll` goes,
@@ -223,17 +224,131 @@ where it did not the try costs one `recvfrom` that finds nothing (`EAGAIN`). Whi
 H1 and H2 of section 5 at the sender's rate: taken only where step 1's reading shows the `poll`
 still paid with the stack holding a frame by the time the run ends.
 
-### 4.2 RX step 2, only on step 1's reading: the seat's wait over the kernel's set
+### 4.1c Step 1's reading
 
-Where step 1's reading still shows `poll` on a busy link (a link of many short batches between two
-senders, say), the seat waits on the set the read team's owners already wait on
-(`net/ready.rs`), registered as a link is attached and let go as it goes, and the seat's per-wait
-gathering of the links' entries goes on hosts that make a set: one wait body for the seat and the
-owners, not two. Deletes, named on that reading: the seat's link entries put anew each wait
-(`put_face_entries` for links, `poll_on` for links where a set is made). Windows is (b) already.
-Not a step until step 1 is measured.
+d9's reading of `1215a563088` against `4d18f105836`: the receiving thread's Ir a message
+150.2 -> 147.3 at 8 B and 223.4 -> 205.1 at 64 B, the pass's bodies (`seat_wait`, `row_turn`,
+`pump`, `walk_read`) about half; `recvfrom` and `poll` a message unchanged, kernel cycles and
+throughput within noise. Bytes against `6bbdaf8370e`: nostd 0, pdef -16, api -16, ship -48, RAM 0.
 
-### 4.3 Not this note's
+The `poll` is not where section 3.2 put it. `strace` of the receiver at 64 B reads
+`recvfrom(2048) = 2048`, `recvfrom(2024) = 2024`, `poll` = ready, over and over: 99.9 % of the
+receives before a `poll` filled their room, 0.03 % found nothing. The pooled buffer (4,072 B) is
+filled by two reads ending on a batch's end; its batches are handed over, the buffer spent to its
+end goes back to its pool (`held` = 0), and with it the one mark that said the read filled the
+buffer (`Behind::Part` with `held == len`): the link answers no input, and the pass waits, on a
+socket that still holds the next frames. The reference reads 64 receives before it waits. So step
+1b (a read before the wait) is not taken: the read it would add is the one the wait already finds
+ready.
+
+### 4.2 RX step 2: a link that read its room full reads again before it waits
+
+A socket's readiness is read off its last read, as an edge-triggered wait is consumed: a read that
+filled the room it was given leaves the stack's `more` raised, a read short of its room or one
+that found nothing lowers it, and only a link whose `more` is down is waited on. The mark is the
+one the link had (`StreamFlow::input_held`'s part behind a filled read), kept where it was lost:
+`Behind`'s `Part` and `Whole` carry `more`, one byte as before, set by the receive's read
+(`n == asked`) and carried across receives that read nothing, so a buffer handed back to its pool
+keeps what its last read said. The comparison `held == len` goes; no field and no state is added.
+With step 1, the walk's run takes the next frames of such a link at once, up to `RUN_UNITS`.
+
+On the completion port (the `ship` image) the rule is the same and needs no code of its own,
+in either of its two reads (`StreamFlow::read_room`). A link over a pooled buffer (the listener's
+links) reads in the call (`try_read`): a read that filled the buffer raises `more` and the run's
+next receive reads again with no dequeue of the port; one that finds nothing lowers it, and the
+wait is the port's. A link over a buffer of its own posts its read (`posted::read`): a read that
+completes in the call filling its room (`Posting::InPlace`) raises `more`, and the run's next
+receive posts the next one at once, taken in the same walk where it completes in the call; one
+that stands (`Posting::Pending`) lowers `more`, and the port's dequeue, that host's `poll`,
+waits for its completion. Both are pinned on any host by the test stream that completes posted
+reads (`stream_link::tests::a_posted_read_that_filled_its_room_holds_input_until_one_stands`,
+`a_pooled_posted_link_that_read_its_buffer_full_holds_input`).
+
+Target: `poll` a message at 64 B from 0.0176 toward one in many receives (the reference: one in
+64 at its 2 KiB reads); each wait `poll` saved is a pass and a kernel entry. Risk: a stack that
+holds exactly the room a read filled costs one read that finds nothing (`EAGAIN`) before the wait,
+at most one a wait.
+
+### 4.2a Step 2's reading
+
+d9's reading of `bd94d430850` against `eb3ab692ba4`: where the receiver lags (callgrind, `strace`)
+the `poll` all but goes, one in 1,226 receives at 64 B against the reference's one in 64, and the
+receiving thread's Ir a message is 147.4 -> 141.6 at 8 B and 205.9 -> 176.5 at 64 B. Natively the
+receiver is ahead of its publisher: a receive takes one batch (2,036 B) and finds the socket empty
+after it, so `poll`/`recvfrom` stays 0.9 to 1.0 on both tips; that `poll` waits for the next
+batch and is no step of this note's. The read that finds nothing after a filled one (`EAGAIN`) is
+0.1 to 0.8 % of the receives, at most 4.6 cycles a message by an upper bound of its cost read off
+native counts a hybrid CPU's scaling inflated, so a bound still. Received
+equals put on every run: throughput and the cycles a message are the publisher's to set
+(`tx-sys.md`).
+
+### 4.3 RX step 3, on step 2's reading: the seat waits on the kernel's set
+
+Held, on step 2's reading (4.2a): natively the `poll` left waits for a batch not yet sent, which
+no set saves. The design below stands for a reading of many links that still waits often.
+
+The cell is the wait a pass makes where a pass still waits: W2's entries put for every face, W4's
+`pollfd` written for each and the `poll` that walks them, W5's walk of what it found (section
+3.1: 13.77 + 1.76 + 2.95 Ir a message at 64 B before step 1, a frame 399 + 51 + 86). Each is paid
+again every wait and grows with the faces, as zenoh-pico's peer mode pays P2a to P2d every turn
+(`FD_ZERO`, an `FD_SET` and an `FD_ISSET` a peer, `select` walking the set); its client mode
+waits on nothing and blocks in its `recv`. The reference registers a socket once and waits on
+`epoll_wait`, which answers the ready alone. Not a step until step 2 is measured: where step 2
+leaves a wait once in many receives, what step 3 saves is that share of a few hundred Ir a wait.
+
+**The structure.** On a host whose kernel makes a set (`LinkWaits::makes_ready_sets`: Linux,
+Android and macOS, `crates/wz-runtime-posix/src/net/ready.rs`), the seat holds the session's
+sockets in one set made at the open, as the read team's owners hold theirs
+(`crates/wz-capi-coop/src/engine/owners.rs` @ `if !set.hold(on, base.wrapping_add(self.at), false) {`):
+
+- a face's socket is held as its link is attached (`ReadySet::hold`, the face's row its key) and
+  let go as the link goes (`ReadySet::let_go`); a port's and a group's sockets as theirs are;
+- what a face is waited on for is changed only where it changes (input; input or room; room alone
+  for a read stopped for room; nothing for a face that waits for a buffer), one `epoll_ctl` a
+  change, as `direct.rs` @ `if owes != owned.room && set.hold(` does for an owner's;
+- the wait is `ReadySet::wait`: the keys found ready are the rows the pass turns, with no entry
+  put and no walk of the faces; a face that holds input already waits for nothing, as now
+  (`FaceEntry::Holds`); the due words and the earliest due stay (W2's timers), and so does the
+  look for what the set cannot hold (a program's link, `WaitOn::AppLink`), bounded as now;
+- the session's wake is the set's own (`ready.rs`'s `SetWake`, held in the set as it is made):
+  one descriptor, not put beside the rows each wait (`wait_bound`'s `beside`).
+
+Level-triggered, as `ready.rs` is: the seat and the owners wait through one body. Step 2's rule
+reads readiness off the last read and would let an edge-triggered set stand, but a second
+registration body for the seat alone is the second body this replacement removes; not taken.
+Windows is this structure already (`WindowsWaits::wait_ready`, a dequeue of the session's port).
+
+**Allocation and RAM.** The set is made at the open (`epoll_create1` and the wake's
+`epoll_ctl`) and allocates nothing after it. The seat holds it by value, the host's type as
+`LinkWaits::Wake` is (an associated type), not the owners' `Box<dyn ReadySet>` under `alloc`,
+so a form with no allocator has it. RAM: the set's descriptor in the session (4 B, in the wake's
+row where it fits), against the wait rows the open reserves a face (`WaitRows::reserved`, one
+`LinkWait` a face), which a host with a set reserves for its non-socket entries alone. The stack
+of a wait: the set's events (`EVENTS` = 32, 12 B each on x86_64 Linux: 384 B) in place of `WaitSet`'s
+64 `pollfd` (512 B).
+
+**Deletes**, on hosts that make a set, in the step that moves the last of their callers: `poll_on`
+and its `WaitSet`/`NO_FDS`, `PosixWaits::wait_ready`'s walk (`front_the_ready` stays for Windows),
+the seat's `put_face_entries` for faces whose socket is held, and `wait_bound`'s wake put each
+wait. Their callers are the seat's pass, the open's wait (`wait_rows` is the open's too) and the
+ports' and groups' waits: a step that moves some and leaves `poll_on` beside the set for the rest
+is the old path left beside the new, which this replacement does not land as finished. Hosts
+without a set keep `poll_on` as their one wait.
+
+**Risks.** A face that waits for a buffer and stays held for its input is answered by every wait of
+a level-triggered set: a spin; its interest goes to nothing until the buffer comes back
+(`Session::buffer_back`), one `epoll_ctl` each way. A descriptor closed and its number taken by
+a new socket before `let_go` is answered under the old row's key: the let-go is made before the
+close, which the step reads off the owners' let-go (`owners.rs` @ `set.let_go(on);`) before it
+copies it. `epoll_ctl` a face's change costs about one
+`poll` entry's walk in the kernel; a face that flips between input and room every pass would pay
+it every pass (read from `strace -c` at the step).
+
+**Target**: the wait's Ir a message at 64 B, W2 to W5 less the due words, to the `epoll_wait` and
+the keys found; `poll` 0, `epoll_ctl` a message about 0 on a steady link. Bytes, judged at the
+replacement's end against step 2's tip.
+
+### 4.4 Not this note's
 
 The read of a Push in the `ship` form (no `push-runs`: `hand_lent_push_held`, `lend_push`,
 `SessionTables::pin`, `call_pinned`, `rx-per-message.md` W8 to W15) was not on the measured path
