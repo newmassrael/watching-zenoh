@@ -8143,6 +8143,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
+    // Out of line, for the stack, as `Self::join`: the peer's facts lie in this frame.
+    #[inline(never)]
     fn bring_up(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, now_us: u64) {
         // A group is a transport of the session's once joined, and has no peer of its own to
         // bring up: each member comes up as it is heard.
@@ -8244,7 +8246,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // Out of line, for the stack, as `Self::join`: the settings read lie in this frame.
     #[cfg(feature = "link-settings")]
+    #[inline(never)]
     fn life_times(
         &mut self,
         state: &EngineState<L, C, Abi>,
@@ -8439,6 +8443,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`join_answered`), a refusal of the stack's kept in the face. One a retry would meet again
     /// ends the open's retry: a group on the port of another is refused for as long as that other
     /// is joined, and a row or a member table that takes no join takes none later.
+    // Out of line, for the stack: the join's parameters and the stack's answer lie in this frame,
+    // not in the frame of the look a link's dial and its placing run under.
+    #[inline(never)]
     fn join(&mut self, state: &mut EngineState<L, C, Abi>, at: usize) -> LinkInput {
         let (Some(row), Some(id)) = (
             super::group::group_row(at),
@@ -8489,6 +8496,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Open the session of the join the row holds, whose next step sends its first JOIN.
+    // Out of line, as `Self::join`.
+    #[inline(never)]
     fn open_join(&mut self) -> LinkInput {
         let (rx, beside) = self.slot.parts_mut();
         let Some(pump) = rx.pump_mut() else {
