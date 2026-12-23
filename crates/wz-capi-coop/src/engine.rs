@@ -7710,17 +7710,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// Step the session until the task is told to stop or the session ends.
     pub(crate) fn run(self) {
-        // Where the faces go to the pool's owners this thread is the seat's, whose calls a test
-        // counts.
-        #[cfg(all(
-            test,
-            wz_owners,
-            feature = "ticker",
-            feature = "listen",
-            feature = "query",
-            feature = "queryable"
-        ))]
-        self.engine.deliveries.watch_seat();
         // The task's thread stands for its whole run: its hand-outs count no delivery in or out.
         let _stands = self.engine.deliveries.stand();
         // The task of a session with one reader sits in the reader's seat for its whole run, once a

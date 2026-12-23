@@ -2721,6 +2721,27 @@ struct World {
     /// What the test runs after each write a stream of the world takes bytes of
     /// (`Sim::beside_stream_writes`).
     beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
+    /// Whether the seat of a team the world drives is in a turn (`Sim::hand_team`).
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
+    seat_turns: Cell<bool>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
     /// The host each engine the simulation opened is on, by where the engine lies
@@ -3664,12 +3685,14 @@ impl Sim {
                     waits.iter().any(|&wait| state.drive_ready(wait))
                 };
                 if ends {
+                    WORLD.with(|world| world.seat_turns.set(true));
                     *due_us = match held.driven_turn(run, u32::MAX, waits) {
                         DrivenTurn::Wait { ms } => clock
                             .now_us()
                             .saturating_add(u64::from(ms).saturating_mul(1_000)),
                         DrivenTurn::Stopped => 0,
                     };
+                    WORLD.with(|world| world.seat_turns.set(false));
                 }
             }
             turn_owners(&turned, pool, &clock, &net);
@@ -5191,6 +5214,22 @@ impl Drop for HandedSession {
         // SAFETY: dropped once, here, and the session is not reached after its drop.
         unsafe { core::mem::ManuallyDrop::drop(&mut self.engine) };
     }
+}
+
+/// Whether the call this is asked in is made in a turn of the seat of a team the world drives
+/// (`Sim::hand_team`), and not in one of an owner's.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+pub(super) fn seat_turns() -> bool {
+    WORLD.with(|world| world.seat_turns.get())
 }
 
 /// A session handed to the world with its read driven as a team (`Sim::hand_team`): each turn

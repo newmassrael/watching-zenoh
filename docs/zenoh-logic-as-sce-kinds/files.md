@@ -464,6 +464,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/one_thread.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_turn.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_walk_time.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/owned_faces.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/peer_interests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/quiet_read.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/placing_left.rs` | excluded: test | Test-only file by its name. |

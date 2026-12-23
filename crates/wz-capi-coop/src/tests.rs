@@ -8100,6 +8100,19 @@ mod put_targets;
     feature = "threads"
 ))]
 mod listen;
+// What the seat of a read team leaves to the pool's owners, and what each end of an owned face
+// makes them do, the team turned by the simulated world.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+mod owned_faces;
 // What a listener's read task counts of itself while its faces are quiet, the task's read made on
 // the test's thread in the simulated world.
 #[cfg(all(

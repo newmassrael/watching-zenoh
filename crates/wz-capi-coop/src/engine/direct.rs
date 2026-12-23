@@ -10272,13 +10272,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Wake the reader of the link of each face a thread of the read team owns, as a send that
     /// leaves the link owing a write does (`Self::link_reader`): how many.
-    // Called by the listening host's tests alone (`tests::listen_host`), built where they are.
+    // Called by the owned faces' tests alone (`tests::owned_faces`), built where they are.
     #[cfg(all(
         test,
         wz_owners,
+        feature = "driven-reader",
         feature = "listen",
+        feature = "push",
         feature = "query",
-        feature = "queryable"
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
     ))]
     pub(crate) fn wake_owned_links_readers(&self) -> usize {
         (0..crate::arena::MAX_FACE_SETS)
@@ -10291,21 +10295,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 again.wake();
             })
             .count()
-    }
-
-    /// How many program calls the read task's thread made, which the seat's is where the faces
-    /// go to the pool's owners (`Deliveries::seat_calls`).
-    // Read by the listening host's tests of the periodic jobs alone (`tests::listen_host`).
-    #[cfg(all(
-        test,
-        wz_owners,
-        feature = "ticker",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn seat_calls(&self) -> usize {
-        self.deliveries.seat_calls()
     }
 
     /// Row `at`, `from`'s of the run `run`, is `to`'s from here on, moved under its read slot:
