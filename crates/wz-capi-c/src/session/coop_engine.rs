@@ -1801,6 +1801,17 @@ mod tests {
     mod interceptors;
     #[cfg(all(
         feature = "peer",
+        feature = "local-queryable",
+        feature = "local-subscriber",
+        feature = "query",
+        feature = "queryable",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod locality;
+    #[cfg(all(
+        feature = "peer",
         feature = "app-transport",
         feature = "config-drive",
         feature = "session-step"
@@ -1813,6 +1824,15 @@ mod tests {
         feature = "session-step"
     ))]
     mod pair;
+    #[cfg(all(
+        feature = "peer",
+        feature = "local-subscriber",
+        any(feature = "timestamping", not(feature = "zenoh-c-no-unstable-api")),
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod put_options;
     #[cfg(all(
         feature = "peer",
         feature = "app-transport",

@@ -40,6 +40,24 @@ pub(super) fn met(at_listener: &Entries, at_dialler: &Entries) -> (Arc<World>, N
     (world, listener, dialler)
 }
 
+/// A peer that listens nowhere and dials nothing, in a world of its own: a session with no face,
+/// which reaches its own entities alone.
+// The planes of a session's own entities are each compiled in by features of their own, and a build
+// may have none of them.
+#[allow(dead_code)]
+pub(super) fn alone() -> (Arc<World>, Node) {
+    let world = World::new();
+    let session = world.opened(
+        &[
+            ("mode", "\"peer\"".to_owned()),
+            ("listen/endpoints", "[]".to_owned()),
+        ],
+        "a peer with no endpoint opens",
+    );
+    world.turns_to_rest();
+    (world, session)
+}
+
 /// What `call` answers, handed the key `text`, which stands for the call.
 pub(super) fn on_key<R>(text: &str, call: impl FnOnce(*const z_loaned_keyexpr_t) -> R) -> R {
     let text = CString::new(text).expect("a key with no NUL");
