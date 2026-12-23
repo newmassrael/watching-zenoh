@@ -507,53 +507,85 @@ and its marks. A row that rests has no life to look at and no link, so the look 
 alone, which must stay in the key: a face that comes to rest would take its count from the sum. No
 list of the rows in use is needed; the mark is in the word the walk already loads.
 
-### 2.9 The walk that asks turns the row (one-read 5a), before any code
+### 2.9 A step that finds nothing knows it before it walks (rxs-Q), before any code
 
-A step on the program's transport walks the rows three times: `step_asks` asks, `pump`'s
-`walk_rows` turns, `rows_due_us` reads the dues again for the report. In a receive of the cell they
-are 568 for two steps, 253 with the pass around it, and 78. One walk is to answer all of it.
+d9's count of a receive in the simulator, `bd583812519`, `b097d356a51` and zenoh-pico's place in the
+cell: 8 B 4,308, 4,271, 3,669; 64 B 4,330, 4,293, 3,669; 1,024 B 4,593, 4,556, 3,678. The program steps
+four times for a message and one step turns the row. The other three find nothing, and each costs
+about 336: `step_asks` 135, `pump` 64, `zext_session_step` 50, `step_reported` 42, `read_direct` 24,
+the clock and `delivers_here` 21.
 
-**What one walk must answer**, a row at a time and in this order:
+**The question at the head of a step.** Is there anything to ask? The step that last asked everything
+and found nothing leaves in the reader's seat the earliest due it read and the bits of its links in
+the transport's one word of marks (`ReadyWord`). The next step compares, in this order, and returns
+where nothing differs:
 
-| question | read from | asked now by |
+| word | who writes it apart from a read in the seat | how the step knows |
 |---|---|---|
-| does a read turn this row | its marks, one word | `walk_rows` |
-| is it lent to another read | the reader's own set, once a walk and not a row | `step_asks` |
-| does its link hold something | the transport's mark (`LinkWaits::holds`) | `step_asks`, then the link's read under the table's lock |
-| does it owe a turn no input brings | life's end, placing left, new, input held, buffer or room waited for | `step_asks`, `row_turn` twice |
-| did its time come | life, pump, the link's due word | `step_asks`, `step_due`, `row_turn`, `rows_due_us` |
-| what is its earliest due after the turn, or with none made | the same three, as the turn left them | `rows_due_us` |
+| the links' marks | the program's calls into its transport | one load for all links, against the kept bits |
+| `stirred`, one flag of the session | every writer of a row's life or pump due, after its write | one load |
+| each row's due word | a send that brings a deadline forward, with no lock of the session | read for each row not at rest |
+| each row's count of writes owed | a send its link had no room for | read with it |
+| the end asked of a row's link | the session, of a link it lets go of | read with it |
+| the session's own due | every hold of the session's lock as it lets go | read as now |
+| the clock | time | read, against the earliest of the dues |
 
-And once, at the walk's end: did the session's own time come, does a port ask, how long is nothing
-due.
+What only a read in the seat moves (the facts a step tells, a link placed or let go, a row's rest,
+the end of a link served) needs no word: a step that turns a row or gathers a wait leaves nothing
+kept. A step beside a read task, with a row lent or held back by the router, or of a session that
+joins groups, whose sends lower their row's due through a pointer, keeps nothing either.
 
-A row that answers no to all of it gives its due and is left. One that answers yes is turned there,
-with its reading handed to the turn, and gives the due the turn left.
+**When it is kept.** A step that turned a row walks the rows once more for its report
+(`rows_due_us`). That walk asks as `step_asks` does and leaves the words, so the three steps after a
+message are all short. `rows_due_us` stays for a session over sockets, whose stack marks nothing.
 
-**What goes, by name**: `Session::step_asks` and `StepFinds`; `Session::rows_due_us` on the step's
-path; on that path `ReadyRows` with `walk_rows`' visit of the rows not marked, and `pump`'s
-`Waited` and `PassReading` laid out for it; `Session::step_due` and `Session::step_owed` as
-readings of their own. A read that sleeps keeps its wait (2.7), whose look turns a row found ready
-the same way. If the two looks do not come to one body, the second is a debt and is named so.
+**The flag, and what may be lost.** A writer writes its due, then sets the flag by an exchange. The
+look clears the flag by an exchange, then reads the rows. Of two exchanges of one word one comes
+first: the writer's, and the look reads its due; or the look's, and the flag stands for the next
+step. A writer that loads the flag first and leaves one already set alone is not enough: it may read the
+flag set before the look clears it, and the look read the due before it is written. The model checker searches both, the
+second as the control that must fail.
 
-**What may come between a question and its answer.** The step is made with no lock, so each order
-below is held by a search of the model checker before the code lands:
+| order | why nothing is lost | the test |
+|---|---|---|
+| a due brought forward beside a look | the exchange above | `a_due_brought_forward_beside_a_look_is_read_by_it_or_the_next` |
+| the same, a flag found set left alone | lost | its control |
+| input beside a short step | the mark stands until a read leaves the link with none | `a_short_step_finds_what_came_since_the_last` |
+| a put between two steps brings a deadline forward | the row's due word is read | `a_short_step_reads_a_due_a_send_brought_forward` |
+| a declaration, a timer, a close between two steps | the session's due, the flag, the closed flag | `a_short_step_ends_at_what_the_session_owes` |
 
-| what comes | when | why nothing is lost | the test's name |
-|---|---|---|---|
-| input for a row asked already | before the walk ends | the mark stands until a read of that link lowers it, so the next step finds it | `input_that_comes_behind_the_walk_is_the_next_steps` |
-| input while the row is turned | after the link's read found nothing | lowered only in the hold whose read left nothing, so it is raised again | `input_that_comes_as_a_turn_ends_stands` |
-| a due brought forward on a row passed | a later row's callback, or another thread | the walk's due would be too late: the ring is counted, and a walk rung since it began reports a due of now | `a_due_moved_behind_the_walk_is_reported_at_once` |
-| a link placed or let go on a row passed | the same | it rings as a due does, and the reader's entries are its own no more (`waits_moved`) | `a_link_placed_behind_the_walk_is_asked_by_the_next` |
-| input sorted behind the walk (`udp/` port) | a later row's read of a shared socket | the table's sort tell, taken at the walk's end as now (`turn_sorted`) | the tests of `turn_sorted` |
-| the session closed | in a callback | read after each turn, as now | the tests of the pass's end |
+**What goes**: from a step that finds nothing, `pump`, `step_asks` and the walk of every other word of
+the rows; from the report of a step on the program's transport, `rows_due_us`. `step_asks` stands as
+the one full look. **What it does not take**: the turn itself, 1.
 
-The third row is the new one. `rows_due_us` hides it today by reading every row after the walk. To
-be read first: every writer of a row's due from outside its turn, and whether each rings.
-A control goes with each search: the same scenario with the rule taken out must fail.
+**A row's words, or a flag its sends set.** The rows' due and owed words could go from the table if the
+sends that write them set the flag as well. Counted by hand, not measured:
 
-**Estimate**, not measured: `step_asks` 568 to 220, `pump` 253 to 60, `rows_due_us` 78 to 0; 619 in
-all if each floor is met, 223 at the yield rxs-K had. No claim is made on the cell from it.
+| | where it is paid | instructions |
+|---|---|---|
+| the words read off each row not at rest | each short step, three to a message | about 15 a row |
+| the flag set by the send door | every put: the due word before and after, compared | about 8 a put |
+| the flag set where the due is lowered | the rare send that lowers it | 0 a put, and 8 B a row for the way to the session |
+
+The second takes from the put cell to give to the receive cell, and the third adds RAM to every row.
+The words are read, and a send pays nothing. A short step grows by a row's 15 for each link that is
+up; the walk it replaces reads more of each.
+
+**The two doors.** `zext_session_step` (50 a step) guards the call, checks the report the program sized
+and finds the session; `step_reported` (42) steps and makes the report, which the first copies out. The
+engine's body has one caller in the library, so the two can be one: the report written where the
+program lent it and no second frame. What stays is the guard, the size check and the handle. How much
+goes is measured in a step of its own, after this one.
+
+**Estimate**, not measured: a short step at about 205 against 336, 131 less three times over, and 57
+more for the look the turning step leaves: 336 of the 602. Left are the doors, `row_turn` and the
+questions of 2.8.
+
+**Of a receive of 1,024 B**, 263 more than one of 64 B, 206 is `memcpy`: the payload is copied into the
+link's ring (`RxRing::push`) and out of it (`RxRing::take_into`), 103 more each way. `read_vle_inner`
+is 36 of the rest and `walk_lent` 21. The reference reads into its window and grows by 9. The step after this one
+has the bytes go straight to the window where ring and window are empty. Reading the program's own
+bytes in place is not taken: the door would then hold the program to memory that outlives its call.
 
 ## 3. Axis 1: the read of the link
 
