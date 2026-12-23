@@ -4,8 +4,8 @@
  *
  * How the C examples of the pico C ABI read a number out of the text a sample carries: one
  * reader, over strtol, which checks where the number ends and that it fits an int. The scanf
- * family is not used: MSVC holds it unsafe (C4996), which a program built with /W4 /WX, as a
- * customer builds the examples, refuses to compile.
+ * family is not used: MSVC holds it unsafe (C4996), which a program built with /W4 /WX, as the
+ * package builds the examples, refuses to compile.
  *
  * example_common.h includes this file; a program that does not share the rest of that header
  * includes this one alone.

@@ -8,7 +8,7 @@ and adds zenoh-pico's form of each table. It is a reading for RL; RL's note is u
 ## 1. What is read
 
 **Image 1: the common-row shared library.** This is the pico C ABI over the cooperative engine, in
-the multi-threaded release profile, x86_64 Linux, linked with `--gc-sections` by LLD 23.1.5. It is read
+the multi-threaded host profile, x86_64 Linux, linked with `--gc-sections` by LLD 23.1.5. It is read
 from its link map, its relocations (`readelf -r`) and its symbols (`nm -C`). A `.Lanon` piece is read
 by the targets of the relocations inside it. Its data class is 13,080 B:
 
@@ -21,7 +21,7 @@ by the targets of the relocations inside it. Its data class is 13,080 B:
 | `.got.plt` | 184 | 20 slots, the linker's |
 | `.init_array`, `.fini_array` | 16 | the toolchain's start files |
 
-**Image 2: `ship`**, the release DLL of the size verdict (Windows x64, PE). It is read from its
+**Image 2: `ship`**, the all-doors DLL of the size verdict (Windows x64, PE). It is read from its
 size-verdict receipt (`scripts/size-verdict.sh`, receipt `ship.r3.fd76f40057a735d7` of tree
 `d414dd9ae0`).
 - Its sections: `.text` 469,073, `.rdata` 58,856, `.data` 2,305, `.pdata` 14,280, `.rsrc` 760,
@@ -60,7 +60,7 @@ One address in a constant table costs, by image:
 | image | the address now | as an offset or an index (RL 3.4, 3.5) | as a match (RL 3.3) |
 |---|---|---|---|
 | shared library, x86_64 ELF | 8 B of `.data.rel.ro` and a 24 B `R_X86_64_RELATIVE` in `.rela.dyn`; its page is written at load | 2 B of `.rodata`, no relocation | 0 B of data; the call is a branch in the reader's code |
-| release DLL, x64 PE | 8 B of `.rdata` and a 2 B `.reloc` entry (plus a block head each 4 KiB page) | 2 B of `.rdata` | as on ELF |
+| all-doors DLL, x64 PE | 8 B of `.rdata` and a 2 B `.reloc` entry (plus a block head each 4 KiB page) | 2 B of `.rdata` | as on ELF |
 | static image (the ledger's cases, 32-bit) | 4 B of `.rodata`, no relocation | 2 B of `.rodata` | as on ELF |
 
 So on the shared library, the 9,808 B of section 2 less the TLS library's 824 B is 8,984 B of
@@ -144,7 +144,7 @@ static BUCKETS: [AtomicPtr<Slot>; CHAINS]
   goes through the GOT.
 - A call through a hidden alias of each name would take those slots: about 160 B of `.got` and
   their relocations.
-- The release DLL has no such slots, and the static images have none either.
+- The all-doors DLL has no such slots, and the static images have none either.
 
 ## 8. Lanes that meet here
 

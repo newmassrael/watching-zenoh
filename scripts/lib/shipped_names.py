@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-"""R4828 (debt-capi-shipped-library-carries-source-paths) -- the check that a shipped file holds no
+"""R4828 (debt-capi-shipped-library-carries-source-paths) -- the check that a packaged file holds no
 path of its build and no internal name (docs/design/capi-library-build.md section 3.4).
 
     shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
@@ -16,13 +16,13 @@ A file a deployer receives (a C library, its import library, a header) is read a
 each run is held to the rules below. A finding names the file, the rule and the run. A directory is
 checked file by file.
 
-* A path of the build: a mapped prefix or file left as it was (the ship rule's list of
+* A path of the build: a mapped prefix or file left as it was (the packaging rule's list of
   `build_normalization.py`, given by the caller), a drive or home path, the cargo home, the
   toolchain's own home, a directory of this repository (`crates/`, `scripts/`, `third-party/`), or a
   source file name (`.rs`, `.py`, `.ld`). The toolchain's library sources are the toolchain's
   public names (`library/core/src/...` under the virtual root of the pinned toolchain's commit or
-  under the ship rule's neutral name, which the pinned toolchain cannot list file by file) and are
-  not a finding, for the crates of its library a shipped library links (`TOOLCHAIN_LINKED_CRATES`;
+  under the packaging rule's neutral name, which the toolchain cannot list file by file) and are
+  not a finding, for the crates of its library a packaged library links (`TOOLCHAIN_LINKED_CRATES`;
   another, such as `test`, and any crate under another commit's root, is a finding); nor are the
   sources of the published crates its prebuilt libraries are built from, which the toolchain names
   under `/cargo/registry/<index>/<crate>-<version>/` and a library that links `std` carries, for the directories
@@ -38,7 +38,7 @@ checked file by file.
   (`zext_internal_sim_world_*`), which a library built for a deployer never compiles; a caller adds
   its own. The library's own names (its file name as the export directory and the import library
   record it) are not a finding.
-* In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
+* In an ELF, a symbol table (`.symtab`) or a debug section: a packaged library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
 * In an ELF, a strong symbol it leaves undefined that no library it needs defined, by that
   library's symbol version (`elf_facts.unbound_imports`): a program that links the library must
@@ -50,12 +50,12 @@ checked file by file.
   could not be read might export is said to be not measured (`judged_imports`). Every build of a C library a program links is held to this rule alone,
   a debug one too (`--imports`), against its row of `deploy/library_imports.json`: the symbols it
   leaves to the program on purpose, and a library with no row is refused.
-* In a shipped text a program or a tool reads (a header, a configuration document; `text_findings`),
+* In a packaged text a program or a tool reads (a header, a configuration file; `text_findings`),
   besides the rules above: a directory of the source tree a citation names (`vendor/`, `docs/`,
-  `deploy/`), and the name of a file the package ships under another name (wz's extension header
+  `deploy/`), and the name of a file the package carries under another name (wz's extension header
   renamed by the package).
-* In every file a package ships, its name included (`core_name_findings`): the core's own names,
-  read by the three rules of the release check of a consumer that ships the library
+* In every file a package carries, its name included (`core_name_findings`): the core's own names,
+  read by three rules
   (`CORE_NAME_RULES`): `wz` as a word in either case, alone or after `lib`; `wz` or `Wz` as a
   word of a camel-case name; and the repository's name in any case and spelling. A text is read line
   by line, any other file (a library, an import library) in its maximal runs of the characters a
@@ -70,12 +70,12 @@ checked file by file.
   by it: only a whole table is left unread, its 1024 bytes each what the arithmetic gives, so a name laid
   over any byte of one, or beside it, leaves bytes that are no table or stands outside it, and is read.
   Only the package's own words are no finding: the names its maker gives it (its libraries, its header,
-  its crate) and the licence it ships.
+  its crate) and the licence it carries.
 * In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
   design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
   Another project's text the package carries (zenoh-pico's headers) is not read.
 * In a text of a library's contract, which capi_manual.py reads (its headers and the examples a
-  package ships; `implementation_words`), and in every text the core writes for a package, which
+  package carries; `implementation_words`), and in every text the core writes for a package, which
   pico_windows_package.py reads (`implementation_word_path_findings`): a word of the core's own
   implementation (`IMPLEMENTATION_WORDS`): the name of an engine, the core's word for what runs a
   session, the language the library is written in, a component of the library and a file of a
@@ -117,7 +117,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import build_normalization  # noqa: E402  (the ship rule and the library's graph)
+import build_normalization  # noqa: E402  (the packaging rule and the library's graph)
 import elf_facts  # noqa: E402  (the one reader of an ELF's sections)
 
 #: The shortest run read, as `strings` reads by default.
@@ -141,12 +141,12 @@ PATH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
      re.compile(r"(?<![A-Za-z0-9_.-])(?:crates|scripts|third-party)[\\/][A-Za-z0-9_.-]")),
 )
 SOURCE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:rs|py|ld)(?![A-Za-z0-9_])")
-#: The crates of the toolchain's library a shipped library links, by their directories under its
+#: The crates of the toolchain's library a packaged library links, by their directories under its
 #: `library/`: `core` and `alloc`, and the prebuilt standard library with the crates of the
 #: toolchain it is linked from (`compiler-builtins` is that crate's directory). The panic runtime is
 #: one: the prebuilt `std`'s own thread cleanup names `panic_abort`'s `__rust_panic_cleanup`, so a
 #: library that links `std` with `panic = "abort"` carries that function's panic location. A crate
-#: of the library no shipped library links (`test`, `proc_macro`) is not one.
+#: of the library no packaged library links (`test`, `proc_macro`) is not one.
 TOOLCHAIN_LINKED_CRATES = ("core", "alloc", "std", "compiler-builtins", "panic_abort", "panic_unwind",
                            "unwind", "std_detect", "windows_link")
 #: The root the toolchain's own build names the sources of the published crates its prebuilt
@@ -164,10 +164,10 @@ WINDOWS_TARGETS = ("x86_64-pc-windows-msvc", "i686-pc-windows-msvc")
 
 
 def toolchain_library(commit: str | None, deps: Iterable[str] = ()) -> re.Pattern[str]:
-    """The toolchain's library sources of `TOOLCHAIN_LINKED_CRATES`, under the ship rule's token for
-    the toolchain's root or under the virtual root `/rustc/<commit>` of the toolchain of `commit`
-    (none when it is None), and the sources under `TOOLCHAIN_DEPS` in the directories `deps`
-    (`toolchain_deps`). No root asks what stands before it (module doc)."""
+    """The toolchain's library sources of `TOOLCHAIN_LINKED_CRATES`, under the packaging rule's
+    token for the toolchain's root or under the virtual root `/rustc/<commit>` of the toolchain of
+    `commit` (none when it is None), and the sources under `TOOLCHAIN_DEPS` in the directories
+    `deps` (`toolchain_deps`). No root asks what stands before it (module doc)."""
     roots = [re.escape(build_normalization.ship_role_token(build_normalization.SHIP_TOOLCHAIN_ROLE))]
     if commit:
         roots.append(re.escape(f"/rustc/{commit}"))
@@ -197,7 +197,7 @@ def pinned_toolchain_facts() -> tuple[str | None, str | None]:
 @functools.lru_cache(maxsize=None)
 def pinned_toolchain_deps() -> tuple[str, ...]:
     """`toolchain_deps` of every prebuilt library of every target of the pinned toolchain, which
-    are the libraries a shipped library of any of them links; none when no compiler states its
+    are the libraries a packaged library of any of them links; none when no compiler states its
     sysroot, so their sources are then a finding."""
     sysroot = pinned_toolchain_facts()[0]
     if not sysroot:
@@ -220,9 +220,9 @@ UNINHABITED = re.compile(r"attempted to instantiate uninhabited type")
 UNINHABITED_KIND = "the compiler's message for a value of a type that has none"
 #: (rule, pattern) of what the release image of a library without `std` holds none of
 #: (`release_image_findings`): the toolchain's virtual root, under which its prebuilt library names
-#: its sources; a source path of the toolchain's library under any root, the ship rule's neutral
-#: name included, since the path itself names the language; and the start of the line a panic
-#: handler writes, its own and `core`'s.
+#: its sources; a source path of the toolchain's library under any root, the packaging rule's
+#: neutral name included, since the path itself names the language; and the start of the line a
+#: panic handler writes, its own and `core`'s.
 RELEASE_IMAGE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("the toolchain's virtual root", re.compile(r"/rustc/[0-9a-f]{7,40}(?![0-9a-f])")),
     ("a source path of the toolchain's library",
@@ -238,8 +238,8 @@ INTERNAL_PATTERNS: tuple[str, ...] = (
 )
 
 
-#: The core's own names, which no file a package ships holds (`core_name_findings`), as the release
-#: check of a consumer that ships the library reads them: `wz` as a word in either case, alone or
+#: The core's own names, which no file of a package holds (`core_name_findings`), read by three
+#: rules: `wz` as a word in either case, alone or
 #: after `lib`; `wz` or `Wz` as the first word of a camel-case name, or `Wz` as a later one; and the
 #: repository's name in any case and spelling.
 CORE_NAME_RULES: tuple[re.Pattern[str], ...] = (
@@ -248,16 +248,16 @@ CORE_NAME_RULES: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)watching[-_ ]?zenoh"),
 )
 CORE_NAME_KIND = "a name of the core"
-#: A run of a file that is not text the core-name rules read, as that release check reads one: a
+#: A run of a file that is not text the core-name rules read, as those rules read one: a
 #: maximal run of the characters a name is written in, four bytes or more, as ASCII and as UTF-16LE
 #: (two characters there).
 _TOKEN_RUN = re.compile(rb"[A-Za-z0-9_.:$-]{4,}")
 _TOKEN_RUN_UTF16 = re.compile(rb"(?:[A-Za-z0-9_.:$-]\x00){2,}")
-#: The directories of the source tree a citation in a shipped text names; the ones every shipped
+#: The directories of the source tree a citation in a packaged text names; the ones every packaged
 #: file is held to (`PATH_RULES`) are found there already.
 SOURCE_DIRECTORY = re.compile(r"(?<![A-Za-z0-9_.-])(?:vendor|docs|deploy)[\\/][A-Za-z0-9_.-]")
 SOURCE_DIRECTORY_KIND = "a directory of the source tree"
-ABSENT_KIND = "a file the package ships under another name"
+ABSENT_KIND = "a file the package carries under another name"
 #: The words of the core's own design, which no text the core writes for a package says: a
 #: program's author has the package and not the core's design documents. A rule's id names a row of
 #: those documents, "door" is their word for what the headers declare, a function, a path under
@@ -268,14 +268,14 @@ DESIGN_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[Rr]ules? [A-Z][0-9]+[a-z]?(?:(?:,| and|, and) [A-Z][0-9]+[a-z]?)*\b"),
      "the id of a rule of the core's design; say what the rule asks"),
     (re.compile(r"(?<![\w-])doors?(?![\w-])", re.I), "the core's word for a function; say function"),
-    (re.compile(r"\bdocs/design/"), "a design document of the core, which no package ships"),
+    (re.compile(r"\bdocs/design/"), "a design document of the core, which no package carries"),
     (re.compile(r"(?<![\w-])(?:R[0-9]{3,5}(?:[a-z][0-9]*)?|[Rr]ound [0-9]{3,5}[a-z]?)(?![\w-])"),
      "a round of the core's record; say what it decided"),
     (re.compile(r"\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the core's debt register"),
 )
 DESIGN_WORD_KIND = "a word of the core's design"
 #: The words of the core's own implementation, which no text of a library's contract says: its
-#: headers and the examples its package ships are what another implementation of the same contract
+#: headers and the examples its package carries are what another implementation of the same contract
 #: is held to and what a program's author reads, so they state a behaviour by the capability, the
 #: policy or the value that states it, and never by the engine that runs a session, the language
 #: the library is written in, a component of it or a file of its sources, or of another library's
@@ -294,7 +294,7 @@ IMPLEMENTATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
      "a file of a library's sources; say what that library does"),
 )
 IMPLEMENTATION_WORD_KIND = "a word of the core's implementation"
-#: The words of the core's own verification, which no text a package ships says: a program's author
+#: The words of the core's own verification, which no text of a package says: a program's author
 #: has the package and not the runs that judged it, so a text states what the code does and what a
 #: run of it shows, never the continuous integration and its runs, a check the core runs on itself
 #: (a gate, a lane), a tool of the core's, the landing that took a change in, the core's own record
@@ -320,7 +320,7 @@ VERIFICATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
                 r"|test (?:programs?|harness(?:es)?|suites?|runners?|runs?|legs?)|the tests?)(?![\w-]))"),
      "the library's own tests; say what the code does and what a run of it shows"),
     (re.compile(r"(?<![\w./-])tests/[\w./-]*\w"),
-     "a file of the library's own tests; name it as the package ships it"),
+     "a file of the library's own tests; name it as the package carries it"),
 )
 VERIFICATION_WORD_KIND = "a word of the core's verification"
 BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
@@ -328,7 +328,7 @@ BARE_RULE = "the id of a rule of the core's design, named bare; say what the rul
 
 @dataclass(frozen=True)
 class Rule:
-    """What a shipped file must not hold: the mapped paths of its build (`forbidden`), the
+    """What a packaged file must not hold: the mapped paths of its build (`forbidden`), the
     internal names (`internal`, plus `patterns`), except the library's own names (`own`)."""
     forbidden: tuple[str, ...] = ()
     internal: tuple[str, ...] = ()
@@ -475,12 +475,12 @@ def elf_findings(data: bytes, exports: Mapping[str, frozenset[str] | None] | Non
         secs = elf_facts.sections(data)
     except elf_facts.ElfError as err:
         return [f"an ELF that cannot be read: {err}"]
-    return [f"the section {s.name}, which a shipped library does not keep" for s in secs
+    return [f"the section {s.name}, which a packaged library does not keep" for s in secs
             if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))] + import_findings(data, exports=exports)
 
 
 def findings(data: bytes, rule: Rule, what: str) -> list[str]:
-    """The findings of the bytes of the shipped file named `what`."""
+    """The findings of the bytes of the packaged file named `what`."""
     out = [f"{what}: {finding}" for finding in elf_findings(data, rule.exports)]
     # Read once over the bytes, not run by run: the list is thousands of paths.
     out += [f"{what}: a mapped path of the build: {path!r}"
@@ -770,8 +770,8 @@ def outside_aes_tables(data: bytes) -> bytes:
 
 
 def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, content: bool = True) -> list[str]:
-    """The core's names in the shipped file named `what` (its path in the package): in that name,
-    and, when `content` (not for a file whose words are its maker's own, as the licence it ships),
+    """The core's names in the packaged file named `what` (its path in the package): in that name,
+    and, when `content` (not for a file whose words are its maker's own, as the licence it carries),
     in its bytes, a text line by line and any other file in its token runs (`token_runs`), a PE
     image's less its code (`outside_code`) and any one's less AES's tables (`outside_aes_tables`). The
     package's own words `own` apart; past `SHOWN` counted."""
@@ -891,9 +891,9 @@ def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = No
 
 
 def text_run_findings(run: str, absent: Iterable[str] = ()) -> list[tuple[str, str]]:
-    """(rule, what matched) of one run of a shipped text: a directory of the source tree, and a file
-    name of `absent`, the files the package ships under another name. The core's names are read
-    in every shipped file (`core_name_findings`)."""
+    """(rule, what matched) of one run of a packaged text: a directory of the source tree, and a
+    file name of `absent`, the files the package carries under another name. The core's names are
+    read in every packaged file (`core_name_findings`)."""
     out: list[tuple[str, str]] = []
     match = SOURCE_DIRECTORY.search(run)
     if match:
@@ -905,8 +905,8 @@ def text_run_findings(run: str, absent: Iterable[str] = ()) -> list[tuple[str, s
 
 
 def text_findings(data: bytes, what: str, absent: Iterable[str] = ()) -> list[str]:
-    """The findings of the shipped text named `what` (`text_run_findings`), read run by run as
-    every shipped file is, past `SHOWN` of a rule counted."""
+    """The findings of the packaged text named `what` (`text_run_findings`), read run by run as
+    every packaged file is, past `SHOWN` of a rule counted."""
     absent = tuple(absent)
     out: list[str] = []
     counted: dict[str, int] = {}
@@ -970,7 +970,7 @@ def toolchain_source_paths(data: bytes, commit: str) -> list[str]:
 
 
 def linked_source(path: str, commit: str) -> bool:
-    """Whether `path` (`toolchain_source_paths`) is a source of a crate a shipped library links:
+    """Whether `path` (`toolchain_source_paths`) is a source of a crate a packaged library links:
     under `TOOLCHAIN_DEPS`, or under the toolchain's `library/` in a directory `TOOLCHAIN_LINKED_CRATES`
     names."""
     root = f"/rustc/{commit}"
@@ -999,7 +999,7 @@ def runs_holding(data: bytes, needle: bytes) -> list[str]:
 
 def toolchain_arms(expect) -> str | None:
     """The rule on the pinned toolchain's prebuilt Windows libraries, as the package's check reads a
-    DLL linked from them: each source path they name is no finding when its crate is one a shipped
+    DLL linked from them: each source path they name is no finding when its crate is one a packaged
     library links and a finding otherwise, a run that names only such paths is no finding whatever
     string stands before them in it, the same path under another commit's root is a finding, and
     `panic_abort`'s panic location is no finding. Why the arms could not run, or None."""
@@ -1048,11 +1048,11 @@ def toolchain_arms(expect) -> str | None:
     for line in wrong[:SHOWN]:
         print(f"  shipped-names selftest: judged against the table: {line}", file=sys.stderr)
     expect("every source path of the pinned toolchain's prebuilt Windows libraries is judged by the table "
-           "of the crates a shipped library links", paths > 0 and not wrong)
+           "of the crates a packaged library links", paths > 0 and not wrong)
     for line in wrong_runs[:SHOWN]:
         print(f"  shipped-names selftest: a run of linked sources found: {line}", file=sys.stderr)
     expect("every run of the pinned toolchain's prebuilt Windows libraries that names only sources of the "
-           "crates a shipped library links is no finding, whatever string stands before them",
+           "crates a packaged library links is no finding, whatever string stands before them",
            not wrong_runs)
     expect("the pinned toolchain's prebuilt libraries name the directories of the crates they are built "
            "from", bool(pinned_toolchain_deps()))
@@ -1127,7 +1127,7 @@ def selftest() -> int:
         (tree / "include" / "upstream" / "u.h").write_text("/* a door */\n", encoding="utf-8")
         (tree / "lib.dll").write_bytes(b"\x00door\x00")
         found = design_word_path_findings(tree, tree, ("include/upstream/",))
-        expect("a shipped text says a design word at its line; another project's text and a file that is "
+        expect("a packaged text says a design word at its line; another project's text and a file that is "
                "no text are not read",
                found == ["README.md:2: a word of the core's design: 'door', the core's word for a function; "
                          "say function"])
@@ -1156,7 +1156,7 @@ def selftest() -> int:
         (tree / "include" / "upstream" / "u.h").write_text("/* our tests */\n", encoding="utf-8")
         (tree / "lib.dll").write_bytes(b"\x00our tests\x00")
         found = verification_word_path_findings(tree, tree, ("include/upstream/",))
-        expect("a shipped text says a verification word at its line, in a name too; another project's text "
+        expect("a packaged text says a verification word at its line, in a name too; another project's text "
                "and a file that is no text are not read",
                found == ["examples/a.c:2: a word of the core's verification: 'hosted runs', the core's "
                          "continuous integration and its runs; say what the library does"])
@@ -1180,7 +1180,7 @@ def selftest() -> int:
            findings(b"\x00_/m.rs\x00", rule, "f") == ["f: a source file name: 'm.rs'"])
     expect("a linker script and a python file are source files",
            one(b"\x00t.ld\x00", "a source file name") and one(b"\x00g.py\x00", "a source file name"))
-    expect("the toolchain's library sources are public, under its root or the ship rule's token for it",
+    expect("the toolchain's library sources are public, under its root or the packaging rule's token for it",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library/core/src/ptr/mod.rs\x00"
                     b"_rustc\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
     expect("the sources of the crates the prebuilt standard library is built from are the toolchain's",
@@ -1216,7 +1216,7 @@ def selftest() -> int:
     expect("compiler-builtins is read at its directory, its libm beside it included",
            findings(b"\x00/rustc/" + fixture.encode() + b"/library\\compiler-builtins\\compiler-builtins"
                     b"\\src\\math\\..\\..\\..\\libm\\src\\math\\support\\int_traits.rs\x00", rule, "f") == [])
-    expect("a crate of the toolchain's library no shipped library links is found",
+    expect("a crate of the toolchain's library no packaged library links is found",
            one(b"\x00/rustc/" + fixture.encode() + b"/library\\test\\src\\lib.rs\x00", "a source file name")
            and one(b"\x00/rustc/" + fixture.encode() + b"/library/proc_macro/src/lib.rs\x00", "a source file name"))
     expect("a linked crate's source under another commit's root, or a toolchain no compiler stated, is found",
@@ -1237,7 +1237,7 @@ def selftest() -> int:
            findings(b"\x00wz-session-unicast\x00", rule, "f") == ["f: an internal name: 'wz-session-unicast'"]
            and findings(b"\x00x-wz-refusals\x00", rule, "f") == ["f: an internal name: 'x-wz-refusals'"]
            and findings(b"\x00x-zext-refusals\x00", rule, "f") == [])
-    expect("the C surface of the tests' simulated world is internal, a shipped internal function is "
+    expect("the C surface of the tests' simulated world is internal, a packaged internal function is "
            "not",
            findings(b"\x00zext_internal_sim_world_new\x00", rule, "f")
            == ["f: an internal name: 'zext_internal_sim_world_new'"]
@@ -1299,12 +1299,12 @@ def selftest() -> int:
                         "libsocket.so.4 could not be read"]))
     expect("with no library read, each unversioned symbol is not measured",
            len(judged_imports(plain, exports={})[1]) == 2 and judged_imports(plain, exports={})[0] == [])
-    expect("the rule of a shipped file reads the exports it is given",
+    expect("the rule of a packaged file reads the exports it is given",
            findings(plain, Rule(exports={"libsocket.so.4": frozenset(), "libc.so.5": libc}), "f") == [f"f: {hook}"]
            and findings(plain, Rule(exports={"libsocket.so.4": frozenset(), "libc.so.5": libc
                                              | {"_critical_section_1_0_release"}}), "f") == [])
-    # The name the ship rule gives `core` built from its source is one of the toolchain's, as the
-    # prebuilt one's is, and the same file under the sysroot's own token is not.
+    # The name the packaging rule gives `core` built from its source is one of the toolchain's, as
+    # the prebuilt one's is, and the same file under the sysroot's own token is not.
     source = "/t" + build_normalization.STD_SOURCE + "/library/core/src/option.rs"
     from_source = build_normalization.ship_mappings(
         [], build_normalization.ship_prefixes({"workspace_root": "/w", "target_directory": "/w/t"},
@@ -1356,7 +1356,7 @@ def selftest() -> int:
         expect("a names file is one name a line, comments and blank lines skipped",
                read_names(names) == ("prod-core", "prod_core"))
     message = b"attempted to instantiate uninhabited type `x::Never`"
-    expect("the compiler's message for a value of a type that has none is found in a shipped file",
+    expect("the compiler's message for a value of a type that has none is found in a packaged file",
            findings(b"\x00" + message + b"\x00", Rule(), "f")
            == [f"f: {UNINHABITED_KIND}: 'attempted to instantiate uninhabited type `x::Never`'"])
     debug_image = b"\x00/home/u/src/m.rs\x00" + message + b"\x00wz-session-core\x00"
@@ -1406,7 +1406,7 @@ def selftest() -> int:
     def kinds(found: list[str]) -> list[str]:
         return [f.split(": ")[1] for f in found if not f.endswith(" more")]
 
-    expect("each rule of the core's names finds what the consumer's release check finds, and no more",
+    expect("each rule of the core's names finds what it names, and no more",
            [core_names(s) for s in ("wz", "the WZ library", "libwz.so", "x-wz-range", "wz_capi_pico",
                                     "WzSession", "wzConfig", "loadWzConfig", "watching_zenoh", "Watching Zenoh",
                                     "WATCHINGZENOH")]
@@ -1563,18 +1563,18 @@ def selftest() -> int:
            "over another section is read whole",
            found(bytes(elf)) == 0 and elf_code_spans(bytes(overlapped)) is None and found(bytes(overlapped)) == 1
            and found(bytes(elf).replace(b"\0z_open\0", b"\0wz_ope\0")) == 1)
-    expect("a file whose words are its maker's, as the licence it ships, is read for its name alone",
+    expect("a file whose words are its maker's, as the licence it carries, is read for its name alone",
            core_name_findings(b"wz\n", "LICENSE", content=False) == []
            and len(core_name_findings(b"x\n", "wz-LICENSE", content=False)) == 1)
     many = core_name_findings(b"\n".join([b"wz"] * (SHOWN + 2)), "t")
     expect("past the shown names of a file, the rest are counted",
            len(many) == SHOWN + 1 and many[-1] == f"t: {CORE_NAME_KIND}: 2 more")
-    expect("a directory of shipped texts is read for a source directory a citation names, a header's include "
+    expect("a directory of packaged texts is read for a source directory a citation names, a header's include "
            "path is not one",
            kinds(text_findings(b" * (`vendor/zenoh-pico/CMakeLists.txt` @\n * rule H3 of docs/design/z.md\n", "h"))
            == [SOURCE_DIRECTORY_KIND] * 2
            and text_findings(b"#include <zenoh-pico/config.h>\n", "h") == [])
-    expect("a file the package ships under another name is found by that name, not inside a longer one",
+    expect("a file the package carries under another name is found by that name, not inside a longer one",
            kinds(text_findings(b" * a program includes zext.h after zenoh-pico.h\n", "h", absent=("zext.h",)))
            == [ABSENT_KIND]
            and text_findings(b" * zext_spi.h, INCLUDE_ZEXT_H\n", "h", absent=("zext.h",)) == []
@@ -1601,7 +1601,7 @@ def selftest() -> int:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="A shipped file's paths and internal names (see the module doc).")
+    ap = argparse.ArgumentParser(description="A packaged file's paths and internal names (see the module doc).")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", nargs="+", metavar="PATH")
     mode.add_argument("--uninhabited", nargs="+", metavar="PATH")

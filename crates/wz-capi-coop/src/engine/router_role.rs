@@ -1048,7 +1048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Which of the nodes its router is told of the node `engine`'s session states dials: its
     /// gossip's autoconnect, as the tokio engine's node has its forwarder dial them, the role
-    /// matcher deciding (a router's shipped one admits nobody). `None` for a session that states
+    /// matcher deciding (a router's default one admits nobody). `None` for a session that states
     /// no node or does not gossip, and for a client, which gossip introduces to nobody.
     #[cfg(feature = "gossip")]
     fn autoconnect_of(

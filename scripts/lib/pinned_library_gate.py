@@ -33,7 +33,7 @@ out in another directory, laid out under a path of another length with wz under 
 git source below, and holds that library to the same bytes as the first: a path of the place a build
 is made at that reaches the library makes a library of each place (`relocation`). `--run-git` builds the fixture once more with its
 dependencies on wz taken from a git source, in a directory of its own, by the command the PINNED
-checkout's own `capi_library_build.py` prints, as a pinning repository builds it, so the ship rule is
+checkout's own `capi_library_build.py` prints, as a pinning repository builds it, so the packaging rule is
 seen to map a cargo git checkout as well. The git source is a depth-1 snapshot of this checkout's
 `HEAD` made by the git program (`git_source`: `HEAD`'s tree with only the submodules the library's
 graph reads, each without submodules of its own), fetched by cargo through the git program as the
@@ -62,7 +62,7 @@ import pinning_layout  # noqa: E402  (the fixture laid out with wz under its roo
 import elf_facts  # noqa: E402
 import pico_windows_package as windows  # noqa: E402  (a DLL's exports, imports and sizes)
 import shipped_names  # noqa: E402
-import wz_package  # noqa: E402  (the strip a shipped Linux library is made with)
+import wz_package  # noqa: E402  (the strip a packaged Linux library is made with)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -306,7 +306,7 @@ def pinned_build(manifest: pathlib.Path, crate: str, library: str, target: str,
 
 
 def shipped_findings(path: pathlib.Path, own: str) -> list[str]:
-    """`shipped_names.py`'s findings of the library as it ships: an ELF library stripped as the
+    """`shipped_names.py`'s findings of the library as packaged: an ELF library stripped as the
     Linux package strips it (`wz_package.strip_debug`), a DLL as it is."""
     if path.read_bytes()[:4] != b"\x7fELF":
         return shipped_names.path_findings(path, shipped_names.Rule(own=(own,)))

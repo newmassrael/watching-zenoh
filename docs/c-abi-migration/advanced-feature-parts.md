@@ -145,7 +145,7 @@ The counts are there because the host is a party outside the session: it reaches
 through the port, and the session hands its callbacks contexts it cannot name. Architecture
 section 2 says the other way round (P3: one owner, the session, and no reference counting inside
 it; P5: a trait object only where a program supplies one; P11: a callback's lifetime is its
-row's), and section 3 says the port leaves the release build. zenoh-pico's own advanced feature is
+row's), and section 3 says the port leaves the package build. zenoh-pico's own advanced feature is
 written the session's way: it calls its session's entry points and keeps one counted state
 (`_ze_advanced_subscriber_state_rc_t`), with nothing beside the session's rows but its two
 hash maps of sources.

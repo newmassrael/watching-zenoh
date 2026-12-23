@@ -1,7 +1,7 @@
 # Text budget: every area at or under zenoh-pico
 
 The design of the code-size half of the win budget. It changes no code. It says, for each area
-of the size ledger, what the shipped wz library carries now, what zenoh-pico carries, the target
+of the size ledger, what the packaged wz library carries now, what zenoh-pico carries, the target
 (at or under pico), the structure that reaches it, the files it touches and where one lane's work
 ends and the next one's begins. Estimates are marked as estimates; the measurement cells of
 section 9 turn them into readings.
@@ -151,7 +151,7 @@ reaches is behind the capability that reaches it, off in `configs/zenoh-pico_def
 build without it refuses the key path (`BuildCapabilities`), as rounds 3 to 6 of
 `docs/c-abi-size-diet.md` did for policy, source info and the digest.
 
-**P9. The root of a shipped C artifact is a C-level crate.** rustc takes a build's export threshold
+**P9. The root of a packaged C artifact is a C-level crate.** rustc takes a build's export threshold
 from the most open of its crate types (`crates_export_threshold`): a `cdylib` and a `staticlib`
 export at the C level (the `#[no_mangle]` items), an `rlib` at the Rust level (every item a
 downstream crate may name). A crate built as both, as `wz-capi-pico` is
@@ -162,7 +162,7 @@ and are kept whether the library reaches them or not. sh2 moves the root to a cr
 a program without `std` takes from its last Rust crate, the global allocator and the panic
 handler, defined there), and leaves `wz-capi-pico` an `rlib` alone for the Rust programs and tests
 that link it: about -15.6 KB of the ledger with no line of the library's code changed (section 1,
-the sh2 column). Rule: no crate that is the root of a shipped C library has a Rust crate type; a
+the sh2 column). Rule: no crate that is the root of a packaged C library has a Rust crate type; a
 Rust consumer depends on the `rlib` below the root; each new C artifact (the zenoh-c preset's
 library, a Windows DLL) gets a root crate the same way, and the ledger reads what that root builds.
 M1 was read before sh2 landed; cell M1b reads it again on the C-level root, where no reason is

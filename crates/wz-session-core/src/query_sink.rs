@@ -20,7 +20,7 @@
 //!   SCE-Mesh / wz-standalone switchboard generator) supplies a closed
 //!   `enum` whose variants route to codegen'd Worker producers /
 //!   statechart `on_query` ingress; each variant impls [`QuerySink`] with
-//!   no heap. wz ships only the traits + the AP adapter; the no-heap sink
+//!   no heap. wz provides only the traits + the AP adapter; the no-heap sink
 //!   is the consumer's (generated or hand-written) type.
 //!
 //! **A record in, a contract out.** A queryable handler reads the inbound query as a

@@ -202,7 +202,7 @@ const PAYLOAD: &[u8] = b"R311be lwIP UDP loopback echo";
 /// beyond what a working loopback path needs.
 const POLL_BUDGET: u32 = 100;
 
-/// What the runtime holds, stated when it is made and never grown, as an MCU image ships it: the
+/// What the runtime holds, stated when it is made and never grown, as an MCU image holds it: the
 /// echo task alone, in a cell of exactly the bytes a spawn checks it against, and the one sleep it
 /// waits on at a time. A table that grew on demand would link its growth for a task whose size is
 /// known here.

@@ -868,7 +868,7 @@ mod tests {
         assert!(out.background.is_empty() && out.skipped.is_empty());
     }
 
-    /// R3089 -- the shipped default is one attempt and a failure that ends the phase, whichever
+    /// R3089 -- the default is one attempt and a failure that ends the phase, whichever
     /// endpoint it is and with the cause kept; an earlier endpoint that bound does not save it.
     #[tokio::test]
     async fn a_failing_endpoint_ends_a_phase_that_binds_once() {
