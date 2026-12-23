@@ -2077,6 +2077,17 @@ pub mod oldest_instant;
 ))]
 pub mod byte_log;
 
+// A unit's bytes with its bodies let go, for the message list that keeps rows
+// past its holder's byte ceiling. Gated as that list is.
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-close",
+    feature = "codec-frame"
+))]
+mod unit_skeleton;
+
 // R311y579 (G3 + G6-serde) — the LEAF-SCALAR field walker: a dissection that
 // reports, per scalar, the byte span it was decoded from, in a wz-owned view
 // model that can carry `serde` derives the codegen'd mirrors cannot. Gated on

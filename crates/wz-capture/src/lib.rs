@@ -3718,7 +3718,7 @@ impl FlowDissection {
         if plaintext.is_none() {
             // A unit the stream had already let go of reads as no message
             // whichever way this answers: there is nothing left to keep of it.
-            let _ = frames.keep_whole_before(
+            let _ = frames.keep_before(
                 direction,
                 offset,
                 &Streams {

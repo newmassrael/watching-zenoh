@@ -124,6 +124,7 @@ fn reread(
                     },
                     prefix_width: first.prefix_width,
                     handshake,
+                    opened: None,
                 },
                 &facts,
             )
