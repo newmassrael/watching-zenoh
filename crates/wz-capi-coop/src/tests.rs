@@ -8152,13 +8152,7 @@ mod listen_locators;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.
-#[cfg(all(
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
-))]
-#[cfg(feature = "push")]
+#[cfg(wz_host_listen_tests)]
 mod listen_host;
 // The one place a test whose subject is the host's threads reads the wall clock or sleeps: the
 // guard against a hang its waits share.

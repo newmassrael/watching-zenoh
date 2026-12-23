@@ -276,6 +276,29 @@ fn nonzero_spans(bytes: &[u8], gap: usize) -> Vec<(usize, usize)> {
     spans
 }
 
+/// The spans of the bytes not zero on each page of `[start, end)` the process holds, by offset
+/// from `start`, joined as [`nonzero_spans`] joins them within a page: where in a reservation
+/// too large to read whole its writes lie, to be read against its layout.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn written_spans(start: usize, end: usize, gap: usize) -> Vec<(usize, usize)> {
+    present_pages(start, end)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, held)| *held)
+        .flat_map(|(page, _)| {
+            let first = page * PAGE;
+            let bytes: Vec<u8> = (start + first..(start + first + PAGE).min(end))
+                // SAFETY: the page is mapped readable and present (`present_pages`), and a byte is
+                // read whole.
+                .map(|at| unsafe { std::ptr::read_volatile(at as *const u8) })
+                .collect();
+            nonzero_spans(&bytes, gap)
+                .into_iter()
+                .map(move |(low, high)| (first + low, first + high))
+        })
+        .collect()
+}
+
 /// The image head's bytes, `HEAD_PAGES` pages from `start` and none past `end`, a page the
 /// process does not hold read as zero and not touched.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
@@ -425,6 +448,11 @@ impl Beside {
             );
             let (sum, each) = written_runs(&written_bytes(start, end));
             println!("region-pages: written {point} {name} bytes={sum} pages={each}");
+            let spans: Vec<String> = written_spans(start, end, 16)
+                .iter()
+                .map(|(first, last)| format!("{first}-{last}"))
+                .collect();
+            println!("region-pages: spans {point} {name} {}", spans.join(","));
         }
     }
 }
@@ -989,6 +1017,23 @@ fn the_bytes_a_block_wrote_are_counted_on_their_page() {
     let written = written_bytes(start, start + 2 * PAGE);
     assert_eq!(written.iter().find(|(page, _)| *page == 0), Some(&(0, 2)));
     assert_eq!(written.iter().find(|(page, _)| *page == 1), Some(&(1, 1)));
+}
+
+/// The spans of a block's pages are read by offset from its start, each page's apart. Turned red
+/// by a span read off a page's own offset in place of the block's, or by a page not held read.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+#[test]
+fn the_spans_of_a_blocks_pages_are_read_by_offset() {
+    let mut block = vec![0u8; 4 * PAGE];
+    let first = (block.as_ptr() as usize).div_ceil(PAGE) * PAGE - block.as_ptr() as usize;
+    block[first + 5] = 1;
+    block[first + 9] = 1;
+    block[first + PAGE + 2] = 1;
+    let start = block.as_ptr() as usize + first;
+    assert_eq!(
+        written_spans(start, start + 2 * PAGE, 8),
+        [(5, 9), (PAGE + 2, PAGE + 2)]
+    );
 }
 
 /// The present bit is read off the page map: a block whose pages this test wrote has each of
