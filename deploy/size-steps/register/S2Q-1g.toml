@@ -1,0 +1,25 @@
+title = "every Request lent by one loop over a walk, and a Frame walked before the loop"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2q1g-land"
+change = "Ifcd45fba0b10fb979ff597077bd0f613d1b3f7b8"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Pays back what S2Q-1f left: nostd +784 B, pdef +1,568, api +1,440 and ship +1,656 of flash against
+# cd00a9bd7de. Read at 523a245cf12, before a Frame was walked ahead of the loop, against
+# bd712704361: nostd +128, pdef 0, api -192, static RAM 0; ship was not read. The estimate is nostd's
+# over S2Q-1f. The library's session 2 stack goes from 9,608 to 9,008 B at 8beebf7d502, session 1's
+# stays 6,488, and a receive, a query and a declaration cost fewer instructions than main's.
+# Owed: the program's call that opens session 1 costs 184 instructions more and the open's link 8
+# (session 1's open in all 13 fewer), not attributed to a body; and nostd's +128, whose bodies the
+# design note names (section 4.0.1).
+estimate = [-700, -550]
+deletes = [
+    "the lend of a Request at a unit, a body for each receive (lend_left_request, lend_member_request)",
+    "the walk of a datagram's question of a Request (UnitReader and its two readers)",
+    "the lend in the walk of a sink that handed no Request apart, and the question which sink does (EventSink::hands_requests_apart)",
+]
+adds = []
+after = ["S2Q-1f"]
