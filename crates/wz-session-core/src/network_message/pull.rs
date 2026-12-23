@@ -350,26 +350,27 @@ trait LentView<'f>: Sized {
     }
 }
 
-/// A record whose view is read whole from the frame's reader (`read`), its chains judged as a
-/// message of kind `envelope` in the read's one walk: made in the frame it is handed from, so no
-/// view is moved to be handed.
+/// A record whose view is read whole from the frame's reader (`read_into`, the codec's read into a
+/// place), its chains judged as a message of kind `envelope` in the read's one walk: read in the frame
+/// it is handed from. A read that returns the view has the whole of it copied out to be handed.
 #[cfg(any(
     all(feature = "codec-response-final", feature = "rx-response"),
     feature = "rx-control"
 ))]
 #[inline]
-fn lend_where_read<'f, V>(
+fn lend_where_read<'f, V: Default>(
     rules: crate::ext_admit::ChainRules,
     envelope: crate::ext_admit::NetworkEnvelope,
     cursor: &mut SceCursor<'f>,
-    read: impl FnOnce(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'f>) -> V,
+    read_into: impl FnOnce(&mut SceReader<'f>, &mut V, &mut crate::ext_admit::ChainAdmission<'f>),
     hand: impl FnOnce(&mut V) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(envelope));
     hook.judged(cursor, |cursor, hook| {
         cursor.read_frame(|reader| {
-            let mut view = read(reader, hook);
+            let mut view = V::default();
+            read_into(reader, &mut view, hook);
             // The frame's own refusal is the answer, which the cursor gives, the entry a chain
             // refused named by the hook.
             if !reader.clean() {
@@ -488,7 +489,7 @@ impl<'f> LentView<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::ResponseFinal,
             cursor,
-            Self::read_with,
+            Self::read_into_with,
             hand,
         )
     }
@@ -509,7 +510,7 @@ impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Declare,
             cursor,
-            Self::read_with,
+            Self::read_into_with,
             hand,
         )
     }
@@ -549,7 +550,7 @@ impl<'f> LentView<'f> for wz_codecs::interest::InterestView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Interest,
             cursor,
-            Self::read_with,
+            Self::read_into_with,
             hand,
         )
     }
@@ -575,7 +576,7 @@ impl<'f> LentView<'f> for wz_codecs::oam::OamView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Oam,
             cursor,
-            Self::read_with,
+            Self::read_into_with,
             hand,
         )
     }
