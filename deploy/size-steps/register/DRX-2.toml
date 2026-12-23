@@ -1,0 +1,15 @@
+title = "a peer's key record ends at its alias: no declaration plane is handed it"
+design = "docs/size/steps/decl-receive.md"
+section = "6"
+status = "branch"
+branch = "decl-rx-3-1223"
+change = "I62be813fac3d4745c18582224c577cae886e4471"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-1"]
+# Judged on instructions: stage D of a key's record from 387 to 275 in undecl/pub (E, 112, note 5.1), and
+# as much of the key's record in the other four cases. It takes DRX-1's arm out again, and has that
+# step's +112 in pdef to pay back.
+estimate = [0, 150]
+deletes = ["RemoteDeclTable's own arm for a key's record", "the declaration planes of a key's record"]
