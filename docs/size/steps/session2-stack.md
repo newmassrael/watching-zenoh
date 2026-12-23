@@ -342,7 +342,8 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-1b | a rejoined message's Request lent apart from its walk (`walk_lending_requests`), and the store's kept Requests read by the lend's one read (`pull::lend_request`), the kept key written into the lent view (`LentView::name`, asked by `EachRecord::kept_key`) | the hand of a rejoined Request under the walk of its message; `lend_kept_request`'s own read of a Request (`read_request_view` inlined in `hand_kept_of`) and its rewrite of the key, `lend_kept_request` left the store's entry to the lend | images down |
 | S2Q-1c | every Request lent by the sink's one lend (`EventSink::lend_request`): the walk of a sink stops before each, unread, and lends it in its place, or leaves it to its caller where the sink hands Requests apart; a group's walk of a datagram its transport keeps lends its member's apart (`KeptUnits`, `lend_member_request`); the store lends its kept Requests by the same lend (`LentWalk::kept`, `KeptHand`) | the walk's Request arm in every build (`EachRecord::READS_REQUESTS`); the hand of a group member's Request under the walk of its frame; `lend_kept_request` and `KeptRequest` | images down |
 | S2Q-1d | the sink's lend of one Request one body for each sink (`EventSink::lend_request` out of line), which every walk and the store call; the store's kept Request lent through `DirectSink`, handed to its hand of a kept one (`EventSink::kept_request`) | the lend written again in `walk_lent`, `walk_rejoined_records`, `lend_member_records` and `lend_left_request`; `KeptHand` with its lend and its `lend_view` instance | -1,600 to -800 **E** |
-| S2Q-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
+| S2Q-2a | ST-8g: the pin's room a chunk of 8, no more than the most rows of a kind; a walk that fills it fenced at the last entity id handed out then, so its later pins reach the rows its first pin saw, as zenoh-pico's list taken under its lock; an aggregate's holders pinned a room at a time | the room of every row of a kind in each delivery's frame (808 to 80 B); `hand_routed_sample`'s one room for every holder | stack about -726 **E**, images +16 to +64 **E** |
+| S2Q-2b | the key read where the lent record holds it | the key's room in `DirectSink::request` | stack about -210 **E** |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
 | S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry | recovery and open about -2,300 |
 | S2Q-5 | a dial hands the program its endpoint's own text, as zenoh-pico's open takes its locator's | the address written again under the dial (`begin_at`'s text for a dial, with the host library's `inet_ntop` under it) | about -2,328 |
@@ -368,8 +369,9 @@ leaves as it is made, as zenoh-pico's does. The send's layers are LC-7's; S2 wri
 - the lend of one Request written again in each walk that reaches it, and its instance for the
   store's own sink (S2Q-1d);
 - `keep_request`'s key room (`KeyexprBuf`) in `lend_view`'s frame (S2Q-1);
-- `PinnedRoom`'s bound read off the kinds of rows, and the key's `KeyexprBuf` room in
-  `DirectSink::request` (S2Q-2);
+- the room of every row of a kind in each delivery's frame, with `hand_routed_sample`'s one
+  room for every holder (S2Q-2a), and the key's `KeyexprBuf` room in `DirectSink::request`
+  (S2Q-2b);
 - the kinds' arms inlined in `call_pinned`, and `run_peer_queryable`'s `QueryRef` copy (S2Q-3);
 - the effects of the engine's I/O inlined in `SessionState::look`'s carry (S2Q-4);
 - the address written as text under a dial (S2Q-5).
