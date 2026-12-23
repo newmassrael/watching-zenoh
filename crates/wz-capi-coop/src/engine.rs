@@ -505,6 +505,9 @@ compile_error!(
     "the `router` role needs the faces' own locks: a unix or windows host, with WZ_COOP_VALUE_LOCKS unset"
 );
 
+// What a test sets for a point of the engine to run once.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod once_call;
 mod transport;
 use transport::TransportState;
 
@@ -3617,7 +3620,8 @@ pub(crate) struct Takes {
     /// The takes through `Session::live` while `track_sites` is set, by the file and line of
     /// the call: what a test of what a message costs reads site by site.
     #[cfg(feature = "std")]
-    pub(crate) live_sites: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
+    pub(crate) live_sites:
+        wz_host_sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
     /// The sends on a face marked as the session's holder's while they were made (`SendingOn`):
     /// read by the host's tests alone (`tests::plain_put`, `std`).
     #[cfg(all(feature = "push", feature = "std"))]
@@ -3676,29 +3680,29 @@ pub(crate) struct Takes {
     /// let go of the session's lock and before it closes the rows (`Session::close`), as another
     /// thread's read may in that window.
     #[cfg(feature = "std")]
-    pub(crate) close_window: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what the close runs once, handed the session, as soon as it marked the
     /// session closed and before anything of the session goes (`Session::close`), as a reader of
     /// another thread may stand up in that window.
     #[cfg(feature = "std")]
-    pub(crate) close_marked: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) close_marked: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what a let-go of the rows runs once in the reader's seat, handed the session,
     /// after it closed the rows and before it stands up (`direct::Session::let_go_link`), as the
     /// thread in the seat may still sit when the close tries it.
     #[cfg(feature = "std")]
-    pub(crate) seated_let_go: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) seated_let_go: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
     /// gets out (`Session::hand_out_mid_issue`), with no lock held, as another thread may
     /// between two of the issue's holds.
     #[cfg(all(feature = "query", feature = "std"))]
-    pub(crate) mid_issue: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) mid_issue: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what the first pass of a droppable put judged on every face
     /// (`held-publish-drop = every-face`), every face past the first found to take the put
     /// (`Session::legs_unheld`), or a put to a set every face of which promised it room
     /// (`Session::nodes_on_faces`), runs once, with none sent the put yet and nothing held, as
     /// another thread's send may take a face's place then.
     #[cfg(all(feature = "std", wz_face_places, wz_drops_whole))]
-    pub(crate) judged_whole: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) judged_whole: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// The steps of a group's session that owe its beacon, each of which waited for the group's
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -4129,7 +4133,7 @@ pub(crate) struct Takes {
     /// the session still held: where another thread comes to wait for it (`direct`,
     /// `DirectSink::end_declare`).
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
-    pub(crate) at_declares_end: std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
+    pub(crate) at_declares_end: crate::engine::once_call::OnceCall<Box<dyn FnMut() + Send>>,
     /// What a test runs once, with the session held, on the thread that is the next to take it.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     pub(crate) at_next_hold: AfterBringUp,
@@ -4143,7 +4147,7 @@ pub(crate) struct Takes {
         feature = "queryable",
         feature = "threads"
     ))]
-    pub(crate) link_ends: std::sync::Mutex<LinkEnds>,
+    pub(crate) link_ends: wz_host_sync::Mutex<LinkEnds>,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -4345,7 +4349,7 @@ mod link_ends_tests {
 
 /// A test's operation run between a link brought up and its first lap (`Takes::brought_up`).
 #[cfg(all(test, feature = "std"))]
-pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+pub(crate) type AfterBringUp = crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>;
 
 #[cfg(test)]
 impl Takes {
@@ -4410,10 +4414,7 @@ impl Takes {
         feature = "threads"
     ))]
     pub(crate) fn note_link_end(&self, why: core::fmt::Arguments<'_>) {
-        self.link_ends
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .note(why);
+        self.link_ends.lock().note(why);
     }
 
     /// What [`Self::note_link_end`] kept, in the order it came: read by the listener tests that
@@ -4427,21 +4428,14 @@ impl Takes {
         feature = "threads"
     ))]
     pub(crate) fn link_ends(&self) -> std::vec::Vec<std::string::String> {
-        self.link_ends
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .texts()
+        self.link_ends.lock().texts()
     }
 
     /// Run, once, what a test set to run after a look that brought the one link up
     /// (`after_bring_up`); the hook is taken out before it runs, so nothing is held while it does.
     #[cfg(feature = "std")]
     fn brought_up(&self) {
-        let hook = self
-            .after_bring_up
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.after_bring_up.take();
         if let Some(hook) = hook {
             hook();
         }
@@ -4451,23 +4445,19 @@ impl Takes {
     /// (`before_session_wait`), taken out before it runs, as [`Self::brought_up`] does.
     #[cfg(all(feature = "std", wz_one_lock))]
     fn before_session_wait(&self) {
-        let hook = self
-            .before_session_wait
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.before_session_wait.take();
         if let Some(hook) = hook {
             hook();
         }
     }
 
-    /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`).
+    /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`), taken
+    /// out before it runs and set again after, as the one thread that ends a Declare calls it.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     fn declare_ends(&self) {
-        if let Ok(mut hook) = self.at_declares_end.lock() {
-            if let Some(hook) = hook.as_mut() {
-                hook();
-            }
+        if let Some(mut hook) = self.at_declares_end.take() {
+            hook();
+            self.at_declares_end.set(hook);
         }
     }
 
@@ -4475,11 +4465,7 @@ impl Takes {
     /// runs, as [`Self::brought_up`] does.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     fn held_next(&self) {
-        let hook = self
-            .at_next_hold
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.at_next_hold.take();
         if let Some(hook) = hook {
             hook();
         }
@@ -4570,7 +4556,7 @@ type SessionGuard<'a, T> = crate::form::StateGuard<'a, T>;
 #[derive(Default)]
 struct LockSites {
     on: AtomicBool,
-    taken: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
+    taken: wz_host_sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -4580,9 +4566,8 @@ impl LockSites {
     fn note(&self) {
         if self.on.load(Ordering::Relaxed) {
             let at = core::panic::Location::caller();
-            if let Ok(mut taken) = self.taken.lock() {
-                *taken.entry((at.file(), at.line())).or_default() += 1;
-            }
+            let mut taken = self.taken.lock();
+            *taken.entry((at.file(), at.line())).or_default() += 1;
         }
     }
 }
@@ -16653,12 +16638,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads"
     ))]
     pub(crate) fn lock_sites(&self) -> Vec<(&'static str, u32, usize)> {
-        let taken = self
-            .sites
-            .taken
-            .lock()
-            .map(|taken| taken.clone())
-            .unwrap_or_default();
+        let taken = self.sites.taken.lock().clone();
         let mut sites: Vec<_> = taken
             .into_iter()
             .map(|((file, line), count)| (file, line, count))
@@ -17872,9 +17852,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         if self.takes.track_sites.load(Ordering::Relaxed) {
             let at = core::panic::Location::caller();
-            if let Ok(mut sites) = self.takes.live_sites.lock() {
-                *sites.entry((at.file(), at.line())).or_insert(0) += 1;
-            }
+            let mut sites = self.takes.live_sites.lock();
+            *sites.entry((at.file(), at.line())).or_insert(0) += 1;
         }
         if self.closed.load(Ordering::Acquire) {
             return None;
@@ -21270,13 +21249,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "query"))]
     fn hand_out_mid_issue(&self, ended: &core::cell::Cell<Option<EndedGets>>) {
         #[cfg(feature = "std")]
-        if let Some(run) = self
-            .takes
-            .mid_issue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.mid_issue.take() {
             run();
         }
         if self.takes.hands_out_mid_issue.load(Ordering::SeqCst) {
@@ -24592,13 +24565,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.stop_reader(None);
         self.closed.mark();
         #[cfg(all(test, feature = "std"))]
-        if let Some(run) = self
-            .takes
-            .close_marked
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.close_marked.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
         }
         #[cfg(wz_push_runs)]
@@ -24675,13 +24642,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         self.closed.release();
         #[cfg(all(test, feature = "std"))]
-        if let Some(run) = self
-            .takes
-            .close_window
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.close_window.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
         }
         // Each row's life is closed under its read slot, as a read's look takes it, and the row's

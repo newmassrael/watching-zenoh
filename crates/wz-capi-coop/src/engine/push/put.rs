@@ -3374,12 +3374,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Takes::judged_whole`), with nothing held.
     #[cfg(all(test, feature = "std", wz_face_places, wz_drops_whole))]
     fn judged_whole(&self) {
-        let run = self
-            .takes
-            .judged_whole
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let run = self.takes.judged_whole.take();
         if let Some(run) = run {
             run();
         }
