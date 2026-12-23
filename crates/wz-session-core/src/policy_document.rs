@@ -599,23 +599,33 @@ impl From<SessionPolicy> for Base {
 /// (`crate::profile_table`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
-    /// The profile's id, as a document names it.
-    pub id: &'static str,
+    /// Its place in the build's table, which its id is read by.
+    at: u8,
     /// The values the profile states, by the build's table ([`PolicySet::declared`]).
     pub statements: PolicySet,
 }
 
 impl Profile {
+    /// The profile at `at` of the build's table, which states `statements`.
+    pub(crate) const fn at(at: u8, statements: PolicySet) -> Self {
+        Self { at, statements }
+    }
+
+    /// The profile's id, as a document names it.
+    pub const fn id(&self) -> &'static str {
+        crate::profile_table::id_at(self.at)
+    }
+
     /// The profile of the build whose id is `id`. A door that takes a name finds the profile here
     /// once and carries it: a resolution is handed the profile, not its name.
     pub fn find(id: &str) -> Option<&'static Profile> {
-        PROFILES.iter().find(|profile| profile.id == id)
+        PROFILES.iter().find(|profile| profile.id() == id)
     }
 
     /// The profile as a layer, whose values take [`Origin::Profile`].
     pub const fn layer(&'static self) -> Layer<'static, 'static> {
         Layer {
-            origin: Origin::Profile(self.id),
+            origin: Origin::Profile(self.id()),
             statements: Stated::Set(&self.statements),
         }
     }
@@ -629,7 +639,7 @@ impl Profile {
         #[cfg(wz_profile_when_built)]
         if let Some((_, unapplied)) = crate::profile_table::BUILD_PROFILE_UNAPPLIED
             .iter()
-            .find(|(id, _)| *id == self.id)
+            .find(|(id, _)| *id == self.id())
         {
             return unapplied;
         }
@@ -643,7 +653,7 @@ impl Profile {
         let found = BUILD_PROFILE_LIMITS
             .iter()
             .enumerate()
-            .find(|(_, (id, _))| *id == self.id);
+            .find(|(_, (id, _))| *id == self.id());
         match found.and_then(|(at, (_, limits))| Some((u8::try_from(at).ok()?, *limits))) {
             Some((at, limits)) => (LimitOrigin::Profile(at), StatedLimits::Placed(limits)),
             None => (LimitOrigin::BuildDefault, StatedLimits::Placed(&[])),
@@ -1280,7 +1290,7 @@ impl fmt::Display for Refusal<'_> {
                     "{layer} names the profile `{profile}`, and the build has no such profile \
                      (its profiles: "
                 )?;
-                write_ids(f, PROFILES.iter().map(|known| known.id))?;
+                write_ids(f, PROFILES.iter().map(Profile::id))?;
                 f.write_str(")")
             }
             Reason::UnknownMember { member } => write!(
@@ -2156,7 +2166,7 @@ pub fn resolve_layers_into<'a>(
         write_limits(
             session,
             runtime.as_deref_mut(),
-            Origin::Profile(profile.id),
+            Origin::Profile(profile.id()),
             profile.limit_layer().1,
         )?;
     }
@@ -2229,7 +2239,7 @@ pub fn resolve_placed_into(
     policy: &mut SessionPolicy,
     session: &mut SessionLimits,
 ) -> Result<(), PlaceRefusal> {
-    let profile_origin = layers.profile.map(|profile| Origin::Profile(profile.id));
+    let profile_origin = layers.profile.map(|profile| Origin::Profile(profile.id()));
     let at = |layer: Origin| move |refused: Refused<'static>| PlaceRefusal { layer, refused };
     for (origin, statements) in [
         (
@@ -4055,7 +4065,7 @@ mod tests {
     #[test]
     fn a_profiles_name_is_the_builds_row_or_the_refusal_of_its_layer() {
         for profile in PROFILES.iter() {
-            assert_eq!(profile_named(profile.id, Origin::Api), Ok(profile));
+            assert_eq!(profile_named(profile.id(), Origin::Api), Ok(profile));
         }
         for layer in [Origin::Document, Origin::Api] {
             let refusal = profile_named("no-such-profile", layer).unwrap_err();
@@ -4641,7 +4651,7 @@ mod tests {
             // zenoh-pico's wherever the build runs every default. The declaration states only
             // profiles of a general use: one deployment's profile is a row of the session-profile
             // file its package hands the build.
-            let held: Vec<String> = PROFILES.iter().map(|p| format!("`{}`", p.id)).collect();
+            let held: Vec<String> = PROFILES.iter().map(|p| format!("`{}`", p.id())).collect();
             assert_eq!(held[..2], ["`standard`", "`extended`"].map(String::from));
             assert_eq!(
                 format!("{refusal}"),

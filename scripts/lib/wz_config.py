@@ -7964,7 +7964,8 @@ def emit_rust_policies(decl: dict) -> str:
     else:
         out += ["use crate::policy_document::{PolicySet, Profile};"]
     out += ["use crate::profile_table::{",
-            "    departure, held_count, joined, OriginalProfile, OwnValue, BUILD_PROFILES,",
+            "    departure, held_count, joined, placed, DeclaredProfile, OriginalProfile, OwnValue,",
+            "    BUILD_PROFILES,",
             "};", ""]
     out += rust_retired_refusals(decl)
     if pols:
@@ -8555,7 +8556,7 @@ def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
                               + rust_statement(pol["id"], stated[pol["id"]]))]
         out += flags
         out += [""] + rust_doc(f"The profile `{prof['id']}`: {' '.join(prof['help'].split())}", "")
-        out += [f"const {profile_const(prof)}: Profile = Profile {{",
+        out += [f"const {profile_const(prof)}: DeclaredProfile = DeclaredProfile {{",
                 f"    id: {rust_word(prof['id'])},"]
         if lines:
             out += ["    statements: PolicySet::declared(&["] + lines + ["    ]),"]
@@ -8567,7 +8568,7 @@ def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
                     "// The set holds a statement only when the build has its policy and value, once.",
                     f"const _: () = assert!({profile_const(prof)}.statements.len() == {count});"]
     out += ["", "/// Every profile the declaration states, which a document names by its id (`zext/profile`)."]
-    head = f"pub const DECLARED_PROFILES: [Profile; {len(profiles)}] ="
+    head = f"pub const DECLARED_PROFILES: [DeclaredProfile; {len(profiles)}] ="
     out += rust_static_array(head, [profile_const(prof) for prof in profiles])
     out += original_profiles_rust(pols)
     return out + ["",
@@ -8576,11 +8577,15 @@ def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
                   "pub const PROFILE_COUNT: usize =",
                   "    DECLARED_PROFILES.len() + held_count(&ORIGINAL_PROFILES) + BUILD_PROFILES.len();",
                   "",
-                  "/// Every profile the build holds, which a document names by its id (`zext/profile`):",
-                  "/// those the declaration states, the profile of each original the build holds",
-                  "/// ([`ORIGINAL_PROFILES`]), and those the build declares (`crate::profile_table`).",
-                  "pub static PROFILES: [Profile; PROFILE_COUNT] =",
-                  "    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);"]
+                  "/// The row of every profile the build holds: those the declaration states, the profile of",
+                  "/// each original the build holds ([`ORIGINAL_PROFILES`]), and those the build declares",
+                  "/// (`crate::profile_table`). Read only while the build is compiled.",
+                  "pub(crate) const PROFILE_ROWS: [DeclaredProfile; PROFILE_COUNT] =",
+                  "    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);",
+                  "",
+                  "/// Every profile the build holds, which a document names by its id (`zext/profile`), in the",
+                  "/// order of [`PROFILE_ROWS`].",
+                  "pub static PROFILES: [Profile; PROFILE_COUNT] = placed(&PROFILE_ROWS);"]
 
 
 def original_profile_const(original: str) -> str:
@@ -8634,7 +8639,7 @@ def original_profiles_rust(pols: list[dict]) -> list[str]:
         out += ["", *rust_doc(f"The profile `{original}`: every policy a document may state at "
                               f"`{original}`'s own value, so a session opened under it behaves as "
                               f"`{original}` whatever the build's defaults are.", ""),
-                f"const {original_profile_const(original)}: Profile = Profile {{",
+                f"const {original_profile_const(original)}: DeclaredProfile = DeclaredProfile {{",
                 f"    id: {rust_word(original)},"]
         if lines:
             out += ["    statements: PolicySet::declared(&["] + lines + ["    ]),"]
@@ -14091,7 +14096,7 @@ Close early.
                in nothing
            and "pub const POLICY_COUNT: usize = 0;\n" in nothing
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [];\n" in nothing
-           and "pub const DECLARED_PROFILES: [Profile; 0] = [];\n" in nothing
+           and "pub const DECLARED_PROFILES: [DeclaredProfile; 0] = [];\n" in nothing
            and "pub const STATABLE_POLICY_NAMES: [&str; 0] = [];\n" in nothing
            and "const OWN_ZENOH_C: [OwnValue; 0] = [];\n" in nothing
            and '    id: "zenoh-c",\n    statements: PolicySet::new(),\n};\n' in nothing)
@@ -14132,9 +14137,10 @@ Close early.
            in emit_rust_policies({"policies": [p for p in pdecl["policies"] if p["kind"] == "bool"]}))
     expect("a declaration without a profile declares none, and each original's profile states "
            "every policy a document may state",
-           "pub const DECLARED_PROFILES: [Profile; 0] = [];\n" in rpolicies
+           "pub const DECLARED_PROFILES: [DeclaredProfile; 0] = [];\n" in rpolicies
            and "use crate::policy_document::{PolicySet, Profile, Statement};\n" in rpolicies
-           and all(f'const PROFILE_OF_{snake(o).upper()}: Profile = Profile {{\n    id: "{o}",\n'
+           and all(f'const PROFILE_OF_{snake(o).upper()}: DeclaredProfile = DeclaredProfile {{\n'
+                   f'    id: "{o}",\n'
                    "    statements: PolicySet::declared(&[\n" in rpolicies for o in BASE_ABI))
     one = emit_rust_policies({"policies": [p for p in pdecl["policies"] if p["kind"] == "bool"]})
     expect("one policy's literal is past rustfmt's struct width and goes one field a line",
@@ -14297,22 +14303,23 @@ Close early.
     expect("a profile is a constant whose statements follow the declaration's order of policies,"
            " held as the set the build evaluates and asserted to hold each of them",
            "use crate::policy_document::{PolicySet, Profile, Statement};\n" in rprofiles
-           and "const PROFILE_STANDARD: Profile = Profile {\n    id: \"standard\",\n"
+           and "const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {\n    id: \"standard\",\n"
                "    statements: PolicySet::declared(&[\n"
                "        Statement::new(\"wire-mode\", \"os-default\"),\n"
                "        Statement::new(\"eager-flush\", \"off\"),\n    ]),\n};\n" in rprofiles
            and "const _: () = assert!(PROFILE_STANDARD.statements.len() == 2);\n" in rprofiles
-           and "const PROFILE_QUIET: Profile = Profile {\n    id: \"quiet\",\n"
+           and "const PROFILE_QUIET: DeclaredProfile = DeclaredProfile {\n    id: \"quiet\",\n"
                "    statements: PolicySet::declared(&[\n"
                "        Statement::new(\"wire-mode\", \"off\"),\n"
                "        Statement::new(\"eager-flush\", \"on\"),\n    ]),\n};\n" in rprofiles
            and "const _: () = assert!(PROFILE_QUIET.statements.len() == 2);\n" in rprofiles)
     expect("a profile's doc is its help, and PROFILES holds every profile",
            "/// The profile `quiet`: Flush early, wire off.\nconst PROFILE_QUIET" in rprofiles
-           and "pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_QUIET];\n"
+           and "pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_QUIET];\n"
                in rprofiles
-           and "pub static PROFILES: [Profile; PROFILE_COUNT] =\n"
-               "    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);\n" in rprofiles)
+           and "pub(crate) const PROFILE_ROWS: [DeclaredProfile; PROFILE_COUNT] =\n"
+               "    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);\n" in rprofiles
+           and "pub static PROFILES: [Profile; PROFILE_COUNT] = placed(&PROFILE_ROWS);\n" in rprofiles)
     expect("a statement past rustfmt's call width goes one argument a line",
            rust_statement("p" * 50, "v" * 20)
            == ["        Statement::new(", '            "' + "p" * 50 + '",',
@@ -14335,7 +14342,7 @@ Close early.
     orust = "\n".join(original_profiles_rust(opols)) + "\n"
     expect("each original's profile states every policy a document may state at that original's "
            "own value, and the build compiles whether it holds it from every policy's own value",
-           'const PROFILE_OF_ZENOH_PICO: Profile = Profile {\n    id: "zenoh-pico",\n'
+           'const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {\n    id: "zenoh-pico",\n'
            '    statements: PolicySet::declared(&[\n        Statement::new("lean", "on"),\n'
            '        Statement::new("carried", "off"),\n    ]),\n};\n' in orust
            and 'Statement::new("built"' not in orust
@@ -15522,9 +15529,9 @@ Close early.
            == ["    const ALL: [Self; 2] = [Self::A, Self::B];"])
     expect("an array within rustfmt's array width that the line has no room for goes to a line of "
            "its own, as rustfmt lays it",
-           rust_static_array("pub const DECLARED_PROFILES: [Profile; 3] =",
+           rust_static_array("pub const DECLARED_PROFILES: [DeclaredProfile; 3] =",
                              ["PROFILE_STANDARD", "PROFILE_FIXED_KEYS", "PROFILE_EXTENDED"])
-           == ["pub const DECLARED_PROFILES: [Profile; 3] =",
+           == ["pub const DECLARED_PROFILES: [DeclaredProfile; 3] =",
                "    [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];"])
     # The operating-system facilities and the platforms (docs/target-build-contract.md T3, T9).
     expect("a capability that was never assessed for facilities is refused",

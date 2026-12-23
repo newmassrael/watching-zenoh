@@ -30,7 +30,8 @@ use crate::policy_binding::{
 };
 use crate::policy_document::{PolicySet, Profile, Statement};
 use crate::profile_table::{
-    departure, held_count, joined, OriginalProfile, OwnValue, BUILD_PROFILES,
+    departure, held_count, joined, placed, DeclaredProfile, OriginalProfile, OwnValue,
+    BUILD_PROFILES,
 };
 
 const _: () = assert!(
@@ -20484,7 +20485,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 116] = [
 /// explicitly, so a document that names it behaves as the core's default build whatever the
 /// build states as its defaults. Where zenoh-pico has no such behaviour, the value is the
 /// one wz had before the policy existed.
-const PROFILE_STANDARD: Profile = Profile {
+const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
         #[cfg(feature = "carries-multicast-loopback")]
@@ -20667,7 +20668,7 @@ const _: () = assert!(PROFILE_STANDARD.statements.len() == 61 + count_set(&CARRI
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
 /// build without one of those capabilities refuses the profile.
-const PROFILE_EXTENDED: Profile = Profile {
+const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
     id: "extended",
     statements: PolicySet::declared(&[
         #[cfg(feature = "carries-multicast-loopback")]
@@ -20848,7 +20849,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 const _: () = assert!(PROFILE_EXTENDED.statements.len() == 61 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
-pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
+pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
@@ -21463,7 +21464,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
 
 /// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
 /// so a session opened under it behaves as `zenoh-pico` whatever the build's defaults are.
-const PROFILE_OF_ZENOH_PICO: Profile = Profile {
+const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
     id: "zenoh-pico",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
@@ -22198,7 +22199,7 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
 
 /// The profile `zenoh-c`: every policy a document may state at `zenoh-c`'s own value, so a
 /// session opened under it behaves as `zenoh-c` whatever the build's defaults are.
-const PROFILE_OF_ZENOH_C: Profile = Profile {
+const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
     id: "zenoh-c",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
@@ -22933,7 +22934,7 @@ const OWN_ZENOH: [OwnValue; 122] = [
 
 /// The profile `zenoh`: every policy a document may state at `zenoh`'s own value, so a
 /// session opened under it behaves as `zenoh` whatever the build's defaults are.
-const PROFILE_OF_ZENOH: Profile = Profile {
+const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
     id: "zenoh",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
@@ -23080,8 +23081,12 @@ pub const ORIGINAL_PROFILES: [OriginalProfile; 3] = [
 pub const PROFILE_COUNT: usize =
     DECLARED_PROFILES.len() + held_count(&ORIGINAL_PROFILES) + BUILD_PROFILES.len();
 
-/// Every profile the build holds, which a document names by its id (`zext/profile`):
-/// those the declaration states, the profile of each original the build holds
-/// ([`ORIGINAL_PROFILES`]), and those the build declares (`crate::profile_table`).
-pub static PROFILES: [Profile; PROFILE_COUNT] =
+/// The row of every profile the build holds: those the declaration states, the profile of
+/// each original the build holds ([`ORIGINAL_PROFILES`]), and those the build declares
+/// (`crate::profile_table`). Read only while the build is compiled.
+pub(crate) const PROFILE_ROWS: [DeclaredProfile; PROFILE_COUNT] =
     joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);
+
+/// Every profile the build holds, which a document names by its id (`zext/profile`), in the
+/// order of [`PROFILE_ROWS`].
+pub static PROFILES: [Profile; PROFILE_COUNT] = placed(&PROFILE_ROWS);
