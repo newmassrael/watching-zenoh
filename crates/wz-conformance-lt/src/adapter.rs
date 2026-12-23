@@ -245,7 +245,7 @@ impl LiveAdapter {
             name: port,
             interface,
             framing: Framing::Batch,
-            inbound: inbound.into(),
+            inbound,
             connection,
             control,
             split: None,
