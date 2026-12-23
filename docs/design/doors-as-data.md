@@ -465,7 +465,7 @@ symbol), its parameters' C types and its return type; no struct changes layout; 
 |---|---|---|
 | `drop_in_header_gate.py` | the header against zenoh-pico's preprocessed header | nothing: the header is hand-written and unchanged |
 | `abi_stamp_gate.py` | the artifact's `wz-abi-stamp` note | nothing: the revision moves only with a symbol or a layout, and neither moves |
-| `nm`-based export reads (the size ledger, Layer E's drop-in leg) | the release library's defined symbols | the same set; an export's body becomes a jump |
+| `nm`-based export reads (the size ledger, Layer E's drop-in leg) | the all-doors library's defined symbols | the same set; an export's body becomes a jump |
 | `pico_option_field_reader_gate.py` | text: `(*options).field` read in a function taking the options type | R1 and D1 read no options differently; W1, G1 and O1 read fields through a field table, which the gate must count as a read (a field named in a facts `static`'s `offset_of!(T, field)`) before they land: a gate change in its own commit, with its selftest fixture, ahead of W1 |
 | `size_ledger_gate.py`, `inline_copies_gate.py` | function bytes by owner and area; inlined copies | the bodies stay in the doors area (owner `wz_capi_pico::abi`, `::door`), each `#[inline(never)]`: one copy. A row's facts are a few bytes of `.rodata`, which the ledger does not count; the main session reads the image's `.rodata` beside the area so a move from text to data is not read as a removal |
 | totality lints (P6) | the crate's `deny` list | the bodies index nothing and do no unchecked arithmetic |

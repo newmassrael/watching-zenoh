@@ -1270,7 +1270,7 @@ a fixed-memory node is to play the part that fits, refusing the rest by name, as
 does.
 
 **Where the definitions came from.** The pacing and the mutation were the replay tool's plan half
-(`wz-replay`), which a downstream product already calls through `wz-capi-replay`. They moved to
+(`wz-replay`), which a C program already calls through `wz-capi-replay`. They moved to
 `wz-workload` unchanged, and `wz-replay` re-exports them at its own paths, so the C ABI and every
 caller are untouched; the driver plays the same words without carrying the analyzer `wz-replay`
 reads captures with. The definitions are held by byte and delay vectors in the crate's tests

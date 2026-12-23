@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- a peer's bytes fuzzed into the release library on Windows: the
-DLL as the release links it, instrumented, driven by a C program through the doors a program hands
+"""R<landing> (no register item) -- a peer's bytes fuzzed into the package library on Windows: the
+DLL as the package links it, instrumented, driven by a C program through the doors a program hands
 its link's bytes to.
 
     pico_windows_fuzz.py --run PROFILE --seconds N --out DIR [--corpus DIR]      (on Windows)
     pico_windows_fuzz.py --adopt RECORD
     pico_windows_fuzz.py --selftest
 
-`--run` builds the registered profile's library without std as the release builds it
-(`pico_windows_package.release_link_commands`, its release build) under rustc's AddressSanitizer
+`--run` builds the registered profile's library without std as the package build makes it
+(`pico_windows_package.release_link_commands`, its package build) under rustc's AddressSanitizer
 with libFuzzer's coverage, by the route `pico_upstream_programs.windows_host_library` builds it
 under a sanitizer alone: the nightly of `crates/wz-fuzz/rust-toolchain.toml` with its standard
 library rebuilt under the sanitizer, linked by the toolset's link.exe against MSVC's runtime of it,
@@ -27,10 +27,10 @@ the build it fuzzed (`pico_windows_package.build_digest`) and the instrumentatio
 
 `--adopt` writes a passing run's record into `deploy/release_proof_builds.json` under the run's lane
 (`LANE`), refused when the digest it recorded is not the digest of its profile's resolved build in
-this tree: what the lane fuzzed is then the release library's own but for the instrumentation, and
-`release_proof_ledger_gate.py` takes the lane as of the release form while that holds.
+this tree: what the lane fuzzed is then the package library's own but for the instrumentation, and
+`release_proof_ledger_gate.py` takes the lane as of the package form while that holds.
 
-The instrumented DLL is no product: no package is made of it, so it takes none of the package's
+The instrumented DLL is not packaged: no package is made of it, so it takes none of the package's
 names or checks, and the package's toolchain pin is not asked of its nightly.
 """
 
@@ -50,7 +50,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pico_upstream_programs as pup  # noqa: E402  the Windows host and its build under a sanitizer
 from instrumentation import Instrumentation  # noqa: E402  what the library is built under
-import pico_windows_package as pwp  # noqa: E402  the release's link, the digest, cl and the headers
+import pico_windows_package as pwp  # noqa: E402  the package's link, the digest, cl and the headers
 import wz_config  # noqa: E402  the profile's resolved build
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -68,7 +68,7 @@ FUZZ_SH = ROOT / "scripts" / "fuzz.sh"
 # the selftest holds these to): its counters, its comparison tracing and no branch folding that
 # would hide an edge. The sanitizer and the standard library are the sanitizer build's own
 # (`Instrumentation.cargo_configs`); nothing of the library's code is changed (`cfg(fuzzing)` is
-# not given), so what differs from the release build is the instrumentation alone.
+# not given), so what differs from the package build is the instrumentation alone.
 COVERAGE = ("-Cpasses=sancov-module", "-Cllvm-args=-sanitizer-coverage-level=4",
             "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters", "-Cllvm-args=-sanitizer-coverage-pc-table",
             "-Cllvm-args=-sanitizer-coverage-trace-compares", "-Cllvm-args=-simplifycfg-branch-fold-threshold=0")
@@ -222,7 +222,7 @@ def run_paths(out: pathlib.Path, corpus: pathlib.Path | None) -> tuple[pathlib.P
 
 def cmd_run(profile: str, seconds: int, out: pathlib.Path, corpus: pathlib.Path | None) -> int:
     if sys.platform != "win32":
-        raise Refusal("the release library is fuzzed on a Windows host: its harness is compiled with MSVC's cl")
+        raise Refusal("the package library is fuzzed on a Windows host: its harness is compiled with MSVC's cl")
     if seconds <= 0:
         raise Refusal(f"--seconds is a positive number of seconds, not {seconds}")
     arch = pwp.arch_of_target(pup.host_triple())
@@ -357,7 +357,7 @@ def selftest() -> int:
            and refused(lambda: adopted({"schema": "x", "lanes": {}}, passing, lambda profile: "d1")))
 
     row = ledger_lane(LEDGER.read_text(encoding="utf-8"))
-    expect(f"the ledger's {LANE} is this run: instrumented, Windows without std, the one library, a release "
+    expect(f"the ledger's {LANE} is this run: instrumented, Windows without std, the one library, a host "
            "profile, its harness and this script named",
            row is not None and row["build"] == "instrumented" and row["host"] == "windows" and row["form"] == "nostd"
            and row["library"] == "single" and row["profile"] in pwp.RELEASE_PROFILES
@@ -368,7 +368,7 @@ def selftest() -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="a peer's bytes fuzzed into the release library on Windows",
+    parser = argparse.ArgumentParser(description="a peer's bytes fuzzed into the package library on Windows",
                                      usage=__doc__.split("\n\n")[1])
     parser.add_argument("--run")
     parser.add_argument("--seconds", type=int)

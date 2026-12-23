@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# Provision the one C compiler the C ABI baseline gate reads the shipped headers with
+# Provision the one C compiler the C ABI baseline gate reads the package's headers with
 # (scripts/lib/capi_abi_baseline_gate.py, docs/design/capi-abi-baseline.md): zig 0.16.0, the
 # release archive of ziglang.org pinned by its SHA-256 (the hashes ziglang.org publishes in
 # https://ziglang.org/download/index.json), unpacked in this checkout's products

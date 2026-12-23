@@ -113,7 +113,7 @@ impl DispatchHeld {
 
     /// The samples the lane lost since the open: refused, taken out for a newer one, or left
     /// waiting when the session ended, whatever their reliability.
-    #[cfg(any(feature = "link-facts", all(test, wz_owners)))]
+    #[cfg(any(feature = "link-facts", all(test, wz_owners, wz_host_listen_tests)))]
     fn lost(&self) -> u64 {
         let stats = self.lane.stats();
         let lost = stats
@@ -190,7 +190,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The samples the dispatch lanes of every path of the session lost since the open, summed,
     /// saturating. Read by the link facts door, and by a test of a lane that refuses.
-    #[cfg(any(feature = "link-facts", all(test, wz_owners)))]
+    #[cfg(any(feature = "link-facts", all(test, wz_owners, wz_host_listen_tests)))]
     pub(crate) fn dispatch_lost(&self) -> u64 {
         self.paths
             .tasks

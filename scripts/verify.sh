@@ -5,7 +5,7 @@
 # verify.sh -- the measured verification of the cooperative engine's crates (docs/verification.md):
 # line and branch coverage, the thread and address sanitizers and the Miri interpreter, each over
 # the tests of the units scripts/lib/verify_plan.py resolves: the crates in the feature sets the
-# shipped builds give them.
+# package builds give them.
 #
 #   bash scripts/verify.sh coverage                 the units' tests instrumented; the merged export
 #   bash scripts/verify.sh tsan tests [UNIT...] [-- TEST...]
@@ -16,7 +16,7 @@
 #   bash scripts/verify.sh asan programs            the C programs under AddressSanitizer, each then
 #                                                   again under UndefinedBehaviorSanitizer
 #   bash scripts/verify.sh tsan upstream            zenoh-pico's own tests against the library built
-#   bash scripts/verify.sh asan upstream            as the release is, under the sanitizer
+#   bash scripts/verify.sh asan upstream            as the package is, under the sanitizer
 #   bash scripts/verify.sh miri [UNIT...] [-- TEST...]
 #                                                   the interpreter's units
 #   bash scripts/verify.sh units LANE               print the lane's units as they resolve
@@ -365,7 +365,7 @@ programs() {
         return 1
     fi
     # The limits and policies of the profile's whole build, which the library is built in as the
-    # release library is (scripts/pico-c-program.sh reads them from its environment).
+    # all-doors library is (scripts/pico-c-program.sh reads them from its environment).
     if ! build_env="$(cd "$repo_root" && plain python3 "$plan_py" --library-env)"; then
         echo "verify.sh: the C library's limits and policies did not resolve" >&2
         return 1
@@ -409,7 +409,7 @@ programs() {
     return "$fail"
 }
 
-# zenoh-pico's own tests (verify_plan.py --upstream) against the C library built as the release is,
+# zenoh-pico's own tests (verify_plan.py --upstream) against the C library built as the package is,
 # its profile's whole build, under the sanitizer (scripts/lib/pico_upstream_programs.py
 # --sanitizer): the library and every program built against it instrumented, zenoh-pico's own peers
 # not. The runner builds the library with the pinned nightly itself, so it runs without the lane's

@@ -605,13 +605,13 @@ folded rows' low estimates leave of the gap (5.2).
   (`bytes::take_moved_bytes`): the caller's as it is, a borrow as a payload that lends the same
   bytes and holds no block, so letting it go lets go of none, and a chain joined. The entity stays
   RED: `Reservation`, `HeldEncoding`, `SampleParts` and `EscapedParts` are forms of it still, and
-  wz-capi-c's `BytesState` stays, as the shipped library does not link it. What each of them links
+  wz-capi-c's `BytesState` stays, as the packaged library does not link it. What each of them links
   in the api image, by the lines of its own bodies and of those that use it, is the most its
   removal can take:
 
   | form | its own bodies | its users | verdict |
   |---|---:|---:|---|
-  | `BytesState` | 0 | 0 | closed: the shipped library does not link it |
+  | `BytesState` | 0 | 0 | closed: the packaged library does not link it |
   | `Reservation` | 0 | 0 | closed: the api image links none of it |
   | `HeldEncoding` | 66 | 374 | closed: the users keep their work without it |
   | `SampleParts` | 1,087 | 191 | closed with `EscapedParts`, below |

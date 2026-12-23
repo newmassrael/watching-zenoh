@@ -3,7 +3,7 @@
 # feature combinations plus the
 # no-config case, against synthesised prefixes.
 #
-# The point is that it drives the SHIPPING implementation. The first cut of the
+# The point is that it drives the COMMITTED implementation. The first cut of the
 # R311y566 fix was "verified" by running an inlined copy of its own logic in a
 # shell one-liner, which establishes nothing about the file that runs in CI —
 # the same class as a count guard nothing ties to its binary.

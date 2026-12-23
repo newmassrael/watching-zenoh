@@ -20,7 +20,7 @@
 //!
 //! With `tx-lend-only` (the MCU profile's: every frame is encoded into a slot the
 //! link lends) every one of them must cost the heap NOTHING. Without it (the
-//! profile every shipped image and the AP run today) each must cost it
+//! profile every packaged image and the AP run today) each must cost it
 //! something, and that half is the instrument's own control: a count that read
 //! zero on the path that is known to build a vector would prove nothing about
 //! the path that is meant not to. A KeepAlive and a Close cost the heap nothing

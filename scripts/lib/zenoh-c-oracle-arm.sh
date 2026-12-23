@@ -19,7 +19,7 @@
 #
 # Split out rather than inlined so it can be DRIVEN on all four combinations by
 # `scripts/lib/test-zenoh-c-oracle-arm.sh` — a probe against an inlined copy of
-# the logic proves nothing about the logic that ships.
+# the logic proves nothing about the logic that runs.
 #
 # Prints one of: nounstable | unstable | nounstable-shm | unstable-shm
 # Exits 1 with a message on stderr when the prefix has no `zenoh_configure.h`,

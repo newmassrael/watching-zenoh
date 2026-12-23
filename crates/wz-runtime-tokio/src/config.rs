@@ -3858,7 +3858,7 @@ mod tests {
     // two TRANSPORT-axis keys (`max_links` / `qos`), which are orthogonal to
     // access and would otherwise multiply seven assertions by four. The combo that
     // carries all of them — the preset-ap-full shape — gets its own exact pin in
-    // `to_admin_json_ap_full_shape_alphabetical`, so no shipped combo is left
+    // `to_admin_json_ap_full_shape_alphabetical`, so no preset combo is left
     // without one.
     #[cfg(all(
         not(any(
@@ -4076,7 +4076,7 @@ mod tests {
     /// R311y473 — the preset-ap-full config shape: the full access set PLUS the two
     /// transport-axis keys. This combo previously had NO exact-string pin (the seven
     /// access-axis tests all exclude it now that `max_links` / `qos` land), and it
-    /// is the shape wz-ap-demo actually ships, so it gets one here.
+    /// is the shape wz-ap-demo actually runs, so it gets one here.
     ///
     /// `max_links` sorts between `lease_ms` and `qos`, `qos` between `max_links` and
     /// `whatami` — both mid-object, which is exactly the position bookkeeping the

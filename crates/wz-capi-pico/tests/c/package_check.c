@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * The check a release package of the pico C ABI library is held to, compiled against the
+ * The check a package of the pico C ABI library is held to, compiled against the
  * package's own headers and linked against its own import library
  * (scripts/lib/pico_windows_package.py --test):
  *
@@ -12,7 +12,7 @@
  *    digest of the package's build-statement.json, which the packager wrote from the same
  *    preset the library was built from. A library of another feature set, limit or policy
  *    answers another digest.
- * 2. The configuration sample the package ships is one the library accepts: the message catalog
+ * 2. The configuration sample the package carries is one the library accepts: the message catalog
  *    is read by zext_message_catalog_new and declares at least one message. A catalog the
  *    library refuses prints the refusal. The catalog is lent, moved and dropped through the
  *    generic zext_loan, zext_move and zext_drop, which pick its doors by its type.
@@ -20,7 +20,7 @@
  *    the extension interface they need (zext_additional_interface) is the core's
  *    (zext_interface_version). In a package of one library both are that library's; in a package
  *    of two the doors are the additional library's, and the core the other's, so this holds the
- *    pair a package ships.
+ *    pair a package carries.
  * 4. A set of links is the slots it names (zext_link_set_from_slots): the dialled link's slot 0
  *    and the first group's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
  *    as it was.
@@ -48,7 +48,7 @@
  * printed as not run and not counted. The same program thus compiles against the headers of every
  * build. With `--every` a check the build leaves out is a failure instead: for a build whose
  * profile has every capability these checks read, where a check printed as not run would let a
- * run pass without having held it (the release library's multi-threaded build, run so on Linux by
+ * run pass without having held it (the all-doors library's multi-threaded build, run so on Linux by
  * the Platform workflow's `capi-examples` job).
  *
  * Exit status 0 means every check that ran held; the last line printed is the count either way.

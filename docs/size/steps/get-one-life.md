@@ -425,10 +425,10 @@ read in:
 | build | W before this section | W at `88889e5ef4` | target (P) | to close |
 |---|---:|---:|---:|---:|
 | the default build | 15,134 | 14,077 | 11,841 | 2,236 |
-| the release profile of the package | 17,810 | 16,866 | 11,837 | 5,029 |
+| the host profile of the package | 17,810 | 16,866 | 11,837 | 5,029 |
 
 Bytes at `88889e5ef4`, against `71ca538fb1`: `pdef` 468,323 (-3,612), `api` 575,186 (-3,356),
-the shipped profile -1,740 and the image without a heap 0, with no RAM moved in any: both image
+the host profile -1,740 and the image without a heap 0, with no RAM moved in any: both image
 targets are met. `get_on` reads 8,180 in `pdef` and 7,991 in `api`, where it now holds what
 `hold_leg`, the groups' round and the settling were bodies for: 2,580 over its target, which is
 this row's next step.

@@ -21,7 +21,7 @@
 //!
 //! With `static-link-storage` (the MCU profile's: the state is a cell of a
 //! `static` pool the image declares) every one of them must cost the heap
-//! NOTHING, bytes included. Without it (the profile every shipped image and the AP
+//! NOTHING, bytes included. Without it (the profile every packaged image and the AP
 //! run today) each must cost it something, and that half is the instrument's own
 //! control: a count that read zero on the shape that is known to box would prove
 //! nothing about the shape that is meant not to.

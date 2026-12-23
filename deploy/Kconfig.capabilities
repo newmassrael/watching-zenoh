@@ -494,7 +494,7 @@ config WZ_CAP_TESTING_DOORS
 	bool "testing-doors"
 	default n
 	help
-	  wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a release.
+	  wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a package.
 	  Exported by: pico.
 
 config WZ_CAP_TRANSMIT_HOLD
@@ -503,7 +503,7 @@ config WZ_CAP_TRANSMIT_HOLD
 	select WZ_CAP_MULTI_THREAD
 	select WZ_CAP_TESTING_DOORS
 	help
-	  The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a release.
+	  The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a package.
 	  Exported by: pico.
 
 config WZ_CAP_OPEN_DECLARED

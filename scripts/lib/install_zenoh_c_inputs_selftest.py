@@ -27,7 +27,7 @@ and fail, and `uname` as a stub naming the arch. After each run the directory
 is compared with what it held before: a listing that created a directory, a
 temp dir or a fetch shows up as a difference. Most cases run a copy of the
 script beside a fixture pin, so that the expected lines are literal; one runs
-the script in the tree against the shipped pin.
+the script in the tree against the committed pin.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ ARM_DIGEST = "b" * 64
 SOURCE_DIGEST = "c" * 64
 
 FIXTURE_PIN = (
-    "# a fixture pin; the keys are the shipped file's, the values are not\n"
+    "# a fixture pin; the keys are the committed file's, the values are not\n"
     "ZENOH_C_VERSION=9.9.9\n"
     "ZENOH_C_ARCHIVE=zc-@VERSION@-@TARGET@.zip\n"
     "ZENOH_C_RELEASE_URL=https://example.invalid/release/@VERSION@/@ARCHIVE@\n"
@@ -305,7 +305,7 @@ def main() -> int:
             url = (pin["ZENOH_C_RELEASE_URL"].replace("@VERSION@", pin["ZENOH_C_VERSION"])
                    .replace("@ARCHIVE@", archive))
             source = pin["ZENOH_C_SOURCE_URL"].replace("@VERSION@", pin["ZENOH_C_VERSION"])
-            listed(f"the shipped pin, {arch}", box.run("--inputs", arch=arch),
+            listed(f"the committed pin, {arch}", box.run("--inputs", arch=arch),
                    f"{pin['ZENOH_C_SHA256_' + target]} {url} WZ_ZENOH_C_ARCHIVE\n"
                    f"{pin['ZENOH_C_SOURCE_SHA256']} {source} WZ_ZENOH_C_SOURCE\n")
 
