@@ -1,0 +1,43 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The open reads each of its endpoints once. The choice of the session's one transport, the judgement of each locator, the TLS material, the door that describes an open and the engine's rows all take the reading made at the start of the open, where each cut the text again before; and a program's transport is asked for a link by the locator the config states, where the address was read and written back to text. It is steps C and E of RL-10's open call, one change of a replacement that is not finished, so its bytes and its stack are recorded here and judged when the call is complete.
+'''
+changes = '''
+- wz-capi-pico session.rs: ReadEndpoints holds the row and the scheme of each endpoint the open takes, the first refusal of its listen locators and the first and last of its connect locators; read_open, judged_endpoints, place_session, tls_config and device_requires take it
+- wz-capi-pico session.rs: under listen-set each address of the list is read once and kept with its row in the list, which names its entry's share
+- wz-capi-coop open_source.rs: RowText is an endpoint as its one reading left it, and OpenInput is handed the rows
+- wz-runtime-coop app_link.rs: a dial and a listen of the program's transport are begun by the endpoint's own locator; a dial with no endpoint is refused as unsupported
+- deleted: dialled_endpoints, listened_endpoint, listened_endpoints, is_listened_group, is_unpinned_group_endpoint, tls_config's dial_rows, open_source's row_text_of and app_link's begin_at
+- main's own naming of a dial by its endpoint's text (b427e6f6c06) is one path here: its fallback that writes the address again and its test go, its shared refusal of an unread endpoint and its citation stay, and the branch's test asks the same of a dial and of a listen
+- wz-capi-pico session.rs: is_group_endpoint is built where the listen list asks it, with no group feature on
+- behaviour: a locator written in another spelling than the canonical one reaches the program as the config states it; past the first address of a listen list, one the reading refuses has no TLS row either
+- deploy/size-steps RL-10ce and docs/size/steps/reloc-free.md 7.3.1: the measured call, the images and the stack owed
+- merged with ST-8's input stage: state_input borrows the one reading's rows, and its second walk of the listen list, OpenBeside's listen text and OpenReading's listens_on go; the length of an endpoint of every scheme and the dials past the build's rows are judged over that reading, with ST-8's codes
+- deploy/size-steps RL-tables is the row of a match in one body, which stood as RL-14 on this branch
+- deploy/size-steps: ST-8d2's growth in nostd is signed, and Session::rows_due_us is named by IDLE-1 alone and no more by l3-W2; neither step has deleted it yet
+'''
+verification = '''
+- the code is 19e4df1ac6f and a5619c734b8, merged with main 4b5e47a8740 at 7e7aa8bfe36 and fitted to it at 60dfd0b22c3, with ST-8's queued items at 0447291e65e and 5edd54cac46, the input stage fitted at 8ccac39ffeb, and with the RL steps' tip 3829e14bbf6 at 6dd8a56ac0a; every line below names the commit it was read at
+- at f998f8d9f29: cargo test of wz-capi-pico with config-e2e, gossip and listen-set, by the names endpoint, open, listen and dial, exit 0, 136 passed, 1 ignored
+- at 7109722c08a, which differs from f998f8d9f29 by what the RL steps' tip brought alone: the same tests, 136 passed, 1 ignored; clippy of wz-capi-pico in its default form, all targets, warnings denied, exit 0
+- at 51a23af67a3, an earlier merge of the same sides with the RL steps' tip before last: wz-runtime-coop app_link, exit 0, 53 passed; clippy with warnings denied exit 0 for wz-capi-c in its default form and for wz-capi-coop and wz-session-core with all features
+- size_register_gate --check: exit 0 at 2ba62d208e5, which differs from f998f8d9f29 by two register rows alone
+- eighteen static gates: exit 0 at f998f8d9f29; fact_owner_gate --entities exit 1 there; not compared with main
+- cargo test -p wz-capi-coop --all-features, the whole crate, at 783cb3c1e25: exit 0, 2,315 passed, 0 failed, 31 ignored
+- cargo test at 09a189da843, the same code but for one type alias in a test: wz-capi-pico in its default form by name, exit 0, 38 passed; wz-capi-pico with listen-set, Mbed TLS, device-requires, config-policy and link-settings by name, exit 0, 112 passed
+- cargo test at 19e4df1ac6f: wz-runtime-coop app_link, exit 0, 53 passed; wz-tls-mbedtls engine_tls, exit 0, 3 passed; wz-capi-coop engine_rows and no_engine_rows, exit 0, 1 passed each
+- cargo check -p wz-capi-pico with listen-set and transport-link-tls (rustls) together, device-requires, config-policy and link-settings, --tests: exit 101 at 783cb3c1e25, is_group_endpoint built out where the listen list asks it, and exit 0 at 5e15d9d225a
+- red proof: with a dial handing the program a text written anew of its address, the_program_is_asked_for_a_link_by_the_endpoints_own_text ran and failed at its assertion of what the program was asked, exit 101
+- red proof: with the row of each kept address taken as 0, each_address_is_judged_on_its_own_under_the_one_flag ran and failed at its row in the list, [0] where [1] is asserted, exit 101
+- clippy with warnings denied, all targets, at 5e15d9d225a: exit 0 for wz-runtime-coop with all features and with app-link, and for wz-capi-pico in its default form
+- clippy with warnings denied, all targets, at 19e4df1ac6f: exit 0 for wz-capi-pico in its default form, with the wide form above and as a client build, wz-capi-coop, wz-session-core and wz-capi-c in their default form and with all features, wz-runtime-coop with app-link, and wz-tls-mbedtls in two forms
+- eighteen static gates: exit 0 at 5e15d9d225a; fact_owner_gate --entities exit 1 there, 5 of its 10 entities red, the types of this change in none of its groups by name; not compared with main
+- the open call's instructions at 783cb3c1e25, read by the measuring session: session 1 59,549 and session 2 60,701, where RL-10's step 1 read 68,640 and 68,017
+- the stack there: one session 6,880 B, over the reference's 6,624 and 6,488 before; two sessions 9,768 against 9,776
+- size of the whole branch at 783cb3c1e25 against its merge base bd712704361, RL-10's share in it: nostd +928, pdef +472, api +552 of flash, RAM +0 in all three
+- size of this step alone at 5e15d9d225a against main 4b5e47a8740: nostd +800, pdef +560, api +416, ship +320 of flash, RAM +0 in all four
+- not run at f998f8d9f29: clippy, any other crate's tests and clippy, the four images, the open call's instructions and the stack; wz-zenoh, whose merged file was not compiled; the red proofs over the merged code; Windows
+'''
+carry = '''
+RL-10 is not complete: steps F, A1, B, A3, A2, D and G to K of the open call stand open, and F starts only once a table of the call's functions shows that the work wz alone does, taken away, ends under the reference. This step owes the one-session stack, 6,488 to 6,880 B, over the reference's 6,624: a row of the reading is 24 B where the view was 16, and the rows stand in the frames of place_session, read_open and ReadEndpoints::of; it is paid back before F. Receive +33, query +72 and declare +46 instructions are owed before RL-10 is complete, their cause not read. A tls/ endpoint to listen on whose transport is dtls is not counted as a datagram port, as before this change; its test and its fix follow in a commit of their own. Of the api image's bytes 416 are owed too. OpenEndpoints::judge still walks the texts a second time, ST-8's next step on this one.
+'''
