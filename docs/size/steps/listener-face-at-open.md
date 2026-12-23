@@ -695,8 +695,9 @@ is of 30 runs):
 | engine mapping with it | 108 | 132 | 124 | 148 |
 
 The mapping lost 20 KiB in every role, the pools' five pages, and the same at a fault-around of
-4,096 B. Every role's ratio is under 1.0 at 65,536 B; the condition is judged on the upper bounds
-of their intervals, which this table does not hold.
+4,096 B. The upper bounds of the ratios' intervals at `6a5fb28f9dd` and 65,536 B, 30 runs, are
+0.9363, 0.9708, 0.9553 and 0.9574, so the condition is met at that commit. It is read once more at
+the main that holds `AO-head` before this replacement is closed.
 
 The rest of this section reasons from the first table's 4,096 B ratios, and holds as far as they
 do. By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
