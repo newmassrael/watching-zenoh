@@ -8,8 +8,10 @@ families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-1"]
-# Judged on instructions: stage D of a key's record from 387 to 275 in undecl/pub (E, 112, note 5.1), and
+# Judged on instructions: stage D of a key's record from 387 to 275 in undecl/pub (E, 112, note 3), and
 # as much of the key's record in the other four cases. It takes DRX-1's arm out again, and has that
-# step's +112 in pdef to pay back.
+# step's +112 in pdef to pay back. The two steps read together over 28cedd45878: nostd +16, pdef +64,
+# api +32, ship +80, RAM +0 in all four, so this one is 0, -48, -16 and 0. Measured: -120, -120, -111,
+# -104 and -101 instructions in decl/sub, decl/qbl, undecl/sub, decl/pub and undecl/pub (note 5.3).
 estimate = [0, 150]
 deletes = ["RemoteDeclTable's own arm for a key's record", "the declaration planes of a key's record"]

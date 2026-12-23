@@ -54,6 +54,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::slot_observer::{ObserverCell, Requesters};
 use wz_session_core::text_out::{FixedText, LogPart};
+use wz_session_core::thin_call::OnBytes;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::zid_hex::write_zenoh_hex;
 use wz_session_core::WhatAmI;
@@ -485,11 +486,11 @@ impl ReplySink for AskSink {
         let payload = reply.payload;
         // A run may lie in several slices: each fills the cells the one before it left.
         let mut cells = answer.text.iter();
-        payload.each(&mut |slice| {
+        payload.each(OnBytes::new(&mut |slice: &[u8]| {
             for (byte, cell) in slice.iter().zip(cells.by_ref()) {
                 cell.set(*byte);
             }
-        });
+        }));
         answer.len.set(payload.len().min(REPLY_BYTES));
     }
 

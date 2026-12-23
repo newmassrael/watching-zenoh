@@ -53,7 +53,7 @@ fn config(roots: Option<&Pem>, listen: Option<&Pem>) -> CapiTlsConfig {
     CapiTlsConfig {
         root_ca_pem: roots.map(|pem| pem.root.clone()),
         listen_cert_pem: listen.map(|pem| pem.chain.clone()),
-        listen_key_pem: listen.map(|pem| pem.key.clone()),
+        listen_key_pem: listen.map(|pem| pem.key.clone().into()),
         verify_name_on_connect: true,
         ..CapiTlsConfig::default()
     }
@@ -162,7 +162,7 @@ fn a_dials_roots_that_hold_no_certificate_are_the_public_authorities() {
     let mutual_dial = CapiTlsConfig {
         require_client_auth: true,
         connect_cert_pem: Some(ours.chain.clone()),
-        connect_key_pem: Some(ours.key.clone()),
+        connect_key_pem: Some(ours.key.clone().into()),
         ..empty
     };
     assert!(quic_tls(&mutual_dial).is_ok());
@@ -217,7 +217,7 @@ fn a_pem_that_makes_nothing_is_refused_by_which_pem_and_why() {
         Some((MaterialPart::Chain, MaterialCause::Pem(_)))
     ));
     let key = CapiTlsConfig {
-        listen_key_pem: Some(ours.chain.clone()),
+        listen_key_pem: Some(ours.chain.clone().into()),
         ..config(Some(&ours), Some(&ours))
     };
     assert!(matches!(

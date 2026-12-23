@@ -455,6 +455,12 @@ impl IdentitySlot {
     }
 }
 
+impl AsRef<Identity> for Identity {
+    fn as_ref(&self) -> &Identity {
+        self
+    }
+}
+
 impl Drop for Identity {
     fn drop(&mut self) {
         // SAFETY: this identity's own pointer, freed once; a session borrowing it cannot outlive
@@ -604,6 +610,13 @@ impl Psk {
     /// The identity the key is named by.
     pub fn identity(&self) -> &[u8] {
         &self.identity[..self.identity_len]
+    }
+}
+
+#[cfg(feature = "psk")]
+impl AsRef<Psk> for Psk {
+    fn as_ref(&self) -> &Psk {
+        self
     }
 }
 

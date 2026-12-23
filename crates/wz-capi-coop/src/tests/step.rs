@@ -492,7 +492,7 @@ fn a_step_report_reads_its_due_and_its_links_with_no_hold_of_their_own() {
     assert_eq!(engine.links_up(), 1, "CONTROL: one link up");
     let takes = || engine.takes.core.load(Ordering::SeqCst);
     let before = takes();
-    let (due_ms, links) = engine.report_read(0);
+    let (due_ms, links) = engine.report_read(Default::default());
     let holds = takes() - before;
     assert_eq!(links, Some(1), "the report counts the link up");
     assert!(due_ms > 0, "a session at rest is due later: {due_ms}");
@@ -502,7 +502,7 @@ fn a_step_report_reads_its_due_and_its_links_with_no_hold_of_their_own() {
         "the holds the report makes"
     );
     SessionDrive::close(&*engine);
-    let (_, links) = engine.report_read(0);
+    let (_, links) = engine.report_read(Default::default());
     assert_eq!(links, None, "a closed session reads no links");
 }
 
@@ -521,7 +521,7 @@ fn a_step_report_is_due_at_once_while_a_link_holds_input() {
     for holds_input in [false, true, false] {
         engine.tell_input_held(holds_input);
         let held = engine.takes.core.load(Ordering::SeqCst);
-        let (due_ms, links) = engine.report_read(0);
+        let (due_ms, links) = engine.report_read(Default::default());
         assert_eq!(engine.takes.core.load(Ordering::SeqCst) - held, 0);
         assert_eq!(due_ms == 0, holds_input, "due in {due_ms} ms");
         assert_eq!(links, Some(1));
