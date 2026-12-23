@@ -764,6 +764,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// a build that writes neither answer.
     #[cfg(wz_held_answer)]
     held_answer: [R::Mutex<HeldAnswer>; HELD_ANSWER_SLOTS],
+    /// The Init the held answer answers, as the bytes that came: an answer is made for one peer,
+    /// batch and patch level (and an OpenSyn echoes one cookie), so it goes out again for a repeat
+    /// of these very bytes alone. Kept, sized and let go of as the answer is.
+    #[cfg(all(wz_held_answer, wz_frame_admission))]
+    answered_init: [R::Mutex<HeldAnswer>; HELD_ANSWER_SLOTS],
     /// R294 — monotonic clock shared with the surrounding
     /// drive_session loop. `TokioTime` is `Copy + Clone` (R263), so
     /// every field that needs a `now_monotonic_ms()` read holds a
@@ -4397,6 +4402,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
+                #[cfg(all(wz_held_answer, wz_frame_admission))]
+                answered_init: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
                 // R3b — empty dispatch (no auth ext, admits all = zenoh
                 // `Auth::default()`); the AP layer installs the configured one.
@@ -9952,13 +9959,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// other profile the hold takes the answer whole.
     #[cfg(wz_held_answer)]
     fn hold_handshake_answer(&self, bytes: &[u8]) {
+        self.keep_for_replay(&self.held_answer, bytes);
+    }
+
+    /// Note `init`, an Init the link's step takes and may answer, as the one the answer held next
+    /// answers ([`Self::repeats_answered_init`]). An Init refused for what it carries is noted
+    /// alike, and the next one the step takes is noted over it.
+    #[cfg(all(wz_held_answer, wz_frame_admission))]
+    pub(crate) fn note_answered_init(&self, init: &[u8]) {
+        self.keep_for_replay(&self.answered_init, init);
+    }
+
+    /// Whether `init` is, byte for byte, the Init the held answer answers: `None` where none is
+    /// noted (the build holds none, or it was too long for the hold of a `session-slot` build).
+    #[cfg(all(wz_held_answer, wz_frame_admission))]
+    pub(crate) fn repeats_answered_init(&self, init: &[u8]) -> Option<bool> {
+        let slot = self.answered_init.first()?;
+        R::with_mutex_mut(slot, |noted| {
+            (!noted.is_empty()).then(|| noted[..] == *init)
+        })
+    }
+
+    /// Keep `bytes` in `slots` under `ignore-and-replay`, over what they held.
+    #[cfg(wz_held_answer)]
+    fn keep_for_replay(&self, slots: &[R::Mutex<HeldAnswer>; HELD_ANSWER_SLOTS], bytes: &[u8]) {
         if !matches!(
             self.params.policy.handshake_stray_message(),
             crate::policy::HandshakeStrayMessage::IgnoreAndReplay
         ) {
             return;
         }
-        for slot in &self.held_answer {
+        for slot in slots {
             R::with_mutex_mut(slot, |held| {
                 held.clear();
                 // Refused whole only by the fixed hold of `session-slot`; a growing hold takes
@@ -9970,11 +10001,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Let go of the held answer: the establishment it belongs to is over.
+    /// Let go of the held answer and of the Init it answers: the establishment they belong to is
+    /// over.
     #[cfg(wz_held_answer)]
     fn release_handshake_answer(&self) {
         for slot in &self.held_answer {
             R::with_mutex_mut(slot, |held| held.clear());
+        }
+        #[cfg(wz_frame_admission)]
+        for slot in &self.answered_init {
+            R::with_mutex_mut(slot, |noted| noted.clear());
         }
     }
 
@@ -10425,6 +10461,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             }
         }
+        // A message the sender asked not to drop is lost here with no failure of the stream: told
+        // on the link target, as the link's end is, so a reader of the link's records sees it. After
+        // the settling, since the expiry that completes a run closes a session kept until then.
+        crate::diag_warn!(
+            target: crate::diag::LINK_TARGET,
+            "a message that may not be dropped found no room on its link within its wait: \
+             dropped, {}",
+            if self.congestion_close_ordered() {
+                "the session closes"
+            } else {
+                "the session is kept"
+            }
+        );
         outcome
     }
 

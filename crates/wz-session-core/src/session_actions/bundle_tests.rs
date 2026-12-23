@@ -4720,31 +4720,56 @@ mod lent_handshake {
         assert_eq!(again[2], sent[1], "as the very bytes that went out");
     }
 
-    /// The lend-only Close is handed to its link as its two bytes, header and reason, which the
-    /// link keeps as its last write: it asks no slot, so a link whose slot is too short for it
-    /// still takes it, and nothing is refused. Turned red by a Close written into a lent slot
-    /// (`send_control_lent`), which the short slot refuses.
+    /// Whether the build writes a link's Close in its ring's record, as every frame of it is
+    /// (`TxRoute::send_unframed`), and not as bytes the link takes as its last write.
+    #[cfg(feature = "codec-close")]
+    const CLOSE_IN_RECORD: bool = cfg!(all(
+        wz_ring_place,
+        not(feature = "fragment-pacing"),
+        not(feature = "carries-close-tells-peers")
+    ));
+
+    /// The slots a Close asks its link for: one of its two bytes where it is written in the
+    /// ring's record, and none where the link takes its bytes.
+    #[cfg(feature = "codec-close")]
+    fn asks_of_a_close() -> &'static [usize] {
+        if CLOSE_IN_RECORD {
+            &[2]
+        } else {
+            &[]
+        }
+    }
+
+    /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
+    /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
+    /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
+    /// slot. Turned red by a Close that takes the other door of the two.
     #[cfg(feature = "codec-close")]
     #[test]
-    fn a_lent_close_carries_its_reason_and_asks_no_slot() {
+    fn a_lent_close_carries_its_reason_by_its_builds_door() {
         for width in [512, 1] {
             let link = LendingLink::of_width(width);
             let (actions, _binding) = opener(&link);
             actions.write_close_on_this_link(0x02);
+            assert_eq!(
+                *link.asked.lock().expect("the asks"),
+                asks_of_a_close(),
+                "slot of {width}"
+            );
+            assert_eq!(actions.tx_refusals().no_slot, 0);
             let sent = link.sent.lock().expect("the sends");
+            if CLOSE_IN_RECORD && width < 2 {
+                assert!(sent.is_empty(), "a record too short is sent with nothing");
+                continue;
+            }
             assert_eq!(sent.len(), 1, "slot of {width}");
             assert_eq!(sent[0][0] & 0x1F, wz_codecs::wire_const::T_MID_CLOSE);
             assert_eq!(&sent[0][1..], &[0x02], "the reason, and nothing after it");
-            assert!(
-                link.asked.lock().expect("the asks").is_empty(),
-                "no slot asked"
-            );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
         }
     }
 
     /// A lend-only session taken down at once (`close_for_capacity`) tells the peer why, as every
-    /// profile does: the Close's two bytes go to the link as its last write, no slot asked.
+    /// profile does: the Close's two bytes leave by the door of its build ([`CLOSE_IN_RECORD`]).
     /// Turned red by a lend-only build that sends no Close there.
     #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
     #[test]
@@ -4760,10 +4785,7 @@ mod lent_handshake {
             &[crate::close_reason::CloseReason::Unresponsive as u8],
             "the reason the node gives a session it cannot serve"
         );
-        assert!(
-            link.asked.lock().expect("the asks").is_empty(),
-            "no slot asked"
-        );
+        assert_eq!(*link.asked.lock().expect("the asks"), asks_of_a_close());
     }
 }
 

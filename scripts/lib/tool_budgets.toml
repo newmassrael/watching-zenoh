@@ -1098,6 +1098,14 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."neutral_basis_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."neutral_basis_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."night_dispatch.py"]
 mem_mb = 512
 where = "local"
