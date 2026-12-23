@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A document's JSON5 string is read by its runs of text. The reader took it a character at a time and checked each piece as UTF-8 again, though the document was checked whole at its door. The lexer now holds text, and a string with no escape is one slice of the document. It is step A1 of RL-10's open call, one change of a replacement that is not finished.
+'''
+changes = '''
+- wz-session-core json5_lex.rs: the lexer and the string it reads hold text; a string says whether it holds an escape and is its own text where it holds none; what is refused, and where, is held by a test
+- deleted: Lexer::from_bytes, and the check of each piece of a string
+- wz-capi-pico config_policy.rs: the document's text is not checked a second time
+- deploy/size-steps RL-10a1: the step's estimate and its images
+'''
+verification = '''
+- cargo test -p wz-capi-pico with config-e2e, gossip and listen-set, the tests of config_ by name, at 008f7d2f4bb: exit 0, 96 passed, 0 failed
+- cargo test -p wz-session-core --all-features, the lexer's and the policies' tests by name, at b36fc72ab81, which holds this change's lexer and the next step's: exit 0, 129 passed, 0 failed
+- clippy with warnings denied, all targets, at 008f7d2f4bb: wz-session-core in its default form and with all features, exit 0; wz-capi-pico in its default form and with the three features, at b36fc72ab81, exit 0
+- size at eb60c57885c, the same code, against main 4b5e47a8740: nostd, pdef and api +0 of flash and of RAM; no image holds a document's reader
+- static gates at eb60c57885c: eighteen exit 0; fact_owner_gate --entities exit 1, not compared with main
+- not run: the ship image, held back while the landing queue waits for machines; the measuring session's reading of the open call and of the stack; Windows
+'''
+carry = '''
+RL-10 is not complete. The open call's instructions and the one-session stack of this step are still to be read by the measuring session: 4,060 instructions less is an estimate, and its row says so.
+'''
