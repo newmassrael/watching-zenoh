@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 
-use super::*;
 use crate::sim_world::{Node, World};
 
 /// A peer that listens on the world's first locator and states `more`, in a world of its own.
