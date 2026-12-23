@@ -322,10 +322,20 @@ first client, as memory is taken at the open alone.
    | a. the declaration, its face's list and its key's chunks in rows over the heap | 1.3 | 192 |
 
    The block left is the key's text. A peer node with no face went from 130 blocks and 10,692 bytes
-   to 76 and 8,340 by the same part, and a kept route to one face from 15 and 758 to 7 and 320, as
+   to 83 and 9,084 by the same part, and a kept route to one face from 15 and 758 to 7 and 320, as
    the memo's index is the same tree. A key takes one text whatever its depth, and a chunk's node
-   names its key by it. What part a leaves in the maps of before: the ids of a mesh's declarations,
-   the interests, what was told of tokens, and the aliases.
+   names its key by it.
+
+   | A future interest on a key of its own, from the 64th to the 512th | Blocks | Bytes |
+   |---|---:|---:|
+   | before | 4.7 | 378 |
+   | b. an interest, and what it was told, a declaration in the same rows | 2.3 | 272 |
+
+   The two blocks left are two texts, the interest's key and the key it was told of. A mesh's
+   declared ids are declarations of its faces in the same rows, so the router has one owner of what
+   a face declared under an id. A peer node with no face takes 89 blocks and 9,836 bytes with part b:
+   the first leaf of each new table. What part b leaves in the maps of before: the tokens told to a
+   mesh, and the aliases.
 3. Routes, pending queries and the destinations' queues in rows, their sum settled first. Routes
    name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as blocks
    of their own. Finished is no block of the heap a face.

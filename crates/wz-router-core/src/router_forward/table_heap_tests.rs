@@ -158,11 +158,11 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
         let read = |plane: &str, kept: (i64, i64)| {
             println!("{count} {plane}: {} blocks, {} bytes", kept.0, kept.1);
             assert!(kept.0 > 0, "{plane}: a declaration is held in blocks");
-            // A token is kept once more, among what the router told.
+            // A token is kept once more, among what the router told, and so is a future interest.
             let most = if plane.starts_with("token") {
                 4
             } else if plane.starts_with("future") {
-                16
+                3
             } else {
                 2
             };
