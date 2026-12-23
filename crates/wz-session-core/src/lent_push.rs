@@ -735,66 +735,45 @@ impl PutHead {
         out: &mut Layout<'_>,
         value: &crate::byte_run::RunRef<'_>,
     ) -> Result<(), CodecError> {
-        // A length of one VLE byte lies in the head's own word, past its last byte.
+        // A length of one VLE byte lies in the head's own word, past its last byte, and that word
+        // is stored whole: the payload lies over what of it is past the front.
         let head_len = usize::from(self.len);
-        if value.len() < 0x80 && head_len < PUT_HEAD_ROOM {
-            let front_len = head_len.saturating_add(1);
+        let size = self.len_with(value);
+        let flat = value
+            .flat()
+            .filter(|flat| flat.len() < 0x80 && head_len < PUT_HEAD_ROOM && size >= PUT_HEAD_ROOM);
+        if let Some(flat) = flat {
             let word = u64::from_le_bytes(self.bytes)
-                | (value.len() as u64).wrapping_shl(u32::from(self.len).wrapping_mul(8));
-            if let Some(run) = out.run(front_len.saturating_add(value.len())) {
-                let front = word.to_le_bytes();
-                // The word is stored whole where the run holds it, and the payload lies over what
-                // of it is past the front.
-                match run.first_chunk_mut() {
-                    Some(to) => *to = front,
-                    None => {
-                        for (to, from) in run.iter_mut().zip(front.iter().take(front_len)) {
-                            *to = *from;
-                        }
-                    }
+                | (flat.len() as u64).wrapping_shl(u32::from(self.len).wrapping_mul(8));
+            if let Some(run) = out.run(size) {
+                if let Some(front) = run.first_chunk_mut() {
+                    *front = word.to_le_bytes();
                 }
-                let to = run.get_mut(front_len..).unwrap_or_default();
-                // A payload of one word to two is two stores that may overlap, with no call.
-                let words = match value.flat() {
-                    Some(flat) if flat.len() <= 16 => {
-                        flat.first_chunk::<8>().zip(flat.last_chunk())
+                if let Some(to) = run.get_mut(head_len.saturating_add(1)..) {
+                    if to.len() == flat.len() {
+                        to.copy_from_slice(flat);
                     }
-                    _ => None,
-                };
-                if let Some((first, last)) = words {
-                    if let Some(to) = to.first_chunk_mut() {
-                        *to = *first;
-                    }
-                    if let Some(to) = to.last_chunk_mut::<8>() {
-                        *to = *last;
-                    }
-                } else {
-                    value.copy_into(to);
                 }
                 return Ok(());
             }
         }
-        self.write_apart(out, value)
+        self.write_apart(out, size, value)
     }
 
-    /// [`Self::write`] with the front made apart: for a length of several VLE bytes, a head that
-    /// fills its word, and a layout that lends no run, which takes the Put store by store to count
-    /// it or to hand it to its sink.
+    /// [`Self::write`] store by store, the `size` bytes of the Put asked for first: for a length of
+    /// several VLE bytes, a payload of pieces, a Put shorter than its head's word, and a layout
+    /// that lends no run, which counts each store or hands it to its sink.
     #[inline(never)]
     fn write_apart(
         &self,
         out: &mut Layout<'_>,
+        size: usize,
         value: &crate::byte_run::RunRef<'_>,
     ) -> Result<(), CodecError> {
         let mut front = [0u8; PUT_ROOM];
         let len = self.write_front(&mut front, value)?;
-        let front = front.get(..len).unwrap_or(&front);
-        if let Some(run) = out.run(front.len().saturating_add(value.len())) {
-            let laid = crate::byte_run::RunRef::of(front).copy_into(run);
-            value.copy_into(run.get_mut(laid..).unwrap_or_default());
-            return Ok(());
-        }
-        out.bytes(front);
+        out.hold(size);
+        out.bytes(front.get(..len).unwrap_or(&front));
         value.each(crate::thin_call::OnBytes::new(&mut |piece| {
             out.bytes(piece)
         }));

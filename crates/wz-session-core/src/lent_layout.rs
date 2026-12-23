@@ -142,17 +142,27 @@ impl<'w> Layout<'w> {
     #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
     #[inline(always)]
     pub(crate) fn run(&mut self, len: usize) -> Option<&'w mut [u8]> {
-        let room = self.rest.len();
-        match core::mem::take(&mut self.rest).split_at_mut_checked(len) {
-            Some((run, rest)) => {
-                self.rest = rest;
-                Some(run)
-            }
-            None => {
-                self.whole = self.whole.saturating_sub(room);
-                None
-            }
+        if !self.hold(len) {
+            return None;
         }
+        let (run, rest) = core::mem::take(&mut self.rest).split_at_mut_checked(len)?;
+        self.rest = rest;
+        Some(run)
+    }
+
+    /// Whether the window holds `len` bytes more. One that does not takes no store after it, so a
+    /// message asked for whole before its first store leaves nothing of itself in a window too
+    /// short for it.
+    #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
+    pub(crate) fn hold(&mut self, len: usize) -> bool {
+        let room = self.rest.len();
+        if len <= room {
+            return true;
+        }
+        self.whole = self.whole.saturating_sub(room);
+        self.rest = Default::default();
+        false
     }
 
     /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder where it
