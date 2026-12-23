@@ -175,7 +175,11 @@ mod tests {
             self.made.get()
         }
 
+        // A connection made has room; one under way spends the wait.
         fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+            if self.made.get() == Ok(true) {
+                return (true, 0);
+            }
             self.waited_us.set(self.waited_us.get() + timeout_us);
             (false, timeout_us)
         }
