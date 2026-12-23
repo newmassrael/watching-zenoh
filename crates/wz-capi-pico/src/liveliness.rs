@@ -85,7 +85,7 @@ pub struct z_moved_liveliness_token_t {
 ///
 /// # Safety
 /// None of its own; a function of the facts' type, which every order is.
-unsafe fn token_order(
+pub(crate) unsafe fn token_order(
     _callback: *mut c_void,
     _options: *const c_void,
     _engine: &EngineHold,
@@ -103,12 +103,12 @@ unsafe fn token_order(
 /// Under upstream's `entity-key-declaration` the token declares nothing and is announced on the
 /// caller's key, on a session that opened at that value
 /// ([`crate::door::EntityFacts::key_rule`]).
-pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Token,
     retraction: crate::door::Retraction::NamingKey,
     lends_key: false,
     door: Door::Token,
-    ask: crate::door::AskOf::Listener(token_order),
+    ask: crate::door::AskOf::Listener(crate::door::ListenerKind::Token),
 };
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
@@ -221,7 +221,7 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
 pub(crate) static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
-    declare: crate::door::Declare::Entity(&TOKEN_FACTS),
+    declare: crate::door::Declare::Entity(TOKEN_FACTS),
     background: false,
 };
 
@@ -348,7 +348,7 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
 pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
+    declare: crate::door::Declare::Entity(LIVELINESS_SUBSCRIBER_FACTS),
     background: false,
 };
 
@@ -358,7 +358,7 @@ pub(crate) static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow =
     crate::door::DeclareRow {
         takes_closure: true,
         out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-        declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
+        declare: crate::door::Declare::Entity(LIVELINESS_SUBSCRIBER_FACTS),
         background: true,
     };
 
@@ -369,7 +369,7 @@ pub(crate) static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow =
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or liveliness subscriber options.
-unsafe fn liveliness_subscriber_order(
+pub(crate) unsafe fn liveliness_subscriber_order(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &EngineHold,
@@ -395,14 +395,13 @@ unsafe fn liveliness_subscriber_order(
 /// Under upstream's `entity-key-declaration` it declares nothing and its Interest names the
 /// caller's key, on a session that opened at that value
 /// ([`crate::door::EntityFacts::key_rule`]).
-pub(crate) static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts =
-    crate::door::EntityFacts {
-        keyed: crate::door::KeyedKind::LivelinessSubscriber,
-        retraction: crate::door::Retraction::ById,
-        lends_key: true,
-        door: Door::Entity,
-        ask: crate::door::AskOf::Listener(liveliness_subscriber_order),
-    };
+pub(crate) const LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+    keyed: crate::door::KeyedKind::LivelinessSubscriber,
+    retraction: crate::door::Retraction::ById,
+    lends_key: true,
+    door: Door::Entity,
+    ask: crate::door::AskOf::Listener(crate::door::ListenerKind::LivelinessSubscriber),
+};
 
 /// Declare a liveliness subscriber of `engine` on `keyexpr` as its door does
 /// ([`LIVELINESS_SUBSCRIBER_FACTS`]), its row holding `closure`, with `session`, the hold a

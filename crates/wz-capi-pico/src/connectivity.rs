@@ -2496,7 +2496,7 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_transport_listener_row),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::TransportListener),
     background: false,
 };
 
@@ -2504,7 +2504,7 @@ static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_transport_listener_row),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::TransportListener),
     background: true,
 };
 
@@ -2513,7 +2513,7 @@ static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::Dec
 static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_zext_link_listener_row),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::ZextLinkListener),
     background: false,
 };
 
@@ -2554,7 +2554,7 @@ pub unsafe extern "C" fn zext_declare_link_events_listener(
 static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_link_listener_row),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::LinkListener),
     background: false,
 };
 
@@ -2562,7 +2562,7 @@ static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_link_listener_row),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::LinkListener),
     background: true,
 };
 
@@ -2590,7 +2590,7 @@ unsafe fn write_handle(out: *mut c_void, engine: &crate::session::EngineHold, id
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a transport event closure and options.
-unsafe fn declare_transport_listener_row(
+pub(crate) unsafe fn declare_transport_listener_row(
     zs: *const z_loaned_session_t,
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,
@@ -2655,7 +2655,7 @@ unsafe fn link_listener_asks(
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a link event closure and options.
-unsafe fn declare_link_listener_row(
+pub(crate) unsafe fn declare_link_listener_row(
     zs: *const z_loaned_session_t,
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,
@@ -2695,7 +2695,7 @@ unsafe fn declare_link_listener_row(
 /// # Safety
 /// As [`crate::door::declare`]'s, for wz's link event closure and pico's link options.
 #[cfg(feature = "link-event-cause")]
-unsafe fn declare_zext_link_listener_row(
+pub(crate) unsafe fn declare_zext_link_listener_row(
     zs: *const z_loaned_session_t,
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,

@@ -1317,7 +1317,7 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
     ) -> Result<EntityRow, HostError> {
         let facts = facts_of(role);
         crate::door::declare_by(
-            facts,
+            &facts,
             engine,
             self.keys,
             Some(self.mode),
@@ -1338,11 +1338,11 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
 /// The facts of the plain kind each entity of an advanced subscriber is: its subscription and its
 /// heartbeat subscription are subscribers, its late-publisher subscription a liveliness
 /// subscriber, and its token a token, each declared as that kind's own door declares it.
-fn facts_of(role: EntityRole) -> &'static crate::door::EntityFacts {
+fn facts_of(role: EntityRole) -> crate::door::EntityFacts {
     match role {
-        EntityRole::Subscriber | EntityRole::Heartbeat => &crate::pubsub::SUBSCRIBER_FACTS,
-        EntityRole::LatePublishers => &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
-        EntityRole::Token => &crate::liveliness::TOKEN_FACTS,
+        EntityRole::Subscriber | EntityRole::Heartbeat => crate::pubsub::SUBSCRIBER_FACTS,
+        EntityRole::LatePublishers => crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
+        EntityRole::Token => crate::liveliness::TOKEN_FACTS,
     }
 }
 
@@ -2856,16 +2856,17 @@ mod tests {
     #[test]
     fn each_entity_is_declared_by_its_plain_kinds_facts() {
         for (role, facts) in [
-            (EntityRole::Subscriber, &crate::pubsub::SUBSCRIBER_FACTS),
-            (EntityRole::Heartbeat, &crate::pubsub::SUBSCRIBER_FACTS),
+            (EntityRole::Subscriber, crate::pubsub::SUBSCRIBER_FACTS),
+            (EntityRole::Heartbeat, crate::pubsub::SUBSCRIBER_FACTS),
             (
                 EntityRole::LatePublishers,
-                &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
+                crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
             ),
-            (EntityRole::Token, &crate::liveliness::TOKEN_FACTS),
+            (EntityRole::Token, crate::liveliness::TOKEN_FACTS),
         ] {
-            assert!(
-                core::ptr::eq(facts_of(role), facts),
+            assert_eq!(
+                facts_of(role),
+                facts,
                 "{role:?} is declared by another kind's facts"
             );
         }
