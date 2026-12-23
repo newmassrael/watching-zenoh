@@ -5,7 +5,7 @@ status = "not-started"
 families = ["open-close"]
 cases = ["*"]
 owner = "ao-1222"
-# AO's step 2 of 4 still to land (design: section 8.12). Release, pico form: the head's written
+# On main since 4b5e47a8740 (design: section 8.12). Before it: release, pico form: the head's written
 # pages 0, 2, 3 and 4; the state's key arena (80 B state, 11,984 B blocks) lies inline in the state,
 # its blocks between the fields and the rows the open writes. A stated order alone gives 0, 3, 4.
 # The blocks become the arena plan's last row, sized by the config's KEY_ARENA_BYTES; the key
@@ -16,6 +16,14 @@ owner = "ao-1222"
 # 112 to 104. AO-pools' bytes are paid back by the branch pools-payback-1223, which lands first,
 # but for the order of the pools in the kept plan, 32 B of read-only data, which this step hands to
 # the laying instead (ChunkTable::lay).
+# Measured against f296cfbac0f: nostd -7, pdef -7, api +73 (text +32, rodata +41), ship +20,
+# RAM +0. api passed the estimate's upper bound, 64, by 9 B.
+# Paid back by reckoning the keys' place from the plan's end, which takes the place out of every
+# kept plan, and by opening the key space over its zeroed state; against 4b5e47a874: nostd -32,
+# pdef +0, api -64 (rodata), ship -80 (text -16, rodata -64), RAM +0. The two verdicts added, each
+# of its own base: nostd -39, pdef -7, api +9, ship -60.
+# The session's opening grew by 89 B in api: 62 of them are StateRegion::place, a function of its
+# own before the step and written into its one caller since, and about 27 the keys' span.
 estimate = [-64, 64]
 deletes = ["StateRegion's keys field and its opening in StateRegion::place", "the key row as a constant of the block's build rows", "the session keys' blocks among the head's written fields", "KeySpace::over's blocks read as the bytes after its state", "ChunkPlan's order field"]
 after = ["AO"]

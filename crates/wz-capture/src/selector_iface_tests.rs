@@ -264,8 +264,23 @@ fn an_iface_term_reads_no_moving_fact() {
     assert_eq!(moving("iface == eth0"), MovingFacts::default());
     assert_eq!(
         moving("iface.all != eth0 and zenoh == yes"),
-        MovingFacts { word: true }
+        MovingFacts {
+            word: true,
+            place: false
+        }
     );
+    // A `flow` term compares the place of a list until a document's numbers are
+    // read for it, and a reading of it, or of a `row` term, is another selector
+    // when what it picks moved.
+    let places = MovingFacts {
+        word: false,
+        place: true,
+    };
+    let flow = Filter::parse("flow == 3 and link == udp").expect("compiles");
+    assert_eq!(flow.moving_facts(), places);
+    let read = flow.numbered_by(4, &|list| Some(list as u64));
+    assert_eq!(read.moving_facts(), MovingFacts::default());
+    assert_eq!(moving("row == 3"), MovingFacts::default());
     assert_eq!(moving("link == udp"), MovingFacts::default());
     assert!(Filter::parse("iface == eth0")
         .expect("compiles")
@@ -650,7 +665,8 @@ mod documents {
             .expect("compiles")
             .moving_facts();
         assert_eq!(iface, MovingFacts::default());
-        assert!(early.continues_as(&later, iface));
+        let stood = crate::list_moves::ListMoves::default();
+        assert!(early.continues_as(&later, stood, iface).is_some());
         assert_eq!(
             first_bytes(&document(&d, &file, "")),
             first_bytes(&document(&whole, &file, ""))

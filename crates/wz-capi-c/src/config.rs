@@ -31,8 +31,11 @@ use std::ffi::{c_char, CStr};
 
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::result::{
+    ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_EUNAVAILABLE, Z_OK,
+};
 use wz_open_plan::configured_zid::ConfiguredZid;
+use wz_open_plan::secret_text::{SecretText, WipedDocument};
 use wz_session_core::bounded::{heap_text_copy, insert_heap_row, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
@@ -236,6 +239,15 @@ fn set_below(at: &mut Json5Value, path: &str, value: Json5Value) -> Result<(), I
     }
 }
 
+/// A value can be a private key, a pre-shared key or a password, so each is overwritten before its
+/// memory is given back.
+impl Drop for ConfigState {
+    fn drop(&mut self) {
+        let values = self.entries.iter_mut().map(|(_, value)| value);
+        values.chain(&mut self.ext).for_each(Json5Value::wipe);
+    }
+}
+
 impl ConfigState {
     /// Store one json5 VALUE at `key`, decomposing an object into the leaves it
     /// states and REPLACING whatever stood at or beneath that key.
@@ -254,7 +266,7 @@ impl ConfigState {
     pub(crate) fn try_insert_value(
         &mut self,
         key: &str,
-        value: Json5Value,
+        mut value: Json5Value,
     ) -> Result<(), CapacityFull<()>> {
         let mut leaves = Vec::new();
         if matches!(&value, Json5Value::Object(entries) if !entries.is_empty()) {
@@ -262,6 +274,7 @@ impl ConfigState {
                 let path = heap_text_copy(path).ok_or(CapacityFull(()))?;
                 push_heap_row(&mut leaves, (path, leaf.try_clone()?)).map_err(|_| CapacityFull(()))
             })?;
+            value.wipe();
         } else {
             let key = heap_text_copy(key).ok_or(CapacityFull(()))?;
             push_heap_row(&mut leaves, (key, value)).map_err(|_| CapacityFull(()))?;
@@ -269,8 +282,13 @@ impl ConfigState {
         self.entries
             .try_reserve(leaves.len())
             .map_err(|_| CapacityFull(()))?;
-        self.entries
-            .retain(|(stored, _)| stored != key && !is_below(stored, key));
+        self.entries.retain_mut(|(stored, value)| {
+            let stays = stored != key && !is_below(stored, key);
+            if !stays {
+                value.wipe();
+            }
+            stays
+        });
         for (path, leaf) in leaves {
             self.put(path, leaf)?;
         }
@@ -296,6 +314,7 @@ impl ConfigState {
         match self.find(&key) {
             Ok(at) => {
                 if let Some((_, held)) = self.entries.get_mut(at) {
+                    held.wipe();
                     *held = value;
                 }
                 Ok(())
@@ -524,6 +543,28 @@ impl ConfigState {
     /// A heap with no room for the document is [`NestRefused::NoRoom`], which no
     /// conflict is.
     pub(crate) fn render_nested(&self) -> Result<String, NestRefused> {
+        let root = self.nested()?;
+        let mut out = HeapText::new();
+        root.write(&mut out, 1, Layout::Indented);
+        out.finish().map_err(|_| NestRefused::NoRoom)
+    }
+
+    /// [`Self::render_nested`] for this library's own reader: the document states every
+    /// credential the config does, so it lies in one block, made its size first, and is
+    /// overwritten once it is read.
+    pub(crate) fn read_nested(&self) -> Result<SecretText, NestRefused> {
+        let root = self.nested()?;
+        let mut size = TextSize(0);
+        root.write(&mut size, 1, Layout::Indented);
+        let mut out = HeapText::with_room(size.0);
+        root.write(&mut out, 1, Layout::Indented);
+        out.finish()
+            .map(SecretText::new)
+            .map_err(|_| NestRefused::NoRoom)
+    }
+
+    /// The tree of the stored keys.
+    fn nested(&self) -> Result<NestNode<'_>, NestRefused> {
         let mut root = NestNode::default();
         for (key, value) in &self.entries {
             root.insert(key, value, key)?;
@@ -531,9 +572,7 @@ impl ConfigState {
         // Each top-level `zext` member as it was stated, so the document read back, here or by any
         // other reader of it, resolves as the stated one does.
         root.insert_repeated(EXT_MEMBER, &self.ext)?;
-        let mut out = HeapText::new();
-        root.write(&mut out, 1, Layout::Indented);
-        out.finish().map_err(|_| NestRefused::NoRoom)
+        Ok(root)
     }
 
     /// An independent copy — the config is a plain value, so this is a clone — or the refusal
@@ -568,6 +607,18 @@ impl ConfigState {
         self.entries.get(at).map(|(_, value)| value)
     }
 }
+
+/// How many bytes a document is written in, none of them kept.
+struct TextSize(usize);
+
+impl core::fmt::Write for TextSize {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.0 = self.0.saturating_add(s.len());
+        Ok(())
+    }
+}
+
+impl TextOut for TextSize {}
 
 /// Two stored keys that cannot both be nested, because one's path runs THROUGH
 /// the other's leaf.
@@ -973,19 +1024,24 @@ unsafe fn install_file(this_: *mut z_owned_config_t, path: &str) -> ZResult {
         Err(code) => return code,
     };
     // SAFETY: `this_` is valid and in the gravestone state `install_parsed` requires.
-    unsafe { install_parsed(this_, &text) }
+    unsafe { install_parsed(this_, text.expose()) }
 }
 
 /// The text of the file at `path`, read through the platform's file door, so a heap with no room
 /// for the path's copy or for the text refuses the read ([`Z_EINVAL`]) where `std::fs` would end
-/// the program.
-fn read_file_text(path: &str) -> Result<String, ZResult> {
+/// the program. The file may state a key or a password, so its text is overwritten once it is read.
+fn read_file_text(path: &str) -> Result<SecretText, ZResult> {
     use wz_platform::file::{read, ReadRefused};
     let text = read(path, usize::MAX).map_err(|refused| match refused {
         ReadRefused::NoMemory => Z_EINVAL,
         ReadRefused::Unreadable | ReadRefused::PastBound => Z_EIO,
     })?;
-    String::from_utf8(text).map_err(|_| Z_EIO)
+    String::from_utf8(text)
+        .map(SecretText::new)
+        .map_err(|refused| {
+            wz_host_sync::wipe(&mut refused.into_bytes());
+            Z_EIO
+        })
 }
 
 /// Insert a json5 value at `key` (zenoh-c `zc_config_insert_json5`).
@@ -1013,7 +1069,7 @@ pub unsafe extern "C" fn zc_config_insert_json5(
         let Some(state) = (unsafe { config_state(this_) }) else {
             return Z_ENULL;
         };
-        let parsed = match read_json5_value(value) {
+        let mut parsed = match read_json5_value(value) {
             Ok(parsed) => parsed,
             Err(code) => return code,
         };
@@ -1022,6 +1078,7 @@ pub unsafe extern "C" fn zc_config_insert_json5(
         // later, at the open, would be the two-step failure upstream's typed
         // insert does not have.
         if ConfigState::refuses(key, &parsed) {
+            parsed.wipe();
             return Z_EGENERIC;
         }
         // A path below the `zext` member through a value that is not an object is refused at the
@@ -1169,12 +1226,14 @@ pub unsafe extern "C" fn zc_config_from_file_substr(
     })
 }
 
-/// The DEFAULT configuration read from the environment (zenoh-c
-/// `zc_config_from_env`).
+/// The configuration the environment names (zenoh-c `zc_config_from_env`).
 ///
-/// Upstream reads `ZENOH_CONFIG`, and falls back to the default configuration
-/// when it is unset. Both halves are reproduced: an unset variable is not an
-/// error, and a path that does not read IS.
+/// Upstream reads the file `ZENOH_CONFIG` names and answers `Z_EIO` for every
+/// error of that read (zenoh-c `src/config.rs` @ `match Config::from_env() {`):
+/// a variable that is unset or not text
+/// (`zenoh/src/api/config.rs` @ `let path = env::var(Self::DEFAULT_CONFIG_PATH_ENV)?;`),
+/// and a path, the empty one among them, whose file reads no document. Each
+/// leaves the config a gravestone.
 ///
 /// # Safety
 /// `this_` must be valid and writable.
@@ -1184,27 +1243,25 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
         if this_.is_null() {
             return Z_ENULL;
         }
+        // SAFETY: the caller's contract.
+        unsafe { *this_ = z_owned_config_t::null_value() };
         // The host's own copy of the environment, read in place: a value that is not text is
-        // unset, as upstream's `std::env::var` reads it.
-        // The path is copied out so the file is read with the environment let go.
+        // unset, as upstream's `std::env::var` reads it. The path is copied out so the file is
+        // read with the environment let go.
         let path = wz_host_sync::env_var(c"ZENOH_CONFIG", |value| {
             value
                 .and_then(|value| core::str::from_utf8(value).ok())
-                .filter(|value| !value.is_empty())
-                .map(|value| heap_text_copy(value).ok_or(()))
+                .map(heap_text_copy)
         });
-        match path {
-            Some(Ok(path)) => {
-                // SAFETY: `this_` is valid, as checked above and by the caller's contract.
-                unsafe { install_file(this_, &path) }
-            }
-            Some(Err(())) => {
-                // SAFETY: the caller's contract.
-                unsafe { *this_ = z_owned_config_t::null_value() };
-                Z_EINVAL
-            }
-            // SAFETY: the caller's contract.
-            None => unsafe { z_config_default(this_) },
+        let Some(Some(path)) = path else {
+            // Unset, not text, or no room for the path's copy: no file to read.
+            return Z_EIO;
+        };
+        // SAFETY: `this_` is valid, as checked above and by the caller's contract.
+        match unsafe { install_file(this_, &path) } {
+            Z_OK => Z_OK,
+            // Whatever kept the file from reading as a config, the config stays a gravestone.
+            _ => Z_EIO,
         }
     })
 }
@@ -1264,8 +1321,8 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
 /// A heap with no room for the document, or for the config it states, answers `Z_EINVAL` with
 /// nothing installed, as no fault of the text.
 unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
-    let document = match read_json5_value(text) {
-        Ok(document) => document,
+    let mut document = match read_json5_value(text) {
+        Ok(document) => WipedDocument(document),
         Err(code) => return code,
     };
     // The ROOT must be an object. `leaf_paths` yields nothing for a scalar root
@@ -1273,28 +1330,16 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
     // install an EMPTY config and report success, which is the vacuous accept
     // this crate refuses everywhere else. Upstream refuses it too: its
     // `json5::from_str::<Config>` cannot make a struct out of a number.
-    let Json5Value::Object(members) = document else {
+    let Json5Value::Object(members) = &mut document.0 else {
         return Z_EPARSE;
     };
     // The `zext` members are held whole, each as stated (see `ConfigState`); the rest of the
     // document is zenoh's keys, decomposed into leaves.
     // Both before any leaf is stored, so a flat path of the member (`"zext/profile"`) is applied
     // to the member the document states wherever in it the two are written.
-    let mut ext = Vec::new();
-    let mut zenoh = Vec::new();
-    for (key, value) in members {
-        let placed = if key == EXT_MEMBER {
-            push_heap_row(&mut ext, value).is_ok()
-        } else {
-            push_heap_row(&mut zenoh, (key, value)).is_ok()
-        };
-        if !placed {
-            return Z_EINVAL;
-        }
-    }
     let mut state = ConfigState {
         entries: Vec::new(),
-        ext,
+        ext: Vec::new(),
         // A document names no time base: one is the program's object, given by its own door.
         #[cfg(feature = "time-base")]
         time_base: None,
@@ -1304,6 +1349,18 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
         #[cfg(feature = "config-drive")]
         drive: crate::drive_mode::Drive::Library,
     };
+    let mut at = 0usize;
+    while let Some((key, _)) = members.get(at) {
+        if key != EXT_MEMBER {
+            at = at.saturating_add(1);
+            continue;
+        }
+        let (_, value) = members.remove(at);
+        if let Err(CapacityFull(mut value)) = push_heap_row(&mut state.ext, value) {
+            value.wipe();
+            return Z_EINVAL;
+        }
+    }
     /// Why the document's leaves were not all stored.
     enum Unread {
         /// A leaf the document cannot hold: the door's `Z_EPARSE`.
@@ -1316,8 +1373,7 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
             Unread::NoRoom
         }
     }
-    let zenoh = Json5Value::Object(zenoh);
-    let walked = zenoh.try_for_each_leaf::<Unread>("", |path, leaf| {
+    let walked = document.try_for_each_leaf::<Unread>("", |path, leaf| {
         // The same typed refusal the insert doors make, and a DOCUMENT's own
         // code for it: measured on `libzenohc.so` 1.10.0, `zc_config_from_str`
         // answers `Z_EPARSE` for an `id` the insert door answers `Z_EGENERIC`
@@ -1372,12 +1428,14 @@ pub unsafe extern "C" fn zc_config_get_from_str(
         }
         // SAFETY: the caller's contract.
         unsafe { *out_value_string = crate::string::null_string() };
+        // A key that is null or not UTF-8 is no key to look for (zenoh-c `src/config.rs` @
+        // `crate::report_error!("Key should not be null");`).
         if key.is_null() {
-            return Z_ENULL;
+            return Z_EINVAL;
         }
         // SAFETY: as above.
         let Ok(key) = (unsafe { CStr::from_ptr(key) }).to_str() else {
-            return Z_EPARSE;
+            return Z_EINVAL;
         };
         // SAFETY: as above.
         unsafe { get_into(this_, key, out_value_string) }
@@ -1403,13 +1461,14 @@ pub unsafe extern "C" fn zc_config_get_from_substr(
         }
         // SAFETY: the caller's contract.
         unsafe { *out_value_string = crate::string::null_string() };
+        // As the NUL-terminated door reads them.
         if key.is_null() {
-            return Z_ENULL;
+            return Z_EINVAL;
         }
         // SAFETY: as above — `key_len` readable bytes.
         let bytes = unsafe { std::slice::from_raw_parts(key.cast::<u8>(), key_len) };
         let Ok(key) = std::str::from_utf8(bytes) else {
-            return Z_EPARSE;
+            return Z_EINVAL;
         };
         // SAFETY: as above.
         unsafe { get_into(this_, key, out_value_string) }
@@ -1437,9 +1496,9 @@ unsafe fn get_into(
         return Z_EINVAL;
     };
     let Some(rendered) = rendered else {
-        // Upstream distinguishes "no such key" from a bad argument; this is the
-        // former, and the out-param stays a gravestone.
-        return Z_EPARSE;
+        // A key that names no value, and the out-param stays a gravestone (zenoh-c
+        // `src/config.rs` @ `crate::report_error!("No value was found in the config for key: '{}'", key);`).
+        return Z_EUNAVAILABLE;
     };
     let Ok(owned) = crate::string::owned_string_of(rendered) else {
         return Z_EINVAL;
@@ -1484,12 +1543,13 @@ pub unsafe extern "C" fn zc_config_insert_json5_from_substr(
         let Some(state) = (unsafe { config_state(this_) }) else {
             return Z_ENULL;
         };
-        let parsed = match read_json5_value(value) {
+        let mut parsed = match read_json5_value(value) {
             Ok(parsed) => parsed,
             Err(code) => return code,
         };
         // The counted form is the same door: the same refusals, the same code.
         if ConfigState::refuses(key, &parsed) {
+            parsed.wipe();
             return Z_EGENERIC;
         }
         match state.insert(key, parsed) {
@@ -2408,26 +2468,35 @@ mod tests {
         // And a path naming nothing is still absent — the widening must not
         // turn every string into a hit.
         // SAFETY: as above.
-        assert_eq!(unsafe { get_text(&cfg, "scout") }.0, Z_EPARSE);
+        assert_eq!(unsafe { get_text(&cfg, "scout") }.0, Z_EUNAVAILABLE);
         // SAFETY: as above.
-        assert_eq!(unsafe { get_text(&cfg, "connect/endpoints/0") }.0, Z_EPARSE);
+        assert_eq!(
+            unsafe { get_text(&cfg, "connect/endpoints/0") }.0,
+            Z_EUNAVAILABLE
+        );
         // SAFETY: the config is live and owned here.
         unsafe { z_config_drop((&mut { cfg } as *mut z_owned_config_t).cast()) };
     }
 
-    /// `ZENOH_CONFIG` is read from the host's environment: a path that reads nothing is refused
-    /// with the config left a gravestone, and an empty value is unset and gives the default.
-    /// Turned red by a door that does not read the variable (the missing path would give the
-    /// default) or reads an empty value as a path.
+    /// `ZENOH_CONFIG` is read from the host's environment, and an open of the configuration it names
+    /// that does not succeed is refused with `Z_EIO` and the config left a gravestone, whatever
+    /// failed: zenoh-c answers `Z_EIO` for every error of `Config::from_env`
+    /// (`zenoh-c/src/config.rs` @ `match Config::from_env() {`), which is one for a variable that is
+    /// unset or not text (`zenoh/src/api/config.rs` @ `let path = env::var(Self::DEFAULT_CONFIG_PATH_ENV)?;`)
+    /// and one for a path, the empty one among them, that reads no document
+    /// (`zenoh/src/api/config.rs` @ `Ok(Config(zenoh_config::Config::from_file(Path::new(&path))?))`).
+    /// Turned red by a door that gives the default config for an unset or empty variable, or
+    /// answers another code.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test opens the file ZENOH_CONFIG names, a host file the interpreter \
                   keeps from its run"
     )]
-    fn the_environment_s_config_path_is_read_and_an_empty_one_is_unset() {
+    fn the_environment_s_config_path_is_read_and_every_failure_is_an_io_error() {
         let mut missing = z_owned_config_t::null_value();
         let mut empty = z_owned_config_t::null_value();
+        let mut unset = z_owned_config_t::null_value();
         std::env::set_var("ZENOH_CONFIG", "/no-such-directory/zenoh.json5");
         // SAFETY: a writable owned config.
         let missing_rc = unsafe { zc_config_from_env(&mut missing) };
@@ -2435,14 +2504,67 @@ mod tests {
         // SAFETY: as above.
         let empty_rc = unsafe { zc_config_from_env(&mut empty) };
         std::env::remove_var("ZENOH_CONFIG");
-        assert_eq!(missing_rc, Z_EIO, "a path that reads nothing is refused");
-        // SAFETY: an owned config the door wrote.
-        assert!(!unsafe { z_internal_config_check(&missing) });
-        assert_eq!(empty_rc, Z_OK, "an empty value is unset");
         // SAFETY: as above.
-        assert!(unsafe { z_internal_config_check(&empty) });
-        // SAFETY: the config is live and owned here.
-        unsafe { z_config_drop((&mut { empty } as *mut z_owned_config_t).cast()) };
+        let unset_rc = unsafe { zc_config_from_env(&mut unset) };
+        for (rc, config, what) in [
+            (missing_rc, &missing, "a path that reads nothing"),
+            (empty_rc, &empty, "an empty path"),
+            (unset_rc, &unset, "no variable"),
+        ] {
+            assert_eq!(rc, Z_EIO, "{what}");
+            // SAFETY: an owned config the door wrote.
+            assert!(!unsafe { z_internal_config_check(config) }, "{what}");
+        }
+    }
+
+    /// A key a get cannot read is told apart from a key that names nothing, as zenoh-c tells them
+    /// apart: a null key and a key that is not UTF-8 answer `Z_EINVAL` (`zenoh-c/src/config.rs` @
+    /// `crate::report_error!("Key should not be null");` and
+    /// `crate::report_error!("Config key is not a valid utf-8 string: {}", e);`, each followed by
+    /// `return result::Z_EINVAL;`), and a key that names no value `Z_EUNAVAILABLE` (zenoh-c
+    /// `src/config.rs` @ `crate::report_error!("No value was found in the config for key: '{}'", key);`,
+    /// followed by `result::Z_EUNAVAILABLE`); the out string is a gravestone for each. Turned red by
+    /// a door that answers a parse error for any of them.
+    #[test]
+    fn a_get_tells_a_key_it_cannot_read_from_a_key_that_names_nothing() {
+        // SAFETY: the fixture drives the C doors.
+        let cfg = unsafe { config_of(&[(SCOUTING_TIMEOUT_KEY, "1234")]) };
+        // SAFETY: a zeroed owned string is this ABI's gravestone, and every call below is given a
+        // live config, a key as its door requires and a writable out-param.
+        unsafe {
+            let mut out: crate::abi::z_owned_string_t = std::mem::zeroed();
+            assert_eq!(
+                zc_config_get_from_str(z_config_loan(&cfg), core::ptr::null(), &mut out),
+                Z_EINVAL
+            );
+            assert_eq!(take_text(&mut out), "");
+            assert_eq!(
+                zc_config_get_from_substr(z_config_loan(&cfg), core::ptr::null(), 0, &mut out),
+                Z_EINVAL
+            );
+            assert_eq!(take_text(&mut out), "");
+            let not_utf8 = [0xFFu8, b'a'];
+            assert_eq!(
+                zc_config_get_from_substr(
+                    z_config_loan(&cfg),
+                    not_utf8.as_ptr().cast(),
+                    not_utf8.len(),
+                    &mut out
+                ),
+                Z_EINVAL
+            );
+            assert_eq!(take_text(&mut out), "");
+            assert_eq!(
+                get_text(&cfg, "no_such_key"),
+                (Z_EUNAVAILABLE, String::new())
+            );
+            assert_eq!(
+                get_text(&cfg, SCOUTING_TIMEOUT_KEY),
+                (Z_OK, String::from("1234")),
+                "CONTROL: a key the config holds"
+            );
+            z_config_drop((&mut { cfg } as *mut z_owned_config_t).cast());
+        }
     }
 
     /// R2303 (open-debt item 636) — a config that cannot BE a document is
@@ -2713,7 +2835,10 @@ mod tests {
                         )
                     )
                 );
-                assert_eq!(get_text(&cfg, "zext/policies/event-ring-full").0, Z_EPARSE);
+                assert_eq!(
+                    get_text(&cfg, "zext/policies/event-ring-full").0,
+                    Z_EUNAVAILABLE
+                );
                 z_config_drop((&mut { cfg } as *mut z_owned_config_t).cast());
             }
         }
