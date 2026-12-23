@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# The passive hold of the fixed-memory profile witnessed on the Zephyr image that ships it, under
+# The passive hold of the fixed-memory profile witnessed on the Zephyr image that carries it, under
 # QEMU (decision D18 of docs/session-lifecycle-intent.md): the scenario of
 # crates/wz-integration-tests/tests/it/files/wz_declared_commander_zenohd_target_matrix.rs against
 # deploy/zephyr-admin-node built for mps2/an385 with a commander compiled in.
