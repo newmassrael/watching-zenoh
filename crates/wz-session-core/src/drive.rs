@@ -2553,7 +2553,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     #[cfg(not(feature = "rx-shared-bytes"))]
     let _ = frame;
     let mut walk = walk;
-    crate::driver_loop::walk_lending_requests(&mut walk, on_event)
+    crate::driver_loop::walk_frame(&mut walk, on_event)
 }
 
 /// Whether a fragment is left unread for the host, which takes no Request now: the last of its

@@ -3125,6 +3125,44 @@ pub fn walk_lending_requests<F: EventSink + ?Sized>(
     sink.walk_lent(walk)
 }
 
+/// [`walk_lending_requests`] for the records of a `Frame`, most of which hold no Request: their
+/// walk first, from where the `Frame` is read, and the loop only once that walk stopped before a
+/// Request. The answer is the loop's.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
+#[inline(always)]
+pub(crate) fn walk_frame<F: EventSink + ?Sized>(
+    walk: &mut LentWalk<'_>,
+    sink: &mut F,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    let (read, stopped) = sink.walk_lent(walk)?;
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    if stopped {
+        walk.step_over(read);
+        if walk.at_request() {
+            let (lent, stopped) = walk_lending_requests(walk, sink)?;
+            return Ok((read.saturating_add(lent), stopped));
+        }
+    }
+    Ok((read, stopped))
+}
+
 /// What a walk of a payload lent where it lies is handed ([`EventSink::walk_lent`]): the payload
 /// and the record buffer the walk passes around, the carrying frame's reliability, SN and
 /// priority, whether the walk may stop before a record the sink takes no further (a receive that
@@ -4843,13 +4881,15 @@ mod rejoined_frame_tests {
 ))]
 mod lending_walk_tests {
     use super::{
-        walk_lending_requests, EventSink, InPlaceRecord, IterationEvent, LentWalk, RecordKind,
+        walk_frame, walk_lending_requests, EventSink, InPlaceRecord, IterationEvent, LentWalk,
+        RecordKind,
     };
     use alloc::vec::Vec;
 
     /// A host that notes the records it is handed, the events beside them and how often its
     /// records were ended, takes another record while `room` is not run out, and leaves a Request
     /// while `leaves`.
+    #[derive(Clone, Debug, PartialEq)]
     struct Host {
         room: usize,
         leaves: bool,
@@ -4902,8 +4942,24 @@ mod lending_walk_tests {
     }
 
     /// `payload` walked into `host`, its records lent or stepped over, and its datagram kept
-    /// where `may_stop`: what the walk answers.
+    /// where `may_stop`: what the walk answers. The records of a `Frame` walked by [`walk_frame`]
+    /// answer and hand the same.
     fn walk(payload: &[u8], lends: bool, may_stop: bool, host: &mut Host) -> (usize, bool) {
+        let mut of_frame = host.clone();
+        let answer = walk_by(payload, lends, may_stop, host, false);
+        let framed = walk_by(payload, lends, may_stop, &mut of_frame, true);
+        assert_eq!((framed, &of_frame), (answer, &*host), "a frame's walk");
+        answer
+    }
+
+    /// [`walk`] by the loop alone or, `as_frame`, as a `Frame`'s records are walked.
+    fn walk_by(
+        payload: &[u8],
+        lends: bool,
+        may_stop: bool,
+        host: &mut Host,
+        as_frame: bool,
+    ) -> (usize, bool) {
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
         let walk = LentWalk::new(
@@ -4917,7 +4973,12 @@ mod lending_walk_tests {
             &mut uncounted,
         );
         let mut walk = if lends { walk } else { walk.unlent() };
-        walk_lending_requests(&mut walk, host).expect("the payload walks")
+        let walked = if as_frame {
+            walk_frame(&mut walk, host)
+        } else {
+            walk_lending_requests(&mut walk, host)
+        };
+        walked.expect("the payload walks")
     }
 
     /// `payload` walked to its end into a host with room for all of it.
