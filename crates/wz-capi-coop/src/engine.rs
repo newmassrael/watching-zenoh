@@ -505,6 +505,9 @@ compile_error!(
     "the `router` role needs the faces' own locks: a unix or windows host, with WZ_COOP_VALUE_LOCKS unset"
 );
 
+// What a test sets for a point of the engine to run once.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod once_call;
 mod transport;
 use transport::TransportState;
 
@@ -3617,7 +3620,8 @@ pub(crate) struct Takes {
     /// The takes through `Session::live` while `track_sites` is set, by the file and line of
     /// the call: what a test of what a message costs reads site by site.
     #[cfg(feature = "std")]
-    pub(crate) live_sites: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
+    pub(crate) live_sites:
+        wz_host_sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
     /// The sends on a face marked as the session's holder's while they were made (`SendingOn`):
     /// read by the host's tests alone (`tests::plain_put`, `std`).
     #[cfg(all(feature = "push", feature = "std"))]
@@ -3655,6 +3659,10 @@ pub(crate) struct Takes {
     /// (`Session::issue_order`).
     #[cfg(feature = "query")]
     pub(crate) get_face_walks: core::sync::atomic::AtomicUsize,
+    /// The takes that read the faces up off the face table, the kept set being of a generation the
+    /// links left (`Session::faces_reached`).
+    #[cfg(wz_reached_faces)]
+    pub(crate) faces_up_reads: core::sync::atomic::AtomicUsize,
     /// The sends that waited for their links' room (`Session::until_room`).
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     pub(crate) room_waits: core::sync::atomic::AtomicUsize,
@@ -3672,29 +3680,29 @@ pub(crate) struct Takes {
     /// let go of the session's lock and before it closes the rows (`Session::close`), as another
     /// thread's read may in that window.
     #[cfg(feature = "std")]
-    pub(crate) close_window: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what the close runs once, handed the session, as soon as it marked the
     /// session closed and before anything of the session goes (`Session::close`), as a reader of
     /// another thread may stand up in that window.
     #[cfg(feature = "std")]
-    pub(crate) close_marked: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) close_marked: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what a let-go of the rows runs once in the reader's seat, handed the session,
     /// after it closed the rows and before it stands up (`direct::Session::let_go_link`), as the
     /// thread in the seat may still sit when the close tries it.
     #[cfg(feature = "std")]
-    pub(crate) seated_let_go: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) seated_let_go: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
     /// gets out (`Session::hand_out_mid_issue`), with no lock held, as another thread may
     /// between two of the issue's holds.
     #[cfg(all(feature = "query", feature = "std"))]
-    pub(crate) mid_issue: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) mid_issue: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what the first pass of a droppable put judged on every face
     /// (`held-publish-drop = every-face`), every face past the first found to take the put
     /// (`Session::legs_unheld`), or a put to a set every face of which promised it room
     /// (`Session::nodes_on_faces`), runs once, with none sent the put yet and nothing held, as
     /// another thread's send may take a face's place then.
     #[cfg(all(feature = "std", wz_face_places, wz_drops_whole))]
-    pub(crate) judged_whole: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) judged_whole: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// The steps of a group's session that owe its beacon, each of which waited for the group's
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -4083,6 +4091,12 @@ pub(crate) struct Takes {
     /// The waits a pass of the pump gathered under the session's lock (`direct`,
     /// `Session::seat_wait`).
     pub(crate) pass_gathers: core::sync::atomic::AtomicUsize,
+    /// The steps that asked their links' stack what it holds (`direct`, `Session::step_asks`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) links_asked: core::sync::atomic::AtomicUsize,
+    /// The walks of the rows made for their dues alone (`direct`, `Session::rows_due_us`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) dues_walked: core::sync::atomic::AtomicUsize,
     /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
     /// `Session::face_entries`).
     pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
@@ -4119,7 +4133,7 @@ pub(crate) struct Takes {
     /// the session still held: where another thread comes to wait for it (`direct`,
     /// `DirectSink::end_declare`).
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
-    pub(crate) at_declares_end: std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
+    pub(crate) at_declares_end: crate::engine::once_call::OnceCall<Box<dyn FnMut() + Send>>,
     /// What a test runs once, with the session held, on the thread that is the next to take it.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     pub(crate) at_next_hold: AfterBringUp,
@@ -4133,7 +4147,7 @@ pub(crate) struct Takes {
         feature = "queryable",
         feature = "threads"
     ))]
-    pub(crate) link_ends: std::sync::Mutex<LinkEnds>,
+    pub(crate) link_ends: wz_host_sync::Mutex<LinkEnds>,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -4335,10 +4349,21 @@ mod link_ends_tests {
 
 /// A test's operation run between a link brought up and its first lap (`Takes::brought_up`).
 #[cfg(all(test, feature = "std"))]
-pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+pub(crate) type AfterBringUp = crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>;
 
 #[cfg(test)]
 impl Takes {
+    /// Whether a test has the next read's gather of its wait do something of the test's
+    /// (`Self::input_held`, `Self::moves_at_waits`): a step then gathers it
+    /// (`direct::Session::step_asks`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) fn hooks_a_wait(&self) -> bool {
+        use core::sync::atomic::Ordering;
+        self.input_held.load(Ordering::Relaxed)
+            || self.input_held_for.load(Ordering::Relaxed) > 0
+            || self.moves_at_waits.load(Ordering::Relaxed) > 0
+    }
+
     /// Whether a read's wait finds its link's input held already, as a test set it: every wait
     /// while [`Self::input_held`] is set, or one of the [`Self::input_held_for`] reads left, which
     /// this counts down.
@@ -4389,10 +4414,7 @@ impl Takes {
         feature = "threads"
     ))]
     pub(crate) fn note_link_end(&self, why: core::fmt::Arguments<'_>) {
-        self.link_ends
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .note(why);
+        self.link_ends.lock().note(why);
     }
 
     /// What [`Self::note_link_end`] kept, in the order it came: read by the listener tests that
@@ -4406,21 +4428,14 @@ impl Takes {
         feature = "threads"
     ))]
     pub(crate) fn link_ends(&self) -> std::vec::Vec<std::string::String> {
-        self.link_ends
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .texts()
+        self.link_ends.lock().texts()
     }
 
     /// Run, once, what a test set to run after a look that brought the one link up
     /// (`after_bring_up`); the hook is taken out before it runs, so nothing is held while it does.
     #[cfg(feature = "std")]
     fn brought_up(&self) {
-        let hook = self
-            .after_bring_up
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.after_bring_up.take();
         if let Some(hook) = hook {
             hook();
         }
@@ -4430,23 +4445,19 @@ impl Takes {
     /// (`before_session_wait`), taken out before it runs, as [`Self::brought_up`] does.
     #[cfg(all(feature = "std", wz_one_lock))]
     fn before_session_wait(&self) {
-        let hook = self
-            .before_session_wait
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.before_session_wait.take();
         if let Some(hook) = hook {
             hook();
         }
     }
 
-    /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`).
+    /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`), taken
+    /// out before it runs and set again after, as the one thread that ends a Declare calls it.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     fn declare_ends(&self) {
-        if let Ok(mut hook) = self.at_declares_end.lock() {
-            if let Some(hook) = hook.as_mut() {
-                hook();
-            }
+        if let Some(mut hook) = self.at_declares_end.take() {
+            hook();
+            self.at_declares_end.set(hook);
         }
     }
 
@@ -4454,11 +4465,7 @@ impl Takes {
     /// runs, as [`Self::brought_up`] does.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     fn held_next(&self) {
-        let hook = self
-            .at_next_hold
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.at_next_hold.take();
         if let Some(hook) = hook {
             hook();
         }
@@ -4549,7 +4556,7 @@ type SessionGuard<'a, T> = crate::form::StateGuard<'a, T>;
 #[derive(Default)]
 struct LockSites {
     on: AtomicBool,
-    taken: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
+    taken: wz_host_sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -4559,9 +4566,8 @@ impl LockSites {
     fn note(&self) {
         if self.on.load(Ordering::Relaxed) {
             let at = core::panic::Location::caller();
-            if let Ok(mut taken) = self.taken.lock() {
-                *taken.entry((at.file(), at.line())).or_default() += 1;
-            }
+            let mut taken = self.taken.lock();
+            *taken.entry((at.file(), at.line())).or_default() += 1;
         }
     }
 }
@@ -8154,9 +8160,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// moved none of it publishes nothing.
     verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
     /// The places of the faces whose link is up, the set's mark the links' generation it was read
-    /// at (`Session::faces_reached`): a take of every face that finds the generation where the set
-    /// marks it reads the faces up off the set and walks no face. Read anew after every change of
-    /// a face's link, as the generation counts each.
+    /// at (`Session::faces_reached`): a take that finds the generation where the set marks it reads
+    /// the faces up off the set and walks no other face. Read anew after every change of a face's
+    /// link, as the generation counts each.
     #[cfg(wz_reached_faces)]
     faces_up: wz_session_core::handed::FacesUp<{ crate::arena::FACE_SLOT_WORDS }>,
     /// What the write filters' plans stand on as the last hold left it
@@ -12557,11 +12563,18 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// of links admits and, under `write-filter-scope = link`, those whose peer declared what its
     /// filter counts; of a put addressed to one node, that node's face alone, read off what the
     /// face's link said of its peer as it came up.
-    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    #[cfg(any(wz_walks_reach, all(test, feature = "std")))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r;
+
+    /// Whether `reach` takes its write or its get to `face`: its set of links admits the face's
+    /// and, under `write-filter-scope = link`, its peer declared what the filter counts; of one
+    /// addressed to a node or held by a gate, the node at its far end is one it takes. The one
+    /// judgement of a face, which the walk of a take and the walk of the wires both make.
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool;
 
     /// Note in `report` each face of `reached`, the faces the take that decided a write read it
     /// goes to (`Session::faces_reached`), by its link and the node its peer announced, as a send
@@ -12685,22 +12698,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         report.note_face(at, link, node, outcome);
     }
 
-    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    #[cfg(any(wz_walks_reach, all(test, feature = "std")))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
-        #[cfg(wz_reach_asks_peer)]
-        let asks = reach.asks_peer();
         self.faces
             .placed()
-            .filter(move |(_, place)| {
-                let goes = reach.face(&place.row);
-                #[cfg(wz_reach_asks_peer)]
-                let goes = goes && (!asks || self.reaches_node(&reach, place));
-                goes
-            })
+            .filter(move |(_, place)| self.reaches_face(&reach, place))
             .filter_map(|(at, place)| Some((at, FaceRec::up_wire(place)?)))
+    }
+
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
+    #[inline(always)]
+    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
+        let goes = reach.face(&face.row);
+        #[cfg(wz_reach_asks_peer)]
+        let goes = goes && (!reach.asks_peer() || self.reaches_node(reach, face));
+        goes
     }
 
     // Out of line: the walks share this one body, and a write that asks no peer never enters it.
@@ -16620,12 +16635,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads"
     ))]
     pub(crate) fn lock_sites(&self) -> Vec<(&'static str, u32, usize)> {
-        let taken = self
-            .sites
-            .taken
-            .lock()
-            .map(|taken| taken.clone())
-            .unwrap_or_default();
+        let taken = self.sites.taken.lock().clone();
         let mut sites: Vec<_> = taken
             .into_iter()
             .map(|((file, line), count)| (file, line, count))
@@ -16886,13 +16896,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read task's wait is bounded by, so a program that sleeps for it and steps again serves each
     /// keep-alive, lease and dial again when the task would.
     pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
-        let mut now_us = 0;
-        match self.step_at(most_ms, &mut now_us) {
+        let mut read = direct::StepRead::default();
+        match self.step_at(most_ms, &mut read) {
             // What the session is due and how many links are up are reported the same.
             Ok(()) | Err(StepRefused::ReadUnderWay) => {}
             Err(refused) => return Err(refused),
         }
-        let (next_due_ms, faces_up) = self.report_read(now_us);
+        let (next_due_ms, faces_up) = self.report_read(read);
         Ok(StepReport {
             next_due_ms,
             faces_up: faces_up.unwrap_or(0),
@@ -17849,9 +17859,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         if self.takes.track_sites.load(Ordering::Relaxed) {
             let at = core::panic::Location::caller();
-            if let Ok(mut sites) = self.takes.live_sites.lock() {
-                *sites.entry((at.file(), at.line())).or_insert(0) += 1;
-            }
+            let mut sites = self.takes.live_sites.lock();
+            *sites.entry((at.file(), at.line())).or_insert(0) += 1;
         }
         if self.closed.load(Ordering::Acquire) {
             return None;
@@ -21247,13 +21256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "query"))]
     fn hand_out_mid_issue(&self, ended: &core::cell::Cell<Option<EndedGets>>) {
         #[cfg(feature = "std")]
-        if let Some(run) = self
-            .takes
-            .mid_issue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.mid_issue.take() {
             run();
         }
         if self.takes.hands_out_mid_issue.load(Ordering::SeqCst) {
@@ -21310,6 +21313,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.call_pinned(None, true, pinned::Walk::Reply(&reply, call), false);
             }
             return Ok(());
+        }
+        // Refused before anything of it is sent, as zenoh-pico's reply fails in its encoding and
+        // answers the failed send
+        // (`vendor/zenoh-pico/src/net/primitives.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_TX_FAILED);`).
+        if parts.stamped_by_no_clock() {
+            return Err(ReplyError::UnnamedClock);
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
@@ -24569,13 +24578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.stop_reader(None);
         self.closed.mark();
         #[cfg(all(test, feature = "std"))]
-        if let Some(run) = self
-            .takes
-            .close_marked
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.close_marked.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
         }
         #[cfg(wz_push_runs)]
@@ -24652,13 +24655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         self.closed.release();
         #[cfg(all(test, feature = "std"))]
-        if let Some(run) = self
-            .takes
-            .close_window
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.close_window.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
         }
         // Each row's life is closed under its read slot, as a read's look takes it, and the row's
@@ -24914,7 +24911,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut 0)).map(|_| ())
+        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
+            .map(|_| ())
     }
 
     /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
@@ -24931,7 +24929,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.told_link_up() {
             return Ok(ReadTook::NoLink);
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut 0)).map(direct::Took::read)
+        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
+            .map(direct::Took::read)
     }
 
     /// The session's [`SessionDrive::send_keep_alive`].
@@ -24953,12 +24952,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::step_once`].
     pub fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
-        self.step_at(most_ms, &mut 0)
+        self.step_at(most_ms, &mut direct::StepRead::default())
     }
 
-    /// [`Self::step_once`], leaving in `now_us` the clock as its read last read it
-    /// (`Self::read_direct`), for the step's report.
-    fn step_at(&self, most_ms: u32, now_us: &mut u64) -> Result<(), StepRefused> {
+    /// [`Self::step_once`], leaving in `at` what its read leaves the step's report
+    /// (`Self::read_direct`).
+    fn step_at(&self, most_ms: u32, at: &mut direct::StepRead) -> Result<(), StepRefused> {
         // The task steps the session itself; a step of the program's beside it would be a second
         // reader the program did not choose at the open. A start made while this step runs waits
         // for the reader's seat until the step stands up from it.
@@ -24968,7 +24967,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_within(most_ms, now_us).map(|_| ())
+        self.read_within(most_ms, at).map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -26523,8 +26522,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`SessionDrive::step_once`]), which enters the read here (`step_bound_us`); the read task
     /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
     // The read steps its faces itself (`direct`).
-    fn read_within(&self, most_ms: u32, now_us: &mut u64) -> Result<direct::Took, StepRefused> {
-        self.read_direct(step_bound_us(most_ms), now_us)
+    fn read_within(
+        &self,
+        most_ms: u32,
+        at: &mut direct::StepRead,
+    ) -> Result<direct::Took, StepRefused> {
+        self.read_direct(step_bound_us(most_ms), at)
     }
 
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds

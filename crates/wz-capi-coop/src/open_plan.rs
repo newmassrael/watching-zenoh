@@ -876,7 +876,7 @@ mod tests {
             dial_role::<CoopBuild>(mode),
             StatedEndpoints {
                 connect: connect.iter().map(|e| String::from(*e)).collect(),
-                listen: Vec::new(),
+                listen: Default::default(),
             },
             Some(document),
             Original::ZenohC,
@@ -1400,8 +1400,8 @@ mod tests {
             let plan = OpenPlan::resolve::<CoopBuild>(
                 dial_role::<CoopBuild>(Some("peer")),
                 StatedEndpoints {
-                    connect: Vec::new(),
-                    listen: vec![String::from(listen)],
+                    connect: Default::default(),
+                    listen: vec![String::from(listen)].into(),
                 },
                 Some(r#"{ mode: "peer" }"#),
                 Original::ZenohC,

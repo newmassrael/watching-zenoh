@@ -17,7 +17,7 @@ use wz_capi_c::config::{
     z_internal_config_check, zc_config_from_file, zc_config_from_file_substr, zc_config_from_str,
     zc_config_get_from_str, zc_config_insert_json5, zc_config_to_string,
 };
-use wz_capi_c::result::{ZResult, Z_EINVAL, Z_EPARSE, Z_OK};
+use wz_capi_c::result::{ZResult, Z_EINVAL, Z_EPARSE, Z_EUNAVAILABLE, Z_OK};
 use wz_capi_c::string::{
     z_internal_string_check, z_string_data, z_string_drop, z_string_len, z_string_loan,
 };
@@ -121,7 +121,7 @@ fn an_insert_the_heap_has_no_room_for_is_refused_as_invalid_and_stores_nothing()
         );
         assert_eq!(
             get(&cfg, key),
-            (Z_EPARSE, None),
+            (Z_EUNAVAILABLE, None),
             "{key:?} must not be stored"
         );
         assert_eq!(insert(&mut cfg, key, c"false"), Z_OK, "{key:?}");

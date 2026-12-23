@@ -247,32 +247,66 @@ mod tests {
     use super::*;
 
     /// A script named by a path that is not there would be no input cargo watches, and the
-    /// configuration that names it would stop the link; a script the ABI crate keeps beside them
-    /// that the list leaves out would link the library by a copy cargo never sees change.
+    /// configuration that names it would stop the link; a script a configuration names that the
+    /// list leaves out would link the library by a copy cargo never sees change. A script no
+    /// configuration names is no input of a link by a fixed path: the run-text list beside them is
+    /// read by the Windows packaging, which makes an order file of it.
     #[test]
-    fn the_link_scripts_are_the_abi_crates_scripts() {
+    fn the_link_scripts_are_those_the_link_configurations_name() {
         use std::path::Path;
-        let link = wz_codegen_build::data_dir("crates/wz-capi-pico/link");
-        let mut kept: Vec<std::ffi::OsString> = std::fs::read_dir(&link)
-            .expect("the ABI crate keeps its linker scripts")
-            .map(|entry| entry.expect("a readable entry").path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "ld"))
-            .filter_map(|path| path.file_name().map(ToOwned::to_owned))
-            .collect();
-        let mut listed = Vec::new();
-        for script in PICO_LINK_SCRIPTS {
-            let path = Path::new(script);
-            assert!(path.is_file(), "{script} is not a file");
-            assert_eq!(
-                path.parent().and_then(|dir| dir.canonicalize().ok()),
-                link.canonicalize().ok(),
-                "{script} is not in the ABI crate's link directory"
-            );
-            listed.extend(path.file_name().map(ToOwned::to_owned));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut named = Vec::new();
+        for entry in std::fs::read_dir(wz_codegen_build::data_dir("crates/.cargo"))
+            .expect("the checkout keeps its link configurations")
+        {
+            let path = entry.expect("a readable entry").path();
+            if path.extension().is_none_or(|ext| ext != "toml") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a readable configuration");
+            named.extend(scripts_named(&text).into_iter().map(|script| {
+                root.join(script)
+                    .canonicalize()
+                    .unwrap_or_else(|e| panic!("{} names {script}: {e}", path.display()))
+            }));
         }
-        kept.sort();
+        assert!(
+            !named.is_empty(),
+            "CONTROL: no configuration names a script"
+        );
+        let mut listed: Vec<std::path::PathBuf> = PICO_LINK_SCRIPTS
+            .iter()
+            .map(|script| {
+                Path::new(script)
+                    .canonicalize()
+                    .unwrap_or_else(|e| panic!("{script}: {e}"))
+            })
+            .collect();
+        named.sort();
+        named.dedup();
         listed.sort();
-        assert_eq!(listed, kept);
+        assert_eq!(listed, named);
+    }
+
+    /// The linker scripts a cargo configuration hands the linker, by the path it gives: the `.ld`
+    /// pieces of its lines that are no comment.
+    fn scripts_named(configuration: &str) -> Vec<&str> {
+        configuration
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .flat_map(|line| line.split(['"', ',', '=']))
+            .filter(|piece| piece.ends_with(".ld"))
+            .collect()
+    }
+
+    /// A script is read from the argument that hands it over, in either spelling of the option, and
+    /// neither from a comment nor from the linker's own name.
+    #[test]
+    fn a_configurations_scripts_are_its_arguments_scripts() {
+        let configuration = "# link/said.ld\nrustflags = [\"-C\", \"link-arg=-fuse-ld=bfd\", \
+             \"-C\", \"link-arg=-Wl,-T,link/a.ld\", \"-Clink-arg=-Wl,--script=link/b.ld\"]\n";
+        assert_eq!(scripts_named(configuration), ["link/a.ld", "link/b.ld"]);
+        assert!(scripts_named("rustflags = [\"-C\", \"link-arg=-fuse-ld=bfd\"]").is_empty());
     }
 
     #[test]
