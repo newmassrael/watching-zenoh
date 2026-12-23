@@ -255,6 +255,110 @@ transport lane's files and wait for none. Over sockets there is no ring and no `
 those two take nothing there. The same bodies turn a declaration: decl/pub's `seat_wait` and
 `row_turn` cost what receive/8's do.
 
+### 2.5 A step that finds nothing ends at two words (IDLE-1)
+
+A program that steps its session calls the step each millisecond. The step that finds nothing costs
+1,050 to 1,224 with rxs-W3, for a wait gathered, an entry found or not, and the rows' dues walked
+again for the report. The step needs two answers, and each has one owner:
+
+- **is there something to read**: each link's bit in its transport's ready word (`ReadyWord`). The word
+  is the transport's and other sessions share it, so a session asks the bits of its own links and
+  ports, one load each;
+- **when is the earliest due**: the session's due word (`SessionDue`), widened from the session's
+  own due to the earliest of the session's, the rows' and the links'.
+
+A fact of the session that is neither, a lost link's end, a buffer that came free, the router's
+rouse, a row's owed parts, input its read took and left, is work owed now: the function that writes
+it lowers the due to now, as a chain staged beside the read does already.
+
+With no bit up and the earliest due later than now, the step ends: no seat, no row, no entry, and its
+report is that due less now. No copy is kept of either answer.
+
+**Who writes a due today, and whether it passes the session's word.**
+
+| due | written by | outside the seat | passes the word | in IDLE-1 |
+|---|---|---|---|---|
+| the session's own: ledger, timers, tickers, ports, router tick | each hold's let-go (`SessionDue::leave`) | yes, under the session's lock | yes, as a store that also raises it | lowers it |
+| a row's life | `arm_life`, and a look owed at once | slot holder | no | moved to the door |
+| a row's pump | `arm_pump`, `arm_pump_earlier`, `RowWake::arm`, a chain staged beside | yes | no | moved to the door |
+| a link's lease, keep-alive and handshake | `DueWord::rearm`, `lower`, `hold`, in the row's word | yes: a paced send, the application's wake | no | the row's lend carries the session's word, lowered after the row's |
+
+The door is one function that takes the entry and the session's word. The entry's field is private,
+so a write that skips the word does not compile.
+
+**The rule.** It is the link word's own (`due_word`), used once more:
+
+- a nearer due lowers the word; a later one, or one withdrawn, leaves it. The word may be early and is
+  never late;
+- it is raised only by a read whose word came: the read marks the word as being read, counts every due
+  again, and holds the earliest. A lowering made meanwhile takes the mark away, and the hold then
+  leaves the word to be read anew. A compare with the value read is not enough: a due nearer than the
+  new earliest and later than the old one changes nothing in the word and would be lost;
+- a writer writes its due first and the word after. The session's own needs no fence: the read counts
+  it under the lock the writer held. A link's due, written with no lock, needs a sequentially
+  consistent fence between the two in a build of threads, and the reader one after its mark; a build
+  of one thread has neither.
+
+An early word costs one step that counts again. The link's word is early in the same way today.
+
+**Who does not end there.** A session with an entry no bit stands for: a socket or an event polled at
+a look, a port asked at each step, a group whose input is no entry, a row lent to another read.
+
+**No input is lost between the two.** A bit is raised and lowered only under the table's lock: raised
+in the hold that wrote the input, lowered in the hold whose read left the link with nothing. So at
+the end of each hold it says what the queue says, and no lowering covers input that came beside the
+read. The look takes no lock: it sees the bit, and what was written before it, or it runs before the
+raise and the next step sees it. No waker has to be kept for that. A sleeping read does not rest on the
+look: it keeps its waker under the same lock. An end stands in the bit until the link is let go of, a
+port's bit stands while a connection waits on it, and a link of the shared bit is always marked and
+costs a read.
+
+**The step that reads gathers no wait either.** `row_wait` reads what the last read told, so input
+that came since is found only by asking every entry. It asks the link's bit instead, by the link's own
+`holds_input`, and a marked link is `FaceEntry::Holds`, which ends the walk with no wait. A port is
+asked only where its bit is up. A group's input has no bit, and such a session gathers its wait as
+today. A socket of the system has no bit: its row answers as today, and its cost is to be measured,
+since the question alone must not cost it.
+
+**The clock.** A due is compared as an absolute time, so a clock that goes back leaves every due
+unserved until it catches up, with or without this step. `ClockSource` promises that it does not:
+POSIX reads `CLOCK_MONOTONIC`, Windows the performance counter, Zephyr a 64-bit tick, and the
+program's time base is held from going back. The FreeRTOS clock breaks the promise: it reads a 32-bit
+tick and does not widen it, so it returns to zero after 49.7 days at 1 kHz. That is a defect of the
+clock, repaired there.
+
+**What goes.** `rung_alone`; the program clock's ring as an entry the wait finds; the walk of
+`rows_due_us`; the entries kept from one idle wait to the next (`kept_ms`, `keep_beside_faces`)
+for a session that ends here; the `quiet` flag handed through the wait.
+
+**A step that finds nothing, counted.** Estimated, session 2:
+
+| part | instructions |
+|---|---:|
+| the program's own tell of the time | 65 |
+| the door | 100 |
+| the drive's step and the report | 105 |
+| the clock | 21 |
+| two loads, the word's mark taken off, two compares | 30 |
+| together | 321 |
+
+A nearer write costs a load and a compare more, about 6; a receive makes about four, so about 25 an
+operation on the steps that do work.
+
+| case, session 2 | measured | expected | reference | |
+|---|---:|---:|---:|---|
+| recover | 1,319,589 | 498,000 | 828,118 | wins; breaks even at 623 a step |
+| settle | 135,104 | 45,200 | 97,711 | wins |
+| warm | 34,730 | 30,400 to 30,650 | 31,651 | 3 to 4 %, inside the error of the estimate |
+| receive/8, the idle step | 5,302 | about 4,430 | 3,669 | not alone |
+| and no wait in the step that reads | | about 3,780 | 3,669 | not alone |
+| and the link's bytes read once (one-read 4 and 5, rxs-L1) | | about 3,320 | 3,669 | wins |
+
+**Proved by**, each red on the engine without its part: a step after each kind of fact does its work; a
+due that comes is served in the step it comes; a due lowered beside the count is not lost (the model
+checker, red with the hold made a store, and red with the value compared in place of the mark); a
+session with a socket never ends here; no row is reached and nothing is held by 50 such steps.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through
@@ -390,26 +494,11 @@ Estimate: decl/sub, decl/qbl and undecl/sub tables -1,200 to -1,500 each. That i
 `publish_verdicts_at`'s 1,713 to a write of the words met, and `relate`'s calls from the
 judgement. Not measured.
 
-**Step rxs-T3.** A key with no wildcard is related to another such key by its length and bytes.
-
-- Whether a key holds a wildcard is read once, where the key is made, as its form is (the owner's
-  ruling of 2026-12-19). It is one bit in a word the key has, not a field.
-- `relate` asks that bit of both keys first. Where neither has a wildcard, the keys meet exactly
-  when their bytes are equal, and the walk (`keyexpr_walk`) is not entered. The walk stays for a
-  key with one.
-- zenoh-pico relates a declaration with its interests by `_z_keyexpr_forward_intersects`, 208
-  (4.1).
-
-Estimate: decl/sub, decl/qbl and undecl/sub tables -400 to -700 each, from `relate`'s 804 with
-what it calls. How much of the 804 is the dispatch's relate and how much the judgement's, which
-rxs-T1 deletes, is not measured apart, so the two estimates overlap by that share. Not measured.
-
-Why not a hash or a trie of the filters. Either replaces the walk over the filters, not the relate
-of one pair. After rxs-T1 that walk is one relate per filter a declaration meets. A table keyed by
-key pays where a session holds many filters, and costs its upkeep at every declaration where it
-holds few. How many filters the measured session holds is not read here. The table is taken when a
-session that holds many is measured, and it is built on the bit above, since only a key with no
-wildcard can be hashed whole.
+**Step rxs-T3, withdrawn.** It was to relate two keys with no wildcard by their length and bytes, read
+off a bit kept with each key. The general relate already ends at the first byte in which two such
+keys differ. The bit of a received key is known only once that key is read to its end, so where the
+keys part early, as in the measured cases, the step may cost more than it takes. It was
+`decl-receive.md`'s DRX-3 as well, which holds the reading.
 
 **Step rxs-T2, to read first.** `from_utf8` costs 243.5 a declaration. The key is checked as text
 on receipt, which zenoh-pico does not do. Its call site is not in the measured lines, so the step
@@ -439,8 +528,9 @@ where it is made, and a received key is made by the peer.
 | rxs-L1 | link | `rxs-L1` | yes | link read, receive/8 and decl/sub |
 | rxs-W3 | turn | `rxs-W3` | yes | a step that finds nothing, 1,459 and 3,169 to 1,224 and 1,050 |
 | rxs-L2 | link | `rxs-L2` | yes | the wait of the program's transport |
+| IDLE-1 | turn | `IDLE-1`, after rxs-W3 | yes | a step that finds nothing, 1,224 to 325; no wait in the step that reads |
 | rxs-T1 | tables | `rxs-T1`, after `LG-2` | yes | tables, decl/sub, decl/qbl, undecl/sub |
-| rxs-T3 | tables | `rxs-T3` | yes | `relate`, decl/sub, decl/qbl, undecl/sub |
+| rxs-T3 | tables | `rxs-T3` | withdrawn (4.3) | |
 | rxs-T2 | tables | none until read | | `from_utf8` a declaration |
 | RX-2 | turn, over sockets | `RX-2` | yes | waits and kernel cycles a message |
 
@@ -451,7 +541,7 @@ path, no RAM grown.
 ### 6.1 What the steps leave, decl/sub
 
 The reference is beaten at -3,880 (12,118.5 against 8,238). The steps above, with two not yet rows,
-come to -4,100 to -5,100 (estimates, not measured). The sum counts rxs-L1, whose link read is paid
+come to about -3,700 to -4,400 (estimates, not measured). The sum counts rxs-L1, whose link read is paid
 by a declaration as by a Push:
 
 | layer | wz now | zenoh-pico | steps | after, estimated | left against zenoh-pico |
@@ -460,17 +550,17 @@ by a declaration as by a Push:
 | batch and frame head | 453 | 474 | | 453 | -21 |
 | message decode | 1,032 | 652 | DEC's straight read of the Declare (section 5), -200 to -445 | 587 to 832 | -65 to +180 |
 | dispatch | 4,650 | 1,022 | one-read 4 and 5 -1,362; `dispatch_declare_record`'s path -150 to -300 | 2,988 to 3,138 | +1,966 to +2,116 |
-| tables | 3,593 | 732 | rxs-T1 -1,200 to -1,500; rxs-T3 -400 to -700; rxs-T2 -243 | 1,150 to 1,750 | +418 to +1,018 |
+| tables | 3,593 | 732 | rxs-T1 -1,200 to -1,500; rxs-T2 -243 | 1,850 to 2,150 | +1,118 to +1,418 |
 | callback, memcpy, harness | 606 | 828 | | 606 | -222 |
-| total | 12,118.5 | 3,853 | | ~7,000 to ~8,000 | +3,165 to +4,160 |
+| total | 12,118.5 | 3,853 | | ~7,700 to ~8,400 | +3,865 to +4,560 |
 
 The two not yet rows: the Declare as a hot root of DEC waits for SCE's straight read, and
 `dispatch_declare_record`'s path (405 self, with `DirectSink::declare`'s 270) is not read line by
-line yet. The tables' figure after the steps is 1,150 to 1,750, not ~1,000: rxs-T1 alone is -1,200
-to -1,500.
+line yet. rxs-T1 is narrowed in `decl-receive.md` (6), and what it takes from this case is that
+note's to say.
 
-After these steps decl/sub beats the reference by 200 to 1,200 and stays 1.8 to 2.1 times
-zenoh-pico's. What is left is the next target of this map, not opened as rows:
+After these steps decl/sub lies between 520 under the reference and 175 over it, so they do not
+settle it, and it stays 2.0 to 2.2 times zenoh-pico's. What is left is the next target of this map, not opened as rows:
 
 - **Dispatch, +2,000.** decl/sub's dispatch layer is 1,772 more than receive/8's. The layers are
   cut by file, so `publish_verdicts_at` (`engine.rs`) may be counted there and not in the
@@ -480,7 +570,7 @@ zenoh-pico's. What is left is the next target of this map, not opened as rows:
 - **Link read, +1,100.** After rxs-L1 the application link's read keeps its table holds and its
   framing (`received_meta` 112, `stream_try_read` 107, `StreamFlow::receive` 228 self).
   zenoh-pico views the batch where its socket put it, and its harness's copy is counted as harness.
-- **Tables, +400 to +1,000.** The declaration's own entry, `dispatch_declare_record` and the
+- **Tables, +1,100 to +1,400.** The declaration's own entry, `dispatch_declare_record` and the
   registry, against zenoh-pico's find or register in one list (`_z_interest_process_declares`,
   1,014 with what it calls, 4.1).
 
