@@ -3057,8 +3057,8 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
 /// leaves the Request, and after it whether it takes the record that follows; a walk that may not
 /// stop lends every record. The records end before a Request left and after each one lent
 /// ([`EventSink::end_records`]). The one walk of a receive's records, a link's `Frame`, a group
-/// member's, a message rejoined from its fragments and a lean batch alike, and of a frame stepped
-/// over ([`LentWalk::unlent`]).
+/// member's, a message rejoined from its fragments and a lean batch alike, of a frame stepped
+/// over, and of a Request its reader kept (`LentWalk::kept`).
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -3084,7 +3084,7 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     not(all(feature = "codec-request", feature = "rx-request")),
     inline(always)
 )]
-pub(crate) fn walk_lending_requests<F: EventSink + ?Sized>(
+pub fn walk_lending_requests<F: EventSink + ?Sized>(
     walk: &mut LentWalk<'_>,
     sink: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
