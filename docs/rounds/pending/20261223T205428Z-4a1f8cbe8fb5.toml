@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The open's one reading of its endpoints held each as a row of 24 bytes and answered the rows by value, which raised one session's stack from 6,488 to 6,880 bytes, over the reference's 6,624. A row is now its text alone, 16 bytes, its scheme and whether its text is made told by the text, and the rows are read into the place the caller holds. It pays back the stack that steps C and E of RL-10's open call owed, inside a replacement that is not finished. A defect fix lands with it: a tls/ endpoint to listen on whose transport is dtls is counted as the datagram port it binds.
+'''
+changes = '''
+- wz-capi-coop open_source.rs: RowText is the endpoint's text and nothing beside it; whether the row's text is made is told by its scheme's bytes and its config
+- wz-capi-pico session.rs: ReadEndpoints is filled where the caller holds it, and a client build reads no listen locator
+- wz-capi-pico endpoint.rs: a locator is cut by one call whether or not zenoh-pico has a link for its scheme
+- wz-capi-pico tls_config.rs: an endpoint that reads TLS keys is told by its text
+- deleted: RowText's scheme and made fields, RowText::scheme and RowText::whole, ReadEndpoints's listen_scheme
+- wz-capi-coop open_source.rs: binds_datagram_port counts a tls/ endpoint whose transport is dtls; before, the open lent its port no slots and refused it as exhausted
+- tests: a_dtls_endpoint_is_counted_as_a_datagram_port asks both spellings, and a_tls_endpoint_of_the_dtls_transport_listens_as_a_dtls_one opens such a listener and hears a client
+- deploy/size-steps RL-10ce: the images at the payback
+'''
+verification = '''
+- the code is daddb759680, dce3e5248b7 and 5448e753ba3 over RL-10's steps C and E at f998f8d9f29; what follows them, to 4a1f8cbe8fb, touches the register alone
+- cargo check of wz-zenoh with engine-coop, transport_tcp and transport_udp alone, at 4a1f8cbe8fb: exit 0
+- size_register_gate --check: exit 0 at 4a1f8cbe8fb
+- cargo test at a6aa544a085: wz-capi-pico with config-e2e, gossip and listen-set, by the names endpoint, open, listen and dial, exit 0, 136 passed, 1 ignored
+- at 22b8d56cb1e, whose code differs from a6aa544a085 by what the RL steps' tip brought alone: cargo test of wz-capi-coop with all features, by the names dtls and open_source, exit 0, 30 passed; clippy with warnings denied, all targets, exit 0 for wz-capi-pico in its default form and wz-capi-coop with all features
+- eighteen static gates: exit 0 at a6aa544a085; fact_owner_gate --entities exit 1 there; not compared with main
+- size at f5ce91e428b, the same change before it was laid on this line, against main 4b5e47a8740 with steps C and E in it: nostd +496, pdef +480, api +416 of flash, RAM +0 in all three
+- not run at a6aa544a085: clippy, the four images, the stack this step is made for, the open call's instructions; Windows
+'''
+carry = '''
+The stack is not measured after this step, so whether one session is back under the reference's 6,624 is not known: it is read once main has moved. The api image's 416 bytes of steps C and E stay owed. Receive +33, query +72 and declare +46 instructions are owed before RL-10 is complete, their cause not read.
+'''
