@@ -1,0 +1,97 @@
+# The walk of a frame whose Push repeats one: B1
+
+A link's read knows the last Pushes it handed by their bytes (`push/repeats.rs`) and hands a repeat of one
+from there. It still reaches that hand through the walk of any record, so one repeated Push pays for a
+cursor, a consumer and an end that only the other records use. This note counts that and says what goes.
+
+M is measured, D derived from machine code, E an estimate.
+
+## 1. What one message costs in `DirectSink::walk_lent`
+
+A link's read of one Put of 8 B that repeats the one kept in the first place, handed to one C callback.
+Read off the release build of the threaded pico library at `a8cac6893a1`, along the path that message takes
+(D). The sum is 421 where the simulator counts 420 (M, at `12b9af43127`), callees left out of both.
+
+| part | instructions | stores to the stack or a row | bytes of code | after B1 (E) |
+|---|---:|---:|---:|---:|
+| entry, the consumer and the cursor made | 52 | 23 | 258 | 16 |
+| the record at the front: its kind, what is asked before it | 27 | 0 | 117 | 4 |
+| the gate: is a judge or a hold there | 4 | 1 | 20 | 4 |
+| **addresses in the four kept Pushes, made and stored before any is compared** | 36 | 18 | 217 | 6 |
+| what the run stands on: open, rows unmoved | 11 | 2 | 66 | 11 |
+| the compare with the kept Push and the payload's length | 46 | 5 | 217 | 28 |
+| the call begun on the row | 33 | 4 | 159 | 30 |
+| the buffer's cell | 33 | 0 | 145 | 33 |
+| the sample written | 33 | 20 | 237 | 25 |
+| is a side or a column there | 7 | 2 | 33 | 7 |
+| the delivery begun | 24 | 5 | 116 | 22 |
+| the C callback called | 32 | 2 | 164 | 30 |
+| the delivery ended, and what a call lost read back | 18 | 1 | 90 | 9 |
+| the walk told how far it went, the cursor moved | 22 | 3 | 102 | 3 |
+| the walk's end: its answer, the run ended | 53 | 6 | 215 | 30 |
+| a call to the hand, of its own frame | 0 | 0 | 0 | 14 |
+| **sum** | **431** | **92** | **2,156** | **272** |
+
+- The table counts the cell whole, 10 more than the 421 above, whose path stopped at the division.
+- **The addresses stand there because the search is unrolled**: `find` over four places is compiled as four
+  bodies, each with its compare and its length's read, and what they share is made before the first.
+- **The sample is written once already.** The second copy in that code is on the path of an advanced
+  subscriber's Rust callback, for one that hides a timestamp, and no C callback takes it.
+- **S2Q-1g, which this step stands on, took a copy of the frame's facts off the entry** (about 10 of the 52, D
+  by its source). It is in the 52 and not a gain of this step.
+
+## 2. The form
+
+```text
+DirectSink::walk_lent
+    the front of the payload is a Push and the walk lends repeats
+        take_repeats, in a frame of its own: every repeat at the front handed
+    nothing is left: the frame's end, and the answer
+    else: the walk of any record, from there on
+```
+
+1. The question the walk asks before its first record moves in front of the walk. A frame of repeats alone
+   makes no cursor and no consumer.
+2. The search is one body over the places, not four. The addresses are made of the place that matched.
+3. The hand stands in a frame of its own, which is gone before the walk of any other record begins, so a
+   Declare's chain does not stand on it: about 660 B of `walk_lent`'s 1,056 (`decl-receive.md` 5.5).
+
+Point 3 is what the receive lane has as a step of its own; the two are one change of one body.
+
+What must stay as it is: a record after a run of repeats is asked for as one that follows
+(`takes_another`), a frame with a repeat is no empty frame, `end_records` runs once, a run ends before any
+other record is read, and a Push read alone is still followed by the question of the ones after it.
+
+## 3. What is deleted
+
+| body | why it goes |
+|---|---|
+| three of the four compiled bodies of `PushRepeats::find`, and of the length's read in each | one body over the places |
+| the walk's first question in `hand_records` (`asked` and the turn of its loop it is for) | asked in front of the walk |
+
+`Knows` with its two forms stays: a walk asks again after each Push it read alone. Whether that question can
+move out of the walk too is read when the first form is built.
+
+## 4. Bytes and lines
+
+| image | now | after (E) |
+|---|---|---|
+| nostd, pdef, api | built without the hand of repeats: `walk_lent` is 150 to 189 instructions there (M) | 0, or less by the walk's flag |
+| the threaded library | `walk_lent` about 8,000 B (D) | 900 to 1,200 less, by the three bodies |
+
+RAM 0: no field is added.
+
+| lines of code first read a message | now | after (E) |
+|---|---:|---:|
+| the path's bytes over 64 | 34 | 21 |
+| lines it touches | 45 (M), 50 (D) | 26 to 29 |
+
+## 5. What this does not reach
+
+- **159 instructions, not the 252 it was asked for.** What is left is work the message needs or that belongs to
+  another row: the call begun and ended on the row, the cell, the delivery and the C call.
+- 16 to 19 lines of the 25 asked for. The receive's first-read lines want 35 off, which this and the unit's
+  closure together reach only if that gives its 15 whole.
+- The cell's 33 are a division by a number that is one of a pool's constants, asked once a frame. It is the
+  sample's row, not this one.
+- None of it is measured. The figures of the forms after are estimates by the part, off code that exists.
