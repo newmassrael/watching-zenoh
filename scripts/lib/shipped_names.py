@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 """R4828 (debt-capi-shipped-library-carries-source-paths) -- the check that a shipped file holds no
-path of its build and no internal name (docs/design/capi-library-shipping.md section 3.4).
+path of its build and no internal name (docs/design/capi-library-build.md section 3.4).
 
     shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
     shipped_names.py --uninhabited PATH...

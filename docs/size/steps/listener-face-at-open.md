@@ -507,3 +507,63 @@ frame against zenoh-pico's, whose receive path is, from the thread down:
 (`:100`, its one network message a local at `:135`), then the session's handler of that message.
 The main thread's open (`place_session`, `assemble_at`, `from_config`, `lay_out`) is the stack
 lane's and no part of this step.
+
+### 8.11 The target in KiB, the release build, and the steps still to land
+
+Every figure before this section is of the debug build (`cargo test` without `--release`,
+`[profile.dev]` at opt-level 0), and two of them are not what a deployer runs. Read again in the
+release build (`cargo test --release`, the pico form, the twelve limits of section 8.5.1), at
+origin/main `76754640715` and at branch `ao-a8h-1222` (A6, A7, A8), each one run:
+
+| reading | main, debug | main, release | A8, debug | A8, release |
+|---------|------------:|--------------:|----------:|------------:|
+| listener's block at the open, pages | 12 | 14 | 7 | 8 |
+| dialler's block at the open | 13 | 14 | 9 | 10 |
+| ten faces | 30 | 32 | 27 | 28 |
+| process pools at the open | 7 | 7 | 6 | 6 |
+| receive thread's stack, open / faces up | 3 / 15 | 2 / 3 | 3 / 15 | 2 / 3 |
+
+- The receive thread's 15 pages of section 8.10 are the debug build's moves of values by copy
+  (the measurement session read `SessionInitParams`, 1,072 B, moved 22 times); the release build
+  writes 3, against the reference product's 2 dialling and 3 listening and zenoh-pico's 2 (its
+  deepest write 7,944 B). The depth with faces up is the wait's walk over the faces
+  (`face_entries`, `row_wait`, `placed_wait` and their callers); the handshake's branch is the
+  stack lane's (`ST-7`).
+- The release build writes the image head's pages 0, 2, 3 and 4 where the debug build writes 0, 3
+  and 4: its written spans run 0 to 83 and 12,208 to 19,032 B, so the state region's fields lie in
+  another order (the session keys' 12,064 B ahead of the places). A8's page (6) is off in both.
+
+**The target** (KiB of anonymous memory; the four roles of d9's R4, pub, sub, ping, pong; the
+twin's figures of section 8.6):
+
+| | pub | sub | ping | pong |
+|--|---:|---:|---:|---:|
+| wz's process now | 276 | 296 | 296 | 316 |
+| the reference product's process | 148 | 168 | 148 | 168 |
+| AO's cells now: the receive thread's stack, the block, the pools | 136 | 156 | 148 | 176 |
+| the reference's same cells, the most they hold with its total | 36 | 52 | 32 | 52 |
+| AO's target: stack + block with the pools | 28 (8 + 20) | 36 (12 + 24) | 32 (8 + 24) | 40 (12 + 28) |
+| under the reference's cells by | 8 | 16 | 0 | 12 |
+
+The block's target is the cells of section 8.9 with the pools written in its pages: the state 2
+pages, the link's buffers 2 at the open and 1 a face more, a page of each table used (pub 1, sub 1,
+ping 2, pong 2). zenoh-pico's heap and executor stack of a TCP round trip are 28 + 8 = 36 KiB
+(`docs/design/rss-parity.md` section 1): AO's cells are under it for pub and ping, equal for sub,
+4 over for pong. The rest of the process's gap is the stack lane's (`ST-*`) and the reloc-free
+lane's (`RL-*`): RELRO 12, `.bss` 4, a 4 KiB mapping, the main thread's stack.
+
+What is not passed, and why: the receive thread's stack matches both references and goes no lower
+(its top page holds the thread's descriptor, and a face's read is deeper than the rest of that
+page); ping's block matches the reference's at 6 pages, its two tables a page each; zenoh-pico's
+36 KiB is no listener's reading, so sub and pong are judged against it when the measurement
+session reads zenoh-pico listening.
+
+**The steps still to land** (register rows; A6, A7 as `rss-C1`, and A8 are queued on
+`ao-a8h-1222`):
+
+| row | cell | release pages now | after |
+|-----|------|------------------:|------:|
+| `AO-rx-stack` | the receive thread's stack with faces up | 3 | 2 dialling, 3 listening |
+| `AO-head` | the image head: the state region in a stated order, the keys' blocks past it | 4 | 2 |
+| `AO-block-rows` | the rows the open writes beside the state (pages 537, 545, 546, 560) | 4 | 2, 1 a face more |
+| `AO-pools` | the process pools' heads, written in the block's pages | 6 | 0 of their own |

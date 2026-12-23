@@ -20,7 +20,7 @@ written body and every step's range.
 What this note does not take, so that no body is counted twice (the closure analysis's rule: one body,
 one step):
 
-- U1 (`docs/design/u1-one-session-core.md`; its sections are cited as "U1 3.3"
+- U1 (`docs/design/one-session-core.md`; its sections are cited as "U1 3.3"
   and so on) S1 (the pump, `look`, `walk`, `face_turn`, `read_faces`, `hold_faces`), U1 R1 (the open's
   lend), U1 P1 (`<CoopEngine as SessionEngine>::declare_entity` 3,254 and the port's other
   forwarding), entity-machine E1 as the closure analysis's E-tell (`announce_row`, `retract_at`,

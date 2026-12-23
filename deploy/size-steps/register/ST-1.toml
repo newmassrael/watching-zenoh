@@ -7,5 +7,6 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "stack-paths-1221"
 # Replacement ST, step 1. Frames read off the run of tree 38a6bd7111 (stack-paths.md 1):
 # DirectSink::request 1,496 and pin_and_call 936 hold the 808 B room; about 770 and 210 after.
+# Taken into ST-8g (docs/size/steps/open-in-place.md section 8), with session 2's query.
 estimate = [-64, 0]
 deletes = ["PinnedRoom's bound by the kinds of rows"]

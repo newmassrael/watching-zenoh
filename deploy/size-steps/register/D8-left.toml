@@ -1,5 +1,5 @@
 title = "the language's residue: bounds, cells, drops, panics: the steps its design's state still leaves"
-design = "docs/design/d8-rust-residue.md"
+design = "docs/design/rust-only-residue.md"
 section = "7"
 branch = "sized-d8l3-1210"
 families = ["residue", "rest"]

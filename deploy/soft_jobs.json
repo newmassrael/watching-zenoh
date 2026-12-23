@@ -121,7 +121,7 @@
       "allowed_consecutive_red": 1,
       "declared": "2026-12-03",
       "expires": "2027-01-02",
-      "note": "added on 2026-12-03 with no main run read yet (docs/release-proof-pico-windows.md, W13)"
+      "note": "added on 2026-12-03 with no main run read yet (docs/pico-windows-proof.md, W13)"
     },
     {
       "workflow": ".github/workflows/platform.yml",

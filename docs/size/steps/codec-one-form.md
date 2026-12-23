@@ -64,7 +64,7 @@ engine's per-kind hands that match the kind again (`direct::hand_record` over `R
 pull, by `RecordView`, by the hand.
 
 **R.** The generated record is the one record of the receive. L3-4's one record hand
-(`docs/design/l3-sessions-1215.md` section 4: F4, one hand from L3's dispatch to the rows' callbacks)
+(`docs/design/l3-session-owners.md` section 4: F4, one hand from L3's dispatch to the rows' callbacks)
 takes the `NetworkMessageRecord` and matches its arm once; in that arm it reads the view with the
 session's chain hook (`ChainAdmission`), applies the face's ingress (the namespace's strip, a group
 member's scope: facts of the face, read in the hand) and hands the arm's view to the row it reaches.
@@ -268,7 +268,7 @@ At the low side short by 10,997 B; the high side covers it. Every job over its b
 | step | after | deletes |
 |---|---|---|
 | AX-5 (W1) | the layout sink line, AX-2b-2, SR18 in the pin | the four writers' parts trees |
-| AX-6 (R1) | codec-C8, and L3-4 of `docs/design/l3-sessions-1215.md` | `lend_view` a kind, `LentView`, `RecordView`, `take_record_apart` |
+| AX-6 (R1) | codec-C8, and L3-4 of `docs/design/l3-session-owners.md` | `lend_view` a kind, `LentView`, `RecordView`, `take_record_apart` |
 | AX-7 (F) | codec-C6 | `reply::in_place`'s body readers and `LentBody` |
 | AX-8a | codec-C8, codec-C6 | `read_control`'s dispatch, `read_keep_alive` |
 | AX-8b | AX-8a | `ControlFacts`, `InitFacts`, `OpenFacts`, `InboundFrame::control_facts`, `observe_inbound` |

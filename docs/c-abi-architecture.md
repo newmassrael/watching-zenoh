@@ -115,7 +115,7 @@ dropper
 build, with no switch. From inside a callback of its session an undeclaration returns at once
 rather than waiting for itself (zenoh-pico's deadlocks with threads and errs without), and the row's
 last running call lets the `drop` run as it returns (8.5); the build chooses only how a thread's own
-call is known (`docs/design/d3-one-call-path.md` 11.2). After the session's close an undeclaration
+call is known (`docs/design/one-call-path.md` 11.2). After the session's close an undeclaration
 still waits for that call and its `drop`, and a subscriber's, a queryable's or a token's answers the
 session closed, as zenoh-pico's does. The row, not each entity's door, carries that protocol,
 so no entity can lack it. Measured why: the matching listener was the one entity whose
@@ -163,8 +163,8 @@ and its feature is measured by a sibling program; it is never retried until it p
   task table, reserved at open.
 - **L4 façade.** As P7. The port's vocabulary, stores and second steps (`wz-capi-port`) leave the
   optimised build: the façade validates once and makes one call into L3 of the one engine the build
-  has (P5), with plain data both ways (`docs/design/d3-one-call-path.md`). The trait costs no
-  dispatch there (`docs/design/u1-one-session-core.md` 5.8); what crossed it did, built, dropped and
+  has (P5), with plain data both ways (`docs/design/one-call-path.md`). The trait costs no
+  dispatch there (`docs/design/one-session-core.md` 5.8); what crossed it did, built, dropped and
   read back at each crossing. The trait remains only where a second engine is genuinely selected at
   build time, as a compile-time contract over L3's types (`SessionApi`, its methods forwarding
   inline) and a generic parameter instantiated once, not a trait object, until phase P5.
@@ -183,7 +183,7 @@ go by the thread that pinned them.
 | today | target |
 |---|---|
 | `wz-capi-coop` registry, targets, keyexprs, held queries, delivery lane, its own key table | L3 rows (one table each); the lane is removed: delivery calls the row's callback |
-| `wz-capi-port` between doors and engine (no trait object: the values it builds, drops and reads back, its stores of rows, its second steps) | one call into L3 of the build's engine with plain data; its stores become L3 rows, its platform modules go to L0 (`docs/design/d3-one-call-path.md` 4.2) |
+| `wz-capi-port` between doors and engine (no trait object: the values it builds, drops and reads back, its stores of rows, its second steps) | one call into L3 of the build's engine with plain data; its stores become L3 rows, its platform modules go to L0 (`docs/design/one-call-path.md` 4.2) |
 | door marshals copying keys, payloads, options | views lent for the length of the call; a copy only when the program keeps the object |
 | owned `InboundFrame` for control messages | `ControlFacts` views (landed on branch size-handshake) |
 | `Rc`/`Arc`/`Mutex` per entity and per callback | one session lock at the façade (as zenoh-pico's session mutex); rows are plain data |
@@ -225,7 +225,7 @@ Each phase keeps every test green, is measured against the ledger, and lands on 
    one entity kind at a time (subscribers, then queryables, then tokens, then queries/replies).
 5. **Thin façade (L4).** Doors call L3 directly; marshals lend views; the port trait leaves the
    optimised build. Its steps, each landing alone and measured, are D3-0 to D3-10 of
-   `docs/design/d3-one-call-path.md`.
+   `docs/design/one-call-path.md`.
 6. **Thin driver (L0).** The engine crate keeps only the wait set, timers and the read task.
    Each fact the cooperative engine holds today goes to the layer that owns it:
 
@@ -580,7 +580,7 @@ its heap after open (none) and its text.
   two paths of delivery, each with its own ordering and reentrancy rules, both built.
 - **A fast path for a session of one face**: the preset is a listening peer in a group, and
   the one-face path would not be the one measured. The session's one transport of the zenoh-pico
-  preset (`docs/design/d2-multicast-one-transport.md`) is not this path: its kind, the links or one
+  preset (`docs/design/multicast-one-transport.md`) is not this path: its kind, the links or one
   group, is fixed by the config at the open, as zenoh-pico's is, and every record is delivered by
   the one path of either kind; a group beside the links is `multicast-beside-unicast`.
 - **Keeping the executor and polling the link tasks less often**: the pass per message is what is

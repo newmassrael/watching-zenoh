@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R4837 (no register item) -- lane D8's census of the Rust-only residue of a C
-ABI library (docs/design/d8-rust-residue.md, sections 1.2 and 3).
+ABI library (docs/design/rust-only-residue.md, sections 1.2 and 3).
 
 Written on the store at Round 4837 and filed with the round that lands D8.0. The
 design's acceptance is read by this one rule on the base (M0) and after every

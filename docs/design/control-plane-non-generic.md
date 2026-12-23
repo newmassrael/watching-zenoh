@@ -6,8 +6,8 @@ CP-7 are on main; the rest of CP-5 to CP-7 and CP-8 are open, section 4).
 The design of the session's control plane as functions with no type parameter over the host's
 callbacks, the links or the clock, compiled once in `wz-session-control` whatever the engine is
 instantiated with (coordinator, 2026-12-09, option (b)): the boundary, the steps, the size
-expected, and how the work relates to D3 (`docs/design/d3-one-call-path.md`), U1
-(`docs/design/u1-one-session-core.md`) and T9 (`docs/design/tokio-engine-exit.md`). The code
+expected, and how the work relates to D3 (`docs/design/one-call-path.md`), U1
+(`docs/design/one-session-core.md`) and T9 (`docs/design/tokio-engine-exit.md`). The code
 owns what is built; the readings here are dated.
 
 ## 1. What this lane is, and what it is not

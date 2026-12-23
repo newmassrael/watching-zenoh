@@ -507,7 +507,7 @@ core. So:
 | a newer core, with nothing else | fails | writes the new numbers |
 
 What a break asks of the library's own version is its keeper's rule, as its version is
-(`--product-version`, docs/design/capi-library-shipping.md section 4). The gate reads nothing of the
+(`--product-version`, docs/design/capi-library-build.md section 4). The gate reads nothing of the
 keeper's history: that a baseline was not edited by hand is for the repository that holds it.
 
 `--check` also holds the arm to the header rules (section 9) and to C++ linkage (section 7), since a

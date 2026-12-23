@@ -578,7 +578,7 @@ PACED_TRANSFER = r"wz_session_core::replay_cursor::"
 REASSEMBLY_ROUTER = (r"wz_session_core::reassembly_dispatch::|ReassemblyDispatcher"
                      r"|wz_session_core::reassembly_slot::|RouterLend|\brejoin_fragment\b")
 # The port's callbacks, the shapes the Rust ABI, the zenoh-c ABI and the tokio engine share (G2 of
-# docs/design/d3-one-call-path.md): the pico library's cooperative engine holds this ABI's own set
+# docs/design/one-call-path.md): the pico library's cooperative engine holds this ABI's own set
 # (`wz_capi_pico::callbacks::PicoCallbacks`: a subscriber's, a liveliness subscriber's, a matching
 # listener's, a queryable's and a get's callback, D3-3), so no body of the port's sinks, nor of
 # the plain callback they share, is linked there. Path-qualified, as the session core and the tokio
@@ -615,7 +615,7 @@ HAND_BACK = r"wz_capi_coop::engine::HandBack\b"
 # the round hands its round out in one body of its own, which no case builds.
 HAND_OUT_ENTERED = v0_body("wz_capi_coop::engine", "hand_out_entered")
 # What a queryable's callback was minted with before it was handed its query's row (D3-4,
-# docs/design/d3-one-call-path.md 6.2): the holder the callback kept a query through, the id the keep
+# docs/design/one-call-path.md 6.2): the holder the callback kept a query through, the id the keep
 # was named by and the cooperative engine's holder. A callback is handed the row of its query, and
 # the engine answers, keeps and releases a query by row alone, so none of them is linked.
 QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
@@ -666,7 +666,7 @@ GROUP_RETRACTION_BEFORE_ROW = v0_body("wz_capi_coop::engine::replay", "retract_f
 # bba8940932).
 GROUP_STAGE_ANSWER = v0_body("wz_capi_coop::engine::group", "answer_asks")
 # The pico door's own wait for the closures an owner answers for (D3-10,
-# docs/design/d3-one-call-path.md 11.7): a second eye on the calls in flight beside the engine's. An
+# docs/design/one-call-path.md 11.7): a second eye on the calls in flight beside the engine's. An
 # undeclaration or a close joins the let-goes the engine owes (`SessionApi::join_let_gos`), and
 # the door's count only gives the owner's place back, so neither wait is linked.
 DOOR_CLOSURE_WAIT = v0_method("wz_capi_pico::ffi::OpenClosures", "wait_none|wait_at_most")
@@ -785,7 +785,7 @@ ROUTER_NODE = r"drive::router_node::"
 # face as its first argument, so the tokio engine's router, the same type over its own face, is not.
 COOP_ROUTER = r"\bwz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::router_role::CoopFace<"
 # Forbidden patterns whose last control was a case on the tokio engine, each with why: the
-# router's swap (docs/design/t5-router-on-coop.md, R11) moved the last of them, capic-router-node,
+# router's swap (docs/design/router-on-coop-engine.md, R11) moved the last of them, capic-router-node,
 # capic-default and capic-default-ext, onto the cooperative engine, so no case can link what
 # these name and none is their control. Each stays forbidden, the guard that turns red if what it
 # names comes back into an image, and keeps its example (`v0_names`), so a pattern no symbol could
@@ -1992,7 +1992,7 @@ CASES: tuple[Case, ...] = (
     # receive lane on a queue of the SCE document, the send gate's atomics and the dial of the
     # tcp and tls links begun without waiting. Not taken apart by symbol. Chosen with those
     # changes; the budget is that reading.
-    # 2026-12-12 -- the router's swap (docs/design/t5-router-on-coop.md, R11) moved the case onto
+    # 2026-12-12 -- the router's swap (docs/design/router-on-coop-engine.md, R11) moved the case onto
     # the cooperative engine, the build that stood beside it as capic-router-node-coop: the session
     # itself routes between its faces. The budget stays the tokio engine's last reading, a ceiling
     # and not a reading, until the first reading on the cooperative engine sets it.
@@ -2029,7 +2029,7 @@ CASES: tuple[Case, ...] = (
               "steps, and a peer or client that keeps its south apart, as the router data plane"),
     # The crate's default: zenoh-c's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), on the cooperative engine since
-    # the router's swap (docs/design/t5-router-on-coop.md, R11). The budget stays the tokio
+    # the router's swap (docs/design/router-on-coop-engine.md, R11). The budget stays the tokio
     # engine's reading, a ceiling, until the first reading on the cooperative engine sets it.
     Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None,
          # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 10,469,152,
@@ -4052,7 +4052,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
     return rc
 
 
-# THE ONE-BODY TABLE (docs/design/d7-one-body-helpers.md, sections 6 and 7). A helper made one
+# THE ONE-BODY TABLE (docs/design/one-body-helpers.md, sections 6 and 7). A helper made one
 # body (a drop held in `ManuallyDrop` and let go of out of line, a lock taken in one call) stays one
 # only while nothing inlines it back or makes it generic again, and a preset links it only where
 # its features make the type: both are facts of the symbol table, read here from the library each

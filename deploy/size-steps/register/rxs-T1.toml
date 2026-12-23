@@ -1,0 +1,12 @@
+title = "a write filter counts the declarations that meet it, moved by the dispatch's one relate"
+design = "docs/size/steps/rx-session.md"
+section = "4.3"
+status = "not-started"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Instructions of the tables layer, decl/sub, decl/qbl and undecl/sub: -1,200 to -1,500 each
+# (note 4.3), estimated. The whole walk stays for what moves every filter at once.
+estimate = [-1500, 500]
+deletes = ["SessionTables::peers_answer's walk of the peers' declarations", "publish_verdicts_at's walk of every kept row for a declaration"]
+after = ["LG-2"]

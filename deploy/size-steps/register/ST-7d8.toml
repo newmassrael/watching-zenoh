@@ -1,0 +1,20 @@
+title = "a link's parameters made once and stated over in place"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7d"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+change = "I4040d06896c35a2f9d35f8605dd00923f231ae17"
+# The link's branch, not s1's peak after ST-7d7 (about 6,872 B). place_link_session 3,808 held
+# SessionInitParams 1,088 B in four pieces and WireMaking 1,176 B carrying a copy, rebuilt twice
+# by struct update in build_wire. The making lends the caller's one value; the endpoint's
+# statements are written over its fields. About -1,088 B on that branch, estimated.
+estimate = [-1088, 0]
+deletes = [
+    "WireMaking's copy of the parameters",
+    "build_wire's two rebuilds of the parameters by struct update",
+]
+adds = []
+after = ["ST-7d7"]

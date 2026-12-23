@@ -128,6 +128,8 @@ FORM_UNIT = "form"
 #: A word of a source, and what follows the name of a function where it is called or named with its types.
 #: The characters a path pattern of bx reads as its own, or refuses.
 NOT_SPELLED = frozenset("[]{}\\*?\n")
+#: bx's pattern for the names of the tree's root directory (bx RFC 0020, 4.2).
+ROOT_LISTING = "./"
 
 WORD = re.compile(r"\w+")
 CALLED = re.compile(r"\s*(?:\(|::\s*<)")
@@ -760,7 +762,7 @@ def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: s
     for d in listed:
         parts = d.split("/")
         if not any("/".join(parts[:i]) in whole for i in range(1, len(parts) + 1)):
-            out.add(f"{d}/")
+            out.add(f"{d}/" if d else ROOT_LISTING)
     odd = next((p for p in sorted(out | whole) if not NOT_SPELLED.isdisjoint(p)), None)
     if odd is not None:
         raise Unread(f"the name of {odd!r} has a character no pattern of bx spells")
@@ -788,7 +790,10 @@ def inputs(form: Form, tree: GitTree) -> list[str]:
         raise Unread(f"its build is not read: {err}") from err
     if record["opaque"]:
         raise Unread("; ".join(record["opaque"]))
-    files, listed = lane_graph.loaded(tree, space)
+    # The record's lock entries of this workspace name the packages the form builds.
+    mine = f"{form.root}: "
+    built = [e[len(mine):] for e in record["inputs"]["lock"] if e.startswith(mine)]
+    files, listed = lane_graph.loaded(tree, space, built)
     files |= {row[0] for row in record["inputs"]["files"]}
     # Python lists the runner's directory to find what it imports.
     place = posixpath.dirname(preflight_shapes.RUNNER)
@@ -1040,13 +1045,18 @@ def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
 
 def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, Form, str]]:
     """The forms the run failed, each with its rank and the compiler's first error: a unit whose
-    results line exits other than 0 and other than the statuses it said measure nothing."""
+    results line exits other than 0 and other than the statuses it said measure nothing. A line with
+    no exit is a unit bx did not run (`"state": "not-measured"`, `"exit": null`: no machine started it
+    within the set's bound): it says nothing of the form, so it is no failure, and the set's status
+    leaves the landing unjudged."""
     import preflight_shapes  # noqa: PLC0415 -- as in `unit`
 
     out = []
     for rank, form, _ in chosen:
         row = ran.results.get(form.unit_id())
-        if row is None or row.get("exit") in (0, *preflight_shapes.UNMEASURED_STATUSES):
+        status = None if row is None else row.get("exit")
+        if not isinstance(status, int) or isinstance(status, bool) \
+                or status in (0, *preflight_shapes.UNMEASURED_STATUSES):
             continue
         out.append((rank, form, first_error(log_of(form.unit_id(), ran.logs))))
     return out
@@ -1342,6 +1352,10 @@ def selftest() -> None:
         assert judged(run_of({}, 0))[0] == 0
         assert judged(run_of({pair.unit_id(): 3}, 2))[0] == 2
         assert judged(run_of({}, 2))[0] == 2
+        # A unit no machine started (bx writes `"exit": null`) is not a failed form: the landing is
+        # left unjudged, to be judged again, and never returned. Red if it reads as a compile error.
+        status, text = judged(run_of({pair.unit_id(): None}, 2))
+        assert status == 2 and "FAIL form" not in text, text
         status, text = judged(run_of({}, 0), first=1)
         assert status == 0 and "past the first 1 compile right after the landing" in text, text
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1377,6 +1391,8 @@ def selftest() -> None:
     assert patterns(held, {"a/b/c.rs", "a/b/d.rs", "f/g.rs", "top"}, {"v/sub"}, {"f", "a/b"}) \
         == ["a/b/**", "f/", "f/g.rs", "top", "v/**"]
     assert patterns([*held, "v/x"], set(), {"v/sub"}, set()) == ["v/sub/**"]
+    # Red if the root's names are spelled as anything but bx's root listing.
+    assert patterns(held, set(), set(), {""}) == [ROOT_LISTING]
     for name in ("a/[b].rs", "a/*"):
         try:
             patterns([name, "a/z"], {name}, set(), set())
@@ -1395,9 +1411,9 @@ def selftest() -> None:
             given = unit(form, tree)["inputs"]
             got: dict[str, str] = {}
             for p in given:
-                base = p[:-len("**")] if p.endswith("/**") else p
+                base = "" if p == ROOT_LISTING else p[:-len("**")] if p.endswith("/**") else p
                 rows = {e: "" if p.endswith("/") else tree.entries[e].oid for e in tree.entries
-                        if e == p or (base.endswith("/") and e.startswith(base))}
+                        if e == p or ((not base or base.endswith("/")) and e.startswith(base))}
                 assert rows, f"{p} names no path of the tree"
                 got.update({f"{p} {e}": oid for e, oid in rows.items()})
             return got
@@ -1413,6 +1429,15 @@ def selftest() -> None:
             after = keyed(moved)
             assert after != first, moved
             first = after
+        # The packages with a build script the form builds (engine, core), as cargo reads them before
+        # the script has run: the names from the root down, the whole package and the repository's
+        # submodule list. Red if `lane_graph.loaded` leaves one out, or reads a package with a build
+        # script the form does not build (tool, given one here) whole. The form's own package (app) is
+        # whole by its sources already.
+        repo.commit({".gitmodules": "", "w/tool/build.rs": "fn main() {}\n"})
+        scripted = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
+        assert {ROOT_LISTING, "w/", "w/core/**", "w/engine/**", ".gitmodules"} <= set(scripted), scripted
+        assert "w/tool/**" not in scripted, scripted
 
     # A command read back is the form it was written from: a row of a form red after its landing
     # keeps the command, and the sheriff compiles it again from there. Red if a word is lost.

@@ -206,7 +206,7 @@ fresh take are built, 1b to 3 are not. Searched before this section was written,
 are: S3-5 (the one walk and the one send body, whose L3 walk is step 1c here), S3-1 (the one record
 of a put, its sections 6 and 7 the passes), `one-message-paths.md` (P1 to P6, the caches in front
 of the send), `sessions-one-send-path.md` (one value, one write, one walk per form; superseded for
-the zenoh-pico preset), `l3-sessions-1215.md` (L3-3: the verdicts and the plan in L3) and
+the zenoh-pico preset), `l3-session-owners.md` (L3-3: the verdicts and the plan in L3) and
 `link-tx-ring.md` (the ring below the place, not this lane's). None places the steps below; this
 section does, in the order of section 5.
 

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What an Interest of a mode other than final asks for: the options, and the wire expression when
+  R is set (B-INT-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="interest_spec">
+  <sce:import src="wire_expr.scxml" kind="codec" as="wire_expr">
+    <sce:flag-bind input="named" source="options.N"/>
+  </sce:import>
+  <datamodel>
+    <sce:flags id="options" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="K" bit="0"/>
+      <sce:flag name="S" bit="1"/>
+      <sce:flag name="Q" bit="2"/>
+      <sce:flag name="T" bit="3"/>
+      <sce:flag name="R" bit="4"/>
+      <sce:flag name="N" bit="5"/>
+      <sce:flag name="M" bit="6"/>
+      <sce:flag name="A" bit="7"/>
+    </sce:flags>
+    <sce:embed id="key" type="wire_expr" sce:byte="1" sce:present-if="options.R"/>
+  </datamodel>
+</scxml>

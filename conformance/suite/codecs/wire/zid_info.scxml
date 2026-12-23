@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The byte of the zenoh id length and the role, then the zenoh id (B-ENC-4, B-ENC-5, B-INIT-1).
+  The role 0b11 is read: refusing it (B-ENC-5) is the verdict's.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" sce:encode-may-fail="true" name="zid_info">
+  <datamodel>
+    <sce:flags id="info" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="role" bit="0" width="2"/>
+      <sce:flag name="reserved" bit="2" width="2"/>
+      <sce:flag name="zid_len" bit="4" width="4"/>
+    </sce:flags>
+    <sce:field id="zid" sce:type="bytes" sce:byte="1" sce:bit-size="length-ref"
+               sce:length-field="info.zid_len" sce:length-arith="+1" sce:max-size="16"/>
+  </datamodel>
+</scxml>
