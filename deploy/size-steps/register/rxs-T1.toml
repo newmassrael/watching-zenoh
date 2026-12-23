@@ -1,13 +1,12 @@
 title = "a write filter counts the declarations that meet it, moved by the dispatch's one relate"
 design = "docs/size/steps/rx-session.md"
 section = "4.3"
-status = "not-started"
+status = "withdrawn"
+reason = "DRX-1 took what it was to save. A let-go publishes the verdicts only where what they are read off moved (CoreGuard::letting_go), and a peer's Declare moves that only where Told::moves answers so: it met a filter, was the first to answer an Interest, or was a Final or a token. In decl/sub and undecl/sub none does: publish_verdicts_at is called 0 times (docs/size/steps/decl-receive.md 5.2, traced 2026-12-23). The walk stays for a declaration that meets a filter, which no case measures"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
-# The -1,200 to -1,500 note 4.3 estimated in decl/sub, decl/qbl and undecl/sub went with DRX-1: no
-# record of those cases meets a filter (docs/size/steps/decl-receive.md 5). What is left is a session
-# whose filter a peer's declaration meets, which no case measures. The whole walk stays for what moves every filter at once.
+# The -1,200 to -1,500 is what rx-session.md 4.3 estimated for it before DRX-1.
 estimate = [-1500, 500]
 deletes = ["SessionTables::peers_answer's walk of the peers' declarations", "publish_verdicts_at's walk of every kept row for a declaration"]
 after = ["LG-2"]
