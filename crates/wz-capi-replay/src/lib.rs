@@ -9,7 +9,7 @@
 //! does to a payload. Both are pure functions, both are deliberately buildable
 //! without the session runtime, and until this round neither could be CALLED by
 //! anything but that crate's own binary: no crate in the workspace depended on
-//! it and no `wz-capi-*` exported it. A downstream product that links the C ABI
+//! it and no `wz-capi-*` exported it. A program that links the C ABI
 //! only therefore wrote the pacing judgement a second time, took this tree's
 //! vocabulary verbatim, and filed a report saying so — because two
 //! implementations of one judgement drift, and the drift is silent.
@@ -209,7 +209,7 @@ pub extern "C" fn wz_replay_abi_version() -> c_int {
 /// already: a layout pinned by a Rust `size_of` test AND a C `sizeof` block is
 /// pinned twice by the same commit, so a round can widen the struct, update
 /// both, and leave the tree agreeing with itself while the ABI number stands
-/// still. This door makes the layout a fact the shipped artifact reports, which
+/// still. This door makes the layout a fact the built artifact reports, which
 /// `scripts/lib/capi_replay_abi_pin.py` reads through ctypes.
 ///
 /// # Safety

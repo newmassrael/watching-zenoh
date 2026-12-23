@@ -43,7 +43,7 @@ The standing diagnosis (agent-memory `project_hosted_red_layer_z_oracle_pin`)
 was "`build-zenohd.sh` prefers a cargo-git checkout over the pinned-tag clone,
 so the variants build off-pin". Re-measured, that cannot produce this symptom:
 the script asserts the SELECTED source's version against the pin and exits 1 on
-a mismatch, so an off-pin source fails the build loudly instead of shipping a
+a mismatch, so an off-pin source fails the build loudly instead of making a
 divergent oracle. The source selection is not the defect; trusting a restore
 without reading it is.
 

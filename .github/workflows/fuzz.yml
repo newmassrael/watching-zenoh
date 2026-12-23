@@ -175,17 +175,17 @@ jobs:
           path: target/fuzz/artifacts/${{ matrix.target }}/
           if-no-files-found: ignore
 
-  # The release library itself fuzzed on Windows (L37 of docs/pico-windows-proof.md): the
-  # DLL of the release profile linked as the release links it, under rustc's AddressSanitizer with
+  # The all-doors library itself fuzzed on Windows (L37 of docs/pico-windows-proof.md): the
+  # DLL of the host profile linked as the package build links it, under rustc's AddressSanitizer with
   # libFuzzer's coverage, driven by a C program compiled with MSVC's `/fsanitize=address /fsanitize=fuzzer`
   # that hands a peer's bytes in through the program's transport (scripts/lib/pico_windows_fuzz.py).
-  # Every night beside the third of the Rust targets, since it is the one target of the release DLL
+  # Every night beside the third of the Rust targets, since it is the one target of the all-doors DLL
   # itself. Its record of the digest of the build it fuzzed is uploaded with the run, pass or fail;
   # a passing night's is adopted into deploy/release_proof_builds.json by a commit
-  # (`pico_windows_fuzz.py --adopt`), which makes the lane of the release form while the release
+  # (`pico_windows_fuzz.py --adopt`), which makes the lane of the package form while the package
   # build stays that build.
   fuzz-windows:
-    name: fuzz pico_transport on the release DLL (windows-latest)
+    name: fuzz pico_transport on the all-doors DLL (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 150
     env:
@@ -234,7 +234,7 @@ jobs:
       - name: The pinned Kconfig interpreter
         uses: ./.github/actions/kconfig-interpreter
 
-      # The MSVC toolset the release is built with (pico_windows_package.py MSVC_TOOLSET), held to
+      # The MSVC toolset the package is built with (pico_windows_package.py MSVC_TOOLSET), held to
       # its pin as the package's own job holds it.
       - name: the pinned CMake and MSVC toolset
         shell: bash
@@ -242,7 +242,7 @@ jobs:
           python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt
           python scripts/lib/pico_windows_package.py --pinned-toolchain
 
-      - name: Restore the corpus of pico_transport on the release DLL
+      - name: Restore the corpus of pico_transport on the all-doors DLL
         uses: actions/cache/restore@v4
         with:
           path: target/fuzz/corpus/pico_transport-windows
@@ -250,13 +250,13 @@ jobs:
           restore-keys: |
             fuzz-corpus-pico_transport-windows-
 
-      - name: Fuzz pico_transport on the release DLL
+      - name: Fuzz pico_transport on the all-doors DLL
         shell: bash
         run: |
           python scripts/lib/pico_windows_fuzz.py --run host-peer-ext-admin --seconds "$WZ_FUZZ_SECONDS" \
             --corpus target/fuzz/corpus/pico_transport-windows --out target/fuzz/windows
 
-      - name: Save the corpus of pico_transport on the release DLL
+      - name: Save the corpus of pico_transport on the all-doors DLL
         # From the default branch only, where the schedule runs: an entry a branch run wrote could
         # be read by no other ref.
         if: always() && github.ref == 'refs/heads/main'

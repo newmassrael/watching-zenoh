@@ -673,7 +673,7 @@ async fn wz_to_wz_over_serial_pty_fragments_and_reassembles_oversize_put() {
 // only way to a serial acceptor was to build the link by hand — which is exactly
 // what the tests above, and the pico interop witness, did.
 //
-// These four bind through the SHIPPED seam (`bind_locator` / `accept_endpoint`),
+// These four bind through the PRODUCTION seam (`bind_locator` / `accept_endpoint`),
 // so each one fails if the arm is removed.
 //
 // R2995 — all but the first need a REAL device: they bind a listener to a tty
@@ -954,7 +954,7 @@ async fn serial_listener_parks_while_its_link_is_live() {
     );
 }
 
-/// Bind a `serial/...` listen STRING through the shipped seam, asserting only
+/// Bind a `serial/...` listen STRING through the production seam, asserting only
 /// that it classified and bound.
 #[cfg(all(unix, not(target_os = "macos")))]
 async fn bind_serial_listen(locator: &str) -> BoundListener {
@@ -1038,7 +1038,7 @@ async fn wire_and_tear_down(port: SerialPort, endpoint: &SerialEndpoint) {
 /// a property of the LISTENER rather than of the accept's return value: an accept
 /// that quietly re-opened the tty would hand back an indistinguishable link, and
 /// "accepted the string and re-opened anyway" is precisely what R2722 declined to
-/// ship as honouring the key. Upstream is the same read the other way round —
+/// land as honouring the key. Upstream is the same read the other way round —
 /// it re-creates the port only `if release_on_close`
 /// (`io/zenoh-links/zenoh-link-serial/src/unicast.rs` @ `if release_on_close {`)
 /// and drops it on close only `if self.release_on_close`
@@ -1438,7 +1438,7 @@ async fn serial_listener_accepts_again_once_its_link_is_dropped() {
     drop(second);
 }
 
-/// The whole capability, through the shipped `--listen` seam: a wz Acceptor
+/// The whole capability, through the production `--listen` seam: a wz Acceptor
 /// named by a `serial/...` STRING carries a session to Established and delivers a
 /// Push byte-exact.
 ///

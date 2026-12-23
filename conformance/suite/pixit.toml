@@ -25,17 +25,20 @@ question = "Which abstract test method does this environment realise?"
 answer = "choice"
 values = ["coordinated", "distributed", "local", "remote"]
 
+# A locator of the test link is handed to the upper tester in SESSION-OPEN (connect-to,
+# listen-on), a text of the test management protocol, so it is bounded as one (tmp.toml,
+# [limits] text).
 [[item]]
 id = "X-IUT-LOCATORS"
 question = "Which locators does the implementation under test listen on, or dial, for the test link?"
 answer = "text"
-max_bytes = 256
+max_bytes = 255
 
 [[item]]
 id = "X-LT-LOCATORS"
 question = "Which locators does the lower tester listen on, or dial, for the test link?"
 answer = "text"
-max_bytes = 256
+max_bytes = 255
 
 [[item]]
 id = "X-TEST-LINK-INTERFACE"

@@ -9,7 +9,7 @@
 //!
 //! A build without `transport-tx-lend` writes each frame into a vector and copies it into the
 //! place's own buffer (`SendPlace::write_at`), one copy a frame that a lending build does not
-//! make. No shipped form is that build (the tokio, cooperative and no-heap images all lend), so
+//! make. No image form is that build (the tokio, cooperative and no-heap images all lend), so
 //! the copy is accepted there rather than given a writer of its own.
 
 #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]

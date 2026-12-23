@@ -343,14 +343,14 @@ before any design:
   multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on
   either.
 
-### 7.6 L4-2's release half (C4-2): the Linux release laid out by its own plan
+### 7.6 L4-2's package half (C4-2): the Linux package laid out by its own plan
 
 Design, 2026-12-22. Nothing of it is built yet. The coordinator decided three things:
 
-- D1. wz's Linux release links its library by a plan of its own build: the first link, a trace of
+- D1. wz's Linux package build links its library by a plan of its own build: the first link, a trace of
   it, the plan, the second link (`wz_package.py --run-text`). A committed list goes stale with
-  every change of code without saying so, so the release neither ships its first link unordered nor
-  leaves the order to its consumer. The trace runs the cells `perf_matrix.py lay-out-external`
+  every change of code without saying so, so the package neither keeps its first link unordered nor
+  leaves the order to its user. The trace runs the cells `perf_matrix.py lay-out-external`
   runs, by the one body that runs them, never a copy. Where the trace cannot run, the package build
   is refused; it does not fall back to a link without a plan.
 - D2. The Windows DLL keeps the committed list until C4-5, as 7.5 says: this step cuts the Linux
@@ -384,7 +384,7 @@ the second build of a reproducibility pair links by the plan the first made, and
 the same. A refused trace, a plan that `run_text.check` does not hold, or a missing tool fails the
 package build with what was refused.
 
-**The size gate keeps the first link** (7.2): its release cases leave `capi-run-text` out, and a
+**The size gate keeps the first link** (7.2): its package cases leave `capi-run-text` out, and a
 case laid out by a plan takes it by `case_build`'s `run_text_list` alone. The layout moves where
 functions lie and not what they are, so the images move by alignment alone, once, at that step.
 
@@ -392,7 +392,7 @@ functions lie and not what they are, so the images move by alignment alone, once
 |---|---|---|
 | `crates/.cargo/capi-run-text.toml` (its fixed `-T` path) | deleted; the form's `capi-run-text` is the build's plan, rendered into its target directory (`laid_out_args`) | c |
 | `capi_library_build.RELEASE_FORM`, `release_command` | `--release-form` lays out by `--run-text LIST`, refused without one unless `--without capi-run-text` names its absence | c |
-| `capability_cost_gate` release cases | the cases leave the form's layout out (link A) | a |
+| `capability_cost_gate` package cases | the cases leave the form's layout out (link A) | a |
 | `capability_cost_gate.first_link`, `RUN_TEXT_CONFIG` | deleted once the matrix's tool no longer calls them | c |
 | `capability_cost_gate.RUN_TEXT_SCRIPT`, `link_findings`'s committed default | deleted; the finding reads the plan a build was given | c |
 | `wz_package.Layout` default | the build's own plan (`package-plan`, then the link by it) | c |
@@ -426,7 +426,7 @@ target directory's `wz-capi-build/plan/`. `--run-text LIST` (the repository's ow
 | ship (Windows) | 0 | 0 | 0 | 0 |
 
 The steps land in the order b, the tracer's declaration, a, c: the matrix's tool builds its arms
-as the size gate builds their cases and its selftest holds a release case to the committed
+as the size gate builds their cases and its selftest holds a package case to the committed
 configuration, so a waits for b, and c deletes what b stops calling. c is the step that refuses a
 package build without the tracer, so the lanes that build a Linux package ask for it before c:
 C1st and C1sp name `valgrind` among the programs they need (`runci_plan.py` `LANE_COMMANDS`), so
@@ -683,7 +683,7 @@ relocated. A policy whose capability the build does not carry has no field, no a
 
 ## 10. The pages an open writes
 
-The judge machine's perf run (`PERF_MEM`, median of three) reads the resident set of the release
+The judge machine's perf run (`PERF_MEM`, median of three) reads the resident set of the package
 library above the reference by about 108 KiB in the publish cell, 92 in the subscribe cell and 44
 in the ping cell. Its smaps reading puts the difference in two places: the anonymous pages of the
 two reservations an open maps (`wz_host_sync::pages::reserve`, fresh pages, `MADV_NOHUGEPAGE`),
@@ -704,7 +704,7 @@ What the resident set counts is how many pages the open's writes fall on.
 ### 10.2 Reading
 
 `crates/wz-capi-pico/tests/region_pages.rs`, `a_listening_sessions_resident_pages_measured`, run
-with `--ignored --nocapture` in the form of the release library's Linux twin (its features with
+with `--ignored --nocapture` in the form of the package library's Linux twin (its features with
 `object-pool,session-memory`, the limits `WZ_LIMIT_PICO_FRAG_MAX_BYTES=300000`,
 `WZ_LIMIT_MAX_PENDING_QUERIES=10000`, `WZ_LIMIT_HELD_SAMPLES=800`,
 `WZ_LIMIT_HELD_PAYLOAD_BYTES=6106304`). Each held page is listed with the bytes on it that are
@@ -893,11 +893,11 @@ Sections 6 and 7 built the means: a list of the functions a traced run executed,
 `.text` (`.text.run`, `run_text.py`), made by path so it holds across crate hashes (6.3 S1), ordered
 so each role holds the windows from the run's head to its own last function (S2); and L4 (7.2),
 each link of the library laid out by its own trace, whose matrix half landed (`PICO_CMP_RUN_TEXT=own`,
-`perf_matrix.pair_layout`) and whose release half did not. What the judge reads is neither: a
+`perf_matrix.pair_layout`) and whose package half did not. What the judge reads is neither: a
 library a pinning repository builds with its own features (7.1, third point), linked by wz's
 committed list, made from another build's trace and read STALE (6.3 S4), or by none. Its run's
 functions lie in the linker's order, so its residency moves with any change of code before them.
-What is missing is not a means but three uses of it: the release half of L4, a trace for a build
+What is missing is not a means but three uses of it: the package half of L4, a trace for a build
 wz does not make, and a reading that tells layout from code.
 
 ### 11.3 The structure
@@ -912,7 +912,7 @@ path (7.1: four hand edits, a regeneration that outlasts its job, 277 of 639 lin
 it lays out the trace of one feature set in builds of others. Kept by construction: link B's
 functions and their sizes are link A's (`run_text.py same`), and the share of the plan's lines that
 name a function of the build is 1 (`run_text.check_listed`), so a build whose plan names another
-build's functions fails rather than ships. Until the release half lands, the committed list is
+build's functions fails rather than lands. Until the package half lands, the committed list is
 held by the size gate's finding for a list that placed nothing (`capability_cost_gate.link_findings`).
 A pinning repository's library is laid out by the same steps over its own programs
 (`capi_library_build.release_command --run-text`, from `run_text.py make` of their trace): wz gives
@@ -925,15 +925,15 @@ which in a build with no plan (a development link, a consumer without a trace) s
 run's, and a cold block inside a function the run executes, which keeps the function's window
 whole. The first is `#[cold]` with `#[inline(never)]`, whose function LLVM puts in
 `.text.unlikely.<name>` and GNU ld's own script lays together ahead of `.text.*`; the second is P1
-of 7.4 (LLVM's hot-cold splitting), adopted where the release case's bytes do not rise.
+of 7.4 (LLVM's hot-cold splitting), adopted where the package case's bytes do not rise.
 
 **Each linker.**
 
 | linker | where | how the order is applied | cold code |
 |---|---|---|---|
-| GNU ld 2.42 (`-fuse-ld=bfd`) | the Linux release form (`capi_library_build.RELEASE_FORM`), arm W | the plan as an INSERT script before `.text` (`-T`) | its default script lays `.text.unlikely.*` together |
+| GNU ld 2.42 (`-fuse-ld=bfd`) | the Linux package form (`capi_library_build.RELEASE_FORM`), arm W | the plan as an INSERT script before `.text` (`-T`) | its default script lays `.text.unlikely.*` together |
 | lld (ELF) | a pinning repository that links with it | the same INSERT script (6.3 S1: the same `.text.run` from both); `--symbol-ordering-file` takes exact names and is not used | read on a link before C4-4 relies on it: lld keeps `.text.unlikely` apart only under `-z keep-text-section-prefix` |
-| mold 2.30 | development builds only | none: it reads no SECTIONS script and has no ordering option (`mold --help`); the size gate refuses a release form it linked (`link_findings`) | none |
+| mold 2.30 | development builds only | none: it reads no SECTIONS script and has no ordering option (`mold --help`); the size gate refuses a package form it linked (`link_findings`) | none |
 | lld-link | the Windows DLL (`crates/.cargo/capi-nostd.toml`) | `/ORDER:@file` of exact COFF names from link A's map (`/lldmap`, `/demangle:no`), L4-3 (`capi_library_build.ordered_link_args`) | a function a COMDAT, placed after the order |
 | MSVC link.exe | a pinning repository that links the DLL with it | the same `/ORDER:@file`, the names read from its `/MAP`, a form `run_text.link_sections` does not read yet | as lld-link |
 
@@ -958,7 +958,7 @@ The median of three stays for the host's noise; it is not a remedy for layout.
 | step | what | judged by |
 |---|---|---|
 | C4-1 | the reading of R1 to R3 in the judge's measurement | the judge machine (its own tree) |
-| C4-2 | the release half of L4: the release form links by its own plan; the committed list and the fixed path of `capi-run-text.toml` go | R3 on the release library; the size gate (alignment alone, 5.4) |
+| C4-2 | the package half of L4: the package form links by its own plan; the committed list and the fixed path of `capi-run-text.toml` go | R3 on the package library; the size gate (alignment alone, 5.4) |
 | C4-3 | a pinning repository's library laid out by the same steps over its own programs; wz's part is the command and its selftests | R3 on that library |
 | C4-4 | `#[cold]` and `#[inline(never)]` on the functions only refusal, diagnostic and parse paths reach; then P1 | the size verdict (images at 0 or less) and R3 |
 | C4-5 | the Windows DLL's second link by its order file (L4-3), its working set read on Windows | the Windows reading |

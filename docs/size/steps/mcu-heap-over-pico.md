@@ -481,13 +481,13 @@ Figure: arm W `ram_bytes` -688 (est.) by T5a, 0 by T5b.
    preset's tables `on-use` (`heap-native.md` section 6.1 (c); `configs/zenoh-pico_defconfig` @
    `CONFIG_WZ_TABLE_MEMORY_ON_USE=y`), and `wz-capi-pico`'s default build names `tables-on-use`; the
    speed image's arm W is built without it (`deploy/zephyr-capi-pico/rust/Cargo.toml` names no such
-   feature), so the matrix reads the release's at-open form against zenoh-pico's on-use heap. Either
-   (a) arm W stays the release's form (no heap after the open, 2026-11-21 and 2026-12-01) and the
+   feature), so the matrix reads the package's at-open form against zenoh-pico's on-use heap. Either
+   (a) arm W stays the package's form (no heap after the open, 2026-11-21 and 2026-12-01) and the
    per-cell rows are that contract's price, read beside J2 and J3 which judge the structure; or
    (b) arm W is built as the preset's own form, `tables-on-use`, which takes the reassembly buffers
    at a first fragment (`heap-native.md` section 7.28) but still reserves the held values at the
    first object (`process_pool.rs` has no on-use form), so (b) also needs the process pools taken on
-   use, designed nowhere yet. (a) is this note's recommendation: it keeps one form shipped and
+   use, designed nowhere yet. (a) is this note's recommendation: it keeps one form built and
    measured, and J3 is the cell where the structure must win.
 
 3. **Ruled by the owner, 2026-12-10.** Arm W reserves at the open and allocates nothing after its

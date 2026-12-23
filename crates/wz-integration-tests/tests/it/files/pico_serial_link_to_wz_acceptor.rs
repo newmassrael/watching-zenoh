@@ -17,7 +17,7 @@
 //! `vendor/zenoh-pico/src/link/transport/serial/tty_posix.c` (Copyright
 //! 2026) implements the POSIX termios driver under
 //! `Z_FEATURE_LINK_SERIAL == 1 && (ZENOH_LINUX || ZENOH_MACOS || ZENOH_BSD)`,
-//! and `vendor/zenoh-pico/cmake/platforms/linux.cmake:9` adds it to the
+//! and `vendor/zenoh-pico/cmake/platforms/linux.cmake` @ `serial/tty_posix.c` adds it to the
 //! Linux platform sources. The serial link moved out of
 //! `src/system/<plat>/` into `src/link/transport/serial/`, which is why a
 //! search of the old location kept coming back empty. The feature is

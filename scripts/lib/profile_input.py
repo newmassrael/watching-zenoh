@@ -7,12 +7,12 @@ A profile is a Kconfig fragment whose header names its base original. It is give
 
 - `--profile ID`, one registered in this tree (`configs/profiles/<ID>.conf`), the combinations wz's
   own lanes build;
-- `--profile-file PATH`, one kept outside it (`<ID>.conf`). Which of wz's extensions a shipped
-  library turns on is the input of the repository that ships it, as the library's name is. The file is
+- `--profile-file PATH`, one kept outside it (`<ID>.conf`). Which of wz's extensions a packaged
+  library turns on is the input of the repository that packages it, as the library's name is. The file is
   read as a registered profile is and named by its stem, so a stem that names a registered profile or
-  is the word of a preset's package is refused: one name never says two builds. What a library that
-  ships may not carry (`shipped_findings`) is refused in such a build, as `wz_config.py --check`
-  refuses it in a registered release profile.
+  is the word of a preset's package is refused: one name never says two builds. What a packaged
+  library may not carry (`shipped_findings`) is refused in such a build, as `wz_config.py --check`
+  refuses it in a registered host profile.
 
 The tools that take both, all by `given`: `pico_windows_package.py --build`, `wz_package.py`,
 `ship_image.py build` (this reading by the packager of the tree it measures) and, for the package arm
@@ -157,19 +157,19 @@ def given(option: str, value: str) -> Profile:
 
 
 def shipped_findings(profile: str, features: list[str], table: dict) -> list[str]:
-    """What a profile kept outside this tree may not put into a pico library that ships, held as
-    `wz_config.py --check` holds the release profiles registered here: a feature that links `std`
+    """What a profile kept outside this tree may not put into a packaged pico library, held as
+    `wz_config.py --check` holds the host profiles registered here: a feature that links `std`
     (`wz_config.release_std_only_findings`) and wz's test doors (`wz_config.TEST_DOORS`), named or
     reached through another feature of `features` (`table` is the ABI crate's)."""
     out = wz_config.release_std_only_findings({profile: features}, table)
     if wz_config.TEST_DOORS in wz_config.enabled_features(table, features):
         out.append(f"profile {profile} builds the pico library with `{wz_config.TEST_DOORS}`, wz's "
-                   "test doors, which no library that ships carries")
+                   "test doors, which no packaged library carries")
     return out
 
 
 def refuse_unshippable(profile: Profile, features: list[str], table: dict) -> None:
-    """Refuse the pico library of `features` a profile file resolves to when no library that ships
+    """Refuse the pico library of `features` a profile file resolves to when no packaged library
     may be it (`shipped_findings`, whose `table` it is); a registered profile is held by
     `wz_config.py --check`."""
     if profile.registered:
@@ -292,7 +292,7 @@ def selftest() -> int:
         # refused only once its build reads it, or when a carry for the pico ABI takes another ABI's.
         text = release.read_text(encoding="utf-8")
         other = next(base for base, abi in wz_config.BASE_ABI.items() if abi != "pico")
-        expect("the release profile names its base in the line a carry's test rewrites", "# base: zenoh-pico\n" in text)
+        expect("the host profile names its base in the line a carry's test rewrites", "# base: zenoh-pico\n" in text)
         (outside / "no-header.conf").write_text("CONFIG_WZ_ROLE_PEER=y\n", encoding="utf-8")
         (outside / "other-base.conf").write_text(text.replace("# base: zenoh-pico\n", f"# base: {other}\n", 1),
                                                  encoding="utf-8")
@@ -314,7 +314,7 @@ def selftest() -> int:
         std = wz_config.STD_ONLY_PICO_FEATURES[0]
         pico_table = {"query": [], wz_config.TEST_DOORS: [], "doors": [wz_config.TEST_DOORS],
                       **{feature: [] for feature in wz_config.STD_ONLY_PICO_FEATURES}}
-        expect("a shipped build takes neither wz's test doors nor a feature that links std",
+        expect("a package build takes neither wz's test doors nor a feature that links std",
                shipped_findings("p", ["query"], pico_table) == []
                and "test doors" in " ".join(shipped_findings("p", ["doors"], pico_table))
                and f"`{std}`" in " ".join(shipped_findings("p", [std], pico_table)))

@@ -33,7 +33,7 @@
 //!
 //! Publisher / subscriber owned structs are also stack-allocated by a real
 //! pico program, but their exact size is `Z_FEATURE`-flag dependent; Round 1
-//! ships this crate's own header (a program compiled against it is
+//! carries this crate's own header (a program compiled against it is
 //! self-consistent) and defers the full binary size-match audit to a
 //! follow-up round.
 

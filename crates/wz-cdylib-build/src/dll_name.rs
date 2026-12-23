@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The file name a Windows DLL of a C library ships under, from the version it is named by: the
-//! product's, `major.minor.patch`, which the package that ships the library gives, or, where it
+//! The file name a Windows DLL of a C library takes, from the version it is named by: the
+//! product's, `major.minor.patch`, which the package that carries the library gives, or, where it
 //! gives none, the ABI's. The Windows package script (`scripts/lib/pico_windows_package.py`,
-//! `dll_file`) names the file it links and ships by the same rule, and holds the DLL's
-//! `OriginalFilename` to the name it ships under.
+//! `dll_file`) names the file it links and packages by the same rule, and holds the DLL's
+//! `OriginalFilename` to the name it is packaged under.
 
 use std::fmt;
 
@@ -65,7 +65,7 @@ impl fmt::Display for ProductVersion {
     }
 }
 
-/// The file name the DLL of `library` ships under when named by `version`:
+/// The file name the DLL of `library` is packaged under when named by `version`:
 /// `<library>-<tag>.dll` ([`ProductVersion::file_tag`]).
 pub fn dll_file_name(library: &str, version: &ProductVersion) -> String {
     format!("{library}-{}.dll", version.file_tag())

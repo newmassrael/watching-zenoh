@@ -10196,6 +10196,171 @@
       "carry_forward_bullets": [
         "The conformance lane's branch (shares the pin commit's Change-Id) lands after this, merged with main."
       ]
+    },
+    "Round 6838": {
+      "decision_summary": "A build of wz-capi-coop's tests that has no listening-host test no longer leaves its loss count unread. build.rs states one cfg for the listening host's tests, and the count follows it. This repairs a red on main.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: one cfg from build.rs for the listening host's tests; the loss count is built under it"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib: 2276 passed, 8 failed, the 8 known heap tests of the tables-on-use form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The 8 heap tests stay red in the all-features form until the owner rules on tables-on-use."
+      ]
+    },
+    "Round 6839": {
+      "decision_summary": "AO-pools: the process pools of the pico C ABI write one page at the open instead of six. The arena's control lies past the context, the configs are laid first with their marks before their slots, and the arena writes none of its blocks until one is taken. This is a structural replacement step.",
+      "changes_bullets": [
+        "crates: Tlsf::new takes its control apart from its area; the pools lay in a given order, each after its marks",
+        "wz-capi-pico: a config's counts and rows lie before its text",
+        "wz-tls-mbedtls: the arena is laid by the one body for a span",
+        "deploy/size-steps/register/AO*.toml and docs/size"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib: 2276 passed, 8 failed, the 8 known heap tests",
+        "wz-tls-mbedtls arena tests: 4 passed",
+        "size-verdict at 70007d6ba5: nostd +584, pdef +600, api +2,024, ship +1,912, RAM +0 (structural step)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AO-head follows: the keys' blocks lent past the rows, 4 pages to 2."
+      ]
+    },
+    "Round 6840": {
+      "decision_summary": "The conformance suite's lower tester has its adapter for wz's own library, and the pico upper tester runs unchanged on wz's pico library and on upstream zenoh-pico's own: both answer a hello with their identity.",
+      "changes_bullets": [
+        "crates/wz-conformance-lt: the test adapter, stream link, clock and pixit values",
+        "crates/wz-integration-tests: the pico upper tester linked to each of the two libraries",
+        "docs/deterministic-tests/system-layer.tsv: the row of the new test"
+      ],
+      "verification_bullets": [
+        "the two upper tester tests: ran 2, passed 2, at the tip merged with main cd00a9bd7de",
+        "wz-conformance-lt tests: ran 35, passed 35",
+        "clippy of wz-integration-tests with all targets: rc 0 before the merge of main; not run again after it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The per-case expected record waits for SCE's generate --extern."
+      ]
+    },
+    "Round 6841": {
+      "decision_summary": "A panic of wz's own between a row call's begin and its end leaves the call counted for good, and the session's close waits for it with no end. It is filed as debt-row-call-left-begun-by-an-unwind-hangs-close.",
+      "changes_bullets": [
+        "atomic store: one inventory entry"
+      ],
+      "verification_bullets": [
+        "mnemosyne-cli validate-workspace: rc 0, inventory 458 to 459, no new orphan",
+        "read in the code at main; the hang was not reproduced on a shipped library"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The S2 lane fixes it with a drop guard on the call in hand and the calls left in the room."
+      ]
+    },
+    "Round 6842": {
+      "decision_summary": "RX step 2: a link's Behind carries whether the last read left more, so a read that filled its buffer still says there is input after the buffer went back to the pool, and the next step does not poll once more for it. This is a structural replacement step.",
+      "changes_bullets": [
+        "wz-runtime-coop: Behind holds the last read's more; the held == len comparison is gone; datagram.rs follows the new form",
+        "tests: two of the posted read, one of the pooled read",
+        "docs/size/steps/rx-path.md and deploy/size-steps: the RX-2 row, the design of step 3 and why it is held, the TX-sys notes and its withdrawn row"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib at 754f9339d79: 2276 passed, 8 failed, the 8 known heap tests of the tables-on-use form",
+        "wz-runtime-coop stream_link tests: ran 90, all passed",
+        "clippy of wz-runtime-coop in three forms: rc 0",
+        "not run: Windows, and the size of the four images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 waits for a measurement. The images' sizes are read after the landing."
+      ]
+    },
+    "Round 6843": {
+      "decision_summary": "The conformance suite answers its proforma for zenoh and zenoh-pico, each answer citing the source that shows it, and the citation gate resolves zenoh-pico's CMake files.",
+      "changes_bullets": [
+        "tools/wz-verify: the pico axis of the citation gate reads .cmake files; --lines prints each anchor's path and line at the pin",
+        "conformance suite: cited answer files for zenoh and zenoh-pico, held to the proforma once per item",
+        "six CMake citations anchored"
+      ],
+      "verification_bullets": [
+        "the lane's own tests and gates passed at the tip, as its report states; the hosted run judges the rest"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6844": {
+      "decision_summary": "Main's three reds are mended: a form of wz-capi-coop that did not compile, a test that laid its plan in another order than the product, and a size register row without its branch and change.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/arena.rs: key_bytes is built where the on-use form with memory-rows reads it, not in tests alone; commit aa9b6caa731 had put it under cfg(test) while held_memory.rs still read it",
+        "crates/wz-capi-coop/src/tests/arena.rs: the test lays the table records first, as the engine and planned() do",
+        "deploy/size-steps/register/LC-7.toml: the branch and change of the step still open"
+      ],
+      "verification_bullets": [
+        "the named test in the forms listen, group+listen, listen+grow-with-peers and --all-features: rc 0, ran 1 each",
+        "session_memory_door: rc 0, ran 4",
+        "cargo check of the form that failed, and clippy of three on-use forms: rc 0",
+        "size_register_gate --check: rc 0",
+        "the images' sizes were not read"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The form that did not compile was in no gate that runs before a landing; which forms the landing compiles is a debt to file."
+      ]
+    },
+    "Round 6845": {
+      "decision_summary": "ST-5 steps e and i: a link's owed answer to an Interest is written in the face's own record, and a Push's sample is mended where the lend wrote it. Both are structural replacement steps of the queryable's reply path.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: the owed answer is no longer taken out and written back; OwedAnswer::of and its by-value bodies are gone",
+        "the second and third SampleRef of a sample and the copy of its FaceKept are gone",
+        "docs/size/steps/answer-path.md and the register rows ST-5e and ST-5i"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib at d644661bb79: 2290 passed, 8 failed, the 8 known heap tests of the tables-on-use form",
+        "the lane's named tests in three forms: rc 0, ran 18, 1 and 9; clippy of two forms: rc 0",
+        "clippy with all features failed on main's own build error, which fix-main-1223 mends",
+        "the images' sizes and the stack were not read"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other steps of ST-5 are taken by the S2 lane. The sizes are read after the landing."
+      ]
+    },
+    "Round 6846": {
+      "decision_summary": "The plan of the tokio engine's exit says what holds on main today. The router moves at T5: no router cell read so far is lost, and T8 is left only for a cell that a reading shows lost.",
+      "changes_bullets": [
+        "docs/design/tokio-engine-exit.md: the status section, each claim with its file and line, and the steps left in order",
+        "docs/design/router-on-coop-engine.md: the router pool's width is 2 by default, as the code has it"
+      ],
+      "verification_bullets": [
+        "a reading of the tree at cd00a9bd7de; no build and no test ran, for documents alone changed",
+        "the static gates the lane may run: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Five router cells have no reading on either engine; the scaling cells take an explicit width of the cores."
+      ]
     }
   },
   "inventory_entries": {
@@ -11395,6 +11560,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, DEFERRED BY THE OWNER (2026-12-15: register only). Filed from a condition survey a package made of what a named profile of its wants against what the core does; lines read on main 932fc38f05. (a) retraction-naming whole: the profile names the retraction of a token whose key has a dictionary row by row id and rest toward a dictionary peer and in a group with no router, by the whole literal elsewhere; the core's whole is always (0, the whole key) whatever the link's form (crates/wz-session-core/src/session_actions.rs:16280-16283, crates/wz-capi-coop/src/engine/replay.rs:1563-1567), a difference on the wire rather than an interoperability fault. Red input: a token retracted on a shared link: the key on the wire (the row id expected). (b) Token-only group declarations: with group declarations off the profile sends subscriber and queryable declarations and retractions to unicast links only, and token declarations and retractions to the group too; the pico ABI without multicast-declarations runs GroupDeclarations::Entities (crates/wz-capi-pico/src/session.rs:413-419), which announces and retracts subscribers, queryables and tokens to the group by entity id and literal key (crates/wz-capi-port/src/group.rs:61-65, 146-167; crates/wz-capi-coop/src/engine/group.rs:4544-4572). Wanted: a value that sends a group tokens only. Red input: a peer with a unicast link and a group declares a subscriber: the group's datagrams carry no D_SUB (the core one), and on its undeclaration no U_SUB. Not filed: the retraction of an aggregated interest answer, which differs only with interest-answer on. Closes when retraction-naming whole follows the link's form for row tokens and a token-only group-declaration value exists, both on the cooperative engine with tests of the red inputs."
+    },
+    "debt-row-call-left-begun-by-an-unwind-hangs-close": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: a panic of wz's own raised between a row call's begin and its end leaves the call counted for good, and the session's close then waits for it with no end. Read at main 7d37a7fe347: RowCall (crates/wz-session-core/src/row_callback.rs) is must_use and has no Drop, and call_pinned (crates/wz-capi-coop/src/engine/pinned.rs) ends each call on the returning path alone, so neither the call in hand nor the calls left in the PinnedRoom are ended by an unwind. The ship profile unwinds, and the zenoh-c ABI's doors turn a panic into an error code (ffi::guarded, crates/wz-capi-c/src/ffi.rs), so the program goes on with the session and its z_close is the call that hangs. A program's callback is extern C and aborts, so it is not a trigger; no input that makes wz itself panic there is known, and the hang was not reproduced on a shipped library. The engine-level hang is what test commit fd25fcdf615 (branch s2q2r-1223) steps around for the test harness only. Closes when the call in hand and the calls left in the room are ended by a drop guard on unwind, a test panics inside a delivery and sees the close return, and the four images' size is recorded."
     },
     "debt-rowplace-outlives-gate-use-after-free": {
       "status": "deprecated",

@@ -1,0 +1,678 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The lower tester's end of a stream link: the test link (TCP) or the channel of the test
+//! management protocol.
+//!
+//! A message on a link that does not keep message boundaries is read whole by its length
+//! ([`Framing`]) and handed on with the instant it arrived, and a message the run sends is
+//! written as one write, or as the two writes a `split-next-write` of the adapter control port
+//! asked for. A thread reads the link, so a message or the link's end is seen at the instant it
+//! arrives and not when the run next asks. Every link of an adapter hands what it reads to one
+//! channel, each arrival tagged with the link's key, so the adapter waits on all of them at once.
+//! A link given a tap ([`crate::tap`]) tells it of every read and write as it is made.
+
+use std::borrow::Cow;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::clock::Clock;
+use crate::tap::{Direction, LinkTap, Tap, TappedLink};
+
+/// How a stream link marks where each message ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framing {
+    /// A batch of the test link (B-BATCH-1; the codec document `stream_batch`): its length in two
+    /// octets, little-endian, which are part of the message the run decodes.
+    Batch,
+    /// A message of the test management protocol (`tmp_stream_frame`): its length in four octets,
+    /// big-endian, which are the channel's and not the message's, and a body of at most `max`
+    /// octets.
+    TmpFrame {
+        /// The largest body, `tmp.toml`'s `limits.message`.
+        max: u32,
+    },
+}
+
+/// How the implementation ended the link (`link-closed`, `how`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// A read found the end of the stream, between two messages or inside one.
+    Eof,
+    /// The stack ended the connection abnormally: a reset, or any other error a read gave.
+    Reset,
+}
+
+/// What a link saw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkEvent {
+    /// One message, as the run decodes it: a batch with its length, a TMP message without it.
+    Message {
+        /// The message's octets.
+        octets: Vec<u8>,
+    },
+    /// The implementation ended the link; nothing follows it.
+    Closed {
+        /// How.
+        how: Closed,
+    },
+    /// A TMP frame stated a body past the channel's bound; the link reads nothing more.
+    Overlong {
+        /// The body's stated length.
+        length: u32,
+    },
+}
+
+/// One thing a link saw, the key of the link that saw it, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arrival {
+    /// The key the link was made with.
+    pub key: usize,
+    /// When it was seen, on the clock the link was made with.
+    pub at: Duration,
+    /// What was seen.
+    pub event: LinkEvent,
+}
+
+/// A `split-next-write`: the message leaves as two writes, the first of its first
+/// `first_octets` octets, counted from the first length octet, and the second of the rest, `gap`
+/// later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Split {
+    /// The octets of the first write, which is where the second starts.
+    pub first_octets: u16,
+    /// The time between the two writes.
+    pub gap: Duration,
+}
+
+/// Why a write sent nothing, or did not finish.
+#[derive(Debug)]
+pub enum WriteRefused {
+    /// The split asked for a first write of no octet.
+    FirstWriteEmpty,
+    /// The split asked for a second write of no octet: the message ends within its first.
+    SecondWriteEmpty {
+        /// The split's first write.
+        first_octets: u16,
+        /// The octets the message is written as.
+        octets: usize,
+    },
+    /// A TMP message past the channel's bound.
+    Overlong {
+        /// The message's octets.
+        octets: usize,
+        /// The bound.
+        max: u32,
+    },
+    /// The socket refused the write.
+    Io(io::Error),
+}
+
+/// A tap, and the link it is told of.
+#[derive(Clone)]
+struct Tapping {
+    tap: Arc<dyn Tap>,
+    link: Arc<TappedLink>,
+}
+
+impl Tapping {
+    /// The tap of `tap` on the connection `stream`.
+    fn on(tap: LinkTap, stream: &TcpStream) -> io::Result<Self> {
+        Ok(Tapping {
+            tap: tap.tap,
+            link: Arc::new(TappedLink {
+                port: tap.port,
+                interface: tap.interface,
+                local: stream.local_addr()?,
+                peer: stream.peer_addr()?,
+            }),
+        })
+    }
+
+    fn hand(&self, direction: Direction, at: Duration, octets: &[u8]) {
+        if !octets.is_empty() {
+            self.tap.octets(&self.link, direction, at, octets);
+        }
+    }
+}
+
+/// The reading half of a link: what it reads, the clock it times it by, and its tap.
+struct Reading {
+    stream: TcpStream,
+    clock: Arc<dyn Clock>,
+    tapping: Option<Tapping>,
+    /// When the last read returned. An arrival is timed by the read that completed it, so the
+    /// run's instant of a message and the tap's of its last piece are one reading of the clock.
+    last_read: Duration,
+}
+
+impl Read for Reading {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.stream.read(buf);
+        self.last_read = self.clock.elapsed();
+        let read = read?;
+        if let Some(tapping) = &self.tapping {
+            tapping.hand(Direction::FromImplementation, self.last_read, &buf[..read]);
+        }
+        Ok(read)
+    }
+}
+
+/// The lower tester's end of one stream link.
+pub struct StreamLink {
+    stream: TcpStream,
+    framing: Framing,
+    clock: Arc<dyn Clock>,
+    tapping: Option<Tapping>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl StreamLink {
+    /// The link over the connected `stream`, whose arrivals go to `events` tagged `key`, timed
+    /// by `clock`, and whose reads and writes `tap` is told of.
+    ///
+    /// Nagle's algorithm is turned off, so each write leaves when it is made and the two writes of
+    /// a split reach the implementation as two segments.
+    pub fn over(
+        stream: TcpStream,
+        framing: Framing,
+        clock: Arc<dyn Clock>,
+        key: usize,
+        events: Sender<Arrival>,
+        tap: Option<LinkTap>,
+    ) -> io::Result<Self> {
+        stream.set_nodelay(true)?;
+        let tapping = tap.map(|tap| Tapping::on(tap, &stream)).transpose()?;
+        let reading = Reading {
+            stream: stream.try_clone()?,
+            clock: Arc::clone(&clock),
+            tapping: tapping.clone(),
+            last_read: Duration::ZERO,
+        };
+        let reader = thread::spawn(move || read_messages(reading, framing, key, &events));
+        Ok(StreamLink {
+            stream,
+            framing,
+            clock,
+            tapping,
+            reader: Some(reader),
+        })
+    }
+
+    /// Write `message` as one write, or as the two writes of `split`.
+    ///
+    /// A split whose first or second write would hold no octet sends nothing.
+    pub fn write(&mut self, message: &[u8], split: Option<Split>) -> Result<(), WriteRefused> {
+        let framed = match self.framing {
+            Framing::Batch => Cow::Borrowed(message),
+            Framing::TmpFrame { max } => {
+                let length = u32::try_from(message.len())
+                    .ok()
+                    .filter(|length| *length <= max)
+                    .ok_or(WriteRefused::Overlong {
+                        octets: message.len(),
+                        max,
+                    })?;
+                let mut framed = length.to_be_bytes().to_vec();
+                framed.extend_from_slice(message);
+                Cow::Owned(framed)
+            }
+        };
+        let Some(split) = split else {
+            return self.write_part(&framed);
+        };
+        let at = usize::from(split.first_octets);
+        if at == 0 {
+            return Err(WriteRefused::FirstWriteEmpty);
+        }
+        if at >= framed.len() {
+            return Err(WriteRefused::SecondWriteEmpty {
+                first_octets: split.first_octets,
+                octets: framed.len(),
+            });
+        }
+        self.write_part(&framed[..at])?;
+        thread::sleep(split.gap);
+        self.write_part(&framed[at..])
+    }
+
+    /// One write of `octets`, which the tap is told of once it is made.
+    fn write_part(&mut self, octets: &[u8]) -> Result<(), WriteRefused> {
+        let at = self.clock.elapsed();
+        self.stream.write_all(octets).map_err(WriteRefused::Io)?;
+        if let Some(tapping) = &self.tapping {
+            tapping.hand(Direction::ToImplementation, at, octets);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StreamLink {
+    fn drop(&mut self) {
+        // The reader is blocked in a read of the same socket: shutting it down ends that read.
+        let _ = self.stream.shutdown(Shutdown::Both);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+/// One message read by its framing, or a TMP frame whose body is past the bound.
+enum Framed {
+    Message(Vec<u8>),
+    Overlong(u32),
+}
+
+/// Read messages from `reading` into `events` until the link ends, then report how.
+fn read_messages(mut reading: Reading, framing: Framing, key: usize, events: &Sender<Arrival>) {
+    let last = loop {
+        match read_message(&mut reading, framing) {
+            Ok(Framed::Message(octets)) => {
+                let arrival = Arrival {
+                    key,
+                    at: reading.last_read,
+                    event: LinkEvent::Message { octets },
+                };
+                if events.send(arrival).is_err() {
+                    return;
+                }
+            }
+            Ok(Framed::Overlong(length)) => break LinkEvent::Overlong { length },
+            Err(error) => {
+                break LinkEvent::Closed {
+                    how: closed_by(&error),
+                }
+            }
+        }
+    };
+    let _ = events.send(Arrival {
+        key,
+        at: reading.last_read,
+        event: last,
+    });
+}
+
+/// One message, as the run decodes it.
+fn read_message(stream: &mut impl Read, framing: Framing) -> io::Result<Framed> {
+    match framing {
+        Framing::Batch => {
+            let mut length = [0u8; 2];
+            stream.read_exact(&mut length)?;
+            let mut octets = vec![0u8; length.len() + usize::from(u16::from_le_bytes(length))];
+            octets[..length.len()].copy_from_slice(&length);
+            stream.read_exact(&mut octets[length.len()..])?;
+            Ok(Framed::Message(octets))
+        }
+        Framing::TmpFrame { max } => {
+            let mut length = [0u8; 4];
+            stream.read_exact(&mut length)?;
+            let length = u32::from_be_bytes(length);
+            if length > max {
+                return Ok(Framed::Overlong(length));
+            }
+            let mut octets = vec![0u8; length as usize];
+            stream.read_exact(&mut octets)?;
+            Ok(Framed::Message(octets))
+        }
+    }
+}
+
+/// How a read that failed with `error` ended the link.
+fn closed_by(error: &io::Error) -> Closed {
+    if error.kind() == io::ErrorKind::UnexpectedEof {
+        Closed::Eof
+    } else {
+        Closed::Reset
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc::{self, Receiver};
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::clock::WallClock;
+
+    const WAIT: Duration = Duration::from_secs(10);
+    const NOTHING_FOR: Duration = Duration::from_millis(100);
+    const TMP: Framing = Framing::TmpFrame { max: 16 };
+
+    /// A link of the lower tester framed by `framing`, its arrivals, and the implementation's
+    /// end of it, over loopback.
+    fn linked(framing: Framing) -> (StreamLink, Receiver<Arrival>, TcpStream) {
+        linked_tapped(framing, None)
+    }
+
+    /// [`linked`], with `tap` told of its octets.
+    fn linked_tapped(
+        framing: Framing,
+        tap: Option<LinkTap>,
+    ) -> (StreamLink, Receiver<Arrival>, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let lower = TcpStream::connect(listener.local_addr().expect("the listener's address"))
+            .expect("dial loopback");
+        let (peer, _) = listener.accept().expect("accept");
+        peer.set_read_timeout(Some(WAIT)).expect("read timeout");
+        let (events, arrivals) = mpsc::channel();
+        let clock = Arc::new(WallClock::starting_now());
+        let link = StreamLink::over(lower, framing, clock, 3, events, tap).expect("the link");
+        (link, arrivals, peer)
+    }
+
+    /// A tap that keeps what it is told.
+    #[derive(Default)]
+    struct Kept(Mutex<Vec<(TappedLink, Direction, Vec<u8>)>>);
+
+    impl Tap for Kept {
+        fn octets(&self, link: &TappedLink, direction: Direction, _at: Duration, octets: &[u8]) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((link.clone(), direction, octets.to_vec()));
+        }
+    }
+
+    /// `body` with its length before it, as a batch.
+    fn batch(body: &[u8]) -> Vec<u8> {
+        let mut octets = u16::try_from(body.len())
+            .expect("a body a length holds")
+            .to_le_bytes()
+            .to_vec();
+        octets.extend_from_slice(body);
+        octets
+    }
+
+    /// The next thing the link saw, which must come from the link of key 3.
+    fn next(arrivals: &Receiver<Arrival>) -> LinkEvent {
+        let arrival = arrivals.recv_timeout(WAIT).expect("an arrival");
+        assert_eq!(arrival.key, 3);
+        arrival.event
+    }
+
+    /// The peer has nothing more to read for a while.
+    fn assert_nothing_to_read(peer: &mut TcpStream) {
+        peer.set_read_timeout(Some(NOTHING_FOR))
+            .expect("short timeout");
+        let mut octet = [0u8; 1];
+        let error = peer.read(&mut octet).expect_err("no octet");
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ),
+            "{error}"
+        );
+        peer.set_read_timeout(Some(WAIT)).expect("read timeout");
+    }
+
+    #[test]
+    fn a_split_write_reaches_the_peer_as_two_writes_cut_at_its_octet() {
+        let (mut link, _arrivals, mut peer) = linked(Framing::Batch);
+        let message = batch(&(0u8..20).collect::<Vec<_>>());
+        let split = Split {
+            first_octets: 7,
+            gap: Duration::from_secs(1),
+        };
+        let sent = message.clone();
+        let writer = thread::spawn(move || {
+            let outcome = link.write(&sent, Some(split));
+            (link, outcome)
+        });
+
+        let mut first = [0u8; 7];
+        peer.read_exact(&mut first).expect("the first write");
+        assert_eq!(first, message[..7]);
+        assert_nothing_to_read(&mut peer);
+        let mut rest = vec![0u8; message.len() - 7];
+        peer.read_exact(&mut rest).expect("the second write");
+        assert_eq!(rest, message[7..]);
+
+        let (_link, outcome) = writer.join().expect("the writer");
+        outcome.expect("the split write");
+    }
+
+    #[test]
+    fn a_tap_is_told_of_each_write_and_of_every_octet_read() {
+        let kept = Arc::new(Kept::default());
+        let tap = LinkTap {
+            tap: Arc::clone(&kept) as Arc<dyn Tap>,
+            port: "link".to_string(),
+            interface: Some("eth-test".to_string()),
+        };
+        let (mut link, arrivals, mut peer) = linked_tapped(Framing::Batch, Some(tap));
+        let message = batch(&[1, 2, 3, 4, 5, 6]);
+        let split = Split {
+            first_octets: 3,
+            gap: Duration::ZERO,
+        };
+        link.write(&message, Some(split)).expect("the split write");
+        let mut written = vec![0u8; message.len()];
+        peer.read_exact(&mut written).expect("both writes");
+        let answer = batch(&[9, 8]);
+        peer.write_all(&answer).expect("a batch");
+        assert_eq!(
+            next(&arrivals),
+            LinkEvent::Message {
+                octets: answer.clone()
+            }
+        );
+
+        let kept = kept.0.lock().unwrap().clone();
+        let lower = (
+            peer.peer_addr().expect("the lower tester's end"),
+            peer.local_addr().expect("the implementation's end"),
+        );
+        for (tapped, _, _) in &kept {
+            assert_eq!(tapped.port, "link");
+            assert_eq!(tapped.interface.as_deref(), Some("eth-test"));
+            assert_eq!((tapped.local, tapped.peer), lower);
+        }
+        let to: Vec<&[u8]> = kept
+            .iter()
+            .filter(|(_, direction, _)| *direction == Direction::ToImplementation)
+            .map(|(_, _, octets)| octets.as_slice())
+            .collect();
+        assert_eq!(to, [&message[..3], &message[3..]]);
+        let from: Vec<u8> = kept
+            .iter()
+            .filter(|(_, direction, _)| *direction == Direction::FromImplementation)
+            .flat_map(|(_, _, octets)| octets.iter().copied())
+            .collect();
+        assert_eq!(from, answer);
+    }
+
+    /// A clock that moves one microsecond each time it is read, so that two readings never agree.
+    #[derive(Default)]
+    struct Ticking(std::sync::atomic::AtomicU64);
+
+    impl Clock for Ticking {
+        fn elapsed(&self) -> Duration {
+            let micros = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Duration::from_micros(micros + 1)
+        }
+    }
+
+    #[test]
+    fn an_arrival_is_timed_by_the_given_clock_at_the_tap_reading_of_its_last_piece() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let lower = TcpStream::connect(listener.local_addr().expect("the listener's address"))
+            .expect("dial loopback");
+        let (mut peer, _) = listener.accept().expect("accept");
+        peer.set_read_timeout(Some(WAIT)).expect("read timeout");
+        let timed = Arc::new(TimedKept::default());
+        let tap = LinkTap {
+            tap: Arc::clone(&timed) as Arc<dyn Tap>,
+            port: "link".to_string(),
+            interface: None,
+        };
+        let (events, arrivals) = mpsc::channel();
+        let clock: Arc<dyn Clock> = Arc::new(Ticking::default());
+        let mut link =
+            StreamLink::over(lower, Framing::Batch, clock, 3, events, Some(tap)).expect("link");
+
+        let message = batch(&[1, 2, 3]);
+        peer.write_all(&message[..2]).expect("the length");
+        peer.write_all(&message[2..]).expect("the body");
+        let arrival = arrivals.recv_timeout(WAIT).expect("an arrival");
+        assert_eq!(arrival.event, LinkEvent::Message { octets: message });
+        link.write(&batch(&[9]), None).expect("a write");
+
+        let told = timed.0.lock().unwrap().clone();
+        let last_read = told
+            .iter()
+            .filter(|(direction, _)| *direction == Direction::FromImplementation)
+            .map(|(_, at)| *at)
+            .next_back()
+            .expect("a read was told");
+        assert_eq!(arrival.at, last_read, "{told:?}");
+        let written: Vec<Duration> = told
+            .iter()
+            .filter(|(direction, _)| *direction == Direction::ToImplementation)
+            .map(|(_, at)| *at)
+            .collect();
+        assert_eq!(written.len(), 1, "{told:?}");
+        assert!(
+            written[0] > arrival.at,
+            "the write reads the clock again: {told:?}"
+        );
+    }
+
+    /// A tap that keeps the direction and the instant of each thing it is told.
+    #[derive(Default)]
+    struct TimedKept(Mutex<Vec<(Direction, Duration)>>);
+
+    impl Tap for TimedKept {
+        fn octets(&self, _link: &TappedLink, direction: Direction, at: Duration, _octets: &[u8]) {
+            self.0.lock().unwrap().push((direction, at));
+        }
+    }
+
+    #[test]
+    fn a_write_the_split_refuses_is_told_to_no_tap() {
+        let kept = Arc::new(Kept::default());
+        let tap = LinkTap {
+            tap: Arc::clone(&kept) as Arc<dyn Tap>,
+            port: "link".to_string(),
+            interface: None,
+        };
+        let (mut link, _arrivals, _peer) = linked_tapped(Framing::Batch, Some(tap));
+        let split = Split {
+            first_octets: 0,
+            gap: Duration::ZERO,
+        };
+        assert!(link.write(&batch(&[1]), Some(split)).is_err());
+        assert!(kept.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_split_outside_the_message_is_refused_and_sends_nothing() {
+        let (mut link, _arrivals, mut peer) = linked(Framing::Batch);
+        let message = batch(&[1, 2, 3]);
+        for at in [0, 5, 6] {
+            let split = Split {
+                first_octets: at,
+                gap: Duration::ZERO,
+            };
+            match link.write(&message, Some(split)) {
+                Err(WriteRefused::FirstWriteEmpty) => assert_eq!(at, 0),
+                Err(WriteRefused::SecondWriteEmpty {
+                    first_octets,
+                    octets,
+                }) => {
+                    assert_eq!((first_octets, octets), (at, 5));
+                }
+                other => panic!("a split at {at} was {other:?}"),
+            }
+        }
+        assert_nothing_to_read(&mut peer);
+    }
+
+    #[test]
+    fn the_link_hands_each_batch_whole_however_it_was_written() {
+        let (_link, arrivals, mut peer) = linked(Framing::Batch);
+        let one = batch(&[0xaa; 3]);
+        let two = batch(&[0xbb; 4]);
+        let three = batch(&[0xcc; 5]);
+        let mut together = one.clone();
+        together.extend_from_slice(&two);
+        peer.write_all(&together).expect("two batches in one write");
+        peer.write_all(&three[..4]).expect("a batch's start");
+        thread::sleep(NOTHING_FOR);
+        peer.write_all(&three[4..]).expect("its rest");
+
+        for octets in [one, two, three] {
+            assert_eq!(next(&arrivals), LinkEvent::Message { octets });
+        }
+        assert!(arrivals.try_recv().is_err(), "nothing more");
+    }
+
+    #[test]
+    fn a_tmp_message_is_handed_without_its_length_and_written_with_it() {
+        let (mut link, arrivals, mut peer) = linked(TMP);
+        let mut frame = 3u32.to_be_bytes().to_vec();
+        frame.extend_from_slice(&[0xa1, 0x00, 0x01]);
+        peer.write_all(&frame).expect("a frame");
+        assert_eq!(
+            next(&arrivals),
+            LinkEvent::Message {
+                octets: vec![0xa1, 0x00, 0x01]
+            }
+        );
+
+        link.write(&[0xa1, 0x00, 0x02], None).expect("a message");
+        let mut written = [0u8; 7];
+        peer.read_exact(&mut written).expect("its frame");
+        assert_eq!(written, [0, 0, 0, 3, 0xa1, 0x00, 0x02]);
+
+        match link.write(&[0; 17], None) {
+            Err(WriteRefused::Overlong { octets, max }) => assert_eq!((octets, max), (17, 16)),
+            other => panic!("a message past the bound was {other:?}"),
+        }
+        assert_nothing_to_read(&mut peer);
+    }
+
+    #[test]
+    fn a_tmp_frame_past_the_bound_ends_the_reading() {
+        let (_link, arrivals, mut peer) = linked(TMP);
+        let mut frame = 17u32.to_be_bytes().to_vec();
+        frame.extend_from_slice(&[0; 17]);
+        peer.write_all(&frame).expect("an overlong frame");
+        assert_eq!(next(&arrivals), LinkEvent::Overlong { length: 17 });
+        assert!(
+            arrivals.recv_timeout(NOTHING_FOR).is_err(),
+            "nothing is read after it"
+        );
+    }
+
+    #[test]
+    fn a_peer_that_ends_the_stream_closes_the_link_by_eof() {
+        let (_link, arrivals, peer) = linked(Framing::Batch);
+        drop(peer);
+        assert_eq!(next(&arrivals), LinkEvent::Closed { how: Closed::Eof });
+    }
+
+    #[test]
+    fn a_peer_that_ends_the_stream_inside_a_batch_closes_by_eof_and_hands_nothing() {
+        let (_link, arrivals, mut peer) = linked(Framing::Batch);
+        let message = batch(&[7; 10]);
+        peer.write_all(&message[..5]).expect("part of a batch");
+        drop(peer);
+        assert_eq!(next(&arrivals), LinkEvent::Closed { how: Closed::Eof });
+    }
+
+    #[test]
+    fn a_peer_that_resets_the_connection_closes_the_link_by_reset() {
+        let (_link, arrivals, peer) = linked(Framing::Batch);
+        socket2::SockRef::from(&peer)
+            .set_linger(Some(Duration::ZERO))
+            .expect("linger of zero");
+        drop(peer);
+        assert_eq!(next(&arrivals), LinkEvent::Closed { how: Closed::Reset });
+    }
+}

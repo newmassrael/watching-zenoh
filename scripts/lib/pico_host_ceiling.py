@@ -10,10 +10,10 @@ row that is no WIN is registered under it, and the table is how that debt is rea
 Two lanes measure a library of the pico ABI against zenoh-pico built as the same build and hold the
 ratio of their texts under a row of that table: `capability_cost_gate.py` (Layer C1cs), the Linux
 cdylib of each pico case, and `pico_windows_package.py --size-judge` (the Platform workflow's
-Windows package job), the DLL a release ships, for each width of Windows. A row means the same in
+Windows package job), the package DLL, for each width of Windows. A row means the same in
 both. A case held to WIN (`TARGET_WIN`) is locked at WIN, or a ratchet set from a stated reading
 under the open-debt item the case is registered with, moving only down. A case with no win target
-(`TARGET_RATCHET`: the release DLL whole, `pico-peer-all` and each of wz's behaviours over the
+(`TARGET_RATCHET`: the all-doors DLL whole, `pico-peer-all` and each of wz's behaviours over the
 like-for-like library, which carry work zenoh-pico does not) is a ratchet set from a stated reading
 and nothing more: it refuses growth, owes no debt and is
 never locked. A door over the like-for-like library (`TARGET_BUDGET`) has no win target either: it
@@ -32,7 +32,7 @@ A lock is held by the compiler that judges it (docs/upstream-parity.md D9 rule 1
 graded by a reading of another C compiler than the one it was locked from fails, and prints the row
 that reading sets.
 
-A row of a library built from a build statement (the release DLL, which
+A row of a library built from a build statement (the all-doors DLL, which
 `pico_windows_package.py --size-judge` reads from its package) states in its reading the digest of
 what that statement says the library compiles (`wz_config.build_digest`) and names the landing whose
 build it measures. A library of another build is another product, a profile that turns a door on
@@ -107,7 +107,7 @@ READING_KEYS = ("date", "wz_text", "pico_text", "pico_pin", "toolchain")
 DOOR_BYTES = "door_bytes"
 # What a case is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28). The win target is
 # zenoh-pico's own preset bundle compared like for like. A library that does work zenoh-pico does
-# not (the release DLL whole, `pico-peer-all`, which carries every extension, and each of wz's own
+# not (the all-doors DLL whole, `pico-peer-all`, which carries every extension, and each of wz's own
 # behaviours over the like-for-like library, D-API-1) has none, and its row only refuses growth. A door over the like-for-like library has none either: it is held to a size
 # budget of its own, the bytes it may add over that library, proposed with the reasons of what its
 # work costs and approved by the owner. Until a door reaches its budget its row is a ratchet at its
@@ -891,10 +891,10 @@ def selftest() -> int:
     expect("a ratchet is not refused for its compiler: its tolerance is the spread between hosts",
            grade_ceiling("t", ratchet, rd(2_530_000, now)) == ([], []))
 
-    # The build a reading is of: a release DLL's row, locked for the landing whose build it
+    # The build a reading is of: an all-doors DLL's row, locked for the landing whose build it
     # measures, refuses growth of that build and grades no other build's size.
     built_then, built_now = "sha256:" + "a" * 64, "sha256:" + "b" * 64
-    landing = {"commit": "0123456789", "why": "the release profile turned three doors on"}
+    landing = {"commit": "0123456789", "why": "the host profile turned three doors on"}
 
     def of(wz: int, digest: str | None) -> dict:
         return ceiling_reading(wz, 400_000, "6a881c21dad1", f"{now}; cmake version 4.5.1", "2026-12-08",

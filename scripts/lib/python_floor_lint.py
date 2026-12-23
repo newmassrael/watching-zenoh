@@ -56,7 +56,7 @@ conservatism is a comment, not a silent gap.
   step. Only stdlib names are in scope.
 - **Runtime behaviour.** A stdlib function whose SIGNATURE gained a keyword in
   3.12 passes here. The arms above cover the two failure modes that have
-  actually shipped -- a module that does not exist and grammar that does not
+  actually landed -- a module that does not exist and grammar that does not
   parse. The backstop for the rest stays where it was: the hosted lane.
 """
 
@@ -216,7 +216,7 @@ def main() -> int:
             "oldest python\nany runner provides. This fails HOSTED, in a step "
             "whose failure hides every step\nbehind it, and it stays green on a "
             "newer workstation -- which is where the round\nthat writes it "
-            "verifies (R311y605 shipped exactly that, and Layer C0's death took "
+            "verifies (R311y605 landed exactly that, and Layer C0's death took "
             "29\nsteps with it).\n\nFix: use a construct the floor has, or ask a "
             "tool that already knows the answer\n(`cargo metadata` for "
             "manifests, `json` for anything cargo emits).\n",

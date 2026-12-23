@@ -21,7 +21,7 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 use wz_heap::tlsf::GRANULE;
-use wz_session_core::cache_arena::{table_bytes, HOLD_BACK_BYTES};
+use wz_session_core::cache_arena::{table_bytes, table_over, HOLD_BACK_BYTES};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{SourceInfo, TimestampHint};
@@ -90,8 +90,7 @@ impl CacheMemory {
     }
 
     /// Make a memory at the start of `place`, over the rest of it past [`Self::HEAD`], every block
-    /// free: a memory of none where it holds none. Only the arena's control and its one free
-    /// block's head and end are written.
+    /// free: a memory of none where it holds none. Only the arena's control is written.
     ///
     /// # Safety
     /// `place` is at least [`Self::HEAD`] long and aligned as it is, valid for reads and
@@ -104,7 +103,7 @@ impl CacheMemory {
             .and_then(|bytes| {
                 // SAFETY: the caller's: the place is longer than its head by those bytes, which are
                 // the memory's alone.
-                unsafe { CacheTable::new(head.add(Self::HEAD.size()), table_bytes(bytes)) }
+                unsafe { table_over(head.add(Self::HEAD.size()), table_bytes(bytes)) }
             });
         let memory = head.cast::<Self>();
         // SAFETY: the caller's: the place holds the head, aligned for it, the memory's to write.
@@ -139,7 +138,7 @@ impl CacheMemory {
             })?;
             let block = records::at(table.area(), id).cast::<u8>();
             // SAFETY: the block just taken, past its head, the share's alone until it is given back.
-            unsafe { CacheTable::new(block.add(GRANULE), bytes - GRANULE) }
+            unsafe { table_over(block.add(GRANULE), bytes - GRANULE) }
         })?
     }
 

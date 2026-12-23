@@ -1,7 +1,7 @@
 # A put's link chosen where it is known: at the link's settling and at the publisher's keep
 
 Status: design, 2026-12-21, lane `link-pick-1221`, structural replacement `LC`. The cell is the
-throughput and CPU a message of the shipped library's threaded form (`face-send-places`, one peer
+throughput and CPU a message of the packaged library's threaded form (`face-send-places`, one peer
 face), read as the calling thread's instructions per put. Every number under "measured" is from the
 paired callgrind run of the scoreboard of `34c7` (section 4.8); every target is an estimate until
 its step's spike measures it.
