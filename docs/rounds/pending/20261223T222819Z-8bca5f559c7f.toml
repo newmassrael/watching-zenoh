@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+main did not lint in one form: wz-capi-coop with rustls and no Mbed TLS left the helper leaves_nothing of its key wipe tests with no caller, and dead code is an error there. The helper is built with the tests that call it.
+'''
+changes = '''
+- crates/wz-capi-coop/tests/tls_material_wiped.rs: leaves_nothing is built where tls-mbedtls is, as its two callers are
+'''
+verification = '''
+- the land-forms run of 2026-12-24 on the prefix of 17 items named it: form wz-capi-coop.2f4fd8cc, error: function leaves_nothing is never used
+- not run: that form on this commit; the landing's own forms judge it
+'''
+carry = '''
+none
+'''
