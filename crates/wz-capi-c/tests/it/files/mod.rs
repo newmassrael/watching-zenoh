@@ -33,7 +33,6 @@ mod node_connectivity;
 mod node_group;
 mod open_refusals;
 mod parallel_faces_roundtrip;
-mod peer_put_routing;
 mod put_cost;
 mod redial_zenohd_interop;
 mod registry_get_refusals;

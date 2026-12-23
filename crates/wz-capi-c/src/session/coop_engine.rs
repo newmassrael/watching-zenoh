@@ -1804,6 +1804,20 @@ mod tests {
         feature = "config-drive",
         feature = "session-step"
     ))]
+    mod pair;
+    #[cfg(all(
+        feature = "peer",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod put_routing;
+    #[cfg(all(
+        feature = "peer",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
     mod puts;
     #[cfg(all(
         feature = "peer",
