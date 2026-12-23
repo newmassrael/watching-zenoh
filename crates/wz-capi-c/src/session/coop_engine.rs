@@ -1793,6 +1793,26 @@ mod tests {
     mod advanced;
     #[cfg(all(
         feature = "peer",
+        feature = "query",
+        not(feature = "zenoh-c-no-unstable-api"),
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod get_refusals;
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api"),
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod get_shm_value;
+    #[cfg(all(
+        feature = "peer",
         feature = "interceptors",
         feature = "app-transport",
         feature = "config-drive",
