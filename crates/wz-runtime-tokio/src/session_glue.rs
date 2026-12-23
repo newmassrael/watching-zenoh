@@ -7223,6 +7223,11 @@ mod link_congestion_tests {
         )
     }
 
+    /// How long a message that may not be dropped waits inside its call on the fixture's session,
+    /// whose KeepAlive the call holds up: what the 10 s lease leaves past two of its 3_333 ms
+    /// intervals, less than `WAIT_BEFORE_CLOSE_US`.
+    const KEEP_ALIVE_LEFT_US: u64 = 3_334_000;
+
     /// [`session`] with the given outbound queue configuration.
     fn session_with_queue(
         link: Arc<CongestibleLink>,
@@ -7332,7 +7337,8 @@ mod link_congestion_tests {
         );
     }
 
-    /// R2926 — a BLOCKING chain shares one `wait_before_close` across its
+    /// R2926 — a BLOCKING chain shares one wait, a blocking message's
+    /// ([`KEEP_ALIVE_LEFT_US`]), across its
     /// fragments (upstream's advance adds nothing without a cap), and one that
     /// runs out part-way is abandoned the same way AND closes the session.
     #[cfg(feature = "transport-fragmentation")]
@@ -7363,9 +7369,9 @@ mod link_congestion_tests {
         assert_eq!(
             link.asked(),
             [
-                RoomWait::Block { wait_us: 5_000_000 },
-                RoomWait::Block { wait_us: 4_999_000 },
-                RoomWait::Block { wait_us: 4_997_000 },
+                RoomWait::Block { wait_us: 3_334_000 },
+                RoomWait::Block { wait_us: 3_333_000 },
+                RoomWait::Block { wait_us: 3_331_000 },
             ]
         );
         assert_eq!(
@@ -7545,7 +7551,7 @@ mod link_congestion_tests {
     }
 
     /// A Declare may not be dropped (its ext_qos says `Block`, upstream's
-    /// `QoSType::DECLARE`). One that finds no room in `wait_before_close`
+    /// `QoSType::DECLARE`). One that finds no room in its wait
     /// reaches no link either, and, on a session whose queue closes at the expiry
     /// (upstream's), stages its congestion close for the drive loop to raise — once.
     #[test]
@@ -7559,9 +7565,9 @@ mod link_congestion_tests {
         assert_eq!(
             link.last_asked(),
             Some(RoomWait::Block {
-                wait_us: wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US
+                wait_us: KEEP_ALIVE_LEFT_US
             }),
-            "a blocking message waits `wait_before_close`"
+            "a blocking message waits what the lease leaves the KeepAlive behind it"
         );
         assert!(link.frames().is_empty(), "nothing reached the link");
         assert!(
@@ -7569,6 +7575,37 @@ mod link_congestion_tests {
             "the congestion close is staged for the loop"
         );
         assert!(!actions.take_congestion_close(), "and taken once");
+    }
+
+    /// A blocking message's wait inside its call is `wait_before_close` where the lease leaves that
+    /// much, and what the lease leaves the KeepAlive held up behind it where it leaves less. Turned
+    /// red by a wait that reads one of the two alone.
+    #[test]
+    fn a_blocking_message_waits_the_shorter_of_the_close_wait_and_what_the_lease_leaves() {
+        for (lease_ms, wait_us) in [
+            (10_000, KEEP_ALIVE_LEFT_US),
+            (
+                60_000,
+                wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US,
+            ),
+        ] {
+            let link = CongestibleLink::new();
+            let mut params = wz_runtime_tokio_test_support::fixture_session_init_params();
+            params.lease_ms = lease_ms;
+            let actions = super::new_session_actions(
+                link.clone(),
+                params,
+                crate::runtime_impl::TokioTime::new(),
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.send_declare_keyexpr(1, "home/k").expect("declare");
+            assert_eq!(
+                link.last_asked(),
+                Some(RoomWait::Block { wait_us }),
+                "a lease of {lease_ms} ms"
+            );
+        }
     }
 
     /// A deferral the test turns on and off, counting the sends it was told were deferred.
@@ -7647,7 +7684,7 @@ mod link_congestion_tests {
         assert_eq!(
             link.last_asked(),
             Some(RoomWait::Block {
-                wait_us: wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US
+                wait_us: KEEP_ALIVE_LEFT_US
             }),
             "and waited for room as a declaration does"
         );

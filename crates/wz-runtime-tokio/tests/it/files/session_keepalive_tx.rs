@@ -107,8 +107,12 @@ fn handshake_emit_marks_the_line_spoken() {
 mod keepalive_emitter {
     use super::*;
     use wz_runtime_core::TimeSource;
-    use wz_runtime_tokio::session_glue::{check_keepalive_deadline, KeepAliveCheckOutcome};
+    use wz_runtime_tokio::session_glue::{
+        check_keepalive_deadline, KeepAliveCheckOutcome, KeepAliveConf, SessionInitParams,
+    };
     use wz_runtime_tokio_test_support::{drive_to_established, LifecycleRecordingDriver};
+    use wz_session_core::policy::KeepAlivePace;
+    use wz_session_core::policy_binding::PolicyValue;
 
     /// Recording variant of `fresh_setup`: the driver snapshot exposes
     /// every emitted wire frame so the tests can assert the bare MID
@@ -179,6 +183,125 @@ mod keepalive_emitter {
         );
     }
 
+    /// The KeepAlive of a session that accepted stays behind its OpenAck on the wire. The session
+    /// is established once the OpenAck is queued, so a writer that has not run for a keepalive
+    /// interval (a process that was stopped, a host short of CPU) holds both; a peer that reads
+    /// the KeepAlive first is not established yet and ends the session. Both ends are machines
+    /// this thread steps, the writer is this test, and the interval passes by the check's own
+    /// argument, so the order that needs a starved host elsewhere is the only one here.
+    #[cfg(all(
+        feature = "transport-link-tcp",
+        feature = "session-unicast-open",
+        feature = "session-unicast-accept",
+        feature = "codec-init-body",
+        feature = "codec-open-body"
+    ))]
+    #[tokio::test]
+    async fn the_first_keepalive_of_an_accepted_session_stays_behind_its_open_ack() {
+        use std::sync::Mutex;
+        use wz_runtime_tokio::session_glue::poll_and_dispatch_one;
+        use wz_runtime_tokio::stream_link::{stream_outbound_channel, StreamWriteDriver};
+        use wz_runtime_tokio::writer_queue::{InlineWrite, OutboundRx};
+        use wz_runtime_tokio::{LinkEvent, RxFrame};
+        use wz_runtime_tokio_test_support::QueueDriver;
+        use wz_session_core::link::LinkSubject;
+
+        /// A socket the sending thread can write to, as a TCP link's is.
+        #[derive(Default)]
+        struct Socket(Mutex<Vec<u8>>);
+        impl InlineWrite for Socket {
+            fn try_write(&self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("socket").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+        }
+
+        /// What the writer would write now, frame by frame.
+        fn written(rx: &mut OutboundRx) -> Vec<u8> {
+            std::iter::from_fn(|| rx.try_recv()).flatten().collect()
+        }
+
+        /// The batches of `wire`, each behind its two-byte length.
+        fn batches(mut wire: &[u8]) -> Vec<Vec<u8>> {
+            let mut batches = Vec::new();
+            while let Some((len, rest)) = wire.split_first_chunk::<2>() {
+                let (batch, rest) = rest.split_at(usize::from(u16::from_le_bytes(*len)));
+                batches.push(batch.to_vec());
+                wire = rest;
+            }
+            batches
+        }
+
+        async fn read(
+            actions: &Arc<SessionLinkActions>,
+            engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
+            batch: Vec<u8>,
+        ) {
+            let mut link = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(batch))]);
+            let _ = poll_and_dispatch_one(&mut link, actions, engine).await;
+        }
+
+        for writes_inline in [false, true] {
+            let (dialled, dialler, mut dialler_engine) = recording_setup();
+            let (tx, mut writer) = stream_outbound_channel();
+            let socket = Arc::new(Socket::default());
+            let mut params = fixture_session_init_params();
+            params.zid = [0x02; 4].into();
+            let link = StreamWriteDriver::new(
+                tx.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                LinkSubject::UNKNOWN,
+                None,
+            );
+            let acceptor = new_session_actions(Arc::new(link), params, TokioTime::new())
+                .expect("the heap has room");
+            let mut acceptor_engine = new_session_engine(&acceptor);
+            acceptor_engine
+                .initialize()
+                .unwrap_or_else(|never| match never {});
+
+            acceptor_engine.process_event(E::InboundStart);
+            dialler_engine.process_event(E::OutboundStart);
+            dialler_engine.process_event(E::LinkOpened);
+            let sent = |at: usize| dialled.snapshot().sends[at].0.clone();
+            read(&acceptor, &mut acceptor_engine, sent(0)).await;
+            for batch in batches(&written(&mut writer)) {
+                read(&dialler, &mut dialler_engine, batch).await;
+            }
+            assert_eq!(dialler_engine.get_current_state(), S::GotInitAck);
+            if writes_inline {
+                tx.set_inline_write(socket.clone());
+            }
+
+            // The OpenAck is queued and the writer does not run until the interval is over.
+            read(&acceptor, &mut acceptor_engine, sent(1)).await;
+            assert_eq!(acceptor_engine.get_current_state(), S::Established);
+            let idle_check = acceptor.clock.now_monotonic_ms() + 4_000;
+            assert_eq!(
+                check_keepalive_deadline(&acceptor, idle_check),
+                KeepAliveCheckOutcome::Emitted
+            );
+
+            let mut wire = std::mem::take(&mut *socket.0.lock().expect("socket"));
+            assert_eq!(!wire.is_empty(), writes_inline, "who wrote the KeepAlive");
+            wire.extend(written(&mut writer));
+            let read_by_dialler = batches(&wire);
+            assert_eq!(
+                read_by_dialler.last().map(Vec::as_slice),
+                Some([0x04].as_slice()),
+                "CONTROL: the KeepAlive reached the wire"
+            );
+            for batch in read_by_dialler {
+                read(&dialler, &mut dialler_engine, batch).await;
+                assert_eq!(
+                    dialler_engine.get_current_state(),
+                    S::Established,
+                    "written inline: {writes_inline}"
+                );
+            }
+        }
+    }
+
     /// The keepalive worker is the machine's duty for `Established` alone:
     /// its exit stops it, so a session in `Closing` sends no KeepAlive after
     /// its Close frame however long the line stays idle, and neither drive
@@ -231,55 +354,90 @@ mod keepalive_emitter {
     /// The cadence divides the ADOPTED window (R311kv min(local, peer)):
     /// a peer-advertised 3_000 ms lease makes the interval 1_000 ms, so
     /// a 2_000 ms idle line emits where the local-only 10_000/3 window
-    /// would still suppress.
+    /// would still suppress. Under every `keep-alive-pace` the build holds.
     #[test]
     fn cadence_uses_adopted_peer_lease_min() {
-        let (_rec, actions, mut engine) = recording_setup();
-        drive_to_established(&mut engine);
-        end_the_opening_tick(&actions);
-        // 2_000 ms past the near-epoch baseline stamps (future-`now_ms`
-        // convention, see `idle_window_emits_one_keepalive_then_suppresses`).
-        let idle_check = actions.clock.now_monotonic_ms() + 2_000;
-
-        assert_eq!(
-            check_keepalive_deadline(&actions, idle_check),
-            KeepAliveCheckOutcome::WithinInterval,
-            "local-only window: 2_000 < 10_000/3"
-        );
-        actions.fact_peer_open_lease_ms(|slot| *slot = Some(3_000));
-        assert_eq!(
-            check_keepalive_deadline(&actions, idle_check),
-            KeepAliveCheckOutcome::Emitted,
-            "adopted window: 2_000 >= 3_000/3"
-        );
+        for pace in paces_of_the_build() {
+            let session = established_with(KeepAliveConf::PICO, pace);
+            let actions = &session.actions;
+            assert_eq!(
+                check_keepalive_deadline(actions, session.not_after + 2_000),
+                KeepAliveCheckOutcome::WithinInterval,
+                "{pace:?}: local-only window: 2_000 < 10_000/3"
+            );
+            actions.fact_peer_open_lease_ms(|slot| *slot = Some(3_000));
+            assert_eq!(
+                check_keepalive_deadline(actions, session.not_before + 2_000),
+                KeepAliveCheckOutcome::Emitted,
+                "{pace:?}: adopted window: 2_000 >= 3_000/3"
+            );
+        }
     }
 
-    /// Judge the opening keepalive tick, which ends at the establishment: the line was silent in
-    /// it, so its KeepAlive goes, and the next tick starts now.
-    fn end_the_opening_tick(actions: &SessionLinkActions) {
-        assert_eq!(
-            check_keepalive_deadline(actions, actions.clock.now_monotonic_ms()),
-            KeepAliveCheckOutcome::Emitted,
-            "CONTROL: the opening tick ends at the establishment"
-        );
+    /// Every `keep-alive-pace` the build's domain holds: `tick` in each, and `after-last-send`
+    /// where the session core carries it.
+    fn paces_of_the_build() -> impl Iterator<Item = KeepAlivePace> {
+        [KeepAlivePace::Tick, KeepAlivePace::AfterLastSend]
+            .into_iter()
+            .filter(|pace| <KeepAlivePace as PolicyValue>::DOMAIN.contains(*pace))
     }
 
-    /// An established session built with `keep_alive` over the fixture's other parameters.
-    fn established_with(
-        keep_alive: wz_runtime_tokio::session_glue::KeepAliveConf,
-    ) -> Arc<SessionLinkActions> {
-        let recorder = Arc::new(LifecycleRecordingDriver::default());
-        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = recorder;
-        let params = wz_runtime_tokio::session_glue::SessionInitParams {
+    /// The fixture's parameters under `keep_alive` and `pace`.
+    fn params_paced_by(keep_alive: KeepAliveConf, pace: KeepAlivePace) -> SessionInitParams {
+        let mut params = SessionInitParams {
             keep_alive,
             ..fixture_session_init_params()
         };
-        let actions =
-            new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        params
+            .policy
+            .select_keep_alive_pace(pace)
+            .expect("a pace of `paces_of_the_build`");
+        params
+    }
+
+    /// An established session at the start of a silence its keepalive counts from, which began
+    /// between the two readings of its clock: a check timed from `not_after` is no later than its
+    /// interval, and one from `not_before` no earlier, however long the test took to run.
+    struct Silent {
+        actions: Arc<SessionLinkActions>,
+        not_after: u64,
+        not_before: u64,
+    }
+
+    /// A [`Silent`] session built with `keep_alive` and `pace` over the fixture's other
+    /// parameters. Under `tick` the opening tick ends at the establishment: the line was silent in
+    /// it, so its KeepAlive goes and the next tick starts at the check. Under `after-last-send` the
+    /// line's last send is its handshake's, and nothing is owed yet.
+    fn established_with(keep_alive: KeepAliveConf, pace: KeepAlivePace) -> Silent {
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(LifecycleRecordingDriver::default());
+        let actions = new_session_actions(
+            outbound,
+            params_paced_by(keep_alive, pace),
+            TokioTime::new(),
+        )
+        .expect("the heap has room");
         let mut engine = new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
+        let not_after = actions.clock.now_monotonic_ms();
         drive_to_established(&mut engine);
-        actions
+        let not_before = actions.clock.now_monotonic_ms();
+        // Under `after-last-send` an instant no later than the silence's start, so that a slow run
+        // is not taken for an interval of silence.
+        let (at, opening) = match pace {
+            KeepAlivePace::Tick => (not_before, KeepAliveCheckOutcome::Emitted),
+            KeepAlivePace::AfterLastSend => (not_after, KeepAliveCheckOutcome::WithinInterval),
+        };
+        assert_eq!(
+            check_keepalive_deadline(&actions, at),
+            opening,
+            "CONTROL: {pace:?} at the establishment"
+        );
+        Silent {
+            actions,
+            not_after,
+            not_before,
+        }
     }
 
     /// The two originals divide different leases by different numbers, and the session
@@ -289,37 +447,35 @@ mod keepalive_emitter {
     /// the peer's 3_000 ms is 1_000 ms in three.
     #[test]
     fn the_interval_is_the_sessions_own_share_of_the_lease_it_divides() {
-        use wz_runtime_tokio::session_glue::KeepAliveConf;
+        for pace in paces_of_the_build() {
+            let session = established_with(KeepAliveConf::ZENOH, pace);
+            let zenoh = &session.actions;
+            assert_eq!(zenoh.keepalive_interval_ms(), 2_500);
+            zenoh.fact_peer_open_lease_ms(|slot| *slot = Some(3_000));
+            assert_eq!(
+                zenoh.keepalive_interval_ms(),
+                2_500,
+                "a zenoh session divides its own lease, whatever the peer advertised"
+            );
+            assert_eq!(
+                check_keepalive_deadline(zenoh, session.not_before + 2_600),
+                KeepAliveCheckOutcome::Emitted,
+                "{pace:?}: 2_600 ms idle is past the 2_500 ms interval"
+            );
 
-        let zenoh = established_with(KeepAliveConf::ZENOH);
-        end_the_opening_tick(&zenoh);
-        assert_eq!(zenoh.keepalive_interval_ms(), 2_500);
-        zenoh.fact_peer_open_lease_ms(|slot| *slot = Some(3_000));
-        assert_eq!(
-            zenoh.keepalive_interval_ms(),
-            2_500,
-            "a zenoh session divides its own lease, whatever the peer advertised"
-        );
-        let idle = zenoh.clock.now_monotonic_ms() + 2_600;
-        assert_eq!(
-            check_keepalive_deadline(&zenoh, idle),
-            KeepAliveCheckOutcome::Emitted,
-            "2_600 ms idle is past the 2_500 ms interval"
-        );
-
-        // Control: the same peer lease under pico's division moves the interval, so the
-        // 2_500 above is the basis and not an interval nothing could have moved.
-        let pico = established_with(KeepAliveConf::PICO);
-        end_the_opening_tick(&pico);
-        assert_eq!(pico.keepalive_interval_ms(), 3_333);
-        pico.fact_peer_open_lease_ms(|slot| *slot = Some(3_000));
-        assert_eq!(pico.keepalive_interval_ms(), 1_000);
-        let idle = pico.clock.now_monotonic_ms() + 900;
-        assert_eq!(
-            check_keepalive_deadline(&pico, idle),
-            KeepAliveCheckOutcome::WithinInterval,
-            "900 ms idle is inside pico's 1_000 ms interval"
-        );
+            // Control: the same peer lease under pico's division moves the interval, so the
+            // 2_500 above is the basis and not an interval nothing could have moved.
+            let session = established_with(KeepAliveConf::PICO, pace);
+            let pico = &session.actions;
+            assert_eq!(pico.keepalive_interval_ms(), 3_333);
+            pico.fact_peer_open_lease_ms(|slot| *slot = Some(3_000));
+            assert_eq!(pico.keepalive_interval_ms(), 1_000);
+            assert_eq!(
+                check_keepalive_deadline(pico, session.not_after + 900),
+                KeepAliveCheckOutcome::WithinInterval,
+                "{pace:?}: 900 ms idle is inside pico's 1_000 ms interval"
+            );
+        }
     }
 
     /// A driver with a queue between the hand-over of a frame and its write: it
@@ -456,7 +612,9 @@ mod keepalive_emitter {
     /// writes its own KeepAlive: a control frame on the link's streams in the tick
     /// holds back the link's keepalive and not the companion's, whose keepalive
     /// goes with its own class and is no speech on the link's line. Once the link
-    /// is silent for a tick too, each gets one.
+    /// is silent for a tick too, each gets one. Under `tick`, whose mark the frame leaves; a pace
+    /// after the last send reads the send's own time
+    /// ([`a_companion_gets_its_own_keepalive_after_a_silence`]).
     #[test]
     fn a_companion_is_kept_alive_by_its_own_clock() {
         use wz_runtime_tokio::Reliability;
@@ -464,9 +622,9 @@ mod keepalive_emitter {
             urgent: std::sync::Mutex::new(Vec::new()),
         });
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
+        let params = params_paced_by(KeepAliveConf::PICO, KeepAlivePace::Tick);
         let actions =
-            new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-                .expect("the heap has room");
+            new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
         let mut engine = new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         drive_to_established(&mut engine);
@@ -505,6 +663,39 @@ mod keepalive_emitter {
             ],
             "the link's keepalive on the streams, the companion's on the companion"
         );
+    }
+
+    /// Under every `keep-alive-pace` the build holds, a link and a companion both silent for an
+    /// interval get a KeepAlive each, on its own line. Turned red by a companion judged by the
+    /// link's sends, or a KeepAlive of the companion's sent on the link.
+    #[test]
+    fn a_companion_gets_its_own_keepalive_after_a_silence() {
+        use wz_runtime_tokio::Reliability;
+        for pace in paces_of_the_build() {
+            let driver = Arc::new(CompanionDriver {
+                urgent: std::sync::Mutex::new(Vec::new()),
+            });
+            let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
+            let params = params_paced_by(KeepAliveConf::PICO, pace);
+            let actions =
+                new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+            let mut engine = new_session_engine(&actions);
+            engine.initialize().unwrap_or_else(|never| match never {});
+            drive_to_established(&mut engine);
+            let idle_check = actions.clock.now_monotonic_ms() + 4_000;
+            assert_eq!(
+                check_keepalive_deadline(&actions, idle_check),
+                KeepAliveCheckOutcome::Emitted
+            );
+            assert_eq!(
+                *driver.urgent.lock().unwrap(),
+                [
+                    (vec![0x04], Reliability::Reliable),
+                    (vec![0x04], Reliability::BestEffort)
+                ],
+                "{pace:?}: one each"
+            );
+        }
     }
 
     /// Wire self-parity: the emitted frame parses back as a KeepAlive on

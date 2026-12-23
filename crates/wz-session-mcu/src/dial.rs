@@ -850,9 +850,10 @@ mod tests {
             dialer.dial("udp/10.0.0.1:7494"),
             Err(DialFailed::Exhausted)
         ));
-        // And what is refused is refused before the stack is asked.
+        // And what is refused is refused before the stack is asked: a scheme no build of this
+        // reader dials, as any other may be one the build carries.
         std::assert!(matches!(
-            dialer.dial("quic/10.0.0.1:7494"),
+            dialer.dial("wss/10.0.0.1:7494"),
             Err(DialFailed::Refused(DialRefused::Unsupported))
         ));
     }

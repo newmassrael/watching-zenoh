@@ -2339,8 +2339,9 @@ async fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
 // ── R2389 F (the CONTROL): once a session really exists, the single-link
 //               close keeps the SESSION scope R311y839 deliberately left in
 //               place. Without this the fix would read as "always clear".
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn r2389_an_established_session_still_closes_session_scoped() {
+#[tokio::test]
+async fn r2389_an_established_session_closes_in_the_scope_its_build_states() {
+    use wz_session_core::close_reason::CLOSES_NAME_THE_LINK;
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (recorder, actions, mut engine) = recording_setup_of(params);
         drive_to_sent_init_syn(&mut engine);
@@ -2355,11 +2356,12 @@ async fn r2389_an_established_session_still_closes_session_scoped() {
 
         engine.process_event(E::SessionClose);
         assert_eq!(engine.get_current_state(), S::Closing);
-        assert!(
+        assert_eq!(
             sole_close_scope(&recorder),
+            !CLOSES_NAME_THE_LINK,
             "{failure:?}: closing the only link of an ESTABLISHED session is closing the \
-             session -- that byte is R311y839's deliberate pico-shaped choice \
-             and this round does not move it",
+             session, as zenoh-pico's is, but in a build whose every Close names its link, \
+             as zenoh's does",
         );
     }
 }
