@@ -15043,7 +15043,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
             judged,
         } = &mut *input;
-        let (limits, endpoints, judged) = (*limits, *endpoints, *judged);
+        let (limits, judged) = (*limits, *judged);
+        // Read where the input holds them: a copy is their three lists on the assembly's frame.
+        let endpoints: &OpenEndpoints<'_> = endpoints;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
         // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its
         // dialect, as the pico ABI's `close-tells-peers` does, so only a queue that tells nothing
@@ -15205,7 +15207,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // `_z_id_t zid = _z_session_get_zid(cfg);`): drawn of the source itself, before the source
         // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
-        let wire = session_zid(config, policy, &endpoints, &mut entropy)?;
+        let wire = session_zid(config, policy, endpoints, &mut entropy)?;
         // Where the tables take their memory on use the source's cell is the heap's, and a heap
         // with no room for it is memory the open cannot be given; elsewhere the cell lies in the
         // session's image, made once the lend laid it out. Where reads lead and follow each other,
@@ -15306,7 +15308,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ))]
                 config,
                 limits,
-                texts: &endpoints,
+                texts: endpoints,
                 judged,
                 #[cfg(feature = "reassembly-router")]
                 policy,

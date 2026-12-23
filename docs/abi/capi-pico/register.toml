@@ -2430,6 +2430,19 @@ entry, and its zext/listen-entries member gives an entry further addresses of it
 and a handshake budget of its own (accept-pending).
 '''
 
+[[revision]]
+revision = 134
+major = 1
+records = ["transfer-endpoint-learns"]
+summary = '''
+A receiver's node may be left out: a zext_transfer_recipient_t whose node is all zero is at the node
+that first answers the offer under its number, whatever it answers, until the message is over, and
+the samples the protocol puts to one node go there. What another node says under the number after is
+not taken and counted: zext_transfer_endpoint_get_counts writes how many into a
+zext_transfer_endpoint_counts_t. A protocol that puts to a node before an answer to an offer on a key
+could say which refuses such a receiver with Z_EINVAL.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

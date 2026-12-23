@@ -285,7 +285,7 @@ fn measured_transfer<'w>(
 ) -> usize {
     let to = [Receiver {
         number: RECEIVER,
-        node: u128::from(RECEIVER),
+        node: Some(u128::from(RECEIVER)),
     }];
     let mut received = 0;
     let mut now = 0;
@@ -452,7 +452,7 @@ fn transfers() {
     let long: &'static [u8] = message(ROUNDS * CHUNK_BYTES).leak();
     let to = [Receiver {
         number: RECEIVER,
-        node: u128::from(RECEIVER),
+        node: Some(u128::from(RECEIVER)),
     }];
     let mut out = vec![0; 1400];
 
