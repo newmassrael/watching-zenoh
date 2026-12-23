@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A commit that moves a package's header or what judges one writes the tree of the index once, and both checks of the hook run over that one tree. tree_run.py takes the scripts in one command and judges each by its own code. A script that writes into the tree is refused and no other is run over it, so that no check reads what another left.
+'''
+changes = '''
+- scripts/lib/tree_run.py: runs are parted by --then, each with its own submodules, index and exit code; several runs exit 1 on any red, 3 when one was only not run for its submodule, 0 otherwise
+- scripts/lib/tree_run.py: --with-if-held runs the script without a submodule that is off its gitlink, which the hook did by a second call
+- scripts/lib/tree_run.py: after each script every path's type, mode, size, inode and times are compared with the record before it; a tree not as it was is a refusal of that script and of every later one, for a lone script too
+- .githooks/pre-commit, Check 16: one call in place of up to three; an exit 3 a script itself answers is now a red, where it was read as not judged
+'''
+verification = '''
+- tree_run.py --selftest: exit 0, with red cases for each code of a first and a last script, a script that rewrites a file at its old size and time, adds, removes, fills a submodule's directory or takes out its link, and a run not made beside a red one
+- the selftest's control turns the comparison off and shows the next script reading the rewritten file and passing
+- the hook over this repository's tree, zenoh-pico at its gitlink: both checks exit 0 and neither writes into the tree
+- written per such commit, by git's trace of two commits of tree_run.py: two archives of 281,589,760 bytes with the former Check 16, one with this one
+- seconds to write the trees, same trace, one commit each on a loaded machine: 4.95 and 3.84 before, 3.40 after
+- the static gates over the committed tip: exit 0; fact_owner_gate --entities exits 1 on Rust entities, and no Rust file is changed
+- not run: the hook in a checkout whose zenoh-pico is off its gitlink, which the selftest covers on a fixture
+'''
+carry = '''
+- none
+'''
