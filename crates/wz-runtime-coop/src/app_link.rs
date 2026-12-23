@@ -880,8 +880,6 @@ fn handed_within(bound: usize, text: Option<&str>) -> Result<&str, LinkOpenError
 /// with no wait for its answer: the link, under way until the program reports it up
 /// ([`Held::open_answer`]), and let go of when it drops. Every open of the links begins so: one
 /// that waits ([`Held::opened`]) and a dial begun (`AppLinks::begin_initiator`).
-// Out of line: one body for each way an open names its link.
-#[inline(never)]
 fn begin_link(
     session: &SessionTransport,
     waits: &AppWaits,
