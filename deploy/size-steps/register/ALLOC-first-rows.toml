@@ -19,6 +19,8 @@ owner = "alloc-open-1223"
 # other's declarations +1,240 to -180, and the first query a page more on one side. Only a build whose block is the system's pages (host-pages)
 # lays the tables beside one another; its one request grows by 46,400 B past the arena, up to 4,080 B
 # before the rows and the pools' own share, all of it left unwritten by the open.
+# The keys' blocks leave the plan, whose row of them main puts at each open since 1402835f16b: the 75
+# instructions that put is read at are estimated to go whole.
 # Images nostd, pdef, api, ship of a6e2a7ef28c against bd712704361, ALLOC-1 and AO-block-rows in it:
 # -7, -8,778, +105, +84, RAM 0 on each. The estimate is of what this step adds to that.
 estimate = [-200, 900]

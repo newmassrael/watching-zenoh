@@ -522,6 +522,11 @@ those past the arena, even over a memory that is not said zero
 these in a row of their own, `places between tables`. A build with `commit-rows` commits the
 shared column from its end, a chunk at a time and once for all its tables.
 
+The keys' blocks are no row of the plan. They lie past the arena with the application's rows, and
+their bytes are the limit's alone, so the open reads the limit where it takes the block and its plan
+puts nothing for them. Main's plan puts a row of them since 1402835f16b, twice in the measured
+open's run, which reads +75 instructions of the open over the commit before it.
+
 Estimates, before any reading of this form; the readings go beside them:
 
 | | main | 5ebcac02bfa | this form, estimated |
@@ -531,6 +536,7 @@ Estimates, before any reading of this form; the readings go beside them:
 | a slot let go of, over main | | +15 | 0 |
 | s1's queries, over main | | +568 | -270 |
 | s2's declarations, over main | | +1,240 | -180 |
+| the open, the keys' row alone, over main | | 0 | -75 |
 | pages of the block a listener's 1, 2, 4, 8 of each kind write | | 1, 1, 4, 5 | 1, 1, 2, 3 |
 
 The first query may write one page more on one side, where the pools and the receive buffer it
