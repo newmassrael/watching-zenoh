@@ -666,11 +666,14 @@ fn what_runs_after_an_answer_waits_for_a_final_its_link_has_no_room_for() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf6),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf6),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let (kept, ran): (Arc<Mutex<Option<QueryRow>>>, RanAfter) = Default::default();
         let (slot, told) = (kept.clone(), ran.clone());
         declare(&engine, "demo/room/**", move |engine, query, row| {
