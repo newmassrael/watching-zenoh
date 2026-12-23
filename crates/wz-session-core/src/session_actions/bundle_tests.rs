@@ -250,13 +250,6 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
         Self::with_mutex_mut(lock, f)
     }
 
-    fn try_with_own_lock<T: crate::link::OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with_mutex_mut(lock, f)
-    }
-
     type ActionsHandle<T: TimeSource> = Arc<SessionLinkActions<Self, T>>;
 
     // A row the half owns by value, which the bundle's senders on any thread resolve under the

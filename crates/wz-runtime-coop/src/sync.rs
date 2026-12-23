@@ -233,30 +233,6 @@ pub trait LockKind: 'static {
     #[cfg(feature = "session-unicast")]
     fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U;
 
-    /// [`Self::with_own`] that waits for no holder: `None`, and `f` not run, where another
-    /// thread holds the value now.
-    #[cfg(feature = "session-unicast")]
-    fn try_with_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U>;
-
-    /// [`Self::with_own`] where `wait`, [`Self::try_with_own`] otherwise, with `f` run in one
-    /// place (`SessionRuntime::take_own_lock`).
-    #[cfg(feature = "session-unicast")]
-    #[inline]
-    fn take_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        if wait {
-            Some(Self::with_own(lock, f))
-        } else {
-            Self::try_with_own(lock, f)
-        }
-    }
-
     /// A value the session's holders reach one at a time (`SessionRuntime::Local`): a
     /// `RefCell` where one task holds them, a lock of its own where threads do.
     #[cfg(feature = "session-unicast")]
@@ -356,19 +332,6 @@ pub trait Holders: 'static {
         lock: &Self::OwnLock<T, O>,
         f: impl FnOnce(&mut T) -> U,
     ) -> U;
-
-    /// [`LockKind::try_with_own`].
-    fn try_with_own<T: Send + 'static, O: ConfinedOwner, U>(
-        lock: &Self::OwnLock<T, O>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U>;
-
-    /// [`LockKind::take_own`].
-    fn take_own<T: Send + 'static, O: ConfinedOwner, U>(
-        lock: &Self::OwnLock<T, O>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U>;
 }
 
 /// What one holder at a time holds, its words of the kind `W`: handles counted with plain loads
@@ -472,23 +435,6 @@ impl<W: wz_session_core::runtime_cell::WordCell + Send + 'static> Holders for He
     ) -> U {
         lock.with(f)
     }
-
-    #[inline]
-    fn try_with_own<T: Send + 'static, O: ConfinedOwner, U>(
-        lock: &Self::OwnLock<T, O>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Some(lock.with(f))
-    }
-
-    #[inline]
-    fn take_own<T: Send + 'static, O: ConfinedOwner, U>(
-        lock: &Self::OwnLock<T, O>,
-        _wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Some(lock.with(f))
-    }
 }
 
 /// What several threads of a host hold, each driving faces of one session: the handles on what
@@ -586,29 +532,6 @@ impl Holders for HeldByThreads {
         f: impl FnOnce(&mut T) -> U,
     ) -> U {
         f(&mut lock.lock())
-    }
-
-    #[inline]
-    fn try_with_own<T: Send + 'static, O: ConfinedOwner, U>(
-        lock: &Self::OwnLock<T, O>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        lock.try_lock().map(|mut held| f(&mut held))
-    }
-
-    // Taken and tried through the one guard, so `f` is run in one place whichever it is.
-    #[inline]
-    fn take_own<T: Send + 'static, O: ConfinedOwner, U>(
-        lock: &Self::OwnLock<T, O>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        let held = if wait {
-            Some(lock.lock())
-        } else {
-            lock.try_lock()
-        };
-        held.map(|mut held| f(&mut held))
     }
 }
 
@@ -830,15 +753,6 @@ impl LockKind for Shared {
         Self::with(lock, f)
     }
 
-    #[cfg(feature = "session-unicast")]
-    #[inline]
-    fn try_with_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with(lock, f)
-    }
-
     // A face's place is the host's lock on a host, whose threads may each send on a face, and the
     // flag of one context on an image, whose one task holds every place.
     #[cfg(feature = "session-unicast")]
@@ -971,25 +885,6 @@ impl<O: ConfinedOwner> LockKind for Confined<O> {
     }
 
     #[cfg(feature = "session-unicast")]
-    #[inline]
-    fn try_with_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        <O::Holders as Holders>::try_with_own::<T, O, U>(lock, f)
-    }
-
-    #[cfg(feature = "session-unicast")]
-    #[inline]
-    fn take_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        <O::Holders as Holders>::take_own::<T, O, U>(lock, wait, f)
-    }
-
-    #[cfg(feature = "session-unicast")]
     type PlaceLock = O::PlaceLock;
 
     // The engine that owns the values places each link's actions in a cell of its own, and the
@@ -1055,23 +950,6 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
     #[inline]
     fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
         K::with_own(lock, f)
-    }
-
-    #[inline]
-    fn try_with_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::try_with_own(lock, f)
-    }
-
-    #[inline]
-    fn take_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::take_own(lock, wait, f)
     }
     type LinkCount = crate::link_cells::OnHeap<K::LinkCount>;
     type SharedCount = K::SharedCount;
@@ -1179,23 +1057,6 @@ impl<K: LockKind> LockKind for LinksLent<K> {
     fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
         K::with_own(lock, f)
     }
-
-    #[inline]
-    fn try_with_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::try_with_own(lock, f)
-    }
-
-    #[inline]
-    fn take_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::take_own(lock, wait, f)
-    }
     type LinkCount = crate::link_cells::OnLent<K::LinkCount>;
     type SharedCount = K::SharedCount;
 
@@ -1301,23 +1162,6 @@ impl<K: LockKind> LockKind for LinksPiped<K> {
     #[inline]
     fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
         K::with_own(lock, f)
-    }
-
-    #[inline]
-    fn try_with_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::try_with_own(lock, f)
-    }
-
-    #[inline]
-    fn take_own<T: Send + 'static, U>(
-        lock: &Self::OwnLock<T>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::take_own(lock, wait, f)
     }
     type LinkCount = crate::link_cells::Piped<K::LinkCount>;
     type SharedCount = K::SharedCount;
@@ -2019,7 +1863,7 @@ pub(crate) mod tests {
     type Held = Confined<TestOwner>;
 
     /// Where one thread at a time reaches every value, a value of a lock of its own is held as
-    /// the owner holds the rest, with no lock and no flag beside it, and a try of it runs. Turned
+    /// the owner holds the rest, with no lock and no flag beside it. Turned
     /// red by one task's holders giving such a value a lock or a cell of its own
     /// (`HeldByOneTask::OwnLock`), which a build of one thread pays for in bytes and steps.
     #[cfg(feature = "session-unicast")]
@@ -2031,19 +1875,8 @@ pub(crate) mod tests {
             core::marker::PhantomData::<super::OwnerHeld<u32, TestOwner>>,
         );
         let own = Held::own_lock(1_u32);
-        assert_eq!(Held::try_with_own(&own, |value| *value), Some(1));
         Held::with_own(&own, |value| *value += 1);
         assert_eq!(Held::with_own(&own, |value| *value), 2);
-        assert_eq!(
-            Held::take_own(&own, false, |value| *value),
-            Some(2),
-            "a take that tries"
-        );
-        assert_eq!(
-            Held::take_own(&own, true, |value| *value),
-            Some(2),
-            "a take that waits"
-        );
     }
 
     /// A kind whose links' cells are the heap's is the kind it wraps in all else: a value is
@@ -2387,66 +2220,12 @@ mod held_by_threads_tests {
 
         use super::*;
         use wz_host_sync::model::{check, scope};
-        #[cfg(not(feature = "session-slot"))]
-        use wz_host_sync::Parker;
         use wz_session_core::runtime_cell::{FlagCell, WordCell};
 
-        /// A transmit conduit of a session several threads drive keeps a lock of its own: a try of
-        /// it while another thread holds it runs nothing, as a dropping send gives up on a conduit
-        /// another send holds, and runs once that thread lets go; a take that chooses whether it
-        /// waits (`SessionRuntime::take_own_lock`) runs nothing where it tries, as a try does, and
-        /// runs where it waits. Turned red by the threads' holders holding a value of its own lock as
-        /// the owner holds the rest (`HeldByThreads::OwnLock` `OwnerHeld`), whose try never finds
-        /// another holder, or by a take that waits where it was told to try
-        /// (`HeldByThreads::take_own`).
-        #[cfg(not(feature = "session-slot"))]
-        #[test]
-        fn a_conduit_another_thread_holds_is_not_taken_by_a_try() {
-            use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
-            use wz_session_core::transport_tx::BatchTx;
-
-            struct Still;
-
-            impl crate::ClockSource for Still {
-                fn now_us(&self) -> u64 {
-                    0
-                }
-            }
-
-            type Runtime = crate::CoopRuntime<Still, dyn BoxedLinkDriver, Kind>;
-            check(|| {
-                let conduit = Runtime::own_lock(BatchTx::default());
-                let (held, go) = (Parker::new(), Parker::new());
-                scope(|threads| {
-                    threads.spawn(|| {
-                        Runtime::with_own_lock(&conduit, |_| {
-                            held.unpark();
-                            go.park();
-                        });
-                    });
-                    held.park();
-                    assert_eq!(
-                        Runtime::try_with_own_lock(&conduit, |_| ()),
-                        None,
-                        "a try of a conduit another thread holds"
-                    );
-                    assert_eq!(
-                        Runtime::take_own_lock(&conduit, false, |_| ()),
-                        None,
-                        "a take that tries a conduit another thread holds"
-                    );
-                    go.unpark();
-                });
-                assert_eq!(Runtime::try_with_own_lock(&conduit, |_| ()), Some(()));
-                assert_eq!(Runtime::take_own_lock(&conduit, false, |_| ()), Some(()));
-                assert_eq!(Runtime::take_own_lock(&conduit, true, |_| ()), Some(()));
-            });
-        }
-
-        /// A publish's leg writes a link's conduit holding the face's send place while the read
-        /// task, holding none of it, writes the same conduit for a send of its own (a keepalive):
-        /// the conduit's own lock keeps the two threads apart and every write is kept. Turned red
-        /// by a conduit held as the owner holds the rest (`HeldByThreads::OwnLock`
+        /// A publish's leg counts into a value of a lock of its own (a transport's stats partition)
+        /// holding the face's send place while the read task, holding none of it, counts into the
+        /// same value: the value's own lock keeps the two threads apart and every count is kept.
+        /// Turned red by such a value held as the owner holds the rest (`HeldByThreads::OwnLock`
         /// `OwnerHeld`): the lockset check fails the second thread's take.
         #[cfg(feature = "alloc")]
         #[test]
@@ -2455,24 +2234,70 @@ mod held_by_threads_tests {
             check(|| {
                 let place = FacePlace::<Kind, u64>::empty();
                 place.hold(0);
-                let conduit = Kind::own_lock(0_u64);
+                let partition = Kind::own_lock(0_u64);
                 scope(|threads| {
                     threads.spawn(|| {
                         for _ in 0..2 {
                             place.lend(|legs| {
                                 *legs += 1;
-                                Kind::with_own(&conduit, |frames| *frames += 1);
+                                Kind::with_own(&partition, |counts| *counts += 1);
                             });
                         }
                     });
                     threads.spawn(|| {
                         for _ in 0..2 {
-                            Kind::with_own(&conduit, |frames| *frames += 1);
+                            Kind::with_own(&partition, |counts| *counts += 1);
                         }
                     });
                 });
-                assert_eq!(Kind::with_own(&conduit, |frames| *frames), 4);
+                assert_eq!(Kind::with_own(&partition, |counts| *counts), 4);
                 assert_eq!(place.lend(|legs| *legs), Some(2));
+            });
+        }
+
+        /// A transmit conduit keeps no lock of its own: a publish's leg and the read's own send (a
+        /// KeepAlive) each write it under the face's send place, the one lock both hold, and the
+        /// lockset check passes both; a write made holding none of it fails the check at once.
+        /// Turned red by a check that fails a write under the place, or passes one under none.
+        #[cfg(all(debug_assertions, feature = "std", feature = "alloc"))]
+        #[test]
+        fn a_conduit_written_under_the_faces_place_alone_passes_the_lockset_check() {
+            use super::super::FacePlace;
+            use std::panic::{catch_unwind, AssertUnwindSafe};
+            check(|| {
+                let place = FacePlace::<Kind, u64>::empty();
+                place.hold(0);
+                let conduit = Kind::wrap(0_u64);
+                let write = || {
+                    Kind::with(&conduit, |frames| *frames += 1);
+                };
+                let taken = |take: &(dyn Fn() + Sync)| {
+                    scope(|threads| {
+                        threads
+                            .spawn(|| catch_unwind(AssertUnwindSafe(take)).is_ok())
+                            .join()
+                    })
+                };
+                assert!(
+                    taken(&|| {
+                        place.lend(|_| write());
+                    }),
+                    "a leg's write under the face's place"
+                );
+                assert!(
+                    taken(&|| {
+                        place.lend(|_| write());
+                    }),
+                    "the read's write under the face's place"
+                );
+                assert_eq!(
+                    place.lend(|_| Kind::with(&conduit, |frames| *frames)),
+                    Some(2)
+                );
+                assert!(
+                    !taken(&write),
+                    "CONTROL: a write a third thread makes under no place"
+                );
             });
         }
 
@@ -2558,35 +2383,32 @@ mod held_by_threads_interpreted {
     use super::held_by_threads_tests::Kind;
     use super::{FacePlace, LockKind};
 
-    /// A publish's leg and the read task write one link's conduit, the leg waiting for it and the
-    /// reader trying it first: every write is kept, and the interpreter reads no race. Turned red
-    /// by a conduit held as the owner holds the rest (`HeldByThreads::OwnLock` `OwnerHeld`),
-    /// whose two writes are a race.
+    /// A publish's leg and the read task count into one value of a lock of its own (a transport's
+    /// stats partition), the leg under the face's place and the reader under none: every count is
+    /// kept, and the interpreter reads no race. Turned red by such a value held as the owner holds
+    /// the rest (`HeldByThreads::OwnLock` `OwnerHeld`), whose two writes are a race.
     #[test]
-    fn a_leg_and_the_reader_write_one_conduit() {
+    fn a_leg_and_the_reader_count_into_one_value_of_its_own_lock() {
         const SENDS: u64 = 8;
         let place = FacePlace::<Kind, u64>::empty();
         place.hold(0);
-        let conduit = Kind::own_lock(0_u64);
+        let partition = Kind::own_lock(0_u64);
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 for _ in 0..SENDS {
                     place.lend(|legs| {
                         *legs += 1;
-                        Kind::with_own(&conduit, |frames| *frames += 1);
+                        Kind::with_own(&partition, |counts| *counts += 1);
                     });
                 }
             });
             scope.spawn(|| {
                 for _ in 0..SENDS {
-                    let tried = Kind::try_with_own(&conduit, |frames| *frames += 1);
-                    if tried.is_none() {
-                        Kind::with_own(&conduit, |frames| *frames += 1);
-                    }
+                    Kind::with_own(&partition, |counts| *counts += 1);
                 }
             });
         });
-        assert_eq!(Kind::with_own(&conduit, |frames| *frames), 2 * SENDS);
+        assert_eq!(Kind::with_own(&partition, |counts| *counts), 2 * SENDS);
         assert_eq!(place.lend(|legs| *legs), Some(SENDS));
     }
 }

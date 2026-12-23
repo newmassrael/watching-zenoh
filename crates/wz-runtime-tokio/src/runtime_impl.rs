@@ -291,13 +291,6 @@ impl SessionRuntime for TokioRuntime {
         Self::with_mutex_mut(lock, f)
     }
 
-    fn try_with_own_lock<T: OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with_mutex_mut(lock, f)
-    }
-
     // R311ja — the AP action handle is `Arc`: the multi-thread runtime
     // clones it into spawned query / reply tasks that may move across
     // worker threads, so the refcount must be atomic (`Send + Sync`). The

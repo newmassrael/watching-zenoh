@@ -102,12 +102,33 @@ owner = "link-pick-1221"
 #   a loss comes of six events read under the lock and the close's ask is written by any
 #   thread. Single-link faces and the put path take nothing more. Test a_look_that_read_no_
 #   join_before_the_lock_takes_the_place_before_it_again. Ir of a multilink look: after landing.
-# 7c-6 step 3b: the conduit a value of the face's place; deletes the conduit's OwnLock. The
-#   finish of 7c-6 measures a multilink look's Ir and an 8 B put's locked RMW; a put whose RMW
-#   does not fall leaves the replacement unfinished.
+# 7c-6 step 3b (5ab745d1180, 625173ea79f and the deletion after them): every writer of a
+#   conduit holds its face's place, so the conduit is a value of that place in every form. The
+#   read's own sends take the place in one body (EventSink::sends, wz_place_waits), after the
+#   session's send lock where the faces share one and every send ends in its call; the send lock
+#   has a rank of its own before the places (HoldRank::SendLock), a wait the other way failed at
+#   once by a debug build (the_send_lock_waited_for_under_a_faces_place_fails_the_order_check).
+#   The dial role's one face (wz_dial_alone) takes its place the same way, pulled in from 3c, as
+#   no additive feature names that form. A link leaving a joined row goes under the place where
+#   sends wait with nothing held (lock_parting, wz_joins_apart without wz_in_place); where every
+#   send ends in its call the conduit never had a lock of its own.
+#   Deleted: the feature tx-conduit-lock and its edge from reader-never-waits; HeldConduit's
+#   OwnLock branch and the second bodies of new/hold/try/take_conduit; SessionRuntime::
+#   try_with_own_lock and take_own_lock (trait and four impls); LockKind and Holders'
+#   try_with_own and take_own (17 bodies); OwnLocked for BatchTx; the tests of the conduit's try.
+#   The read's wait for the place: in the send-lock form the send lock is held, so no send holds
+#   the place and the wait is at most one Close a holder of the session's lock carries out;
+#   elsewhere a send holds the place for one write and waits for room with nothing held. A
+#   KeepAlive and the companion's try the place and go to the next read when it is held; a step
+#   of the handshake, a Close, a kept offer and a pace wait. Consistency, not a reproduced defect:
+#   a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds passes before 3b, as
+#   the program's close holds the send lock and a rival link's end is the reader's own; 3b sets
+#   the place as the one lock every writer holds. Measured after landing: the face form's 8 B put
+#   locked RMW (2 -> 0 expected) and Ir, a multilink look's Ir; the DLL's put unchanged, its
+#   read/keepalive cells of the pico matrix with no new losing cell; TxConduits::sending stores.
 # Finished only when send_prepared's `reached.only()` branch is gone (by 7c's end): the walk of
 #   a set costs in the faces it reaches (one face, one turn and done), and held_past_first is
 #   read inside that walk, so no put has a fast path of its own.
 estimate = [800, 2400]
-deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers", "LinksLent, TxRegion::lend and tx_slot_send as three layers", "send_prepared's one-face branch (leg_unheld_at, leg_at_place)", "PushIo, PlaceIo, Io, as_body and wz_place_one_body", "leg_outcome", "the conduit's own lock (tx-conduit-lock's OwnLock<BatchTx>)", "Session::prepared_lock"]
+deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers", "LinksLent, TxRegion::lend and tx_slot_send as three layers", "send_prepared's one-face branch (leg_unheld_at, leg_at_place)", "PushIo, PlaceIo, Io, as_body and wz_place_one_body", "leg_outcome", "the conduit's own lock (tx-conduit-lock's OwnLock<BatchTx>)", "SessionRuntime::try_with_own_lock and take_own_lock", "LockKind and Holders' try_with_own and take_own", "Session::prepared_lock"]
 after = ["LC-6"]

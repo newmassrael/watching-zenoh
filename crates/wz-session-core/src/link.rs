@@ -2776,11 +2776,9 @@ pub struct LocalHeld;
 
 /// The values of a session that keep a lock of their own ([`SessionRuntime::OwnLock`]), whatever
 /// holds the rest of the session: each is reached by several of its holders on paths of their own
-/// (a send, the link's writer, the read's own sends), and a try of it that finds another holder is
-/// part of what the value means, or is reached by holders with no lock in common. The values:
-/// - with `tx-conduit-lock`, a transmit conduit ([`TxConduits`](crate::transport_tx::TxConduits)),
-///   which a read that waits for no send writes beside one, and where a dropping send gives up on a
-///   conduit another send holds;
+/// (a send, the read, the session's calls) with no lock in common. A transmit conduit is none of
+/// them: every write to it, the read's own, is made under the link's one lock of its writers. The
+/// values:
 /// - the session's facts (`SessionFacts`), by which the read's step judges a handshake and a
 ///   frame, a publish's leg names its key, and the session's calls write;
 /// - the shape of a transport's queues (`TxQueueShape`), settled where the link is established
@@ -2808,12 +2806,6 @@ pub trait OwnLocked: own_locked::Listed + Send + 'static {}
 mod own_locked {
     /// What [`super::OwnLocked`] is implemented for, and nothing else.
     pub trait Listed {}
-
-    #[cfg(all(
-        feature = "storage-profile",
-        any(feature = "session-unicast", feature = "session-multicast")
-    ))]
-    impl Listed for crate::transport_tx::BatchTx {}
 
     #[cfg(feature = "session-unicast")]
     impl Listed for crate::session_actions::SessionFacts {}
@@ -2845,12 +2837,6 @@ mod own_locked {
     #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
     impl Listed for crate::declaration_sync::DeclarationSync {}
 }
-
-#[cfg(all(
-    feature = "storage-profile",
-    any(feature = "session-unicast", feature = "session-multicast")
-))]
-impl OwnLocked for crate::transport_tx::BatchTx {}
 
 #[cfg(feature = "session-unicast")]
 impl OwnLocked for crate::session_actions::SessionFacts {}
@@ -3021,8 +3007,7 @@ pub trait SessionRuntime: Runtime + Sized {
         T: Send + 'static;
 
     /// A value with a lock of its own ([`OwnLocked`]): a lock where the session's holders are
-    /// threads, held across a wait for an event (a sender keeps its conduit while it waits for
-    /// room); where one lock of the session's owner keeps every value to one thread at a time, the
+    /// threads; where one lock of the session's owner keeps every value to one thread at a time, the
     /// value as that owner holds the rest, as a lock there would keep out no one.
     type OwnLock<T>: Send + Sync
     where
@@ -3033,30 +3018,6 @@ pub trait SessionRuntime: Runtime + Sized {
 
     /// Run `f` on the value of `lock`, waiting for its holder.
     fn with_own_lock<T: OwnLocked, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U;
-
-    /// [`Self::with_own_lock`] that waits for no holder: `None`, and `f` not run, where another
-    /// holds the value now. Never `None` where no other holder can reach the value at once.
-    fn try_with_own_lock<T: OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U>;
-
-    /// [`Self::with_own_lock`] where `wait`, [`Self::try_with_own_lock`] otherwise, with `f`
-    /// run in one place: a caller that chooses at run time whether it waits (a send's take of its
-    /// conduit) has its body compiled once. A runtime whose lock is taken and tried through one
-    /// guard says so; any other runs `f` in either of its two calls.
-    #[inline]
-    fn take_own_lock<T: OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        if wait {
-            Some(Self::with_own_lock(lock, f))
-        } else {
-            Self::try_with_own_lock(lock, f)
-        }
-    }
 
     /// The session's one entropy source, as each of its links' handshake bindings holds it
     /// ([`SessionActionsBinding`](crate::session_actions::SessionActionsBinding)): what every
@@ -4118,14 +4079,6 @@ mod tests {
         feature = "storage-profile",
         any(feature = "session-unicast", feature = "session-multicast")
     ))]
-    #[test]
-    fn a_transmit_conduit_keeps_a_lock_of_its_own() {
-        fn own_locked<T: OwnLocked>() -> &'static str {
-            core::any::type_name::<T>()
-        }
-        assert!(own_locked::<crate::transport_tx::BatchTx>().ends_with("BatchTx"));
-    }
-
     /// A transport's partition of the stats registry keeps a lock of its own (`OwnLocked`): a
     /// send, the read and the session's calls each count into it under the locks of their own
     /// paths, which hold none in common where several threads drive the faces. Turned red, at

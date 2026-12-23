@@ -710,7 +710,8 @@ mod tests {
     /// one-lock form (`wz_one_lock`). Turned red, at build, by a form whose `SessionLock` is
     /// another kind, whose holders are one task's where
     /// threads drive the faces, or whose values of a lock of their own (`LockKind::OwnLock`) keep one
-    /// in a form where one lock keeps every value, or none where threads drive the faces.
+    /// in a form where one lock keeps every value, or none where threads drive the faces, or
+    /// whose transmit conduit keeps a lock of its own where threads drive the faces.
     #[test]
     fn each_form_lends_a_links_values_under_its_own_lock_kind() {
         fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
@@ -736,6 +737,18 @@ mod tests {
             same(
                 PhantomData::<<Kind as LockKind>::OwnLock<u32>>,
                 PhantomData::<wz_host_sync::in_place::Mutex<u32>>,
+            );
+            // A transmit conduit is a value lent with no lock of its own (the runtime's `Mutex`,
+            // `transport_tx.rs` `type HeldConduit`): the face's place every writer of it holds
+            // keeps it, in the form whose faces have places and in the send lock's alike.
+            same(
+                PhantomData::<<Kind as LockKind>::Mutex<wz_session_core::transport_tx::BatchTx>>,
+                PhantomData::<
+                    wz_runtime_coop::sync::OwnerHeld<
+                        wz_session_core::transport_tx::BatchTx,
+                        super::UnderFaceLocks,
+                    >,
+                >,
             );
             same(
                 PhantomData::<<Kind as LockKind>::LinkCount>,

@@ -267,7 +267,7 @@ reading again in `push`. Estimate -35 to -50 Ir a put (the 54 of the call, the c
 lock.
 
 **LC-5b, the threads form with `reader-never-waits`: the conduit a value of the face's send
-place.** Today the conduit keeps a lock of its own (`tx-conduit-lock`) because two takers share
+place.** (Done by LC-7 7c-6, step 3b, which deleted `tx-conduit-lock`.) The conduit kept a lock of its own because two takers shared
 no lock: a publish's leg holds the face's send place, the read's own send (`judge_keepalive` ->
 `flush_open_batch` -> `drain_conduits`) holds the reader's seat and the face's read slot
 (`docs/design/one-lock.md` 4.3.2, the one value the check failed). zenoh-pico has one transmit
@@ -846,13 +846,13 @@ moves it onto a ring record, after which `OwnBatch` and `BatchLend`'s wire param
  the audit below is the step's first deliverable).** A put in the
 pico DLL takes two locks: its face's send place (`FaceSite::hold_send`, a `RawLock` in place) and
 the conduit the push writes (`TxRoute::push` -> `take_conduit`). The DLL builds
-`wz-session-core` without `tx-conduit-lock` (`cargo tree -e features`), so the conduit is
+`wz-session-core` without `tx-conduit-lock` (`cargo tree -e features`, before 7c-6 step 3b deleted it), so the conduit is
 `R::Mutex<BatchTx>` (`transport_tx.rs` `type HeldConduit<R>`), which the cooperative runtime
 makes `LockKind::Mutex`, on a host `wz_host_sync::in_place::Mutex`: a second `RawLock` with its
 own lock and unlock, two of the eleven locked operations a put pays. The build's own words say why it
 need not be one: without `tx-conduit-lock` "the session makes every send, its read's own among them,
 under one transmit lock, as zenoh-pico does, and the conduit is a value of that lock's"
-(`wz-session-core/Cargo.toml` @ `tx-conduit-lock = []`), as zenoh-pico's one transmit mutex
+(the feature's note in `wz-session-core/Cargo.toml` then), as zenoh-pico's one transmit mutex
 (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc,`). In the
 DLL that one transmit lock is the conduit's `R::Mutex`, and the face's place is a second lock above
 it. The place does not exclude every other holder of the conduit: a send of a program reaches the
@@ -872,9 +872,8 @@ on the writes it makes, which zenoh-pico's read task pays on its tx mutex for th
 
 **The forms it is judged in.** The losing cells were measured (d9: the 8 B rate, ipc-8b, lc7c-run)
 on the package's release recipe, the twin static library, whose recipe names `face-send-places`,
-`reader-never-waits` and `prepared-group-puts`: there the conduit keeps a lock of its own
-(`wz-capi-coop/Cargo.toml` @ `"wz-session-core/tx-conduit-lock",`, named by
-`reader-never-waits`), each face keeps its own send place (`wz_face_places`), and the prepared
+`reader-never-waits` and `prepared-group-puts`: there the conduit kept a lock of its own
+(`tx-conduit-lock`, named by `reader-never-waits` until 7c-6 step 3b), each face keeps its own send place (`wz_face_places`), and the prepared
 puts have a lock of their own (`Session::prepared_lock`). The completion is judged in that form.
 The pico DLL (`wz-capi-pico-lib`) names none of the three: its form is the send lock's
 (`wz_send_lock`, `wz_one_send_place` in `wz-capi-coop/build.rs`), the conduit has no lock of

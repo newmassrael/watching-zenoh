@@ -165,13 +165,6 @@ impl SessionRuntime for TestRuntime {
         Self::with_mutex_mut(lock, f)
     }
 
-    fn try_with_own_lock<T: OwnLocked, U>(
-        lock: &Mutex<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with_mutex_mut(lock, f)
-    }
-
     #[cfg(wz_unicast_runtime_items)]
     type ActionsHandle<T: TimeSource> =
         Arc<wz_session_core::session_actions::SessionLinkActions<Self, T>>;

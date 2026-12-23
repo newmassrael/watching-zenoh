@@ -384,7 +384,7 @@ written once, with its stack and the ranks its thread held.
 
 | value | holder in the threads form | what the measurement showed |
 |---|---|---|
-| a transmit conduit (`BatchTx`: `wz-session-core/src/transport_tx.rs` @ `conduits: [HeldConduit<R>; TX_CONDUITS],`) | the session's send lock, inside the check, where every send ends in its call; with `reader-never-waits`, as measured here, a lock of its own (`SessionRuntime::OwnLock`: `wz-host-sync`'s `in_place::Mutex` over `HostLock`), outside the check | the one value the check failed before a3: the read's own send (`judge_keepalive` -> `flush_open_batch` -> `drain_conduits`, holding the seat and the face's read slot) and a publish's leg (holding the face's send place) reach it with no lock in common, and the two writes were seen at once. Its lock is its meaning: zenoh locks each priority's stage, and a dropping send gives up on a conduit another send holds (`TxConduits::sending`) |
+| a transmit conduit (`BatchTx`: `wz-session-core/src/transport_tx.rs` @ `conduits: [HeldConduit<R>; TX_CONDUITS],`) | the face's send place, inside the check, in every form whose faces have places: a send takes it (after the session's send lock where the faces share one), a close its holder carries out holds it, and the read's own sends take it (`EventSink::sends`); before LC-7 7c-6 step 3b a build with `reader-never-waits` gave it a lock of its own (`tx-conduit-lock`), outside the check | the one value the check failed before a3: the read's own send (`judge_keepalive` -> `flush_open_batch` -> `drain_conduits`, holding the seat and the face's read slot) and a publish's leg (holding the face's send place) reach it with no lock in common, and the two writes were seen at once. Its lock is its meaning: zenoh locks each priority's stage, and a dropping send gives up on a conduit another send holds (`TxConduits::sending`) |
 | every other value lent to a link's session (`R::Mutex`: the kernel's and the link's, `OwnerHeld`) | one of: the seat and the face's read slot (the read's own step), the face's send place (a publish's leg), the session's lock (dispatch, operations), the same at every take | no empty set in any suite above |
 | a link's flags, words and counts (`R::Flag`, `R::Word`, `R::Count`) | atomics (`HeldByThreads`) | read with no lock, as before |
 | a face's send place | the host's lock (`UnderFaceLocks`'s `PlaceLock`) | a1 |
@@ -421,7 +421,7 @@ outside them. The read's step writes controls (a keep-alive, a handshake's answe
 
 | value (`R::Mutex` field) | takers | paths | holder |
 |---|---|---|---|
-| a transmit conduit (`BatchTx`) | a send; the read's flush | a leg, an operation, the read's step | a lock of its own |
+| a transmit conduit (`BatchTx`) | a send; the read's flush | a leg, an operation, the read's step | the face's send place |
 | `TransportMetrics` (`transport_tx.rs` @ `metrics:`) | `record_on_link` (a send, `drive.rs` `note_rx_transport_message`, `account_bytes_in_place`); `stats_metrics`, a link's open and close | a leg, the read's step, an operation | a lock of its own |
 | `SessionFacts` (`session_actions.rs` @ `facts:`) | the handshake's `admit_*`, `peer_session_zid` in the read's tell of its facts, `negotiated_batch_mtu` in the read's decompression (`drive.rs`); `key_wire_on_link`, `named_by_shared_key` (a leg's `named_on_link`, `shared-key-ids`); `append_own_mapping`, `send_declare_keyexpr`, `send_reply_parts`, `send_response_final` | the read's step, a leg, an operation | a lock of its own |
 | a transport's queue shape (`transport_tx.rs` @ `lanes:`) | `settle_tx_limits` where the link is established; `lane_bytes` before a fragment chain | the read's step or the life's look, a leg | a lock of its own |
@@ -443,7 +443,7 @@ outside them. The read's step writes controls (a keep-alive, a handshake's answe
 | `deferred_fire`'s `jobs`, `batches`, `state` | the tokio runtime's fire queue | none in `wz-capi-coop` | none taken |
 
 A value whose takers hold no lock in common keeps a lock of its own, listed in `OwnLocked`: the
-conduit (with `tx-conduit-lock`), `SessionFacts`, the queue shape, `TransportMetrics`, the shared-memory handoff and
+`SessionFacts`, the queue shape, `TransportMetrics`, the shared-memory handoff and
 authenticator of a build with `transport-shm`, and the declarations kept for a reopen and the
 interests awaiting their finals of a build with `session-reconnect`. Each other value's takers share
 the lock in its last column. Where a build gains a taker (a host that installs a block-first

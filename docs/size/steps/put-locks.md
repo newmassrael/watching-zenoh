@@ -180,11 +180,11 @@ A put sent takes S1 and S2: 2, as zenoh-pico's.
 
 **The form that keeps both: `reader-never-waits`** (and what names it: `face-send-places`, `atomic-tx`,
 `publish-targets`, `interest-answer`, `app-transport`). Its read waits for no send, so it cannot stand behind the
-one that holds the link. Taking the face's place for the read's sends there was built and failed nine tests: three
-of `tests::multilink_join`, four of `tests::listen_host` and, without an end, two of `tests::listen`, each of a
-read that goes on while a send holds that place. So the read's write and a put share no lock there but the
-conduit's own (`tx-conduit-lock`) and the half's flag (`keeps-rest`), and the capability turns both on. No build
-has both ways: each of the two is chosen when the crate is built.
+one that holds the link. The read's own sends take the face's place (`EventSink::sends`), as every send on the
+face does and as a close the place's holder carries out does, a send holding the place for its write alone and
+waiting for room with nothing held; the conduit keeps no lock of its own (LC-7 7c-6, step 3b), and the half's
+flag (`keeps-rest`) is what the capability turns on. No build has both ways: each of the two is chosen when the
+crate is built.
 
 What holds the order, each with a test:
 
