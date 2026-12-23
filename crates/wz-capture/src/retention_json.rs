@@ -978,7 +978,7 @@ mod tests {
         assert_eq!(held(&d), 1, "the keep-alive carried in packet 1");
         let stream = &d.datagram_flows()[0].quic_streams[0];
         assert_eq!(
-            stream.plaintext[0].from,
+            stream.plaintext[0].from(),
             2 * keepalive.len() + init.len(),
             "the plaintext before the message held went"
         );

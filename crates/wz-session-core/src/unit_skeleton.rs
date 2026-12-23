@@ -271,7 +271,7 @@ fn trailing_payload(message: &crate::network_message::NetworkMessage) -> usize {
     not(feature = "dissect"),
     any(feature = "codec-push", feature = "codec-response")
 ))]
-fn put_len(put: &crate::wire::parts::MsgPutOwned<impl wz_codecs::msg_put::MsgPutStorage>) -> usize {
+fn put_len(put: &crate::wire::parts::MsgPutOwned) -> usize {
     crate::put_payload::inline_bytes(put).map_or(0, <[u8]>::len)
 }
 

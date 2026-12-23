@@ -1771,6 +1771,20 @@ impl MessageList {
             .next()
     }
 
+    /// The oldest unit of `direction` the list still reads from its holder's
+    /// stream: what a holder that lets that stream go a unit at a time takes
+    /// over next ([`Self::keep_before`]). `None` when it reads none from there.
+    ///
+    /// Each row is passed at most once over the list's life, as in
+    /// [`Self::oldest_body`].
+    pub fn oldest_streamed_unit(&mut self, direction: Direction) -> Option<StreamedUnit> {
+        let first_produced = self.first_produced();
+        match &mut self.rows {
+            Store::Held(_) => None,
+            Store::Indexed(index) => index.oldest_streamed_unit(first_produced, direction),
+        }
+    }
+
     /// Take over the bytes of every unit of `direction` that begins before
     /// stream offset `offset`, from `source` while it still holds them.
     ///
@@ -1989,6 +2003,17 @@ impl MessageList {
     pub fn read<'a>(&'a self, source: &'a dyn UnitBytes) -> Messages<'a> {
         Messages { list: self, source }
     }
+}
+
+/// A unit a list reads from its holder's stream
+/// ([`MessageList::oldest_streamed_unit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamedUnit {
+    /// Where its rows stand ([`PassiveFrame::stream_offset`]), which a holder
+    /// that keeps a plaintext beside its stream names a packet by.
+    pub anchor: usize,
+    /// Past the last byte it is read from, in the bytes it is read from.
+    pub end: usize,
 }
 
 /// What letting go of a body took ([`MessageList::let_go_oldest_body`]).
@@ -3658,6 +3683,59 @@ impl Index {
             .get(&first_produced.saturating_add(position as u64))
     }
 
+    /// See [`MessageList::oldest_streamed_unit`].
+    fn oldest_streamed_unit(
+        &mut self,
+        first_produced: u64,
+        direction: Direction,
+    ) -> Option<StreamedUnit> {
+        let seat = usize::from(direction == Direction::B);
+        let mut at = self
+            .kept_below
+            .get(seat)
+            .copied()
+            .unwrap_or(0)
+            .max(first_produced);
+        let mut found = None;
+        while let Some(entry) = self.entry_at(at, first_produced) {
+            #[cfg(test)]
+            {
+                self.walked += 1;
+            }
+            if let Entry::Unit(row) = entry {
+                if row.direction() == direction && row.stream_dependence().is_some() {
+                    found = Some(StreamedUnit {
+                        anchor: usize::try_from(row.anchor).unwrap_or(usize::MAX),
+                        end: self.source_end(&row),
+                    });
+                    break;
+                }
+            }
+            at = at.saturating_add(1);
+        }
+        if let Some(below) = self.kept_below.get_mut(seat) {
+            *below = at;
+        }
+        found
+    }
+
+    /// Past the last byte of its holder's stream the unit of `row` is read from.
+    fn source_end(&self, row: &UnitRow) -> usize {
+        if !row.logged() {
+            return row.body().1;
+        }
+        let len = row.wire_len as usize;
+        match LogPlace::of(row.locator) {
+            LogPlace::Stream(at) | LogPlace::StreamMasked(at) => at.saturating_add(len),
+            LogPlace::Frames(first) => self
+                .spans
+                .get(&row.end_key())
+                .and_then(|spans| spans.iter().last())
+                .map_or(first, |span| span.at.saturating_add(span.len as usize)),
+            LogPlace::Kept(_) | LogPlace::Container(_) => 0,
+        }
+    }
+
     /// Take over the bytes of every unit of `direction` that begins before
     /// stream offset `offset`: see [`MessageList::keep_before`].
     ///
@@ -3698,7 +3776,12 @@ impl Index {
             }
             let produced = first_produced.saturating_add(position as u64);
             let bytes = self.unit_bytes(&row, produced, source)?.0.into_owned();
-            let packet = source.packet_of(direction, at).unwrap_or(0);
+            // The row's anchor and not where the unit is read: a plaintext's
+            // offsets are no stream's, and its row stands at its record.
+            let packet = usize::try_from(row.anchor)
+                .ok()
+                .and_then(|anchor| source.packet_of(direction, anchor))
+                .unwrap_or(0);
             self.bodies = self.bodies.saturating_add(bytes.len());
             self.kept.insert(
                 row.unit_key(produced),
