@@ -1415,6 +1415,8 @@ where
     P: PlacedSockets,
     X: HeldKind,
 {
+    // Out of line: a dial is asked as it is begun and at each later look, by this one body.
+    #[inline(never)]
     fn poll_in(
         &mut self,
         place: &mut dyn BodyPlace<IpLink<N, P, X>>,

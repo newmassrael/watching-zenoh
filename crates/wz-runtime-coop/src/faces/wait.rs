@@ -658,9 +658,9 @@ impl<
             return;
         }
         let WaitedFaces { table, lent } = dials;
-        for (at, place) in table.placed() {
+        let mut look = |(at, place): (usize, &PeerLocked<K>)| {
             if lent.holds(at) || place.link.wire().is_some() {
-                continue;
+                return;
             }
             if let Some(answer) = place
                 .dial
@@ -669,6 +669,12 @@ impl<
             {
                 each(answer.for_dial(at));
             }
+        };
+        // Known when compiled: a table of the dial role's face alone is one look, not a walk.
+        if P::TAKES {
+            table.placed().for_each(look);
+        } else if let Some(face) = table.face(0) {
+            look((0, face));
         }
     }
 }

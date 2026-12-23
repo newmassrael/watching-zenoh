@@ -98,6 +98,8 @@ impl HostWalk {
     }
 
     /// The locator of the next address left, which is then passed: `None` once none is left.
+    // Out of line: a host's first address and each one after a refusal are read by this one body.
+    #[inline(never)]
     fn next_locator(&mut self) -> Option<Locator> {
         if self.next >= self.count {
             return None;
@@ -150,33 +152,31 @@ impl<D> Begun<D> {
         }
     }
 
-    /// Begin a link by `begin_at` at `to`, or with none at each address left in turn, until one is
-    /// not refused at once: the dial it left under way is held in place of the one before it. The
-    /// refusal is the last address's, `refused` when none is left to try. The one walk over a
+    /// Begin a link by `begin_at` at `to`, and at each address left in turn while the one before
+    /// is refused at once: the dial left under way is held in place of the one before it. The
+    /// refusal is the last address's, `refused` when `to` names none. The one walk over a
     /// host's addresses, of a dial that begins and of one passed on once under way, over the call
     /// that begins a link rather than a stack, so a build that has both holds it once.
     #[inline(never)]
     fn begin_next(
         &mut self,
-        mut to: Option<Locator>,
+        to: Option<Locator>,
         refused: LinkOpenError,
         begin_at: BeginAt<'_, D>,
     ) -> Result<(), LinkOpenError> {
-        let mut last = refused;
-        while let Some(at) = to.take().or_else(|| self.walk.next_locator()) {
+        let mut at = to.ok_or(refused)?;
+        loop {
             match begin_at(self.pending.as_ref(), at) {
-                Ok(DialBegun::Made) => {
-                    self.pending = None;
+                Ok(begun) => {
+                    self.pending = match begun {
+                        DialBegun::Made => None,
+                        DialBegun::Pending(next) => Some(next),
+                    };
                     return Ok(());
                 }
-                Ok(DialBegun::Pending(next)) => {
-                    self.pending = Some(next);
-                    return Ok(());
-                }
-                Err(why) => last = why,
+                Err(why) => at = self.walk.next_locator().ok_or(why)?,
             }
         }
-        Err(last)
     }
 
     /// Pass the dial, refused as `refused` says or out of its address's time, to the next address
@@ -191,7 +191,8 @@ impl<D> Begun<D> {
         peer: DialPeer<'_>,
         place: &mut dyn BodyPlace<L::Body>,
     ) -> Result<(), LinkOpenError> {
-        self.begin_next(None, refused, &mut |earlier, to| {
+        let to = self.walk.next_locator();
+        self.begin_next(to, refused, &mut |earlier, to| {
             begin_address::<N, L>(links, earlier, to, peer, &mut *place)
         })
     }
@@ -305,7 +306,7 @@ pub(crate) fn begin_planned<D>(
             begun.walk.link = name.link();
             let found = resolve(&name, &mut begun.walk.addresses);
             begun.walk.resolved(found);
-            None
+            begun.walk.next_locator()
         }
     };
     begun

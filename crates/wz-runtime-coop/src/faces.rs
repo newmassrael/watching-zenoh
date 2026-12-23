@@ -3052,11 +3052,11 @@ impl<D> Dial<D> {
         L: SessionLinks<N, Dial = D>,
         D: PendingDial<L::Body, N>,
     {
-        let (named, begun) = (&self.named, &mut self.begun);
+        let peer = dial_peer(&self.named, row, texts);
+        let begun = &mut self.begun;
         let opened = hold.open(&links.link_cells(), |place| {
             let late = match ask {
                 DialAsk::First(over) => {
-                    let peer = dial_peer(named, row, texts);
                     if let Err(why) = over.begin::<N, L>(peer, links, begun, place) {
                         return Ok((false, Some(why)));
                     }
@@ -3076,7 +3076,6 @@ impl<D> Dial<D> {
                 None if late && begun.walk.left() > 0 => LinkOpenError::Refused,
                 None => return Ok((false, None)),
             };
-            let peer = dial_peer(named, row, texts);
             Ok(match begun.pass_on::<N, L>(links, refused, peer, place) {
                 Ok(()) => (begun.pending.is_none(), None),
                 Err(last) => (false, Some(Refusal::Link(last))),
@@ -4574,8 +4573,8 @@ impl<
 
     /// Give the face at `at` the link `link`, in place of the one it holds, which is let go of
     /// with the dial its place's row held. A dial is given with [`Self::put_dial`].
-    // Never inlined: a look's handshake end, its loss, its take-out and its close each put a link
-    // through this one body.
+    // Never inlined: a look's handshake end, its loss, its take-out, its close and its dial each put
+    // a link through this one body.
     #[inline(never)]
     pub fn put_link<P: FacePlaces<K, N>>(
         &mut self,
@@ -4690,7 +4689,8 @@ impl<
         texts: &EndpointTexts<Q>,
         hold: &mut H,
     ) -> LinkInput {
-        let Some(place) = self.relink(faces, at, Link::Dialing) else {
+        self.put_link(faces, at, Link::Dialing);
+        let Some(place) = faces.face_mut(at) else {
             return LinkInput::DialPending;
         };
         place.dial = Some(Dial::named(DialNamed::default(), Begun::default()));
