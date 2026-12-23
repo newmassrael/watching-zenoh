@@ -5892,7 +5892,8 @@ unsafe fn place_session(
         .admit_held(&stated.held)
         .map_err(crate::process_pool::OpenRefusal::code)?;
     // A plan makes its links' channel without the material the reading judged: made with it, the
-    // channel starts the TLS library, which takes its memory for the process.
+    // channel starts the TLS library, which takes its memory for the process. Written over where
+    // the reading's lies, which the write lets go of, so the open's frame holds one material.
     #[cfg(feature = "tls-mbedtls")]
     if !purpose.opens() {
         reading.tls = SessionTls::default();

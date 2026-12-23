@@ -233,6 +233,9 @@ pub mod ws;
 // The Windows host's arithmetic, compiled where the tests run so that a Linux build checks it.
 #[cfg(any(windows, test))]
 mod windows_arith;
+// When a mark of a socket queues a packet on its port, compiled where the tests run as well.
+#[cfg(any(all(windows, feature = "alloc"), test))]
+mod windows_marks;
 
 #[cfg(unix)]
 use wz_runtime_coop::ClockSource;
