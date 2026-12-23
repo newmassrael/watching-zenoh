@@ -463,10 +463,11 @@ are section 1's; a stage's range is the sum of its calls at those costs, and eve
 
 ### 9.1 What pico does for one put
 
-pico's build is the CMake default of `vendor/zenoh-pico/cmake/feature_config.cmake`: multi-thread,
+pico's build is the CMake default (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+`set(Z_FEATURE_MULTI_THREAD 1`): multi-thread,
 batching on, the batch mutex options off
-(`vendor/zenoh-pico/cmake/feature_config.cmake @ set(Z_FEATURE_BATCH_TX_MUTEX 0`), the session
-check on (`vendor/zenoh-pico/cmake/feature_config.cmake @ set(Z_FEATURE_SESSION_CHECK 1`), local
+(`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_BATCH_TX_MUTEX 0`), the session
+check on (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_SESSION_CHECK 1`), local
 subscribers off, and the congestion control of a default publisher is drop
 (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Z_CONGESTION_CONTROL_DEFAULT = Z_CONGESTION_CONTROL_DROP`).
 
