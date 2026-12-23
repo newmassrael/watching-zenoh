@@ -1549,6 +1549,9 @@ fn the_entity_rows_judged_before_the_walk_keep_their_refusal_s_place() {
     let laid = |limits: &SessionLimits| ArenaPlan::planned(shape, limits);
     let defaults = SessionLimits::defaults();
     let mut judged = ArenaPlan::vacant();
+    // The records of the transport's tables lie first, as `planned` and an open lay them.
+    #[cfg(not(wz_on_use))]
+    judged.lay_table_records();
     assert_eq!(judged.lay_out_judged(shape, &defaults, None), Ok(()));
     assert_eq!(Ok(judged), laid(&defaults));
 
