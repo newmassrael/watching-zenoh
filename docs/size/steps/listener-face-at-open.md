@@ -866,13 +866,17 @@ each with the frame its function takes in the machine code; a depth is counted f
 the stack's mapping, and 4,360 B of it lie above the thread's own entry (the C library's
 descriptor, the static thread-locals and its start). Two pages are 8,192 B.
 
-| chain, below the read's turn | frames, B | deepest | past two pages |
-|---|---|---:|---:|
-| a link's placing | `place_link_session` 2,552 > `with_endpoint_config` 392 > its callees | 9,816 or less | 1,624 or less |
-| a Declare taken | `walk_lent` 1,064 > `lend_view` 616 > `DirectSink::declare` 1,208 > `snapshot_get` 56 > 8 | 9,816 | 1,624 |
-| a life's look | `look` 3,112 > `forget_told` 184 | 9,192 and its callee | 1,000 |
-| the declaration watches told | `tell_decl_watches`, then the push and the socket's write | 8,760 and its callee | 568 |
-| a control record that is no declaration | `read_control_in_place` 424 > `read_control` 712 | 8,344 and its callee | 152 |
+| chain, below the read's turn | frames, B | deepest | past two pages | owner |
+|---|---|---:|---:|---|
+| a link's placing | `place_link_session` 2,552 > `with_endpoint_config` 392 > its callees | 9,816 or less | 1,624 or less | `ST-8` |
+| a Declare taken | `walk_lent` 1,064 > `lend_view` 616 > `DirectSink::declare` 1,208 > `snapshot_get` 56 > 8 | 9,816 | 1,624 | the declaration receive lane |
+| a life's look | `look` 3,112 > `forget_told` 184 | 9,192 and its callee | 1,000 and its callee | `AO-rx-stack` |
+| the declaration watches told | `tell_decl_watches`, then the push and the socket's write | 8,760 and its callee | 568 and its callee | `AO-rx-stack` |
+| a control record that is no declaration | `read_control_in_place` 424 > `read_control` 712 | 8,344 and its callee | 152 and its callee | `AO-rx-stack` |
+
+The last column but one is each owner's target: that much off its chain, by deleting what puts
+a large value on the stack, not by a body moved out of line below it, which leaves the deepest
+path as it was. The row closes on the day all five are under.
 
 The page comes back only when all five are under 8,192 B: a step on one of them takes no page, so
 the 4 KiB a session is the gain of the five together. What the row names to delete, the stage

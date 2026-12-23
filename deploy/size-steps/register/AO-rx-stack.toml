@@ -4,7 +4,7 @@ section = "8.11"
 status = "not-started"
 families = ["read-turn"]
 cases = ["*"]
-owner = "ao-1222"
+owner = "ao-rx-look-1224"
 # AO's step 1 of 4 still to land. d9's release chain of the listener's receive thread, pico form
 # (opt-level 3; the 62,312 B read before was the opt-level 0 build's and is withdrawn):
 # - placing a taken link (begin_handshake 768 > place_link_session 1,824 > place_actions 1,216 >
@@ -25,6 +25,14 @@ owner = "ao-1222"
 # placing and a Declare taken), 1,000 (a life's look), 568 (the declaration watches told) and 152 B
 # (a control record). This step's two deletes are 360 B of the first chain alone, so the step as
 # written takes no page; it takes one once the other four are under as well.
+# Owners and what each takes off its chain to stand under 8,192 B:
+# - a link's placing, up to 1,624 B: ST-8.
+# - a Declare taken, 1,624 B: the declaration receive lane (DirectSink::declare, walk_lent,
+#   lend_view).
+# - a life's look (SessionState::look 3,112), 1,000 B and its callee's: this row, first.
+# - the declaration watches told (tell_decl_watches), 568 B and its callee's: this row.
+# - a control record (read_control 712), 152 B and its callee's: this row.
+# The row closes only when all five are under.
 estimate = [-64, 64]
 deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire"]
 after = ["AO"]
