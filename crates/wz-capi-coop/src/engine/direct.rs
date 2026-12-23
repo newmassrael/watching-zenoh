@@ -905,9 +905,10 @@ struct DirectSink<
 > {
     engine: &'a Session<L, C, Abi>,
     records: ReadRecords<'a, L, C, Abi>,
-    /// The row of the records' face, whose marks say what its link owes: the one the step turns,
-    /// or, for a link that joined another row's face, that face's (`Self::row_of`).
-    #[cfg(wz_owes_answers)]
+    /// The row of the records' face, whose marks say what its link owes and whose send place the
+    /// step's own writes are made under (`EventSink::sends`): the one the step turns, or, for a
+    /// link that joined another row's face, that face's (`Self::row_of`).
+    #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
     row: &'a DirectFace<L, C, Abi>,
     /// A group's: what each of its events is noted against before it is handed out. A link's
     /// records have none.
@@ -966,12 +967,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// holding `held`, the session's lock the step is made under where it holds one.
     fn link(
         engine: &'a Session<L, C, Abi>,
-        #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
+        #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))] face: &'a DirectFace<
+            L,
+            C,
+            Abi,
+        >,
         records: &'a mut LinkRecords<C, SinkOf<L>, Abi>,
         #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
-        #[cfg(wz_owes_answers)]
+        #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
         let row = Self::row_of(engine, face, records.face);
         #[cfg(not(feature = "group"))]
         let records = records.lend(|actions| &**actions);
@@ -980,7 +985,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         Self {
             engine,
             records,
-            #[cfg(wz_owes_answers)]
+            #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
             row,
             #[cfg(feature = "group")]
             group: None,
@@ -1001,7 +1006,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The row of `held`, the face the records of the row `face` name, the row the step turns: its
     /// own, found by the step and not again for each record. A link that joined the face of another
     /// row hands its records to that face, whose row is found once a sink.
-    #[cfg(wz_owes_answers)]
+    #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
     #[inline(always)]
     fn row_of(
         engine: &'a Session<L, C, Abi>,
@@ -1027,14 +1032,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "group")]
     fn group(
         engine: &'a Session<L, C, Abi>,
-        #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
+        #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))] face: &'a DirectFace<
+            L,
+            C,
+            Abi,
+        >,
         records: &'a mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>,
         #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         Self {
             engine,
-            #[cfg(wz_owes_answers)]
+            #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
             row: Self::row_of(engine, face, records.face),
             group: Some(GroupHold {
                 notes: super::group::GroupNotes::of(records.actions),
@@ -2496,6 +2505,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             step.call();
         }
         send.is_some()
+    }
+
+    /// A link has one writer at a time where each face keeps a send place of its own: what the
+    /// read sends on it (the KeepAlive, a Close, a step of the handshake) it sends under the
+    /// face's place, as every send on the face is, the session's lock let go of first (the place is
+    /// taken before it). A send holds the place for its write and waits for room with nothing held
+    /// (`Session::until_room`), so a step that waits for the place waits for one write, never for
+    /// room; one that may not wait is not run while another holds the place. A place that holds
+    /// no link's parts has no other writer, and the step runs. A group's row is written under its
+    /// own place by the group's sends, which its step makes, so its step takes nothing here.
+    #[cfg(all(wz_face_places, feature = "threads"))]
+    fn sends(&mut self, waits: bool, mut step: wz_session_core::thin_call::Step<'_>) -> bool {
+        #[cfg(feature = "group")]
+        if self.group.is_some() {
+            step.call();
+            return true;
+        }
+        self.let_go();
+        let site = &self.row.site;
+        let held = if waits {
+            site.hold_send().map_or(Lend::Empty, Lend::Lent)
+        } else {
+            site.try_hold_send()
+        };
+        if matches!(held, Lend::Held) {
+            return false;
+        }
+        step.call();
+        true
     }
 
     /// A group's step lets the session's lock go for each record it hands out and for each wait in
@@ -12544,7 +12582,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut hand = DirectSink::group(
             self,
-            #[cfg(wz_owes_answers)]
+            #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
             face,
             records,
             #[cfg(feature = "query")]
@@ -13609,7 +13647,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "router"))]
         let walked = read.walk_beside(input, pass.now_ms, as_rx, |records| {
             self.hand_of(
-                #[cfg(wz_owes_answers)]
+                #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
                 face,
                 records,
                 #[cfg(feature = "query")]
@@ -13625,7 +13663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             as_rx,
             |records| {
                 self.hand_of(
-                    #[cfg(wz_owes_answers)]
+                    #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
                     face,
                     records,
                     #[cfg(feature = "query")]
@@ -13655,7 +13693,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn hand_of<'a>(
         &'a self,
-        #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
+        #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))] face: &'a DirectFace<
+            L,
+            C,
+            Abi,
+        >,
         records: &'a mut RowRecords<L, C, Abi>,
         #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
@@ -13663,7 +13705,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match records {
             RowRecords::Link(records) => Some(DirectSink::link(
                 self,
-                #[cfg(wz_owes_answers)]
+                #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
                 face,
                 records,
                 #[cfg(feature = "query")]
@@ -14026,7 +14068,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         DirectSink::link(
             self,
-            #[cfg(wz_owes_answers)]
+            #[cfg(any(wz_owes_answers, all(wz_face_places, feature = "threads")))]
             face,
             records,
             #[cfg(feature = "query")]

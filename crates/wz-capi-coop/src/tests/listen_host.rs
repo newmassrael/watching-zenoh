@@ -3747,6 +3747,57 @@ fn subscribe(session: &Engine, key: &str) {
         .expect("the listener declares the subscriber");
 }
 
+/// A KeepAlive the listener's read owes its client while another thread holds the client's face's
+/// send place is not written beside that hold: the read tries the place for it and, finding it
+/// held, goes on with the KeepAlive owed, so the client, which hears nothing more of the listener,
+/// ends the link within the lease. CONTROL: the read sent KeepAlives while the place was free.
+/// Turned red by a read whose own writes take no face's place (`DirectSink::sends` left at its
+/// default in the form whose faces keep their own places): its KeepAlive reaches the client beside
+/// the hold, and the client keeps the link.
+#[cfg(all(wz_face_places, debug_assertions, feature = "std"))]
+#[test]
+fn a_keep_alive_is_not_written_beside_a_hold_of_its_faces_send_place() {
+    const LEASE_MS: u64 = 1_000;
+    let (listener, endpoint) = listening(|config| config.lease_ms = LEASE_MS);
+    let peer = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc6),
+                lease_ms: LEASE_MS,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
+    until("the client's link up at both ends", || {
+        peer.faces_up() == 1 && listener.faces_up() == 1
+    });
+    let at = (0..crate::arena::MAX_FACE_SETS)
+        .find(|&at| listener.holding_the_send_place_of(at, || ()).is_some())
+        .expect("the client's face holds its link");
+    let engine: &Engine = &listener;
+    let sent = engine.takes.keep_alives.load(Ordering::SeqCst);
+    until("CONTROL: a KeepAlive sent while the place is free", || {
+        engine.takes.keep_alives.load(Ordering::SeqCst) > sent
+    });
+    std::thread::scope(|scope| {
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            engine
+                .holding_the_send_place_of(at, || {
+                    held_tx.send(()).expect("the test waits for the hold");
+                    let _ = released.recv_timeout(STALL);
+                })
+                .expect("the client's face holds its link");
+        });
+        held.recv().expect("the holder holds the place");
+        until("the client to end a link silent past the lease", || {
+            peer.faces_up() != 1
+        });
+        release.send(()).expect("the holder waits to let go");
+    });
+}
+
 /// Run `beside` while another thread holds the send place of the listener's face at `at`, as a
 /// send on that face holds it, and let it go once `beside` returns; the holder's answer, whether
 /// it held one. Held once no face's replay is under way: a replay's first turn waits for its
