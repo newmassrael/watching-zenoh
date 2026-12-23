@@ -690,9 +690,15 @@ beside the images.
   (`write_verdicts_at`) is called where an input moved, so an idle turn pays no frame of it.
 - **A turn that reads no verdict.** With the faces' table a type, the compiler copied
   `read_matching` into `serve_session`, `declare_row` and `undeclare_row_as`; in
-  `serve_session` its frame is 0x58 where it was 0x28 and two values are spilled on every turn. It
-  is a body of its own again, called where a verdict may have moved.
-- **Left.** The declaring doors, and the open's assembly and copies.
+  `serve_session` its frame is 0x58 where it was 0x28 and two values are spilled on every turn. A
+  turn calls it out of line (`read_matching_in_turn`); the doors keep it inlined, where it saves
+  the call's 45 instructions for 21 to 28 of its own.
+- **The declaring doors owe nothing.** A subscriber's declaration is 12 instructions under main's.
+  `subscriber_on` (+38) and `subscriber_order` (+28) are `zext_declare_subscriber` (35) and
+  `order` (33) by another name, and `declare_row` (+21) is `read_matching` (45) inlined.
+- **Left.** The open's assembly and copies (the config by value, below), and 75 instructions of
+  `put`. Its code, `lay_out_judged`'s and the rows `from_config` lays out are the same in both
+  libraries, so the difference is in what it is called with. Not found.
 
 The doors of an open that take or answer a large value by value. The doors are read in the source
 with the input handed by its place (`ValueWritten`, replacement ST-8); the bytes are the lengths

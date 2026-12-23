@@ -15,6 +15,6 @@ estimate = [0, 0]
 deletes = [
     "the walks of the paths for a task none asks",
     "the call of the verdicts' body where nothing moved",
-    "read_matching's copies in serve_session, declare_row and undeclare_row_as",
+    "read_matching's copy in serve_session",
 ]
 after = ["RL-16"]
