@@ -10124,6 +10124,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// process's: a test that counts an owner's work alone, or names a width of its own.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         any(
             all(
@@ -10261,6 +10262,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         feature = "listen",
         feature = "query",
@@ -10275,6 +10277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Called by the listening host's tests alone (`tests::listen_host`), built where they are.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         feature = "listen",
         feature = "query",
@@ -10298,6 +10301,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Read by the listening host's tests of the periodic jobs alone (`tests::listen_host`).
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         feature = "ticker",
         feature = "listen",
@@ -17714,7 +17718,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have the dial role's facts say its link waits for another link's receive buffer, as its read
     /// tells them where the pool is held.
-    #[cfg(all(test, any(feature = "listen", feature = "group")))]
+    #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
     pub(crate) fn dial_waits_for_buffer(&self) {
         let facts = self.direct.dial().site.facts();
         let mut told = facts.read();
@@ -17724,13 +17728,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have the dial role's facts give no entry to a wait, as those of a row that holds no link a
     /// pump reads.
-    #[cfg(all(test, any(feature = "listen", feature = "group")))]
+    #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
     pub(crate) fn dial_gives_no_entry(&self) {
         self.direct.dial().site.facts().forget_link();
     }
 
     /// Ask the dial role's link to end, as a close of it does, and wake no read.
-    #[cfg(all(test, any(feature = "listen", feature = "group")))]
+    #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
     pub(crate) fn end_dial_unwoken(&self) {
         let asked = &self.direct.dial().words.end.asked;
         asked.store(true, Ordering::Release);

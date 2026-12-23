@@ -1299,7 +1299,7 @@ impl OwnerPool {
     }
 
     /// How many owners' threads run.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn owners_now(&self) -> usize {
         self.places()
             .iter()
@@ -1309,7 +1309,13 @@ impl OwnerPool {
 
     /// How many owners hold a face of `session`.
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(test, feature = "listen", feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
     pub(crate) fn holding(&'static self, session: usize) -> usize {
         let Some(state) = self.lock() else {
             return 0;
@@ -1319,7 +1325,7 @@ impl OwnerPool {
     }
 
     /// Refuse the pool's threads from here on, or give them again.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn refuse_threads(&self, refused: bool) {
         self.refuse_threads.store(refused, Ordering::Relaxed);
     }
