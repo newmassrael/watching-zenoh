@@ -27,9 +27,9 @@ UPSTREAM  the functions zenoh-pico's own header declares at the pinned source
 EXT       the functions `crates/wz-capi-core/include/zext.h` declares through the `zext/`
           headers it includes (`ext_headers`), every one `zext_*`. Most of them stand under a
           switch (`ZEXT_FEATURE_*`, `Z_FEATURE_*`) a program reads from the `zenoh-pico/config.h`
-          it includes first, so the headers are read after each config.h an arm ships, as the ABI
+          it includes first, so the headers are read after each config.h an arm holds, as the ABI
           gate reads the arms (`capi_abi_baseline_gate.arms`), and once more after one that turns
-          on every switch their text names: a declaration no arm ships yet is held too. Only the
+          on every switch their text names: a declaration no arm holds yet is held too. Only the
           lines of the extension headers are read, not the system headers they include. The
           markers the declarations carry (`ZEXT_API`, `ZEXT_CALL`) are defined in `zext/api.h`
           alone, and the preprocessor reads them from there as a Linux build does.
@@ -184,9 +184,9 @@ def own_text(preprocessed: str, directory: pathlib.Path) -> str:
 
 
 def arm_configurations() -> tuple[dict[str, str], list[str]]:
-    """The config.h of every arm a package ships, as the ABI gate reads the arms
+    """The config.h of every arm a package holds, as the ABI gate reads the arms
     (`capi_abi_baseline_gate.arms`), one per distinct text, labelled by the first arm and target
-    that ships it; and findings."""
+    that holds it; and findings."""
     import capi_abi_baseline_gate as abi  # here, not above: it imports this module
 
     try:
@@ -272,7 +272,7 @@ def cmd_check() -> int:
     by_arm = [read[label] for label in arms]
     print(f"  drop-in-header: {DROP_IN.name} declares only zenoh-pico's functions at the pin; "
           f"{EXT.name} declares only {EXT_PREFIX}*: {min(by_arm)} to {max(by_arm)} function(s) after "
-          f"the {len(by_arm)} distinct config.h the arms ship, {read[EVERY_SWITCH_ON]} with every switch on")
+          f"the {len(by_arm)} distinct config.h the arms hold, {read[EVERY_SWITCH_ON]} with every switch on")
     return 0
 
 
@@ -379,8 +379,8 @@ def cmd_selftest() -> int:
         expect("each reading counts the functions it reads: the arm's one, every switch's two",
                check(pico, drop_in, ext, arm)[1] == {"the fixture arm": 1, EVERY_SWITCH_ON: 2})
         expect("a declaration without the prefix under a guard an arm turns on is found after that arm's config.h",
-               findings(clean, {**arm, "the arm that ships it": "#define ZEXT_FEATURE_GUARDED 1\n"})
-               == ["zext.h declares wz_guarded, which is not zext_* (after the arm that ships it)"])
+               findings(clean, {**arm, "the arm that holds it": "#define ZEXT_FEATURE_GUARDED 1\n"})
+               == ["zext.h declares wz_guarded, which is not zext_* (after the arm that holds it)"])
         expect("no arm's config.h is a finding, not a pass",
                any("no arm's config.h" in f for f in findings(clean, {})))
         ext.write_text("#include <time.h>\nint zext_watch(void);\n", encoding="utf-8")

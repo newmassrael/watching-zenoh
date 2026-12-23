@@ -7,11 +7,11 @@
 //! `std`, which brings its own.
 //!
 //! The library is without `std` in every build that does not unwind, which is every profile it
-//! ships with (`capi-nostd`, `capi-small`: `panic = "abort"`). A stable toolchain builds no
+//! is packaged with (`capi-nostd`, `capi-small`: `panic = "abort"`). A stable toolchain builds no
 //! unwinding artifact without `std` (its personality routine is a lang item only a nightly one
 //! defines), so under a profile that unwinds (`dev`, `test`, `release`, `ship`: the workspace's
 //! own build and lint of this crate) it links `std`, whose allocator, panic handler and
-//! personality routine stand in for the macro's, and the ABI crate's code is compiled as it ships.
+//! personality routine stand in for the macro's, and the ABI crate's code is compiled as packaged.
 
 #![cfg_attr(panic = "abort", no_std)]
 

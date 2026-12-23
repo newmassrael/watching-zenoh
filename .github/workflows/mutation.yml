@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        description: "A commit to judge instead of the branch's head (a landing candidate); empty judges the head"
         type: string
         default: ""
       change:

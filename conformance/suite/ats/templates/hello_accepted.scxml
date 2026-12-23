@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A hello-reply of the lower tester's version that refuses nothing: the upper tester takes
+  commands from here on.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="hello_accepted"
+       sce:type="record:TmpUpper">
+  <sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="TmpUpper"/>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="hello_reply">
+      <sce:record-match>
+        <sce:specific field="tmp_version" value="2"/>
+        <sce:any-value field="implementation"/>
+        <sce:any-value-or-none field="abi"/>
+        <sce:any-value-or-none field="statement_digest"/>
+        <sce:any-value-or-none field="pics"/>
+        <sce:omit field="refusal"/>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

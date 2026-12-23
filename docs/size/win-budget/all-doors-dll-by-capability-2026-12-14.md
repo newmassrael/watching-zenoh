@@ -1,6 +1,6 @@
-# The release DLL by capability, and the steps that take it back, 2026-12-14
+# The all-doors DLL by capability, and the steps that take it back, 2026-12-14
 
-The release DLL is `wz_capi_pico` for x64 Windows as `configs/profiles/host-peer-ext-admin.conf`
+The all-doors DLL is `wz_capi_pico` for x64 Windows as `configs/profiles/host-peer-ext-admin.conf`
 builds it (`scripts/lib/ship_image.py`). It was linked with every capability and again with one
 capability off at a time, at one tree whose code section is 1,767,921 bytes, and the two symbol
 tables of each pair were compared body by body. What a capability costs is the difference of the
@@ -23,9 +23,9 @@ overlap and do not add up.
 Two steps both reach 768 of the bytes, so the aims do not add up either. They are read off
 the symbols: the bytes of the bodies a step deletes or makes one of, less what the one body it
 leaves holds. They were read in the form where the session's faces share one send lock; the
-release has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name.
+package has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name.
 cap-E was aimed for sending without the promises, which that form does not allow (section 2). It
-took 812 bytes of the release DLL's image on the tree it landed on. cap-C and cap-F were measured
+took 812 bytes of the all-doors DLL's image on the tree it landed on. cap-C and cap-F were measured
 together and not apart: 8,140 bytes of the image, 8,336 less of code and 196 more of constants,
 with the memory unmoved. cap-G's row was read later, on a tree whose code section is 1,699,041 bytes
 with both its capabilities on and 1,692,417 with both off. It took 3,468 bytes of the image, 3,440

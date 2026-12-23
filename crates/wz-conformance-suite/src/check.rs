@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::selection::{is_item_id, Selection};
 use crate::{
-    AnswerFile, AnswerKind, Aspect, Catalogue, Class, Layer, PixitKind, Requirement, Suite,
-    ANSWERS_FORMAT, FORMAT_VERSION, PICS_FORMAT, PIXIT_FORMAT, REQUIREMENTS_FORMAT,
+    AnswerFile, AnswerKind, Aspect, Catalogue, CitedAnswers, Class, Layer, PicsItem, PixitKind,
+    Requirement, Suite, ANSWERS_FORMAT, CITED_ANSWERS_FORMAT, FORMAT_VERSION, PICS_FORMAT,
+    PIXIT_FORMAT, REQUIREMENTS_FORMAT,
 };
 
 /// The top-level directories of the pinned upstream checkout, the ones a base requirement's
@@ -45,17 +46,42 @@ const ANSWERED_ABIS: &[&str] = &["pico", "c"];
 /// The longest needle the upstream citation gate admits.
 const NEEDLE_MAX: usize = 200;
 
-/// The path of a source written as an anchor, `` `<path>` @ `<needle>` ``, or `None` when the
-/// source is not of that form.
-fn anchored_path(source: &str) -> Option<&str> {
+/// The zenoh-pico submodule, whose sources an answer of zenoh-pico cites, and the kinds of its
+/// files the upstream citation gate resolves at the commit the tree records.
+const PICO_ROOT: &str = "vendor/zenoh-pico/";
+const PICO_KINDS: &[&str] = &[".c", ".h", ".h.in", ".cmake"];
+
+/// The path and the needle of a source written as an anchor, `` `<path>` @ `<needle>` ``, or
+/// `None` when the source is not of that form.
+fn anchor(source: &str) -> Option<(&str, &str)> {
     let (path, rest) = source.strip_prefix('`')?.split_once("` @ `")?;
     let needle = rest.strip_suffix('`')?;
-    let well_formed = path.ends_with(".rs")
-        && !path.contains('`')
+    let well_formed = !path.contains('`')
         && !needle.is_empty()
         && needle.len() <= NEEDLE_MAX
         && !needle.contains(['`', '\n']);
-    well_formed.then_some(path)
+    well_formed.then_some((path, needle))
+}
+
+/// The path of a source written as an anchor to a Rust file, or `None` when the source is not
+/// of that form.
+fn anchored_path(source: &str) -> Option<&str> {
+    anchor(source)
+        .map(|(path, _)| path)
+        .filter(|path| path.ends_with(".rs"))
+}
+
+/// Whether `cite` is an anchor the upstream citation gate resolves: to a Rust file of the
+/// pinned upstream, or to a source of the zenoh-pico submodule.
+fn resolvable_cite(cite: &str) -> bool {
+    anchor(cite).is_some_and(|(path, _)| {
+        let pico = path.strip_prefix(PICO_ROOT).is_some_and(|rest| {
+            PICO_KINDS
+                .iter()
+                .any(|kind| rest.len() > kind.len() && rest.ends_with(kind))
+        });
+        pico || (path.ends_with(".rs") && is_upstream(path))
+    })
 }
 
 fn is_upstream(path: &str) -> bool {
@@ -524,21 +550,14 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
                     } else {
                         row.map.get(value)
                     };
-                    let admitted = word.is_some_and(|w| match item.answer {
-                        AnswerKind::Support => w == "yes" || w == "no",
-                        AnswerKind::Value => item.admits(w),
-                    });
+                    let admitted = word.is_some_and(|w| item.takes(w));
                     if !admitted {
                         out.push(format!(
                             "{at}: {fact} = {value} gives no answer the item admits"
                         ));
                     }
                     for (from, to) in &row.map {
-                        let fits = match item.answer {
-                            AnswerKind::Support => to == "yes" || to == "no",
-                            AnswerKind::Value => item.admits(to),
-                        };
-                        if !fits {
+                        if !item.takes(to) {
                             out.push(format!(
                                 "{at}: maps {from} to {to:?}, which the item does not admit"
                             ));
@@ -547,24 +566,12 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
                 }
             }
         }
-        if let Some(pixit) = &row.pixit {
-            match suite.pixit.items.iter().find(|p| p.id == *pixit) {
-                None => out.push(format!("{at}: {pixit} is no PIXIT item")),
-                Some(p) => {
-                    let fits = match item.answer {
-                        AnswerKind::Value => p.answer == PixitKind::Integer,
-                        AnswerKind::Support => {
-                            p.answer == PixitKind::Choice
-                                && p.values.iter().all(|v| v == "yes" || v == "no")
-                        }
-                    };
-                    if !fits {
-                        out.push(format!(
-                            "{at}: {pixit} does not answer in the item's kind (an integer for a value, yes or no for a support item)"
-                        ));
-                    }
-                }
-            }
+        if let Some(problem) = row
+            .pixit
+            .as_deref()
+            .and_then(|pixit| pixit_problem(suite, item, pixit))
+        {
+            out.push(format!("{at}: {problem}"));
         }
         if let Some(cap) = &row.capability {
             match catalogue.capabilities.get(cap) {
@@ -619,11 +626,7 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
             }
         }
         if let Some(fixed) = &row.fixed {
-            let admitted = match item.answer {
-                AnswerKind::Support => fixed == "yes" || fixed == "no",
-                AnswerKind::Value => item.admits(fixed),
-            };
-            if !admitted {
+            if !item.takes(fixed) {
                 out.push(format!(
                     "{at}: the fixed answer {fixed:?} is not one the item admits"
                 ));
@@ -648,6 +651,96 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
                 0 => out.push(format!("answers {abi} {}: no row answers it", item.id)),
                 n => out.push(format!("answers {abi} {}: {n} rows answer it", item.id)),
             }
+        }
+    }
+    out
+}
+
+/// What is wrong with answering `item` from the PIXIT item `pixit`: it is no PIXIT item, or it
+/// does not answer in the item's kind.
+fn pixit_problem(suite: &Suite, item: &PicsItem, pixit: &str) -> Option<String> {
+    let Some(p) = suite.pixit.items.iter().find(|p| p.id == pixit) else {
+        return Some(format!("{pixit} is no PIXIT item"));
+    };
+    let fits = match item.answer {
+        AnswerKind::Value => p.answer == PixitKind::Integer,
+        AnswerKind::Support => {
+            p.answer == PixitKind::Choice && p.values.iter().all(|v| v == "yes" || v == "no")
+        }
+    };
+    (!fits).then(|| {
+        format!(
+            "{pixit} does not answer in the item's kind (an integer for a value, yes or no for a support item)"
+        )
+    })
+}
+
+/// Every violation of a cited answer file against the PICS proforma: each item of the proforma
+/// is answered exactly once, by an answer the item takes or, for a value the implementation
+/// reads from its configuration, by a PIXIT item of the item's kind with a default the item
+/// takes; and each answer says why and cites the upstream sources that show it, each an anchor
+/// the upstream citation gate resolves.
+pub fn check_cited_answers(suite: &Suite, answers: &CitedAnswers) -> Vec<String> {
+    let mut out = Vec::new();
+    let name = answers.implementation.as_str();
+    if answers.format != CITED_ANSWERS_FORMAT || answers.format_version != FORMAT_VERSION {
+        out.push(format!(
+            "{name}: format {} version {}, not {CITED_ANSWERS_FORMAT} version {FORMAT_VERSION}",
+            answers.format, answers.format_version
+        ));
+    }
+    if name.trim().is_empty() || answers.version.trim().is_empty() {
+        out.push(format!(
+            "{name}: names no implementation or no release of it"
+        ));
+    }
+    let mut answered: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in &answers.answers {
+        let at = format!("{name} {}", row.item);
+        *answered.entry(row.item.as_str()).or_default() += 1;
+        let Some(item) = suite.pics_item(&row.item) else {
+            out.push(format!("{at}: {} is no PICS item", row.item));
+            continue;
+        };
+        match (&row.answer, &row.pixit, &row.default) {
+            (Some(answer), None, None) => {
+                if !item.takes(answer) {
+                    out.push(format!("{at}: {answer:?} is not an answer the item takes"));
+                }
+            }
+            (None, Some(pixit), Some(default)) => {
+                if let Some(problem) = pixit_problem(suite, item, pixit) {
+                    out.push(format!("{at}: {problem}"));
+                }
+                if !item.takes(default) {
+                    out.push(format!(
+                        "{at}: the default {default:?} is not an answer the item takes"
+                    ));
+                }
+            }
+            _ => out.push(format!(
+                "{at}: answers by `answer` alone, or by `pixit` with its `default`"
+            )),
+        }
+        if row.why.trim().is_empty() {
+            out.push(format!("{at}: says nothing of why"));
+        }
+        if row.cites.is_empty() {
+            out.push(format!("{at}: cites nothing"));
+        }
+        for cite in &row.cites {
+            if !resolvable_cite(cite) {
+                out.push(format!(
+                    "{at}: {cite:?} is not an anchor `<path>` @ `<needle>` to a Rust file of the pinned upstream or to a source under {PICO_ROOT}"
+                ));
+            }
+        }
+    }
+    for item in &suite.pics.items {
+        match answered.get(item.id.as_str()).copied().unwrap_or(0) {
+            1 => {}
+            0 => out.push(format!("{name} {}: no row answers it", item.id)),
+            n => out.push(format!("{name} {}: {n} rows answer it", item.id)),
         }
     }
     out
@@ -771,6 +864,199 @@ distinct_from = "X-A"
         let catalogue = Catalogue::committed().unwrap();
         let found = check_answers(&suite, &answers, &catalogue);
         assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn the_committed_cited_answers_hold() {
+        let suite = Suite::committed().unwrap();
+        for (name, answers) in CitedAnswers::committed().unwrap() {
+            let found = check_cited_answers(&suite, &answers);
+            assert!(found.is_empty(), "{name}: {found:#?}");
+        }
+    }
+
+    const CITED_FIXTURE: &str = r#"
+format = "wz-conformance-pics-cited-answers"
+format_version = 1
+implementation = "fixture"
+version = "1.10.2"
+
+[[answer]]
+item = "T-ONE"
+answer = "yes"
+cites = ['`commons/zenoh-protocol/src/lib.rs` @ `pub const VERSION: u8 = 0x09;`']
+why = "The fixture says so."
+
+[[answer]]
+item = "T-VAL"
+answer = "9"
+cites = ['`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_PROTO_VERSION 0x09`']
+why = "The fixture says so."
+"#;
+
+    /// The PIXIT fixture with an integer item, which answers a value item.
+    fn pixit_with_integer() -> String {
+        format!("{PIXIT_FIXTURE}\n[[item]]\nid = \"X-N\"\nquestion = \"Which?\"\nanswer = \"integer\"\n")
+    }
+
+    fn cited_violations(answers: &str) -> Vec<String> {
+        let suite = Suite::parse(
+            &[("fixture.toml", REQUIREMENTS)],
+            PICS_FIXTURE,
+            &pixit_with_integer(),
+        )
+        .expect("the fixture reads");
+        check_cited_answers(
+            &suite,
+            &CitedAnswers::parse("fixture", answers).expect("the answers read"),
+        )
+    }
+
+    #[test]
+    fn the_cited_fixture_holds() {
+        let found = cited_violations(CITED_FIXTURE);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn a_cited_answer_the_item_does_not_take_is_refused() {
+        let found = cited_violations(&edit(
+            CITED_FIXTURE,
+            "answer = \"yes\"",
+            "answer = \"maybe\"",
+        ));
+        refused(
+            &found,
+            "fixture T-ONE: \"maybe\" is not an answer the item takes",
+        );
+        let found = cited_violations(&edit(CITED_FIXTURE, "answer = \"9\"", "answer = \"8\""));
+        refused(
+            &found,
+            "fixture T-VAL: \"8\" is not an answer the item takes",
+        );
+    }
+
+    #[test]
+    fn a_configured_answer_names_a_pixit_item_of_the_items_kind_and_a_default_it_takes() {
+        let configured = |pixit: &str, default: &str| {
+            cited_violations(&edit(
+                CITED_FIXTURE,
+                "answer = \"9\"",
+                &format!("pixit = \"{pixit}\"\ndefault = \"{default}\""),
+            ))
+        };
+        assert!(configured("X-N", "9").is_empty());
+        refused(
+            &configured("X-A", "9"),
+            "fixture T-VAL: X-A does not answer in the item's kind",
+        );
+        refused(
+            &configured("X-NONE", "9"),
+            "fixture T-VAL: X-NONE is no PIXIT item",
+        );
+        refused(
+            &configured("X-N", "8"),
+            "the default \"8\" is not an answer the item takes",
+        );
+    }
+
+    #[test]
+    fn a_cited_answer_in_two_ways_or_in_none_is_refused() {
+        let both = edit(
+            CITED_FIXTURE,
+            "answer = \"9\"",
+            "answer = \"9\"\npixit = \"X-N\"",
+        );
+        refused(
+            &cited_violations(&both),
+            "fixture T-VAL: answers by `answer` alone",
+        );
+        let lone_default = edit(CITED_FIXTURE, "answer = \"9\"", "default = \"9\"");
+        refused(
+            &cited_violations(&lone_default),
+            "fixture T-VAL: answers by `answer` alone",
+        );
+    }
+
+    #[test]
+    fn an_item_answered_twice_or_never_or_unknown_is_refused() {
+        let (first, second) = CITED_FIXTURE.split_at(CITED_FIXTURE.rfind("[[answer]]").unwrap());
+        refused(&cited_violations(first), "fixture T-VAL: no row answers it");
+        let twice = format!("{CITED_FIXTURE}\n{second}");
+        refused(&cited_violations(&twice), "fixture T-VAL: 2 rows answer it");
+        let unknown = edit(CITED_FIXTURE, "item = \"T-VAL\"", "item = \"T-NONE\"");
+        let found = cited_violations(&unknown);
+        refused(&found, "fixture T-NONE: T-NONE is no PICS item");
+        refused(&found, "fixture T-VAL: no row answers it");
+    }
+
+    #[test]
+    fn a_cited_answer_says_why_and_cites_what_the_gate_resolves() {
+        let silent = edit(
+            CITED_FIXTURE,
+            "why = \"The fixture says so.\"",
+            "why = \" \"",
+        );
+        refused(
+            &cited_violations(&silent),
+            "fixture T-ONE: says nothing of why",
+        );
+        let none = format!(
+            "{}cites = []\n{}",
+            &CITED_FIXTURE[..CITED_FIXTURE.find("cites = ['").unwrap()],
+            &CITED_FIXTURE[CITED_FIXTURE.find("why = ").unwrap()..]
+        );
+        refused(&cited_violations(&none), "fixture T-ONE: cites nothing");
+        let plain = edit(
+            CITED_FIXTURE,
+            "['`commons/zenoh-protocol/src/lib.rs` @ `pub const VERSION: u8 = 0x09;`']",
+            "['the protocol definition']",
+        );
+        refused(
+            &cited_violations(&plain),
+            "fixture T-ONE: \"the protocol definition\" is not an anchor",
+        );
+    }
+
+    #[test]
+    fn a_cited_file_of_another_format_is_refused() {
+        let found = cited_violations(&edit(
+            CITED_FIXTURE,
+            "format = \"wz-conformance-pics-cited-answers\"",
+            "format = \"wz-conformance-pics-answers\"",
+        ));
+        refused(&found, "not wz-conformance-pics-cited-answers version 1");
+    }
+
+    /// A path written in pieces, so that this file states no citation of it.
+    fn path(root: &str, parts: &[&str]) -> String {
+        format!("{root}/{}", parts.join("/"))
+    }
+
+    #[test]
+    fn a_cite_resolves_to_a_rust_file_of_the_pin_or_a_pico_source() {
+        let cite = |path: String| format!("`{path}` @ `x`");
+        let pico = PICO_ROOT.trim_end_matches('/');
+        for good in [
+            path("commons", &["zenoh-protocol", "src", "lib.rs"]),
+            path(pico, &["src", "net", "session.c"]),
+            path(pico, &["include", "zenoh-pico", "config.h"]),
+            path(pico, &["include", "zenoh-pico", "config.h.in"]),
+            path(pico, &["cmake", "feature_config.cmake"]),
+        ] {
+            assert!(resolvable_cite(&cite(good.clone())), "{good}");
+        }
+        for bad in [
+            path("crates", &["wz", "src", "lib.rs"]),
+            path("commons", &["zenoh-protocol", "Cargo.toml"]),
+            path(pico, &["README.md"]),
+            path(pico, &["src", "lib.rs"]),
+            path(pico, &[".cmake"]),
+        ] {
+            assert!(!resolvable_cite(&cite(bad.clone())), "{bad}");
+        }
+        let empty_needle = cite(path(pico, &["src", "net", "session.c"])).replace("`x`", "``");
+        assert!(!resolvable_cite(&empty_needle));
     }
 
     #[test]

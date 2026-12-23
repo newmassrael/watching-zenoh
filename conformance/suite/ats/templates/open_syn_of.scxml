@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of one OpenSyn (A clear, which the view holds as a cookie) that carries back the cookie
+  of send_init_ack byte for byte, with T `in_s` and the lease `lease` (B-OPEN-1, B-OPEN-4).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="open_syn_of"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="in_s" sce:type="bool" sce:direction="in"/>
+    <data id="lease" sce:type="uint64" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="open">
+            <sce:record-match>
+              <sce:specific field="header_t" param="in_s"/>
+              <sce:specific field="lease" param="lease"/>
+              <sce:any-value field="initial_sn"/>
+              <sce:specific field="cookie" value="c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf"/>
+              <sce:any-value-or-none field="extensions"/>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

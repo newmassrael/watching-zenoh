@@ -16,7 +16,7 @@ past the smaller, as the line itself is; so the stages of an arm add up to its l
 rule names is counted in the stage "unclassified", named, and not lost.
 
 Why exclusive costs and not callgrind's toggles or inclusive costs of a stage's entry function: the
-shipped wz library is built with fat LTO, and callgrind keeps the code of one symbol that came from
+packaged wz library is built with fat LTO, and callgrind keeps the code of one symbol that came from
 several source files as several function nodes of one name, with a call between them; a toggle on that
 name turns collection off and on again inside the stage, and the inclusive costs of the nodes overlap
 (read on the get of tree b950b95bef: four nodes of issue_get with inclusive costs adding to 6,544

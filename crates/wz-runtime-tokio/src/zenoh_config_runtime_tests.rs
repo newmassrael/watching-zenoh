@@ -13,7 +13,7 @@ use crate::zenoh_config::{
 // R2070 (open-debt item 487) — the second column of the reader's scheme catalogue names the
 // features of this runtime, the one that compiles each link backend in, so this crate's manifest
 // is the one to read: a feature renamed here would otherwise leave the defect message telling an
-// operator to enable a feature that no longer exists. The manifest is the shipped file, not a
+// operator to enable a feature that no longer exists. The manifest is the crate's own file, not a
 // fixture, so the assertion is about the crate rather than about a copy of it.
 #[test]
 fn every_scheme_names_a_cargo_feature_that_this_crate_actually_declares() {

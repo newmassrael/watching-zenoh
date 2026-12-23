@@ -8,7 +8,7 @@
 # binary drop-in. The sibling of `wz-capi-pico`, over the SAME engine
 # (`wz-capi-coop`) — two ABIs, one model.
 #
-# ## It ships NO header, deliberately
+# ## It carries NO header, deliberately
 #
 # `wz-capi-pico` R1 shipped its own header, so a program compiled against THAT
 # header was self-consistent and the exact layout match could be deferred. This

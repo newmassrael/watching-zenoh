@@ -76,7 +76,7 @@ configuration and in a build of the whole workspace, where another member turns 
 and fail for whoever builds the crate alone. A member that declares no feature builds the same
 with every feature on, and is planned once. A set may not be named `default`.
 
-THE SHIPPED LIBRARY. Each member whose library target is a `cdylib` or a `staticlib` (its
+THE PACKAGED LIBRARY. Each member whose library target is a `cdylib` or a `staticlib` (its
 manifest's `crate-type`, as cargo metadata lists it) is also clippied as the program that links it
 builds it: `-p <member> --lib` with its default features (`library`). A test or bench build
 compiles the member's dev-dependencies, and cargo unifies the features those ask of a dependency
@@ -195,7 +195,7 @@ fn workspace_packages(corpus: &Corpus) -> Result<Vec<J>, Stop> {
 /// names any, with every target.
 pub const DEFAULT_LABEL: &str = "default";
 
-/// The label of a shipped library's configuration: its library target alone, default features.
+/// The label of a packaged library's configuration: its library target alone, default features.
 pub const LIBRARY_LABEL: &str = "library";
 
 /// The crate types of a library a program outside the workspace links, built by `-p` alone.
@@ -617,11 +617,11 @@ pub fn selftest_checks(costs_text: &str) -> Result<(), String> {
                 ("archive", LIBRARY_LABEL),
                 ("linked", "all")
             ],
-        "a shipped library is not clippied alone, or another one is: {libraries:?}"
+        "a packaged library is not clippied alone, or another one is: {libraries:?}"
     );
     ensure!(
         libraries[1].2 == ["--lib"],
-        "the shipped library is not its library target with the default features: {libraries:?}"
+        "the packaged library is not its library target with the default features: {libraries:?}"
     );
     let consumer = |shapes: J| {
         dict(vec![

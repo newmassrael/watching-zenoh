@@ -156,7 +156,7 @@ pub enum ReconnectError {
 /// re-enters `_z_open` against the RETAINED CONFIG
 /// (`vendor/zenoh-pico/src/net/session.c`), so what survives a link loss is the
 /// PLAN, not the address the plan last resolved to. That distinction is the
-/// whole of this trait, and it is exactly where the two shipped implementations
+/// whole of this trait, and it is exactly where the two in-tree implementations
 /// part:
 ///
 /// * [`ConfiguredEndpoint`] — the `--connect` case. pico's `len > 0` branch

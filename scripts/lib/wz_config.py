@@ -4255,9 +4255,9 @@ ZEXT_LIMIT_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(ZEXT_LIMIT_[A-Z0-9_]+)\b",
 ZEXT_LIMIT_TOKEN_RE = re.compile(r"\bZEXT_LIMIT_[A-Z0-9_]*[A-Z0-9]\b")
 
 #: wz's test hooks, the doors of `crates/wz-capi-core/include/zext_testing.h` (rule H4 of
-#: docs/design/zext-conventions.md): every capability of a test door implies it, and no release has it.
+#: docs/design/zext-conventions.md): every capability of a test door implies it, and no package has it.
 TEST_DOORS = "testing-doors"
-#: The profiles of the libraries a release ships and of their like-for-like twins
+#: The profiles of the package's libraries and of their like-for-like twins
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
                          "host-peer-admin-st")
@@ -4273,7 +4273,7 @@ SECURE_LINK_CAPABILITY = "tls-empty-roots-refused"
 
 def holds_pico_own_policies(name: str, features: list[str]) -> bool:
     """Whether the pico library of the profile `name`, built with `features`, runs every policy
-    it carries at zenoh-pico's own value (`pico_own_policy_findings`): a library a release ships
+    it carries at zenoh-pico's own value (`pico_own_policy_findings`): a packaged library
     or its twin (`RELEASE_PICO_PROFILES`), and every library that carries TLS
     (`SECURE_LINK_CAPABILITY`), whose secure link keeps the safe side zenoh-pico's preset takes."""
     return name in RELEASE_PICO_PROFILES or SECURE_LINK_CAPABILITY in features
@@ -4298,9 +4298,9 @@ def pico_own_policy_findings(decl: dict, kconf, features: list[str]) -> list[str
 
 
 def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str]:
-    """What would put a test door into a release: `TEST_DOORS` not declared, a capability that
+    """What would put a test door into a package: `TEST_DOORS` not declared, a capability that
     reaches it (it among them) on in a build that names nothing or in an original's default build,
-    which a profile's `# base:` starts from, and a release profile (`profiles`, its name to its
+    which a profile's `# base:` starts from, and a host profile (`profiles`, its name to its
     text) that turns one of them on. A capability reaches it when it is in what that one implies."""
     caps = decl["caps"]
     if TEST_DOORS not in caps:
@@ -4317,29 +4317,29 @@ def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str
         for line in text.splitlines():
             match = CONFIG_RE.match(line)
             if match and match.group(1) in symbols:
-                out.append(f"release profile {name} turns on `{symbols[match.group(1)]}`, which "
-                           f"reaches `{TEST_DOORS}`: a test door is in no release")
+                out.append(f"host profile {name} turns on `{symbols[match.group(1)]}`, which "
+                           f"reaches `{TEST_DOORS}`: a test door is in no package")
     return out
 
 
 #: The pico features of a library with `std`: `host-std`, the opt-in that makes the host's library
 #: one, and what is built only beside it (the `quic/` link, whose connections are quinn's over the
-#: host's sockets in `wz-link-quic`). No library a release ships carries one, as the cooperative
-#: library of a release is one without `std` (docs/size/win-budget/std-heap.md, S1).
+#: host's sockets in `wz-link-quic`). No packaged library carries one, as the cooperative
+#: library of the package is one without `std` (docs/size/win-budget/std-heap.md, S1).
 STD_ONLY_PICO_FEATURES = ("host-std", "transport-link-quic")
 
 
 def release_std_only_findings(features: dict[str, list[str]], table: dict) -> list[str]:
-    """What would put a feature of `STD_ONLY_PICO_FEATURES` into a release: one the crate's feature
-    table (`table`) does not have, so the guard names nothing, and a release profile (`features`,
+    """What would put a feature of `STD_ONLY_PICO_FEATURES` into a package: one the crate's feature
+    table (`table`) does not have, so the guard names nothing, and a host profile (`features`,
     its name to the pico features its configuration resolves to) whose build turns one on, named
     or reached through another feature (`enabled_features`)."""
-    out = [f"`{feat}` is no feature of wz-capi-pico: the guard of the release libraries names a "
+    out = [f"`{feat}` is no feature of wz-capi-pico: the guard of the package libraries names a "
            "feature the crate does not have" for feat in STD_ONLY_PICO_FEATURES if feat not in table]
     for name, feats in sorted(features.items()):
         on = enabled_features(table, feats)
-        out += [f"release profile {name} builds the pico library with `{feat}`, whose code links "
-                "`std`: a release library has none, so the feature is a host build's opt-in"
+        out += [f"host profile {name} builds the pico library with `{feat}`, whose code links "
+                "`std`: a package library has none, so the feature is a host build's opt-in"
                 for feat in STD_ONLY_PICO_FEATURES if feat in on]
     return out
 
@@ -5027,7 +5027,7 @@ def features_turned_on(crate: str, start: list[str],
 
 
 #: The cases of the size lane (`capability_cost_gate.py`) whose pico images a session core built for
-#: a zenoh preset would move: the release client's form and the crate's default build.
+#: a zenoh preset would move: the nostd client's form and the crate's default build.
 SIZE_LANE_PICO_CASES = ("pico-client-coop-nostd", "pico-default")
 
 
@@ -5194,15 +5194,15 @@ def build_cargo_args(engine: str, asked: list[str], table: dict) -> str:
 # -- the engine a host bench measures -------------------------------------------------------------------
 #
 # The host benches (`scripts/pico-compare.sh`, `scripts/host-bench/perf_matrix.py`) build arm W, the wz
-# library of the pico API, on the engine the package for a host ships on unless told another: a table
-# filled from a build of the other engine says nothing of what ships. These are the one place a bench
+# library of the pico API, on the engine the package for a host is built on unless told another: a table
+# filled from a build of the other engine says nothing of what is packaged. These are the one place a bench
 # learns it from.
 
 #: The profile the pico C ABI package for a host is built from (`pico_windows_package.py`).
 PACKAGE_PICO_PROFILE = PROFILES / "host-peer-ext-admin.conf"
 #: The engines a pico build runs its sessions on, by the names a bench and a statement use: the
 #: cooperative one alone. A bench records the engine it measured, so a run of another engine read
-#: back from an older table is told apart from what ships.
+#: back from an older table is told apart from what is packaged.
 PICO_ENGINES = ("coop",)
 #: The standard library the pico library a bench builds links, which its engine decides: the cooperative
 #: engine's library on a host is built without `std` (`os-host`, the `capi-nostd` profile;
@@ -5794,7 +5794,7 @@ def image_forms_declared() -> tuple[ImageForm, ...]:
     pico = pico_windows_package.CRATE
     return (
         ImageForm("pico-client-coop-nostd", pico,
-                  "The release's client library without `std`, on zenoh-pico's single-threaded arm.",
+                  "The package's client library without `std`, on zenoh-pico's single-threaded arm.",
                   features=("os-host", "link-udp", "link-tcp", "single-thread"),
                   image=capi_library_build.HOST_IMAGE),
         ImageForm("pico-default", pico, "The library of the crate's default, zenoh-pico's own default build.",
@@ -7319,7 +7319,7 @@ def emit_config_schema(decl: dict) -> str:
     }
     doc = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        # Shipped in the library's package, so its prose names no file of this repository and
+        # Carried in the library's package, so its prose names no file of this repository and
         # not the implementation: the generated banner of the repository's other outputs is not it.
         "$comment": ("Generated from the build's declaration of its policies and limits. Do not "
                      "edit: the generator's check fails when this file is stale."),
@@ -10770,8 +10770,8 @@ STATEMENT_FORMAT = "conformance-statement"
 # 3 (2026-11-14): `engine` and `platform` joined the identity; a version-2 digest could not tell
 # a pico build on the tokio engine from one on the cooperative engine, or a host library from a
 # Zephyr one, when their capabilities were the same, and those builds run differently.
-# 4 (2026-12-04): the format took a neutral name, since a consumer's package ships the statement and
-# no shipped file names the core; a version-3 statement's format word was the core's.
+# 4 (2026-12-04): the format took a neutral name, since a package carries the statement and
+# no packaged file names the core; a version-3 statement's format word was the core's.
 STATEMENT_FORMAT_VERSION = 4
 
 # The features that build a library for a platform other than a host, each with the platform's
@@ -11100,7 +11100,7 @@ def cmd_check_presets() -> int:
         return 1
     decl = load_decl()
     bad = 0
-    # The pico features each release profile resolves to, for the guard of what a release carries.
+    # The pico features each host profile resolves to, for the guard of what a package carries.
     released: dict[str, list[str]] = {}
     for profile in profiles:
         try:
@@ -11343,7 +11343,7 @@ def cmd_check() -> int:
     findings += check_wz_feature_uses(decl, c_headers)
     findings += check_wz_limit_uses(decl, c_headers)
     release_profiles = {name: PROFILES / f"{name}.conf" for name in RELEASE_PICO_PROFILES}
-    findings += [f"{path.relative_to(ROOT)}, a release profile, is missing"
+    findings += [f"{path.relative_to(ROOT)}, a host profile, is missing"
                  for path in release_profiles.values() if not path.is_file()]
     findings += release_test_door_findings(
         decl, {name: path.read_text(encoding="utf-8")
@@ -12071,15 +12071,15 @@ def cmd_selftest() -> int:
     expect("a core whose ranges are summed in another order is told apart",
            len(link_slot_source_problems(LINK_SLOT_SOURCE.read_text(encoding="utf-8")
                                          .replace("caps::MAX_STATIC_CONNECT);", "caps::MAX_ADMIN_LOCATORS);", 1))) == 1)
-    # The test doors stay out of every release: a release profile that turns on the test capability,
+    # The test doors stay out of every package: a host profile that turns on the test capability,
     # or one that reaches it, is refused, as is a reaching capability on by default or in an
     # original's build, and a declaration without the test capability.
     test_kconfig = decl["caps"][TEST_DOORS]["kconfig"]
     hold_kconfig = decl["caps"]["transmit-hold"]["kconfig"]
-    expect("a release profile of every capability but the test doors passes",
+    expect("a host profile of every capability but the test doors passes",
            release_test_door_findings(decl, {"r": "CONFIG_WZ_CAP_PEER=y\n"
                                                   f"# CONFIG_{test_kconfig} is not set\n"}) == [])
-    expect("a release profile that turns on the test doors, or a door that implies them, is refused",
+    expect("a host profile that turns on the test doors, or a door that implies them, is refused",
            len(release_test_door_findings(decl, {"r": f"CONFIG_{test_kconfig}=y\n"})) == 1
            and "transmit-hold" in " ".join(release_test_door_findings(
                decl, {"r": f"CONFIG_{hold_kconfig}=y\n"})))
@@ -12093,22 +12093,22 @@ def cmd_selftest() -> int:
     expect("a declaration without the test doors is refused",
            "not declared" in " ".join(release_test_door_findings(
                dict(decl, caps={k: v for k, v in decl["caps"].items() if k != TEST_DOORS}), {})))
-    # The links whose code links `std` stay out of every release: a release profile that names one,
+    # The links whose code links `std` stay out of every package: a host profile that names one,
     # or a feature that reaches one, is refused, as is a guard naming a feature the crate lost.
     std_table = {"default": ["a"], "a": [], "b": ["transport-link-quic"], "host-std": [],
                  "transport-link-quic": ["dep:wz-link-quic"]}
-    expect("a release profile of no std-only feature passes, and the guard names the crate's own",
+    expect("a host profile of no std-only feature passes, and the guard names the crate's own",
            release_std_only_findings({"r": ["a"]}, std_table) == []
            and release_std_only_findings({}, manifest_features(MANIFESTS["pico"])) == [])
-    expect("a release profile that names a std-only feature, or reaches one, is refused",
+    expect("a host profile that names a std-only feature, or reaches one, is refused",
            len(release_std_only_findings({"r": ["a", "transport-link-quic"]}, std_table)) == 1
            and len(release_std_only_findings({"r": ["host-std"]}, std_table)) == 1
-           and "release profile r" in " ".join(release_std_only_findings({"r": ["b"]}, std_table)))
+           and "host profile r" in " ".join(release_std_only_findings({"r": ["b"]}, std_table)))
     expect("a guard naming a feature the crate does not have is refused",
            "no feature" in " ".join(release_std_only_findings({}, {"default": []})))
     # A switch the port of a platform has not: the header rendered for that platform states it 0,
     # as zenoh-pico's own header there does (at 1 a program compiles the port's absent plane, as the
-    # Windows release's header once did with the TLS stream's Mbed TLS includes), states the
+    # Windows package's header once did with the TLS stream's Mbed TLS includes), states the
     # capability it names by its own macro, and reads back as the build; with no platform the
     # switch is the declaration's answer. A platform nobody declared is refused.
     absent_rows = [(row["switch"], row["anchor"].removeprefix(PICO_DROP_IN), platform)
@@ -12313,7 +12313,7 @@ def cmd_selftest() -> int:
            all(f"config {c['kconfig']}\n" in kconfig for c in caps.values()))
     # The manifest check must be able to fail: a manifest that loses an edge, or gains a feature.
     good = manifest_features(MANIFESTS["pico"])
-    expect("the shipped pico manifest passes", check_manifest(decl, "pico", good) == [])
+    expect("the committed pico manifest passes", check_manifest(decl, "pico", good) == [])
     # The cooperative list is the arm's with its engine named first, each feature once: the raw
     # Ethernet group and the multicast group it implies stay, and so does gossip.
     arm = features_for(decl, "pico", {"peer", "query", "raweth-transport", "gossip"})
@@ -12340,7 +12340,7 @@ def cmd_selftest() -> int:
             return str(exc)
         return ""
 
-    expect("the shipped table refuses none of the arm",
+    expect("the committed table refuses none of the arm",
            refusal("pico", arm) == "")
     expect("the cargo arguments of a list are the list's",
            cargo_args_of(["os-host", "peer"]) == "--no-default-features --features os-host,peer"
@@ -12368,7 +12368,7 @@ def cmd_selftest() -> int:
            crate_refused(["b", "a", "c"], {"b": [], "a": [], "c": []}, ["b"], tuple(told)) == ["a"]
            and crate_refused(["b", "c"], {"b": [], "c": []}, ["b"], tuple(told)) == []
            and crate_refused(["os-host", "a"], {"os-host": [], "a": []}, ["os-host"], tuple(told)) == [])
-    # The shipped crate: each feature alone on its engine, and what its source refuses there
+    # The committed crate: each feature alone on its engine, and what its source refuses there
     # (`link-tls` with no secure channel under it, and the TLS material policies with no TLS link).
     # Turned red by a refusal the generator misses or one it makes up.
     alone_coop = {f for f in good if f != "default"
@@ -12552,8 +12552,8 @@ def cmd_selftest() -> int:
                and preset_feature_list("coop", ["app-transport"], good, decl, preset).endswith(",app-transport")
                and "advanced" not in preset_feature_list("coop", [], good, decl, preset).split(","))
         # The zenoh-pico preset's tables take their memory on use, as zenoh-pico allocates; the
-        # release library and its like-for-like twin keep the open's (D12).
-        expect("zenoh-pico's preset takes its tables' memory on use and the release profiles at the open",
+        # all-doors library and its like-for-like twin keep the open's (D12).
+        expect("zenoh-pico's preset takes its tables' memory on use and the host profiles at the open",
                "tables-on-use" in on_preset
                and "tables-on-use" not in resolved_features(decl, "pico", resolve([PACKAGE_PICO_PROFILE]))
                and "tables-on-use" not in resolved_features(
@@ -12893,7 +12893,7 @@ def cmd_selftest() -> int:
     c_good = manifest_features(MANIFESTS["c"])
     fwd = dict(c_good)
     fwd["query"] = c_good["query"] + ["wz-capi-core?/query"]
-    expect("an ABI on the cooperative engine forwards nothing to the core: the shipped c manifest "
+    expect("an ABI on the cooperative engine forwards nothing to the core: the declared c manifest "
            "names no forward, and one that forwards a capability is a finding",
            check_manifest(decl, "c", c_good) == []
            and check_manifest(decl, "c", fwd)
@@ -13354,7 +13354,7 @@ def cmd_selftest() -> int:
         expect(f"the register of layers owed refuses a limit where it is {words!r}",
                any(words in p for p in validate_limit_layers({"limit": lims})))
     shipped_layers = {lim["id"]: limit_layers(lim) for lim in read_decl_toml(DECL.read_text())["limit"]}
-    expect("the shipped batches are held in two layers, the fragment ceiling is memory a peer sees "
+    expect("the batches are held in two layers, the fragment ceiling is memory a peer sees "
            "nothing of, and the lease a session's value",
            shipped_layers["PICO_UNICAST_BATCH_BYTES"] == LIMIT_LAYER_TWO
            and shipped_layers["PICO_MULTICAST_BATCH_BYTES"] == LIMIT_LAYER_TWO
@@ -16066,7 +16066,7 @@ Close early.
     expect("a pico row to a capability the pico ABI does not export is refused",
            row_refused(with_row.replace('abis = ["core", "pico"]', 'abis = ["core"]')
                        .replace('upstream_on = ["zenoh-pico"]\n', ""), "pico ABI does not export"))
-    expect("the shipped declaration judges every capability against exactly its originals",
+    expect("the committed declaration judges every capability against exactly its originals",
            all(upstream_default(c, f) is not None for c in caps.values()
                for f in upstream_families(c)))
     # A build that names nothing is its original's own default build (upstream_default_findings).
@@ -16492,8 +16492,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 feats = resolved_features(decl, "pico", kconf)
                 if holds_pico_own_policies(path.stem, feats):
                     holding[path.stem] = pico_own_policy_findings(decl, kconf, feats)
-            expect("every release library and every pico library that carries TLS runs each policy it "
-                   "carries at zenoh-pico's own value, and the release's build runs the TLS one at "
+            expect("every all-doors library and every pico library that carries TLS runs each policy it "
+                   "carries at zenoh-pico's own value, and the package build runs the TLS one at "
                    "its default, which its environment need not state as the build carries its code",
                    set(RELEASE_PICO_PROFILES) < set(holding)
                    and {"host-peer-ext", "host-peer-all", "host-peer-all-st"} <= set(holding)
@@ -16505,7 +16505,7 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             release_env = resolved_build(decl, "pico", release_kconf)[1]
             built_only = [(q, own_defaults(q)["zenoh"]) for q in decl["policies"]
                           if q["binding"] == BUILD_BINDING and "zenoh" in own_defaults(q)]
-            expect("the release's build runs each policy only the build decides at its default, "
+            expect("the package build runs each policy only the build decides at its default, "
                    "zenoh-pico's own value, with zenoh's left out, so it holds that value alone",
                    built_only != []
                    and all(f"{policy_allows_symbol(q, own)}=off" in release_env
@@ -16516,7 +16516,7 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=n\n"), "")
             unrefusing_kconf = resolve([unrefusing])
             expect("a library that carries TLS and takes a dial's empty roots for the public "
-                   "authorities is found, a release's or not",
+                   "authorities is found, a package's or not",
                    pico_own_policy_findings(decl, unrefusing_kconf, release_feats)
                    == ["policy tls-empty-roots-refused is off in this library and on in "
                        "zenoh-pico's own build"]
@@ -16817,7 +16817,7 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                                     f"`other-slot`, not {PACKAGE_SLOT_CRATE}"))
             expect("no registered profile names a package's crate: a package hands its own",
                    all(resolved_package_slot(resolve([path])) == "" for path in sorted(PROFILES.glob("*.conf"))))
-            expect("the release library names the session profiles of zenoh-pico's make build, and "
+            expect("the package library names the session profiles of zenoh-pico's make build, and "
                    "its like-for-like twin, built at the numbers its sessions open at, names none",
                    resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin.conf"])) == profiles_rel
                    and resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin-st.conf"]))
@@ -16893,7 +16893,7 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    queue_of(resolve([preset(d, "over.conf", wide
                                             + "CONFIG_WZ_LIMIT_APP_LINK_QUEUE_BYTES=70000\n",
                                             pico_head)])) == 70000)
-            expect("the release profile's bound is one batch of its widest and its length",
+            expect("the host profile's bound is one batch of its widest and its length",
                    queue_of(resolve([PACKAGE_PICO_PROFILE])) == 65537)
             # The emitted tree of the global sample, read by the interpreter: the default option
             # leaves the off capability off, and the option that implies it turns it on.

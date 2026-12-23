@@ -4,7 +4,7 @@
 //! `zext_capability_present`: whether the library a program runs on was built with a capability
 //! (rule D1 of `docs/design/zext-conventions.md`).
 //!
-//! A host program shipped once runs against libraries built with different features, so it asks
+//! A host program built once runs against libraries built with different features, so it asks
 //! by a capability's stable id (`ZEXT_CAP_*` of `zext/version.h`, declared in every build)
 //! before it calls a door of it, rather than finding the door missing. An image built for one
 //! deployment knows its build at compile time, so the MCU presets leave this capability out.

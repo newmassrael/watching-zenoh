@@ -98,7 +98,7 @@ on:
         type: boolean
         default: false
       sha:
-        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        description: "A commit to judge instead of the branch's head (a landing candidate); empty judges the head"
         type: string
         default: ""
 
@@ -2321,7 +2321,7 @@ jobs:
   capability-cost:
     name: capability cost of the C ABI builds (Layer C1cs, shard ${{ matrix.shard }}/2)
     needs: [plan, image]
-    # Nightly since 2026-12-07: the push's runner went to the release DLL (PUSH TIER).
+    # Nightly since 2026-12-07: the push's runner went to the all-doors DLL (PUSH TIER).
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capability-cost')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     container: ${{ needs.image.outputs.container }}
@@ -2416,8 +2416,8 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('capability-cost/C1tw/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1tw
 
-      - name: Layer C1uw — the release library's frames, read by a debugger from its debug file
-        # A probe library of the release form, packaged as the C library is, walked by GDB (the
+      - name: Layer C1uw — the packaged library's frames, read by a debugger from its debug file
+        # A probe library of the package form, packaged as the C library is, walked by GDB (the
         # apt list of this job): seconds, so each shard runs it, as each runs C1tw.
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('capability-cost/C1uw/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1uw
@@ -2433,7 +2433,7 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # Layer C1ls, in a job of its own: the four images a landing of main is judged by (the three pico
-  # cases of the cost gate and the release DLL of host-peer-ext-admin), read from this tree. The
+  # cases of the cost gate and the all-doors DLL of host-peer-ext-admin), read from this tree. The
   # fleet's postsubmit tier reads the lane's log at each landing and at its first parent and keeps
   # their difference (docs/design/size-per-landing.md); this job wires the lane into hosted CI
   # (unwired_lane_lint.py). Not a step of `capability-cost`: each of its two shards runs near its
@@ -2505,9 +2505,9 @@ jobs:
   # and a link without the C runtime that stopped resolving a symbol left every package row red for a
   # week while nothing a push ran asked. The build is `host-peer-all`, every extension of the pico ABI
   # on (configs/profiles/host-peer-all.conf), in both of zenoh-pico's threading arms (`host-peer-all`
-  # and `host-peer-all-st`), x64: the superset whatever subset a shipping repository turns on
+  # and `host-peer-all-st`), x64: the superset whatever subset a repository that pins wz turns on
   # (pico_windows_package.py --profile-file) is built from, so a push that breaks any extension's
-  # DLL is read on that push. The release profiles stay the Platform workflow's `package-windows`
+  # DLL is read on that push. The host profiles stay the Platform workflow's `package-windows`
   # and the release workflow's `windows-packages`. Each package is built and given its regression
   # test by the action those two run, so none of them builds a package differently, and uploaded
   # with its symbols, so a push's DLL can be fetched from its run; zenoh-pico's own programs then run

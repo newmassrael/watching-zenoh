@@ -383,7 +383,7 @@ one thread took it at its seat once a put (40,004), and a team took it at its se
 for the session's turn 11,800 and for a gathered wait 12,364. A test holds the first four below
 one in 16 puts (`tests::listen_host`).
 
-**The host's threads.** The read team ships in the zenoh-c preset alone (`wz-capi-c`'s `os-host`),
+**The host's threads.** The read team comes in the zenoh-c preset alone (`wz-capi-c`'s `os-host`),
 whose limits are zenoh's (`wz-session-core/limits-zenoh`): the host's pool of threads is 1,024
 there, the default of 64 being zenoh-pico's, one word of taken bits (`wz-host-sync`'s
 `limits_generated.rs`). Upstream bounds no threads by sessions at all: five runtimes of one or two

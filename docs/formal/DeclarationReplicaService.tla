@@ -11,7 +11,7 @@
 (* (TOLD), and from then on every change of an admitted row.               *)
 (*                                                                         *)
 (* A destination may refuse a change. With Exclusion (the switch of        *)
-(* section 4 of the design, on in wz's release profiles) a refusal ends    *)
+(* section 4 of the design, on in wz's host profiles) a refusal ends       *)
 (* the destination, whose peer then holds nothing, until it comes back and *)
 (* is told the state again; so a told peer holds exactly the admitted      *)
 (* state (Exact) and never an entity without its key (Named). Without it   *)

@@ -710,7 +710,7 @@ fi
 
 # ─── gate 1j — a capability macro an arm turns on landed with its record ───
 # grades: pushed-range
-# A profile of the release library that turns a capability on moves a public macro (ZEXT_FEATURE_*),
+# A profile of the package's library that turns a capability on moves a public macro (ZEXT_FEATURE_*),
 # and the landing's `abi-file` action writes the baselines only for a candidate that holds a pending
 # record. A profile that landed with none left main's baselines behind its headers, and the next
 # candidate that held a record was refused for it. Here each landing's own profiles are read against

@@ -228,9 +228,10 @@ fn rootless_pattern() -> String {
     format!(r"(?:{})/[\w/.-]+\.rs", ROOTLESS_SEGMENTS.join("|"))
 }
 
-/// `_PICO_PATH` without its trailing look-ahead, which [`Form`] checks.
+/// `_PICO_PATH` without its trailing look-ahead, which [`Form`] checks. A CMake file is cited
+/// too: a default of a pico build is stated in one, not in a source.
 fn pico_path_pattern() -> String {
-    format!(r"{}/[\w/.-]+\.(?:c|h|h\.in)", pyre::escape(PICO_ROOT))
+    format!(r"{}/[\w/.-]+\.(?:c|h|h\.in|cmake)", pyre::escape(PICO_ROOT))
 }
 
 /// A zenoh-c source path: Rust, C, a header, a manifest or a build file of its checkout.
@@ -3160,6 +3161,7 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--resolve"], "resolve").help("also resolve every path and needle against the pinned checkout (requires one; without this flag only the FORM arm runs)"),
     Arg::flag(&["--resolve-if-pinned"], "resolve_if_pinned").help("resolve when a correctly-pinned checkout is reachable, and ANNOUNCE a form-only run when none is (for a git hook, where the checkout is a fact about the machine and not about the push)"),
     Arg::any(&["--prose"], "prose").metavar("FILE").help("grade a ROUND'S OWN prose files before they are appended to the changelog, refusing any upstream citation that is not anchored (see `check_prose`)"),
+    Arg::any(&["--lines"], "lines").metavar("FILE").help("print each anchor of the tracked FILEs as the path and line its needle first occurs on, at the pin or at the submodule's commit (a reading aid that grades nothing)"),
 ])
 .description("Upstream claims must resolve against the pinned checkout.");
 
@@ -3173,6 +3175,9 @@ fn main_report(cx: &Context, argv: &[String]) -> Report {
     }
     if let Some(paths) = args.values("prose") {
         return check_prose(cx, paths);
+    }
+    if let Some(paths) = args.values("lines") {
+        return anchor_lines(cx, paths);
     }
     let pin = match pinned(cx) {
         Ok(pin) => pin,
@@ -3198,6 +3203,95 @@ fn main_report(cx: &Context, argv: &[String]) -> Report {
     append(&mut report, &body);
     report.code = body.code;
     report
+}
+
+/// `--lines`: each anchor of the tracked files `paths`, as `<file>: <path>:<line>` where its
+/// needle first occurs at the pin (a zenoh path) or at the submodule's commit (a zenoh-pico path).
+/// A reader that needs line numbers reads them here; the tree keeps its anchors, and nothing is
+/// graded. Refused: no file given, a file the tree does not track, and an anchor that does not
+/// resolve.
+pub fn anchor_lines(cx: &Context, paths: &[String]) -> Report {
+    const WHO: &str = "upstream-citation-anchor --lines";
+    let mut report = Report::default();
+    if paths.is_empty() {
+        report.err(format!("{WHO}: FAIL -- no file given"));
+        report.code = 1;
+        return report;
+    }
+    let corpus = match cx.corpus() {
+        Ok(corpus) => corpus,
+        Err(error) => return Report::refused(error.to_string()),
+    };
+    let pin = match pinned(cx) {
+        Ok(pin) => pin,
+        Err(message) => return Report::refused(message),
+    };
+    let pico = match pico_checkout(cx) {
+        Ok(pico) => pico,
+        Err(message) => return Report::refused(message),
+    };
+    let source = PicoSource {
+        dir: pico.dir.as_deref().map(|dir| PicoDir {
+            dir,
+            reader: pico.tracer.outside(PICO_CHECKOUT),
+        }),
+        cache: Mutex::new(HashMap::new()),
+    };
+    for rel in paths {
+        let Ok(Some(text)) = corpus.text(rel) else {
+            report.err(format!(
+                "{WHO}: FAIL -- {rel} is no tracked file of this tree"
+            ));
+            report.code = 1;
+            continue;
+        };
+        let cited = Cited::new(rel, text);
+        for line in anchor_lines_of(&cited.text, pin.as_ref(), |path| source.get(path)) {
+            match line {
+                Ok(line) => report.out(format!("{rel}: {line}")),
+                Err(why) => {
+                    report.err(format!("{WHO}: FAIL -- {rel}: {why}"));
+                    report.code = 1;
+                }
+            }
+        }
+    }
+    report
+}
+
+/// The anchors of `text` in the order they are written, each as `<path>:<line>` of its needle's
+/// first occurrence: a zenoh path read from `pin`, a zenoh-pico path from `pico`. Why an anchor
+/// has no line, otherwise: its file or its needle is not there, or no pin was given to read a zenoh
+/// path from.
+fn anchor_lines_of(
+    text: &str,
+    pin: Option<&Pin>,
+    pico: impl Fn(&str) -> Option<Arc<str>>,
+) -> Vec<Result<String, String>> {
+    let at = |path: &str, needle: &str, body: Option<Arc<str>>| match body {
+        None => Err(format!("`{path}` is not there")),
+        Some(body) => match body.find(needle) {
+            None => Err(format!("`{needle}` does not occur in `{path}`")),
+            Some(offset) => Ok(format!(
+                "{path}:{}",
+                body[..offset].matches('\n').count() + 1
+            )),
+        },
+    };
+    let mut found: Vec<(usize, Result<String, String>)> = Vec::new();
+    for m in &ANCHOR_CITE.finditer(text) {
+        let (path, needle) = (m.g(1), m.g(2));
+        let line = match pin {
+            None => Err(format!("`{path}`: no pinned checkout is reachable")),
+            Some(pin) => at(path, needle, pin.is_file(path).then(|| pin.text(path))),
+        };
+        found.push((m.start, line));
+    }
+    for m in &PICO_ANCHOR_CITE.finditer(text) {
+        found.push((m.start, at(m.g(1), m.g(2), pico(m.g(1)))));
+    }
+    found.sort_by_key(|(start, _)| *start);
+    found.into_iter().map(|(_, line)| line).collect()
 }
 
 /// `report` followed by what `more` printed.
@@ -3499,6 +3593,10 @@ impl Fx {
             &p(&["zenoh-c", "src", "get.rs"]),
             "fn a() {}\nfn zc_keeper() {}\n",
         )?;
+        put(
+            &p(&["pico", "cmake", "feature_config.cmake"]),
+            "# defaults\nset(FRAG_MAX_SIZE 4096 CACHE STRING \"x\")\n",
+        )?;
         let pin = |name: &str| Pin::at(&base.join(name).to_string_lossy(), tracer, FIXTURES);
         Ok(Fx {
             pin: pin("ref"),
@@ -3669,11 +3767,13 @@ const CASES: &[(&str, Case)] = &[
     ("run_readme", case_run_readme),
     ("residue_exposure", case_residue_exposure),
     ("pico_axis", case_pico_axis),
+    ("pico_cmake", case_pico_cmake),
     ("pico_run", case_pico_run),
     ("zenoh_c_axis", case_zenoh_c_axis),
     ("zenoh_c_run", case_zenoh_c_run),
     ("resolve_mode", case_resolve_mode),
     ("resolved_spans", case_resolved_spans),
+    ("anchor_lines", case_anchor_lines),
 ];
 
 fn case_rootless_locations(s: &mut Sel) {
@@ -4742,6 +4842,38 @@ fn case_pico_axis(s: &mut Sel) {
     }
 }
 
+/// A default of a pico build is cited from its CMake file in each form, and an anchor to it
+/// resolves at the submodule's commit.
+fn case_pico_cmake(s: &mut Sel) {
+    let fx = s.fx;
+    let cmake = p(&[PICO_ROOT, "cmake", "feature_config.cmake"]);
+    let body = format!(
+        "// `{cmake}` @ `set(FRAG_MAX_SIZE 4096`\n// {cmake}:2 and {cmake}\n// {cmake}.in\n"
+    );
+    let (c, f) = scan_pico(&[Cited::new("f.rs", &body)], Some(fx.pico_dir()));
+    let one_each = PicoCounts {
+        anchored: 1,
+        line: 1,
+        bare: 1,
+    };
+    if c != one_each || !f.is_empty() {
+        s.fail(format!(
+            "pico cmake: an anchor, a line and a bare path of a CMake file must count one each \
+             with no finding, and a longer extension none, got {} {}",
+            c.repr(),
+            findings_repr(&f)
+        ));
+    }
+    let dead = body.replace("4096", "8192");
+    let (_, df) = scan_pico(&[Cited::new("f.rs", &dead)], Some(fx.pico_dir()));
+    if df.len() != 1 {
+        s.fail(format!(
+            "pico cmake: a needle the CMake file does not hold must be one finding, got {}",
+            findings_repr(&df)
+        ));
+    }
+}
+
 fn case_pico_run(s: &mut Sel) {
     let fx = s.fx;
     let n = &fx.n;
@@ -4997,6 +5129,38 @@ fn case_resolve_mode(s: &mut Sel) {
                 mode_repr(got)
             ));
         }
+    }
+}
+
+/// `--lines` reads each anchor's line where its needle first occurs, in the order the anchors are
+/// written, and says why an anchor has none.
+fn case_anchor_lines(s: &mut Sel) {
+    let fx = s.fx;
+    let protocol = p(&["commons", "zenoh-protocol", "src", "lib.rs"]);
+    let (src, _, _) = pico_paths();
+    let source = PicoSource {
+        dir: Some(fx.pico_dir()),
+        cache: Mutex::new(HashMap::new()),
+    };
+    let text = format!(
+        "// `{src}` @ `int pico_keeper(void)`\n// `{protocol}` @ `{NEEDLE_SRC}`\n\
+         // `{src}` @ `int pico_gone(void)`\n"
+    );
+    let got = anchor_lines_of(&text, Some(&fx.pin4), |path| source.get(path));
+    let want: Vec<Result<String, String>> = vec![
+        Ok(format!("{src}:2")),
+        Ok(format!("{protocol}:1")),
+        Err(format!("`int pico_gone(void)` does not occur in `{src}`")),
+    ];
+    if got != want {
+        s.fail(format!("anchor lines: got {got:?}, want {want:?}"));
+    }
+    let unpinned = anchor_lines_of(&text, None, |path| source.get(path));
+    let no_pin = format!("`{protocol}`: no pinned checkout is reachable");
+    if unpinned.get(1) != Some(&Err(no_pin)) {
+        s.fail(format!(
+            "anchor lines: a zenoh anchor with no pin must say so, got {unpinned:?}"
+        ));
     }
 }
 
@@ -5386,6 +5550,16 @@ mod tests {
     }
 
     #[test]
+    fn pico_cmake_cites_a_build_default_in_each_form() {
+        holds("pico_cmake");
+    }
+
+    #[test]
+    fn anchor_lines_read_each_needle_line_in_order() {
+        holds("anchor_lines");
+    }
+
+    #[test]
     fn resolve_mode_lets_the_explicit_flag_win() {
         holds("resolve_mode");
     }
@@ -5541,7 +5715,7 @@ mod tests {
         let indent = " ".repeat(40);
         format!(
             "usage: {PROG} [-h] [--check] [--selftest]\n{indent}[--resolve] [--resolve-if-pinned]\n\
-             {indent}[--prose [FILE ...]]"
+             {indent}[--prose [FILE ...]]\n{indent}[--lines [FILE ...]]"
         )
     }
 
@@ -5562,7 +5736,10 @@ mod tests {
              {pad}and not about the push)\n  \
              --prose [FILE ...]   grade a ROUND'S OWN prose files before they are\n\
              {pad}appended to the changelog, refusing any upstream\n\
-             {pad}citation that is not anchored (see `check_prose`)\n",
+             {pad}citation that is not anchored (see `check_prose`)\n  \
+             --lines [FILE ...]   print each anchor of the tracked FILEs as the path and\n\
+             {pad}line its needle first occurs on, at the pin or at the\n\
+             {pad}submodule's commit (a reading aid that grades nothing)\n",
             usage()
         )
     }

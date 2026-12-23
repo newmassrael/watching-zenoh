@@ -54,7 +54,7 @@
 # ## The images of each landing
 #
 # After a tip is judged, every clone reads the four images a landing is judged by (nostd, pdef, api
-# and the release DLL) at each landing since the last one read, against the landing's first parent,
+# and the all-doors DLL) at each landing since the last one read, against the landing's first parent,
 # and keeps the record under the landing's directory of the store (`keep_sizes`,
 # `scripts/lib/landing_size.py`, docs/design/size-per-landing.md). The size lane (Layer C1ls) runs
 # at a commit whose digest holds no pass; one that holds one hands its kept log back and builds

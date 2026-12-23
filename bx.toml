@@ -597,17 +597,17 @@ needed_by = ["pico_upstream_windows_run.py"]
 # caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
 # `WZ_WIN_TEST` is the crate and the tests of windows-crate-test (windows_crate_test.py), and
 # `WZ_FUZZ_PROFILE` and `WZ_FUZZ_SECONDS` are the library and the length of pico-fuzz-windows, and
-# `WZ_PICO_PROFILE_FILE` the profile kept outside this tree a run that builds the release package builds it of,
+# `WZ_PICO_PROFILE_FILE` the profile kept outside this tree a run that builds the package builds it of,
 # and `WZ_SESSION_PROFILES_FILE` the file of the session profiles a build declares (`session-profiles-file` below).
 [env]
 pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_MIRI_BORROWS", "WZ_PICO_ARCH", "WZ_PICO_PROFILE_FILE", "WZ_PICO_PROGRAMS", "WZ_SESSION_PROFILES_FILE", "WZ_WIN_TEST"]
 
 # A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
-# RFC 0011): the file the repository that ships the library keeps, put in this checkout by
+# RFC 0011): the file the repository that builds the library keeps, put in this checkout by
 # `python3 scripts/lib/profile_input.py --carry PATH`, git-ignored, and sent by its content to a run
 # that names it and to no other:
 # `bx --untracked-inputs profile-file -- <command> --profile-file profile-input/<ID>.conf`, or a Windows
-# command that builds the release package, by `WZ_PICO_PROFILE_FILE=profile-input/<ID>.conf`. What the
+# command that builds the package, by `WZ_PICO_PROFILE_FILE=profile-input/<ID>.conf`. What the
 # run builds records the digest of the file's bytes (`profile_input.py`, whose selftest holds the name
 # and the place here to its own). A repository that pins this one and keeps the profile in its own
 # tree sends it with that tree and needs none of this.
@@ -616,7 +616,7 @@ name = "profile-file"
 paths = ["profile-input/*.conf"]
 
 # THE SESSION PROFILES A BUILD DECLARES, KEPT OUTSIDE THIS TREE: the `[[profile]]` rows of the file the
-# repository that ships a library keeps (`crates/wz-session-core/src/profile_table.rs`), which the
+# repository that builds a library keeps (`crates/wz-session-core/src/profile_table.rs`), which the
 # session core's build script reads from `WZ_SESSION_PROFILES_FILE`, a path from that crate's directory
 # when it is relative. Put in this checkout's git-ignored `profile-input/` beside the profile above, and
 # sent by its content to a run that names it:
@@ -633,7 +633,7 @@ paths = ["profile-input/*.toml"]
 name = "package-slot"
 paths = ["profile-input/package-slot/**"]
 
-# ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
+# ZENOH-PICO'S PROGRAMS ON THE ALL-DOORS DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
 # its regression test, zenoh-pico's own programs on it through the stock zenohd of the pin), on the
 # Windows machine bx places it on: `bx --command pico-upstream-windows`, with `WZ_PICO_ARCH` and
@@ -684,7 +684,7 @@ untracked_inputs = ["pico-programs"]
 network = "allow"
 keep = false
 
-# The release DLL's Windows size row, one command for each threading arm a release ships: the package and
+# The all-doors DLL's Windows size row, one command for each threading arm of the package: the package and
 # zenoh-pico built as its same build, and nothing else. WZ_PICO_ARCH is x64 or x86; the row to write is
 # in report/summary.md, and a run that finds a blank row ends 1.
 [commands.pico-size-windows]
@@ -714,7 +714,7 @@ network = "allow"
 keep = false
 memory = { floor_mb = 12288, want_mb = 12288 }
 
-# TWO BUILDS OF ONE COMMIT, BYTE FOR BYTE, ON WINDOWS: the release package of host-peer-ext-admin of one width
+# TWO BUILDS OF ONE COMMIT, BYTE FOR BYTE, ON WINDOWS: the package of host-peer-ext-admin of one width
 # (`WZ_PICO_ARCH`) built twice in one run, in one target directory whose `pico-nostd` is emptied before each
 # build, and the two held to each other by `pico_windows_package.py --compare-builds`, which names each
 # difference by its first offset and field. Its memory is pico-size-windows's, which builds the same package
@@ -752,7 +752,7 @@ keep = false
 # which took 4.2 GB there.
 memory = { floor_mb = 8192, want_mb = 8192 }
 
-# THE RELEASE DLL FUZZED ON WINDOWS, as the Fuzz workflow's `fuzz-windows` job fuzzes it: a registered
+# THE ALL-DOORS DLL FUZZED ON WINDOWS, as the Fuzz workflow's `fuzz-windows` job fuzzes it: a registered
 # profile's library built under AddressSanitizer with a fuzzer's coverage, and a peer's bytes handed to it.
 # `WZ_FUZZ_PROFILE=host-peer-ext-admin WZ_FUZZ_SECONDS=60 bx --command pico-fuzz-windows`; each run starts
 # from the seeds of the tree, in a corpus of its own that is gone when it ends. It ends 0 only when the
@@ -777,7 +777,7 @@ only_on = ["measure"]
 network = "allow"
 keep = false
 
-# THE PICO ABI PERFORMANCE MATRIX ON WINDOWS, one command for each width a release ships, the boards
+# THE PICO ABI PERFORMANCE MATRIX ON WINDOWS, one command for each width of the package, the boards
 # pico-windows-x64 and pico-windows-x86 of scripts/lib/perf_landings.py: the commit's package of zenoh-pico's
 # preset and its udp build, made on the machine that measures them, planned there, run by
 # scripts/host-bench/windows/perf_matrix.ps1 as a measured lane and judged by perf_matrix.py --gate
@@ -933,7 +933,7 @@ tools = ["kconfiglib", "cc"]
 # fleet for what it is built from and kept, taken by `bx --product size-<image> --at <driver> --source measured=<commit>
 # --source toolchain=<commit> --into <dir>`. The driver is the commit the verdict runs from;
 # its program (scripts/lib/size_image.py) builds the tree laid at products/size-src as Layer C1cs builds the case, or
-# links the release DLL as Layer C1pd does, with the rust-toolchain.toml laid at products/size-toolchain, and writes
+# links the all-doors DLL as Layer C1pd does, with the rust-toolchain.toml laid at products/size-toolchain, and writes
 # the receipt of scripts/lib/size_verdict.py. The measured tree is projected on what an image is built from (bx RFC
 # 0107, 15): the workspace and its path dependencies, the generated sources, the captures a crate includes, the
 # configuration and the scripts that build it, bx.toml for the tool it resolves kconfiglib by; so a commit that moves
@@ -1548,7 +1548,7 @@ inputs = [
 # and the whole source directories did. What it writes: the pending records it deletes, each
 # family's register, the files generated from it (`abi_register.generated`) and the pico baselines
 # (`capi_abi_baseline_gate.py`'s `baseline_path`). It writes no source: a note names its record
-# with `@abi-revision(<record>)`, and the revision is written into the copy a package ships alone
+# with `@abi-revision(<record>)`, and the revision is written into the copy a package carries alone
 # (scripts/lib/capi_headers.py; docs/design/derived-values-in-derived-files.md).
 outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "docs/abi/capi-pico/*--*.json", "docs/abi/capi-c/register.toml",

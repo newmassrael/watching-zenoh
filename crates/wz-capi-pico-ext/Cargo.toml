@@ -30,8 +30,8 @@ readme.workspace = true
 description = "The additional-feature doors of the pico C ABI as a library of their own, over the core library's C ABI."
 
 [lib]
-# The library's file name when the package that ships it names it nothing else: a neutral word, in
-# the extension's namespace, since a consumer's package ships it under that name.
+# The library's file name when the package that carries it names it nothing else: a neutral word, in
+# the extension's namespace, since a package carries it under that name.
 name = "zext_pico"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
