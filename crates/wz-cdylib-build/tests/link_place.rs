@@ -48,8 +48,8 @@ impl Scene {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("an executable");
     }
 
-    /// The program run as rustc runs it for a DLL of the build's target directory, its ship rule
-    /// naming the work tree and the target directory, the scene's linker first on its path and
+    /// The program run as rustc runs it for a DLL of the build's target directory, its packaging
+    /// rule naming the work tree and the target directory, the scene's linker first on its path and
     /// the scene's `tmp` its directory of temporary files; `extra` after rustc's own arguments.
     fn link(&self, extra: &[String]) -> ExitStatus {
         let ws = self.workspace();
@@ -63,7 +63,7 @@ impl Scene {
                 target.display()
             ),
         )
-        .expect("the ship rule");
+        .expect("the packaging rule");
         let path = format!(
             "{}:{}",
             self.root.join("bin").display(),
@@ -148,7 +148,7 @@ fn a_whole_link_leaves_no_place_behind() {
 }
 
 /// A directory the linker searches for libraries (`/LIBPATH`) that lies in no directory of the
-/// ship rule, as the toolchain's own do (the Visual Studio installation and the Windows SDK rustc
+/// packaging rule, as the toolchain's do (the Visual Studio installation and the Windows SDK rustc
 /// names for an MSVC target), stands under a token of its own: the link reads it there and names
 /// it by the token alone. Turned red by such a directory refused as a path under no root, or
 /// written into the response file as the host spells it.
@@ -168,7 +168,7 @@ fn a_library_directory_outside_the_rule_stands_under_a_token_of_its_own() {
     assert_eq!(scene.places_left(), Vec::<PathBuf>::new());
 }
 
-/// An input that lies in no directory of the ship rule is still refused, by name, and the linker
+/// An input in no directory of the packaging rule is still refused, by name, and the linker
 /// never runs: only a directory the linker searches stands under a token of its own. The CONTROL
 /// of the test above.
 #[test]
