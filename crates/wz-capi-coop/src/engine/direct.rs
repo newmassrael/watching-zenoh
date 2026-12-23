@@ -13152,13 +13152,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             replays = brought_up || place.replay.turn_due(now_us / 1000);
             // An up link's life has no wake of its own, and the turn of a replay that another write
             // took leaves the next one to be armed here.
-            wake_us = place.life.wake_at(now_us).or_else(|| {
-                place
+            wake_us = place.life.wake_at(now_us);
+            if wz_session_core::replay_pacing::ReplayPacing::REACHABLE
+                && !replays
+                && wake_us.is_none()
+            {
+                wake_us = place
                     .replay
                     .next_turn_ms()
-                    .filter(|_| !replays)
-                    .map(|due_ms| due_ms.saturating_mul(1000))
-            });
+                    .map(|due_ms| due_ms.saturating_mul(1000));
+            }
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 rests = !matches!(place.link, Link::Dialing | Link::Made(_))
