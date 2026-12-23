@@ -181,7 +181,7 @@ wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0
 wz-capi-coop:quic::tests:::1ed0b3c0 0  # wz-capi-coop --features <1> quic::tests::
 wz-capi-coop:scout::tests:::9cdf9a9d 2  # wz-capi-coop --features <4> scout::tests::
 wz-capi-coop:scout_answer:8b2bc525 0  # wz-capi-coop --features <2> scout_answer
-wz-capi-coop:searches:::ef0eca03 62  # wz-capi-coop --features <12> searches::
+wz-capi-coop:searches:::ef0eca03 265  # wz-capi-coop --features <12> searches::
 wz-capi-coop:tests::a_read_task_starts_with_the_attributes:a4cc6a35 0  # wz-capi-coop --features <1> tests::a_read_task_starts_with_the_attributes
 wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67 0  # wz-capi-coop --features <3> tests::a_session_built_without_the_push_refuses_each_publish_by_name
 wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 0  # wz-capi-coop --features <7> tests::a_session_built_without_the_push_refuses_each_publish_by_name
