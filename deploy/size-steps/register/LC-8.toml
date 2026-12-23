@@ -10,22 +10,18 @@ owner = "link-pick-1221"
 # read-modify-write). 7c-8: the kept puts read under a sequence word (two, and the lock's 8 B).
 # LC-7's finish at 8 B is judged here: puts at least as fast as the compared stack's. Main
 #   6a5fb28f9dd on pc5, 30 runs: rate 0.963 [0.931, 0.984], lost; processor a message 0.920, won.
-# Where the sender stops (d9's split of a batch on pc6, fc4d44604c0; pc5 is not split): both sides
-#   put 145 messages in a batch, make one sendto and sleep once. The batch's period is 25.6 us
-#   against 18.6: the sender's work 19.1 against 12.5, its wait 6.5 against 6.1. So of the 7.0 us
-#   lost 6.6 are work and 0.4 the wait; neither the batch nor the count of wakes differs. The
-#   processor a message adds both ends, and the receiver, cheaper here, wins it; the sender alone
-#   stands in the period. By the code a put sleeps in the link's wait for room (room_for's poll).
-# Goals in order, each read by d9 as the batch's four numbers (messages, work, wait, period):
-#   0. The split on pc5 with LC-7 landed, and the sleep named by its stack. A wait more than
-#      0.5 us past the compared stack's comes before goal 1.
-#   1. 7c-7 and 7c-8: locked read-modify-writes at most 4.1 a message; pc5 at 1.00 or more, which
-#      asks 3.7% off 6a5fb28f9dd's period, about 1,279 Ir a put (docs/size/steps/put-locks.md 8,
-#      whose table keeps what each step leaves to it).
-#   2. pc5 won, its interval above 1: a point near 1.03, 6.5% off that period.
-#   3. pc6 (0.725) at 1 or more: work 12.5 us a batch, a message's cycles at most 306, its stores
-#      at most 193. 7c-7 and 7c-8 take few stores, so this and LC-7's 880 Ir a put
-#      ask steps not designed yet.
+# Where the sender stops (docs/size/steps/put-locks.md 8): both sides send a full batch of 145
+#   messages once and sleep once for it, and that sleep is the runner's, the same on both. So
+#   neither the batch, the wait nor the count of wakes differs: a put's 1,496 user instructions
+#   against 1,349 (28cedd45878, pc5) lose the rate. The processor a message adds both ends, and
+#   the receiver, cheaper here, wins it.
+# Goals in order; section 8's table keeps what each step leaves to them:
+#   1. The rate at 1.00 or more on pc5: 1,350 Ir a put, 146 off, with 7c-7, 7c-8 and a step on
+#      legs_unheld (20.6% of the put's cycles) that makes its one walk cheaper, not yet designed.
+#      Locked read-modify-writes at most 4.1 a message.
+#   2. pc5 won, 30 runs with the whole interval above 1.
+#   3. LC-7's 880 Ir a put, which wins without the runner's sleep too (1.31, estimated).
+#   4. pc6 (0.725) at 1 or more: a message's cycles at most 306, its stores at most 193.
 #   Work is judged by cycles, not by a count of locks: 7c-1 moved 69 cycles of store queue stalls a
 #   message onto other locked operations and its cycles fell 9.
 deletes = ["Session::prepared_lock"]
