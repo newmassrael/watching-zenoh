@@ -3119,7 +3119,7 @@ pub struct Session<
     /// Whether a turn of the session made beside the seat (`Session::serve_stepped`) found what
     /// the entries of the reader's wait name moved, or a step of a face took a new source off a
     /// port's socket, since the read that leads last asked: its next wait puts them anew
-    /// (`direct::ReaderOwn::kept_ms`).
+    /// (`direct::SessionWaits::KEPT`).
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     waits_moved: AtomicBool,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
@@ -4033,8 +4033,12 @@ pub(crate) struct Takes {
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) dues_walked: core::sync::atomic::AtomicUsize,
     /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
-    /// `Session::face_entries`).
+    /// `Session::look_rows`).
     pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
+    /// The waits whose faces' entries were read off their rows (`direct`,
+    /// `Session::face_entries`), and not kept from the wait before.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) faces_entries_read: core::sync::atomic::AtomicUsize,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     pub(crate) keep_alives: core::sync::atomic::AtomicUsize,
@@ -15517,7 +15521,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let due = direct::SessionDue::new(
             clock.clone(),
-            #[cfg(wz_owners)]
             config.idle_wait_ms,
             <EngineState<L, C, Abi> as Timing<L, C, Abi>>::left_due_us,
         );

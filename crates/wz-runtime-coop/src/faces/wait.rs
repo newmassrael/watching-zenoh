@@ -84,9 +84,10 @@ impl WaitRows {
     }
 
     /// The entries that name a face's row let go, the others kept: what a read's next wait puts
-    /// anew and what it finds as it left it, in whatever order the wait between them left both.
+    /// anew ([`gather_faces`]) and what it finds as it left it, in whatever order the wait between
+    /// them left both.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub fn keep_beside_faces(&mut self) {
+    fn keep_beside_faces(&mut self) {
         let mut kept = 0usize;
         for at in 0..self.len() {
             let Some(entry) = self.get(at).copied().filter(|entry| entry.face == 0) else {
@@ -397,6 +398,86 @@ pub fn put_face_entries(
         }
     }
     Some((look, stack_us))
+}
+
+/// What the faces' entries of a read's wait were read from: how often the rows walked had told
+/// what their links wait on ([`super::SiteFacts::look_row`]), and how far the walk reached. Two walks
+/// that read the same read the same entries. Each row's count only grows, and a row once made stays
+/// a row of its table, one whose count is still 0 naming nothing: so where the walks reach
+/// equally far no row's count can fall to make up for another's that rose. The sum alone does not
+/// say it, since a row the walk no longer reaches takes its count with it. A sum comes back to a
+/// value it had only past 2^31 tells between two walks one after the other.
+///
+/// Packed to the alignment of its reach, so what holds one keeps a flag or two in the room left.
+#[cfg(any(feature = "listen", feature = "group"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C, packed(2))]
+pub struct FacesNamed {
+    told: u32,
+    rows: u16,
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl FacesNamed {
+    /// A walk that has reached no row yet.
+    pub const NO_ROW: Self = Self { told: 0, rows: 0 };
+    /// A walk whose entries its counts do not tell: one that passed a row over, or met one whose
+    /// entry is more than what its link waits on.
+    pub const UNTOLD: Self = Self {
+        told: 0,
+        rows: u16::MAX,
+    };
+
+    /// The walk once it reached the row `at`, whose entry its count `told` tells, or does not.
+    #[inline(always)]
+    #[must_use]
+    pub fn and(self, at: usize, told: Option<u32>) -> Self {
+        match told {
+            Some(told) if self.is_told() => Self {
+                told: self.told.wrapping_add(told),
+                rows: u16::try_from(at).unwrap_or(u16::MAX).saturating_add(1),
+            },
+            _ => Self::UNTOLD,
+        }
+    }
+
+    /// Whether the walk's counts tell its entries.
+    #[inline(always)]
+    pub fn is_told(self) -> bool {
+        self.rows != u16::MAX
+    }
+}
+
+/// The faces' entries of a read's wait in `rows`, beside the session's where they are kept from the
+/// wait before (`beside_kept`), and what [`put_face_entries`] answers of them. `named` is what the
+/// walk that begins the wait read of the rows, and `kept` what the entries in `rows` were read
+/// after: where the two are the same, `rows` holds the wait as it is, and no entry is read.
+/// Elsewhere `faces` reads them. `named` is read before any entry, so a link told anew between the
+/// two leaves a count the next walk does not find.
+#[cfg(any(feature = "listen", feature = "group"))]
+#[inline(always)]
+pub fn gather_faces<I: IntoIterator<Item = FaceEntry>>(
+    rows: &mut WaitRows,
+    kept: &mut FacesNamed,
+    named: FacesNamed,
+    beside_kept: bool,
+    faces: impl FnOnce() -> I,
+) -> Option<(bool, u64)> {
+    const PLAIN: (bool, u64) = (false, u64::MAX);
+    if beside_kept && named.is_told() && named == *kept {
+        return Some(PLAIN);
+    }
+    *kept = FacesNamed::UNTOLD;
+    if beside_kept {
+        rows.keep_beside_faces();
+    } else {
+        rows.clear();
+    }
+    let put = put_face_entries(rows, faces());
+    if put == Some(PLAIN) {
+        *kept = named;
+    }
+    put
 }
 
 /// The bound of a read's wait over `rows`, the session's half put after the faces'
@@ -735,6 +816,63 @@ mod tests {
         assert!(rows.put(face(1)));
         rows.keep_beside_faces();
         assert!(rows.is_empty(), "CONTROL: no entry beside the faces'");
+    }
+
+    /// A wait whose rows told what they told before is the one the reader has: no entry is read, and
+    /// the entries stand in whatever order the wait before left them. One whose rows told more, or
+    /// whose walk reached less far with the same sum, reads each face's entry anew beside the
+    /// session's; one whose session's entries are not kept reads them too. Entries that bound the
+    /// wait at a look, and a walk its counts do not tell, are read at each wait. CONTROL: the first
+    /// wait reads the faces. Turned red by a gather that keeps entries of another count, or that
+    /// compares the counts alone and not how far the walk reached (`FacesNamed`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_wait_whose_rows_told_the_same_reads_no_entry() {
+        let entry = |row| FaceEntry::Wait {
+            on: LinkWait::input(WaitOn::Socket(row)).of_face(row),
+            #[cfg(wz_link_steps)]
+            left_ms: None,
+        };
+        let face = |row| LinkWait::input(WaitOn::Socket(row)).of_face(row);
+        let wake = LinkWait::input(WaitOn::Wake(1));
+        let two = FacesNamed::NO_ROW.and(0, Some(2)).and(1, Some(4));
+        let mut kept = FacesNamed::UNTOLD;
+        let mut rows = WaitRows::reserved(4).expect("the test's heap");
+        let reads = core::cell::Cell::new(0);
+        let mut gather = |rows: &mut WaitRows, named, beside_kept, faces: &[FaceEntry]| {
+            gather_faces(rows, &mut kept, named, beside_kept, || {
+                reads.set(reads.get() + 1);
+                faces.to_vec()
+            })
+        };
+        let plain = Some((false, u64::MAX));
+        assert_eq!(gather(&mut rows, two, false, &[entry(0), entry(1)]), plain);
+        assert_eq!(reads.get(), 1, "CONTROL: the first wait reads them");
+        assert!(rows.put(wake));
+        rows.swap(0, 1);
+        assert_eq!(gather(&mut rows, two, true, &[]), plain);
+        assert_eq!(reads.get(), 1, "the same counts: none read");
+        assert_eq!(rows, [face(1), face(0), wake], "as the wait left them");
+        let reached_one = FacesNamed::NO_ROW.and(0, Some(6));
+        assert_eq!(gather(&mut rows, reached_one, true, &[entry(0)]), plain);
+        assert_eq!(reads.get(), 2, "the same sum over fewer rows");
+        assert_eq!(rows, [wake, face(0)]);
+        assert_eq!(gather(&mut rows, reached_one, false, &[entry(0)]), plain);
+        assert_eq!(reads.get(), 3, "the session's entries not kept");
+        assert_eq!(rows, [face(0)]);
+        let looked = Some((true, u64::MAX));
+        let more = FacesNamed::NO_ROW.and(0, Some(8));
+        for _ in 0..2 {
+            let put = gather(&mut rows, more, true, &[FaceEntry::OwnLoop]);
+            assert_eq!(put, looked);
+        }
+        assert_eq!(reads.get(), 5, "a wait bounded at a look is read each time");
+        let untold = more.and(1, None);
+        assert!(!untold.is_told() && !untold.and(2, Some(2)).is_told());
+        for _ in 0..2 {
+            assert_eq!(gather(&mut rows, untold, true, &[entry(0)]), plain);
+        }
+        assert_eq!(reads.get(), 7, "and so is one the counts do not tell");
     }
 
     /// Rows over a place are that place's: written and cleared there, with nothing of the heap

@@ -3125,7 +3125,7 @@ fn a_message_reads_no_clock() {
 /// turns, the session is taken once, for that look, where a read that waits takes it for the wait
 /// too. Where it steps a face with no look (`STEPS_WITH_NO_LOOK`), the read on held input takes
 /// nothing of the session at all, where a read that waits takes it once, to put the session's
-/// entries among its wait's. A wait keeps them for the next (`ReaderOwn::kept_ms`), which then takes
+/// entries among its wait's. A wait keeps them for the next (`SessionWaits::KEPT`), which then takes
 /// nothing: so each counted read follows a pass that served the session's links as moved
 /// (`Session::reach_links`), after which a wait puts them anew. The CONTROLs are the count of the
 /// reads that found input held and the takes of the read that waits. The one-lock form

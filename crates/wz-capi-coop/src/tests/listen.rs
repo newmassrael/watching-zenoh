@@ -4789,7 +4789,7 @@ fn read_until_untaken(listener: &IpEngine) {
 
 /// A peer's declaration owes the session's turn where a filter of the session meets it, and
 /// changes nothing a read's wait names, so the wait after it finds the session's entries as the
-/// one before left them and takes no lock (`ReaderOwn::kept_ms`). CONTROL: the declaration is
+/// one before left them and takes no lock (`SessionWaits::KEPT`). CONTROL: the declaration is
 /// read and its turn served. Turned red by a turn that has each next wait put them anew, whatever
 /// owed it (`Session::session_turn`). Run under each seed of `SEEDS`.
 // The seat's read of an established face, which no read makes where the team's threads own the
@@ -4831,7 +4831,7 @@ fn a_wait_after_a_declaration_takes_nothing_of_the_session() {
 }
 
 /// A message read off a face leaves the session's entries of the wait after it as they were, so
-/// that wait takes no lock, whichever thread's read stepped the face (`ReaderOwn::kept_ms`).
+/// that wait takes no lock, whichever thread's read stepped the face (`SessionWaits::KEPT`).
 /// CONTROL: the put is heard. Turned red by a pass that has the next wait put them anew for each
 /// face it lends another read's step (`Session::lead`). Run under each seed of `SEEDS`.
 #[cfg(not(wz_owners))]
@@ -4859,7 +4859,7 @@ fn a_wait_after_a_message_takes_nothing_of_the_session() {
 
 /// A session whose wait for input is bounded at nothing, as one the application drives is, keeps
 /// the session's entries of a wait for the next as one with a bound does, so the read after a
-/// message takes no lock of the session (`ReaderOwn::kept_ms`). CONTROL: a read that takes nothing,
+/// message takes no lock of the session (`SessionWaits::KEPT`). CONTROL: a read that takes nothing,
 /// and the put heard. Turned red by entries kept under a bound of 0 read as none kept, which puts
 /// them anew under the session's lock at every read (`Session::seat_wait`). Run under each seed of
 /// `SEEDS`.
@@ -6253,7 +6253,7 @@ impl Work {
 /// wake, the one read, the one write and the one try of the face's read slot; its takes of the
 /// session's lock are the dispatch of the sample and the put's decision, beside zenoh-pico's takes
 /// of its session's mutex and its transmit mutex, and its wait takes none, on the side that listens too,
-/// whose ports' entries the last wait left in its rows (`ReaderOwn::kept_ms`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
+/// whose ports' entries the last wait left in its rows (`SessionWaits::KEPT`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
 /// a steady trip repeats the Push kept on its key and is handed with nothing of the session held
 /// (`Session::begin_repeat`). The read
 /// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),
