@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The conformance suite's lower tester has its adapter for wz's own library, and the pico upper tester runs unchanged on wz's pico library and on upstream zenoh-pico's own: both answer a hello with their identity.
+'''
+changes = '''
+- crates/wz-conformance-lt: the test adapter, stream link, clock and pixit values
+- crates/wz-integration-tests: the pico upper tester linked to each of the two libraries
+- docs/deterministic-tests/system-layer.tsv: the row of the new test
+'''
+verification = '''
+- the two upper tester tests: ran 2, passed 2, at the tip merged with main cd00a9bd7de
+- wz-conformance-lt tests: ran 35, passed 35
+- clippy of wz-integration-tests with all targets: rc 0 before the merge of main; not run again after it
+'''
+carry = '''
+The per-case expected record waits for SCE's generate --extern.
+'''
