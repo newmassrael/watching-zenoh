@@ -4047,7 +4047,7 @@ pub(crate) struct StepRead {
 /// What a step bounded at nothing finds of the session by asking its links' stack alone
 /// (`Session::step_asks`).
 #[cfg(any(feature = "listen", feature = "group"))]
-enum Asked {
+enum StepFinds {
     /// No link holds anything and nothing is due: the step is over.
     Nothing,
     /// Something is owed a turn, the rows with input marked for it: the step has its rows turned.
@@ -10878,12 +10878,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         if most_us == 0 && tells_nothing_held(self.rooms.waits()) {
             match self.step_asks(own, lent, ready, at) {
-                Asked::Nothing => {
+                StepFinds::Nothing => {
                     #[cfg(test)]
                     self.takes.passes_ended.fetch_add(1, Ordering::Release);
                     return ControlFlow::Break(Ok(()));
                 }
-                Asked::Owed => {
+                StepFinds::Owed => {
                     let Some(reading) = self.pass_reading(false, at.now_us) else {
                         return ControlFlow::Break(Err(SessionClosed));
                     };
@@ -10906,7 +10906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         idle: false,
                     });
                 }
-                Asked::Untold => {}
+                StepFinds::Untold => {}
             }
         }
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -11082,7 +11082,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// finds, and no waker is kept for it. The session's wake is passed over for the same reason:
     /// what a ring is for stands in the words read here.
     ///
-    /// `Asked::Untold` wherever a gathered wait may find what these words do not tell: the
+    /// `StepFinds::Untold` wherever a gathered wait may find what these words do not tell: the
     /// session's entries are to be put anew, a row is lent to another read, a port or a dial's
     /// answer came, a link waits for a buffer or for room, or an entry is not the stack's to tell.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -11093,16 +11093,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lent: impl RowsLent,
         ready: &mut ReadyRows,
         at: &mut StepRead,
-    ) -> Asked {
+    ) -> StepFinds {
         use wz_runtime_coop::faces::{row_wait, FaceEntry};
         use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
         let named = own.kept_ms != NOT_KEPT || own.dials_named;
         if !named || !lent.none() || !self.dial_opened.load(Ordering::Relaxed) {
-            return Asked::Untold;
+            return StepFinds::Untold;
         }
         #[cfg(test)]
         if self.takes.hooks_a_wait() {
-            return Asked::Untold;
+            return StepFinds::Untold;
         }
         let waits = self.rooms.waits();
         // A face's entry of the last wait is passed over: its row is read below.
@@ -11112,7 +11112,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(|entry| entry.face_row().is_none() || !entry.input)
             .all(|entry| matches!(entry.on, WaitOn::Wake(_)) || waits.holds_nothing(entry.on));
         if !told {
-            return Asked::Untold;
+            return StepFinds::Untold;
         }
         // A face the router does not read now is passed over as a lent one is.
         #[cfg(feature = "router")]
@@ -11131,10 +11131,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(entry) => {
                     let quiet_stack = entry.stack_left_us().is_none();
                     let FaceEntry::Wait { on, .. } = entry else {
-                        return Asked::Untold;
+                        return StepFinds::Untold;
                     };
                     if !quiet_stack || on.room || !on.input {
-                        return Asked::Untold;
+                        return StepFinds::Untold;
                     }
                     if !waits.holds_nothing(on.on) {
                         ready.insert(face.at());
@@ -11145,10 +11145,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let left_us = self.due_left_us(due_us, at.now_us);
         if owed || left_us == 0 {
-            return Asked::Owed;
+            return StepFinds::Owed;
         }
         at.left_us = Some(left_us);
-        Asked::Nothing
+        StepFinds::Nothing
     }
 
     /// A read's turn of the rows after a wait (`Self::pump_wait`), `waited` what the wait left:
