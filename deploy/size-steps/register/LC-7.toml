@@ -75,9 +75,18 @@ owner = "link-pick-1221"
 #   closure 64). 7a deletes none of these lines: dispatch's head is 7b's; push_within, LinksLent,
 #   TxRegion::lend and tx_slot_send 7c's, the last three one layer, so the send layers number
 #   under four as the compared stack's do.
+# 7c-3/4 (7fd590fc19b): the send place's body compiled for its one place: PushIo, PlaceIo,
+#   Io, as_body and the wz_place_one_body cfg with its five inline(never) deleted; IoOf the
+#   plain pair of a call's lender and wire. The group's place of the MCU shells is the residue.
+#   Checks: session-core (default, all features) pending in the fleet's queue. Ir, stores,
+#   RMW and SQ stalls: pending (d9), the DLL's beside them.
+# 7c-6 (design, section 12.6): the conduit a value of its face's place; the read's writes
+#   under it through EventSink::sends; audit of the conduit's takers in two forms.
+# 7c-8 (design, section 12.6): the prepared puts read under one sequence word; prepared_lock
+#   deleted, RAM -8 B +4 B.
 # Finished only when send_prepared's `reached.only()` branch is gone (by 7c's end): the walk of
 #   a set costs in the faces it reaches (one face, one turn and done), and held_past_first is
 #   read inside that walk, so no put has a fast path of its own.
 estimate = [800, 2400]
-deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers", "LinksLent, TxRegion::lend and tx_slot_send as three layers", "send_prepared's one-face branch (leg_unheld_at, leg_at_place)"]
+deletes = ["Session::face_leg", "unheld_pass's leg closure", "Session::send_alone", "Leg::send_to as a layer", "legs_unheld's hot part on a plan of one face", "SendWait of a put that waits for nothing", "KeptLeg::send_as", "SessionLinkActions::put_written as a frame", "dispatch_network_message_in's head made per put", "FrameEmit on the stack", "TxRoute::push and PlaceState::push_within as two layers", "LinksLent, TxRegion::lend and tx_slot_send as three layers", "send_prepared's one-face branch (leg_unheld_at, leg_at_place)", "PushIo, PlaceIo, Io, as_body and wz_place_one_body", "the conduit's own lock (tx-conduit-lock's OwnLock<BatchTx>)", "Session::prepared_lock"]
 after = ["LC-6"]
