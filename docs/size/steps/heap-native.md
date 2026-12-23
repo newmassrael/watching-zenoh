@@ -2335,7 +2335,7 @@ without it, and C1nh refuses a host profile resolved to on-use before it builds 
    that names both features is outside the on-use form (9.1) and asserts `AtOpen`.
 2. At the resolution: `layer_c1nh_no_heap_after_open` (`scripts/run-ci.sh`) resolves
    `configs/profiles/host-peer-ext.conf` and, before it builds, fails by name when the resolved
-   arguments name `tables-on-use` ("the release form resolved to on-use"), so a profile that lost
+   arguments name `tables-on-use` ("the package form resolved to on-use"), so a profile that lost
    its `at-open` line fails the lane rather than reading the on-use form's allocations against the
    D12 table. `wz_config.py --selftest` holds the same of both host profiles, and the reverse of
    the zenoh-pico defconfig.

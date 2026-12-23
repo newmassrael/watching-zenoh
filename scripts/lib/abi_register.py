@@ -1079,7 +1079,7 @@ def render_revision_rs(register: dict) -> str:
             + "/// The ABI major: what a program compiled against `ZEXT_ABI_MAJOR` runs on.\n"
             + f"pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = {last['major']};\n"
             + "\n"
-            + "/// The ABI majors a release has shipped, ascending.\n"
+            + "/// The ABI majors recorded as released, ascending.\n"
             + f"pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &{_ints(register['released'])};\n"
             + "\n"
             + "/// The revision the stamp carries, `ZEXT_ABI_REVISION`.\n"

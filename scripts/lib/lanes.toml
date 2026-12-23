@@ -1716,7 +1716,7 @@ class = "E"
 # (2026-12-09, clippy of each member): 12 to 76 s, the six together under the unit budget.
 tier = "presubmit"
 cadence = "change"
-reason = "it resolves the release profile with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
+reason = "it resolves a host profile with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
 # Every member of the fuzz workspace, whose graph holds wz-capi-pico and the crates the other
 # targets reach, and what the resolution of the pico package's features reads besides.
 packages = ["crates/wz-fuzz:*"]

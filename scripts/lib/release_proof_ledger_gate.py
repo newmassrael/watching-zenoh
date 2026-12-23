@@ -29,7 +29,7 @@ than the tree does:
   `zext_spi.h` beside it (`EXT_APART`), every `#if` arm kept. The test doors of `zext_testing.h`
   are no door of the package (rule H4 of docs/design/zext-conventions.md) and claim no row.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
-  file, and `release form` is `yes` exactly when the host is Windows, the form `nostd`, the
+  file, and `package form` is `yes` exactly when the host is Windows, the form `nostd`, the
   profile one of the package's (`host-peer-ext-admin` or `host-peer-ext-admin-st`), the library
   `single` and the build `whole` (`RELEASE`). The
   library is what the lane's programs run against: `single`, the one library of the package;
@@ -106,14 +106,14 @@ NOTHING = "—"
 
 TABLES = {
     "lanes": ("lane", "what runs", "programs", "source", "host", "form", "profile", "library", "build", "gated",
-              "release form"),
+              "package form"),
     "api": ("row", "feature", "names", "lanes", "status", "gap"),
     "switches": ("switch", "pico default", "pico on Windows", "wz", "lanes", "status", "gap"),
     "examples": ("program", "lanes", "status", "gap"),
     "tests": ("program", "kind", "lanes", "status", "gap"),
     "criteria": ("row", "cell", "reading", "lanes", "status", "gap"),
     "parity": ("row", "cell", "reading", "ceiling", "lanes", "status", "gap"),
-    "ext": ("row", "feature", "doors", "release DLL", "tests", "fuzz", "sanitizer", "coverage floor", "docs", "gap"),
+    "ext": ("row", "feature", "doors", "package DLL", "tests", "fuzz", "sanitizer", "coverage floor", "docs", "gap"),
     "work": ("item", "priority", "what", "estimate", "files"),
 }
 ROW_KEY = {"api": "row", "criteria": "row", "parity": "row", "ext": "row", "work": "item", "lanes": "lane"}
@@ -271,7 +271,7 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
         lid = row["lane"]
         where = f"lane {lid}"
         for column, allowed in (("host", HOSTS), ("form", FORMS), ("library", LIBRARIES), ("build", BUILDS),
-                                ("gated", GATED), ("release form", ("yes", "no"))):
+                                ("gated", GATED), ("package form", ("yes", "no"))):
             if row[column] not in allowed:
                 findings.append(f"{where}: {column} '{row[column]}' is not one of {', '.join(allowed)}")
         release = all(row[column] in values for column, values in RELEASE.items())
@@ -289,14 +289,14 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
             else:
                 why = None
             release = why is None
-            if row["release form"] == "yes" and why is not None:
-                findings.append(f"{where}: release form 'yes', but {why}")
-            elif row["release form"] == "no" and why is None:
-                findings.append(f"{where}: release form 'no', but its build is the package library's own "
+            if row["package form"] == "yes" and why is not None:
+                findings.append(f"{where}: package form 'yes', but {why}")
+            elif row["package form"] == "no" and why is None:
+                findings.append(f"{where}: package form 'no', but its build is the package library's own "
                                 "but for the instrumentation")
-        elif (row["release form"] == "yes") != release:
+        elif (row["package form"] == "yes") != release:
             stated = ", ".join(f"{column} {row[column]}" for column in RELEASE)
-            findings.append(f"{where}: release form '{row['release form']}', but {stated} make it "
+            findings.append(f"{where}: package form '{row['package form']}', but {stated} make it "
                             f"{'yes' if release else 'no'}")
         like = all(row[column] in values for column, values in LIKE.items())
         sources = ticks(row["source"])
@@ -569,18 +569,18 @@ def check(text: str, pops: dict, root: pathlib.Path) -> list[str]:
     claim(ext_rows, "row", "doors", pops["ext"], "the doors", findings)
     for row in ext_rows:
         where = f"door row {row['row']}"
-        carried = row["release DLL"]
+        carried = row["package DLL"]
         if carried not in ("yes", "no"):
-            findings.append(f"{where}: release DLL '{carried}' is not yes or no")
+            findings.append(f"{where}: package DLL '{carried}' is not yes or no")
             continue
         if carried == "no":
             if row["gap"] in ("", NOTHING):
-                findings.append(f"{where}: not in the release DLL, and its gap gives no reason")
+                findings.append(f"{where}: not in the package DLL, and its gap gives no reason")
             continue
         for column in EVIDENCE:
             cell = row[column]
             if cell in ("", NOTHING):
-                findings.append(f"{where}: carried by the release DLL and its {column} cell is empty")
+                findings.append(f"{where}: carried by the package DLL and its {column} cell is empty")
             elif cell.startswith("none") and not WORK_ID.search(row["gap"]):
                 findings.append(f"{where}: {column} reads none and its gap names no work item")
             for token in ticks(cell):
@@ -722,7 +722,7 @@ def fixture_tables() -> dict[str, list[list[str]]]:
         "lanes": [
             ["L01", "a lane of another form", "\x60t/a.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "single",
              "features", "gate", "no"],
-            ["L02", "the release form", "\x60t/a.c\x60 \x60ex/*.c\x60", "\x60wf.yml#job1\x60", "windows", "nostd",
+            ["L02", "the package form", "\x60t/a.c\x60 \x60ex/*.c\x60", "\x60wf.yml#job1\x60", "windows", "nostd",
              "host-peer-ext-admin", "single", "whole", "gate", "yes"],
             ["L03", "a lane of other names", "\x60t/b.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "crate",
              "features", "observed", "no"],
@@ -757,7 +757,7 @@ def fixture_tables() -> dict[str, list[list[str]]]:
         ],
         "ext": [
             ["E01", "f", "\x60zext_a*\x60", "yes", "\x60src/x.rs\x60", "none", "none", "none", "\x60src/x.rs\x60", "W01"],
-            ["E02", "g", "\x60zext_b\x60", "no", NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, "not in the release DLL"],
+            ["E02", "g", "\x60zext_b\x60", "no", NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, "not in the package DLL"],
         ],
         "work": [
             ["W01", "P0", "do it", "small", "\x60src/x.rs\x60"],
@@ -906,14 +906,14 @@ def cmd_selftest() -> int:
 
         stale = run(pops_change=moved)
         expect("an instrumented lane whose recorded build is not the package build now proves nothing",
-               has(stale, "lane L07: release form 'yes', but its build's digest")
+               has(stale, "lane L07: package form 'yes', but its build's digest")
                and has(stale, "criterion C04: status proven, but its lanes make it unproven"), stale)
         unrecorded = run(set_cell("lanes", 4, "profile", "host-peer-ext-admin-st"))
         expect("an instrumented lane of another profile than its record's",
-               has(unrecorded, "lane L07: release form 'yes', but its build's record is of host-peer-ext-admin"),
+               has(unrecorded, "lane L07: package form 'yes', but its build's record is of host-peer-ext-admin"),
                unrecorded)
         expect("an instrumented lane of another form than the package's is no package form, and says no",
-               run(lambda t: (set_cell("lanes", 4, "host", "linux")(t), set_cell("lanes", 4, "release form", "no")(t),
+               run(lambda t: (set_cell("lanes", 4, "host", "linux")(t), set_cell("lanes", 4, "package form", "no")(t),
                               t["criteria"][2].__setitem__(slice(4, 6), ["unproven", "W01"]))) == [])
         records = root / BUILD_RECORDS
         kept = records.read_text(encoding="utf-8")
@@ -926,7 +926,7 @@ def cmd_selftest() -> int:
         records.write_text(kept, encoding="utf-8")
         expect("a record of a lane that is not instrumented", has(orphan, "L01 is no instrumented lane"), orphan)
         expect("no record file", has(missing, f"{BUILD_RECORDS} is missing")
-               and has(missing, "lane L07: release form 'yes', but no record of its build"), missing)
+               and has(missing, "lane L07: package form 'yes', but no record of its build"), missing)
         import pico_host_ceiling
         expect("a host ceiling's WIN is the one pico_host_ceiling.py locks",
                pico_host_ceiling.LOCKED[pico_host_ceiling.TARGET_WIN] == "win")
@@ -946,24 +946,24 @@ def cmd_selftest() -> int:
         expect("a package-form lane that is not gated makes a row observed, not proven",
                has(run(set_cell("lanes", 1, "gated", "observed")), "but its lanes make it observed"))
         expect("a lane of the package's single-threaded library is of the package form too",
-               not has(run(set_cell("lanes", 1, "profile", "host-peer-ext-admin-st")), "release form"))
+               not has(run(set_cell("lanes", 1, "profile", "host-peer-ext-admin-st")), "package form"))
         expect("a lane of a profile the package does not carry is not of the package form",
                has(run(set_cell("lanes", 1, "profile", "host-peer-ext")),
-                   "L02: release form 'yes', but host windows, form nostd, profile host-peer-ext, "
+                   "L02: package form 'yes', but host windows, form nostd, profile host-peer-ext, "
                    "library single, build whole make it no"))
-        expect("a `release form` the lane's columns do not make",
-               has(run(set_cell("lanes", 0, "release form", "yes")), "make it no"))
+        expect("a `package form` the lane's columns do not make",
+               has(run(set_cell("lanes", 0, "package form", "yes")), "make it no"))
         expect("the split form is not the package form, whatever else it shares with it",
                has(run(set_cell("lanes", 1, "library", "split")),
-                   "L02: release form 'yes', but host windows, form nostd, profile host-peer-ext-admin, "
+                   "L02: package form 'yes', but host windows, form nostd, profile host-peer-ext-admin, "
                    "library split, build whole make it no"))
         expect("the crate linked into a Rust program is not the package form either",
                has(run(set_cell("lanes", 1, "library", "crate")), "library crate, build whole make it no"))
         expect("the profile's features over the build's default limits and policies are not the package form",
                has(run(set_cell("lanes", 1, "build", "features")), "library single, build features make it no"))
         expect("the package form's own columns make it yes, and a lane of them stating no is refused",
-               has(run(set_cell("lanes", 1, "release form", "no")),
-                   "L02: release form 'no', but host windows, form nostd, profile host-peer-ext-admin, "
+               has(run(set_cell("lanes", 1, "package form", "no")),
+                   "L02: package form 'no', but host windows, form nostd, profile host-peer-ext-admin, "
                    "library single, build whole make it yes"))
         expect("a library outside the vocabulary",
                has(run(set_cell("lanes", 1, "library", "dll")), "library 'dll' is not one of single, split, crate"))

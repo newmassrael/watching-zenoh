@@ -29,7 +29,7 @@ pico C ABI library.
 `pico_windows_package.py --build` makes): the package is extracted and held to its manifest, and
 every program is compiled with MSVC's cl of the package's width against the package's own headers
 and the import library of every library of its form, as a program of that package is, and run with
-the package's release DLL beside it. That is the package form when the package is one of a host profile
+the package DLL beside it. That is the package form when the package is one of a host profile
 (the one library, profile `host-peer-ext-admin` or its single-threaded `host-peer-ext-admin-st`).
 
 `--host-library` runs them on Linux against the C library built here from a profile: a registered one

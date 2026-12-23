@@ -439,7 +439,7 @@ def release_form_findings(cargo_args: str) -> list[str]:
     named = [f for f in features if f.rsplit("/", 1)[-1] == ON_USE_FEATURE]
     if not named:
         return []
-    return [f"the release form resolved to on-use: its cargo arguments name `{named[0]}`, whose "
+    return [f"the package form resolved to on-use: its cargo arguments name `{named[0]}`, whose "
             f"tables take their memory after the open; the profile states "
             f"CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y over its base"]
 

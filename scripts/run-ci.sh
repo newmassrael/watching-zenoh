@@ -14029,7 +14029,7 @@ layer_c1uw_unwind_frames_in_the_debug_file() {
 # in another directory, with wz under it cloned from the git source below, held to the same bytes
 # (`pinned_library_gate.py --run`). Then it builds the
 # fixture once more with wz taken from a git source, this checkout's HEAD by a file:// URL, so the
-# ship rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). Its
+# packaging rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). Its
 # git source is a depth-1 snapshot of HEAD made by the git program, with only the submodule the
 # library reads (vendor/sce, without its own), and cargo fetches it by the git program
 # (CARGO_NET_GIT_FETCH_WITH_CLI, as the fixture's .cargo/config.toml says): with cargo's built-in git

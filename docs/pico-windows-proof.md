@@ -65,7 +65,7 @@ The status of a row is one of:
   says which.
 
 The first four are derived: the gate computes them from the lanes a row cites (section 2, the
-`release form` and `gated` columns) and refuses a row that states another. Every row short of
+`package form` and `gated` columns) and refuses a row that states another. Every row short of
 `proven` names the work item that closes it (section 9).
 
 **How a lane is credited with a row.** For an API row: a program of the lane names one of the row's
@@ -89,7 +89,7 @@ fuzz target), which is no C library a program links. `build` is how the profile 
 `whole`, the profile's features with its limits and policies, as `wz_config.py --resolve-build`
 resolves them and the packager builds the DLL; `features`, its features alone over the build's
 default limits and policies; `instrumented`, the whole build compiled with flags of a tool beside
-it (a sanitizer, a fuzzer's coverage, an allocator that fails on demand). `release form` is `yes` exactly when the host is Windows, the form
+it (a sanitizer, a fuzzer's coverage, an allocator that fails on demand). `package form` is `yes` exactly when the host is Windows, the form
 `nostd`, the profile one of the package's two libraries (`host-peer-ext-admin`, zenoh-pico's
 multi-threaded arm, or `host-peer-ext-admin-st`, its single-threaded one), the library `single`
 and the build `whole`; the gate
@@ -101,7 +101,7 @@ what differs is then the instrumentation alone, and a package build that moved s
 lane no proof until it runs again. A source `<file>#<job>` names a job of a workflow.
 
 <!-- release-proof: lanes -->
-| lane | what runs | programs | source | host | form | profile | library | build | gated | release form |
+| lane | what runs | programs | source | host | form | profile | library | build | gated | package form |
 |---|---|---|---|---|---|---|---|---|---|---|
 | L01 | zenoh-pico's own API tests and its client test linked to wz and run beside a zenohd (15 run, the client test and the open test with their private reads replaced by public calls; 3 pinned as reaching pico internals) | `vendor/zenoh-pico/tests/z_api_null_drop_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_double_drop_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_bytes_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_encoding_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_alignment_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_liveliness_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_cancellation_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_matching_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_connectivity_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_queryable_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_callback_drop_on_undeclare_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_batching_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_client_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_open_test.c` @ `int main(` | `crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs` `scripts/run-ci.sh` | linux | std | integration arm | single | features | gate | no |
 | L02 | zenoh-pico's session-local delivery tests linked to wz, beside a zenohd | `vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `int main(` `vendor/zenoh-pico/tests/z_api_local_queryable_test.c` @ `int main(` | `crates/wz-integration-tests/tests/it/files/pico_local_delivery_upstream_tests_on_wz.rs` | linux | std | local arm | single | features | gate | no |
@@ -512,7 +512,7 @@ the `zext/` headers it includes, and `zext_spi.h` beside it, read from their tex
 The doors of `zext_testing.h` (`zext_session_hold_transmit`) have none: they are wz's test hooks,
 exported only by a build with `testing-doors`, which no package profile turns on, and that header
 is in no package (rule H4 of `docs/design/zext-conventions.md`).
-`release DLL` says whether `host-peer-ext-admin` builds the door's capability; production evidence is
+`package DLL` says whether `host-peer-ext-admin` builds the door's capability; production evidence is
 owed by the doors the package-form DLL carries. A cell that reads `none` is a gap, and its row names the
 work item. `tests` names the in-module tests, the integration tests and the C programs that call
 the doors; where they run is the crate's lanes (Layer C1 on Linux, L06 on Windows with the default
@@ -520,7 +520,7 @@ features) and, in the build the package-form DLL is made from, L25 on Windows, a
 promotion is W13; both run the crate, not the DLL.
 
 <!-- release-proof: ext -->
-| row | feature | doors | release DLL | tests | fuzz | sanitizer | coverage floor | docs | gap |
+| row | feature | doors | package DLL | tests | fuzz | sanitizer | coverage floor | docs | gap |
 |---|---|---|---|---|---|---|---|---|---|
 | E01 | a network stack the program supplies, and the binding of a group link read for it (`app-transport`) | `zext_transport_*` `zext_internal_transport_*` `zext_config_set_transport` `zext_group_binding_from_locator` | yes | `crates/wz-capi-pico/tests/it/files/app_transport_doors.rs` `crates/wz-capi-pico/tests/c/pico_app_transport.c` `crates/wz-capi-pico/tests/c/pico_app_transport_dial.c` `crates/wz-capi-pico/src/group_binding.rs` `crates/wz-capi-pico/tests/it/files/link_settings.rs` | `crates/wz-fuzz/pico-ext/fuzz_targets/pico_transport.rs` (L17): the bytes of a stream and of datagrams through `zext_transport_received`, after a handshake the harness answers | L16 (valgrind memcheck over the stability test); L19, L20: the crate's tests in the package profile under AddressSanitizer and ThreadSanitizer (L20 observed), Linux with std; `crates/wz-capi-pico/examples/c/own_transport.c` `crates/wz-capi-pico/tests/c/pico_app_transport.c` `crates/wz-capi-pico/tests/c/pico_app_transport_dial.c` under AddressSanitizer and UndefinedBehaviorSanitizer; L26: `crates/wz-capi-pico/examples/c/own_transport.c` `crates/wz-capi-pico/tests/c/pico_app_transport.c` under MSVC's AddressSanitizer against the nostd DLL on Windows, both widths (observed) | `deploy/coverage_floor.json` module rows `crates/wz-capi-pico/src/app_transport.rs` `crates/wz-capi-pico/src/group_binding.rs` (L21), not filled yet | `crates/wz-capi-core/include/zext.h` `crates/wz-capi-pico/examples/c/own_transport.c` `docs/design/zext-link-settings.md` | the fuzz targets run the library with std on Linux, not the package DLL (W10); the package DLL's run under a sanitizer (L26) is observed, and reads the programs' code, not the DLL's own (W11); the coverage rows are empty until the first Vcov export fills them (W12); the size the doors add over the like-for-like library is held to its budget, 24,000 bytes at x64 and 23,000 at x86 (W04) |
 | E02 | the policies and the profile of a config stated from code (`config-policy`) | `zext_config_set_policy` `zext_config_set_profile` | yes | `crates/wz-capi-pico/src/config_policy.rs` `crates/wz-capi-pico/examples/c/profiles.c` | `crates/wz-fuzz/pico-ext/fuzz_targets/pico_config.rs` (L17) | L19, L20: the crate's tests in the package profile under AddressSanitizer and ThreadSanitizer (L20 observed), Linux with std; `crates/wz-capi-pico/examples/c/profiles.c` under AddressSanitizer and UndefinedBehaviorSanitizer; L26: `crates/wz-capi-pico/examples/c/history.c` under MSVC's AddressSanitizer against the nostd DLL on Windows, both widths (observed) | `deploy/coverage_floor.json` module rows `crates/wz-capi-pico/src/config_policy.rs` (L21), not filled yet | `crates/wz-capi-core/include/zext.h` `crates/wz-capi-pico/examples/c/profiles.c` | the fuzz targets run the library with std on Linux, not the package DLL (W10); the package DLL's run under a sanitizer (L26) is observed, and reads the programs' code, not the DLL's own (W11); the coverage rows are empty until the first Vcov export fills them (W12); the size the doors add over the like-for-like library is held to its budget, 12,000 bytes at x64 and 11,000 at x86 (W04) |
@@ -679,7 +679,7 @@ reader it uses, and in the pre-push hook's round-fed gates:
   switches, each with its CMake default; the example and test rows are exactly the programs of
   those directories; every `zext_*` door is claimed by a row of section 8;
 - the lanes: every source file and workflow job exists, every program pattern matches a file, and
-  `release form` is what the host, form and profile make it;
+  `package form` is what the host, form and profile make it;
 - the statuses: a derived status equals what the cited lanes make it; an API row's lane names one of
   the row's functions; an example or test row's lane runs that program; an `internal` test reads
   `n/a`; a switch zenoh-pico refuses on Windows reads `n/a`;
