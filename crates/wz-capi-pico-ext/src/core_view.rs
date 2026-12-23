@@ -195,7 +195,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 9;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 10;
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -304,6 +304,12 @@ pub mod ext_interface {
                 keyexpr: *const super::abi::z_loaned_keyexpr_t,
                 callback: *mut super::query::z_moved_closure_query_t,
                 options: *const super::query::z_queryable_options_t,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_after_answer(
+                query: *const super::query::z_loaned_query_t,
+                run: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
             ) -> crate::result::ZResult;
         }
     }
