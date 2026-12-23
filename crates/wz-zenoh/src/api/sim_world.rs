@@ -720,8 +720,10 @@ impl AppPort for Side {
         match kind {
             AppLinkKind::StreamListen => {
                 let mut state = world.state();
-                // A locator is listened on once, as a port is bound once.
-                if state.listeners.iter().any(|(at, _)| at == locator) {
+                // A locator is listened on once, as a port is bound once; port 0 asks for one that
+                // is free, which each listener is given.
+                let bound = state.listeners.iter().any(|(at, _)| at == locator);
+                if bound && !locator.ends_with(":0") {
                     return ProgramOpen::Refused;
                 }
                 state.listeners.push((locator.to_owned(), end));
