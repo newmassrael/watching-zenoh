@@ -16,6 +16,11 @@ owner = "s2stack-1222"
 # its consumer KeptRequest. To be read in the scene and by symbol at this step's tip, with S2Q-1
 # and S2Q-1b, against S2Q-1's +1,456 B of .text.
 estimate = [-1000, 0]
+# Measured at 74504243e9 (this branch's tree) against 7d37a7fe34, the whole branch with S2Q-1 and
+# S2Q-1b: nostd .text +1,680, RAM 0; grown: DirectSink's lend +623, frame_head_in_place +536,
+# fragment_in_face +472, lend_left_request +321, lend_view +61. pdef, api and ship were not
+# measured: the measuring work was cancelled before their builds ran.
+measured = ["nostd=+1680"]
 deletes = [
     "the walk's Request arm, lend_next reading a Request for a sink's walk, in every build",
     "the hand of a group member's Request under the walk of its frame",
