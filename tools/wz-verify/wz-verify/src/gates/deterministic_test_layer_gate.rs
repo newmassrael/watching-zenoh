@@ -80,12 +80,10 @@ pub const CLOCK_TABLE: &str = "docs/deterministic-tests/wall-clock-lines.tsv";
 
 const CLOCK_HEADER: [&str; 2] = ["path", "lines"];
 
-/// The modules of the tests' harness: the simulated world and the host's guard, the one place a
-/// test whose subject is the host's threads reads the wall clock or sleeps. They have no row.
-const HARNESS: [&str; 2] = [
-    "crates/wz-capi-coop/src/tests/sim.rs",
-    "crates/wz-capi-coop/src/tests/host_guard.rs",
-];
+/// The modules of the tests' harness: the simulated world. They have no row. The host's guard, the
+/// one place a test whose subject is the host reads the wall clock or sleeps, is a crate's product
+/// (`crates/wz-host-test-support/src/stall.rs`), so no test module is it.
+const HARNESS: [&str; 1] = ["crates/wz-capi-coop/src/tests/sim.rs"];
 
 /// The crates whose test modules are the interoperation suites: the census gives their modules
 /// kind `system` and every other crate's kind `pending`.
@@ -108,6 +106,8 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bSystemTime\b",
             r"\bthread::sleep\b",
             r"\bPosixClock\b",
+            // The guard of the host's tests waits on the wall clock for the module that takes it.
+            r"\bwz_host_test_support::stall\b",
         ],
     ),
     (
@@ -1520,7 +1520,7 @@ pub fn judge_clock(
         if has > row {
             found.push(format!(
                 "`{path}` reads the wall clock or sleeps on {has} line(s), past its row's {row}: \
-                 a wait of the host's goes to the guard (`tests/host_guard.rs`), a count to the \
+                 a wait of the host's goes to the guard (`stall::until`), a count to the \
                  simulated world"
             ));
         } else if has == 0 {
@@ -1538,7 +1538,7 @@ pub fn judge_clock(
         if !rows.contains_key(path) {
             found.push(format!(
                 "`{path}` reads the wall clock or sleeps on {has} line(s) and has no ratchet row: \
-                 a wait of the host's goes to the guard (`tests/host_guard.rs`), a count to the \
+                 a wait of the host's goes to the guard (`stall::until`), a count to the \
                  simulated world"
             ));
         }
@@ -1548,14 +1548,14 @@ pub fn judge_clock(
 
 /// What the script's `tracked` reads: the population, the paths the walk may read, the covered
 /// crates and the target paths their manifests name.
-struct Tracked<'c> {
-    files: Population<'c>,
-    tree: Tree<'c>,
-    crates: Vec<String>,
-    roots: Vec<String>,
+pub(crate) struct Tracked<'c> {
+    pub(crate) files: Population<'c>,
+    pub(crate) tree: Tree<'c>,
+    pub(crate) crates: Vec<String>,
+    pub(crate) roots: Vec<String>,
 }
 
-fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
+pub(crate) fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
     let paths: Vec<&str> = corpus
         .entries()
         .iter()
@@ -2726,6 +2726,11 @@ fn needle_cases() -> Vec<Case> {
             "CONTROL: a variant that bears a socket type's name is no socket",
             of("fn t() {\n    let _ = frame_unit(Framing::TcpStream, &[]);\n}\n"),
             Py::strs::<&str>(&[]),
+        ),
+        (
+            "the guard of the host's tests waits on the wall clock for the module that takes it",
+            of("use wz_host_test_support::stall::until;\n"),
+            Py::strs(&["clock"]),
         ),
         (
             "a write of the process's environment is state every test of the process shares",

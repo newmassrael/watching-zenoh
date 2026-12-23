@@ -1,0 +1,9 @@
+# The sites of the tests of every crate that read the wall clock, sleep, bound a wait, read a
+# process as ready from its output, write a port down, hand a port back, or read the order of two
+# threads outside the guard (crates/wz-host-test-support/src/stall.rs, `until`): the rule of
+# docs/design/flake-zero.md section 5.4, held by
+# tools/wz-verify/wz-verify/src/gates/host_test_rule_gate.rs, whose head says each rule. One row per
+# module and rule with any. A row only falls: a commit that takes a site out lowers it, or takes it
+# out at none, and the commit hook refuses a commit that leaves a crate more sites of a rule than
+# before, whatever this table says.
+path	rule	sites
