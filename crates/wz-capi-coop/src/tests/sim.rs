@@ -1767,11 +1767,13 @@ pub(crate) fn beside_a_retry_pause() {
     }
 }
 
-/// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
+/// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once, as
+/// the second thread it stands for: apart from the locks the waiting thread holds, which a lock
+/// of another session it takes comes in no order with.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
     if let Some(beside) = beside {
-        beside();
+        wz_runtime_coop::sync::RankHeld::apart(beside);
     }
 }
 
@@ -5073,10 +5075,17 @@ impl Drop for Sim {
         // An owner let go of gives its faces back to its session, which reaches the network.
         #[cfg(all(wz_owners, feature = "driven-reader"))]
         drop(WORLD.with(|world| world.owners_made.take()));
+        // What was set beside a wait and never ran goes too, while the world stands: it may hold
+        // a session, whose close writes to it, which the thread's end could no longer reach.
         let handed = WORLD.with(|world| {
             world.live.set(false);
             world.net.borrow_mut().take();
-            (world.engines.take(), world.beside_idle.borrow_mut().take())
+            (
+                world.engines.take(),
+                world.beside_idle.borrow_mut().take(),
+                world.beside.borrow_mut().take(),
+                world.beside_receive.borrow_mut().take(),
+            )
         });
         drop(handed);
     }
