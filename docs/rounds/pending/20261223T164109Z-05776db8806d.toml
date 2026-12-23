@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The job of the workspace tests used 97% of its 30 minutes on the hosted run of 36bbdf6af4a, and its limit is not raised. Layers C1ch and C1bv move from it to feature-gates-peel-4, whose lanes build feature sets of their own as they do. Layer C1 is not cut: each crate whose tests take long there builds only workspace crates the rest of C1 builds as well, so a shard would compile them twice.
+'''
+changes = '''
+- .github/workflows/ci.yml: Layers C1bv and C1ch are steps of feature-gates-peel-4 and no longer of ci, with the measurement in both jobs' comments
+- expected: ci from 1761 s to about 1446 s of 1800 (80%); feature-gates-peel-4 from 778 s to about 1145 s (64%), 50 s of it the default-form build Layer C1ch's two engine legs add
+- docs/verdicts-in-the-fleet.md, scripts/lib/apt_package_census.py: the job's lanes as they are now
+- no job is added, so a push still holds six runners and its longest chain is as long as it was; no image changes
+'''
+verification = '''
+- on 05776db8806, exit 0: soft_job_gate, lanes_gate, job_budget_binding, apt_package_census and its selftest, lane_verdicts --check and its selftest, unwired_lane_lint, gate_provenance_lint
+- the two jobs' seconds after the move are an estimate from run 51349712913, not a measurement: ci about 1,446 of 1,800 and feature-gates-peel-4 about 1,145
+'''
+carry = '''
+- the first hosted run after this landing gives both jobs' seconds, to be read against the expected ones: what the two layers read of C1's build in their old job was not measured
+'''
