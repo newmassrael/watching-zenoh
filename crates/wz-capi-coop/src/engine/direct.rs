@@ -10850,7 +10850,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(test)]
         self.takes.wait(!rows.is_empty());
-        wait_rows(self.rooms.waits(), rows, bound, sleep_idle);
+        let found = wait_rows(self.rooms.waits(), rows, bound, sleep_idle);
+        self.mark_dials_answered(&own.room, found);
         Ok(())
     }
 
@@ -11011,7 +11012,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ready,
         );
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let _ = found;
+        self.mark_dials_answered(&own.room, found);
         // The pass's reading, made with nothing of the session held, as zenoh-pico's read task
         // reads its peers with no look at their leases. A session closed meanwhile turns no row.
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -11604,12 +11605,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the session's dials may name their answers to a wait
     /// (`PendingDial::NAMES_ANSWER`): known when compiled, so a build whose dials never do reads
     /// no entry as one.
-    #[cfg(any(feature = "listen", feature = "group"))]
     const DIALS_ANSWER: bool =
         <<L as SessionLinks<LinkCount>>::Dial as wz_runtime_coop::session_drive::PendingDial<
             <L as SessionLinks<LinkCount>>::Body,
             LinkCount,
         >>::NAMES_ANSWER;
+
+    /// Have the life of the face whose dial's answer the read's wait may have found looked at
+    /// (`Self::dial_answered`), `found` entries of `rows`, from the first: the entry is the one of the
+    /// face's row that waits for room alone and names no link the face holds. The one thing a read
+    /// that keeps no waits reads off what its wait found, which is every entry there (`wait_rows`):
+    /// the turn reads the face as it is, and nothing else tells it of an answer before the
+    /// life's own time.
+    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn mark_dials_answered(&self, rows: &WaitRows, found: usize) {
+        if !Self::DIALS_ANSWER {
+            return;
+        }
+        for entry in rows.iter().take(found).filter(|entry| !entry.input) {
+            if let Some(at) = entry.face_row() {
+                self.dial_answered(at, entry.on);
+            }
+        }
+    }
 
     /// Have the life of the face in row `at` looked at now where the entry on `on` that the
     /// read's wait found waits for its dial's answer, and not for room on a link the face holds
@@ -11618,7 +11637,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// would wait on the answer again and find it at once. Armed no later than now, beside the
     /// holder of the row's read slot, as a cause on another thread arms it. Out of line: only a
     /// build whose dials name their answers reaches it.
-    #[cfg(any(feature = "listen", feature = "group"))]
     #[cold]
     #[inline(never)]
     fn dial_answered(&self, at: usize, on: wz_runtime_coop::session_drive::WaitOn) {
