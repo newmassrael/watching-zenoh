@@ -1419,8 +1419,9 @@ mod tests {
 
         /// A link closed while its stack still holds bytes its peer has not read, the peer sending
         /// once more before it reads them (a keep-alive, which a subscriber that has fallen behind
-        /// still sends), loses none of them: the close ends the sending half behind the last byte
-        /// and reads the peer to its end within its linger before it lets go of the socket, so
+        /// still sends), loses none of them: the close ends the sending half behind the last byte,
+        /// and the link's reader reads the peer to its end within the linger before the socket is
+        /// let go of, so
         /// the peer reads every frame and then the end of the stream. The peer starts reading
         /// well past the keep-alive interval the close is told, where a close that let go of the
         /// socket then left the stack's bytes to a connection the peer's send resets. Its two
@@ -1440,7 +1441,9 @@ mod tests {
             use std::time::{Duration, Instant};
             use wz_runtime_coop::link_body::LinkBody;
             use wz_runtime_coop::link_storage::TxRegion;
-            use wz_runtime_coop::session_drive::SessionDatagramLink;
+            use wz_runtime_coop::session_drive::{
+                CloseClock, CloseTurn, SessionDatagramLink, READ_OUT_TICK_US,
+            };
             use wz_runtime_coop::stream_link::StreamFlow;
             use wz_session_core::link::{
                 BoxedLinkDriver, LinkSendOutcome, LostCause, TxPipeline, TxQueueShape,
@@ -1505,6 +1508,11 @@ mod tests {
                 }
             });
             link.close(wz_session_core::link::CloseWait::PeerEnd);
+            assert_eq!(link.lost(), None, "CONTROL: the peer is left to the reader");
+            let mut clock = CloseClock::default();
+            while let CloseTurn::Reads { .. } = link.read_out_turn(clock.now_us(), true) {
+                clock.waited(READ_OUT_TICK_US);
+            }
             let took = started.elapsed();
             assert_eq!(
                 link.lost(),
