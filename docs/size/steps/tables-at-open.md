@@ -411,7 +411,7 @@ they are; only the first and the last line were read:
 |---|---:|---:|---:|---:|---:|
 | a6e2a7ef28c, read | 36 | 48 | 92 | 44 | 68 |
 | the engine's page 1, the face row's order | 28 | 44 | 88 | 40 | 64 |
-| the first rows of every table and pool together | 28 | 44 | 48 | 40 | 44 |
+| the first rows of every table on one page, the pools' on another | 28 | 44 | 48 | 40 | 44 |
 | a face's row and its link's buffers one block | 28 | 36 | 40 | 36 | 40 |
 | zenoh-pico, read | 32 | 40 | 44 | 32 | 44 |
 
@@ -421,11 +421,11 @@ The first three steps in the test's process of 6.3, KiB grown, read:
 |---|---:|---:|---:|---:|---:|
 | listener open | 80 | 84 | 80 | 80 | 80 |
 | listener joined | 132 | 148 | 144 | 136 | 136 |
-| dialler joined | 148 | 156 | 156 | 148 | 144 |
-| 1 of each on both | 176 | 236 | 224 | 200 | 160 |
-| 2 of each | 176 | 244 | 232 | 208 | 160 |
-| 4 of each | 208 | 248 | 232 | 216 | 204 |
-| 8 of each | 224 | 260 | 248 | 228 | 216 |
+| dialler joined | 148 | 156 | 156 | 148 | 136 |
+| 1 of each on both | 176 | 236 | 224 | 200 | 152 |
+| 2 of each | 176 | 244 | 232 | 208 | 156 |
+| 4 of each | 208 | 248 | 232 | 216 | 184 |
+| 8 of each | 224 | 260 | 248 | 228 | 196 |
 
 Every line is at or under the on-use form's but the listener joined, 4 KiB over: its first link's
 receive buffers and transmit slots, a page each, which `AO-link-page` lays by the face's row.
@@ -436,13 +436,23 @@ The pages of its session's block a declaration writes beside those the join wrot
 |---:|---:|---:|---:|---:|
 | 1 | 8 | 1 | 4 | 1 |
 | 2 | 8 | 1 | 5 | 1 |
-| 4 | 9 | 8 | 6 | 5 |
-| 8 | 10 | 9 | 7 | 6 |
+| 4 | 9 | 4 | 6 | 5 |
+| 8 | 10 | 5 | 7 | 6 |
 
 The page is a run of whole rounds, a round being the slots one declaration of each kind takes of
-every table and pool, and the build's plan lays as many rounds as a page holds, two here. So the
+the session's tables, and the build's plan lays as many rounds as a page holds, two here. So the
 third entity of a kind is the first to write its table's own pages, and the step between two and
 four is all of them at once. The keys' blocks start where the run ends, on the same page.
+
+The peers' pools have rounds of their own, a row of each pool a declaration of each kind takes, and
+the plan lays as many as half a page holds with the pools' directory, eight here. They lie between
+the faces' rows and the links' first receive buffer. A peer that declares has written that buffer,
+so the page is one the link takes anyway. Two other places were tried and read:
+
+- In the tables' run, a round of both together: two rounds fit, and a listener's third declaration
+  then opened a page in each of four pools, 204 and 216 at 4 and 8 of each.
+- Behind the pools' directory, in the head: the faces' rows after it moved by the rounds' 1,216 B,
+  and the row of a listener's first link reached one page more, 144 at the join.
 
 Where main's listener (bd712704361, the tables on use) grew from its start to the declaration, by the
 mapping, KiB:

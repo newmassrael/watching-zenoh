@@ -1,4 +1,4 @@
-title = "the first rows of a session's tables and its peers' pools on one page, the keys' first block after them"
+title = "the first rows of a session's tables on one page with its keys' first block, its peers' pools' by the receive buffers"
 design = "docs/size/steps/tables-at-open.md"
 section = "6.5"
 status = "branch"
@@ -11,8 +11,8 @@ owner = "alloc-open-1223"
 # in resident pages. Two changes before it on the branch belong to it: the open leaves the zeros of
 # the write filters' verdicts as the image was taken, and a lent row's mark lies before its row.
 # KiB the test's process grew by, on-use form, before, after: one entity of each kind on both roles
-# 176, 236, 160; two 176, 244, 160; four 208, 248, 204; eight 224, 260, 216; the listener's open 80,
-# 84, 80; the dialler joined 148, 156, 144; the listener joined 132, 148, 136, the 4 over left to
+# 176, 236, 152; two 176, 244, 156; four 208, 248, 184; eight 224, 260, 196; the listener's open 80,
+# 84, 80; the dialler joined 148, 156, 136; the listener joined 132, 148, 136, the 4 over left to
 # AO-link-page. Only a build whose block is the system's pages (host-pages) lays the run.
 # Images nostd, pdef, api, ship of a6e2a7ef28c against bd712704361, ALLOC-1 and AO-block-rows in it:
 # -7, -8,778, +105, +84, RAM 0 on each. The estimate is of what this step adds to that.
