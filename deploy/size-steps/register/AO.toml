@@ -46,4 +46,4 @@ owner = "ao-1222"
 # AO-pools: the pools 6 pages to 1 at the open (release); images in its own row.
 # The estimate is of the four images, which compile no link pipeline (section 6).
 estimate = [-400, 200]
-deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "link_cells::OnHeap", "link_storage::HeapBuffers", "Tlsf::write_free tag of the block that ends the area", "arena record-then-entries span and the plan's one cursor (A7, rss C1)", "the prepared puts amid the engine's written fields and their marks after their slots (A8, rss C2)"]
+deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "Tlsf::write_free tag of the block that ends the area", "arena record-then-entries span and the plan's one cursor (A7, rss C1)", "the prepared puts amid the engine's written fields and their marks after their slots (A8, rss C2)"]

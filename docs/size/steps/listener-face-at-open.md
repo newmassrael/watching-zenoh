@@ -120,7 +120,7 @@ static region. No image of the four (`pico-client-coop-nostd`, `pico-default`,
   there from the link's making; what stays is the carry of the handshake's unread bytes to the
   pool's first block where the handshake read into another.
 
-After the owner's answer on the on-use form, if it is "at the open" (A4): `HeapBuffers`
+With the on-use form, whose retirement is the replacement `ALLOC-open` (A4): `HeapBuffers`
 (`link_storage.rs:254`-:358), the heap arm of `Option<LinkTables>` (`heap_link_buffers`, :485,
 and `own_tx`, :513), `LinkSupply::OnUse`, `RegionBytes::Heap`, `RxBytes::Heap`,
 `TxRegion::heap`, `try_heap`, `for_link`, `try_for_link`, `TxAsk`, `heap_cells`, `cells_of`,
@@ -128,9 +128,8 @@ and `own_tx`, :513), `LinkSupply::OnUse`, `RegionBytes::Heap`, `RxBytes::Heap`,
 (`registry.rs:1061`-:1134) with `once_rows`'s made-on-use rows, and `LinkRooms::make`
 (`engine.rs:5634`). These are the same bodies section 10.5 of `docs/c-abi-no-heap-pools.md`
 names for step 5 of the replacement `NH-coop` (`link_cells::OnHeap` with
-`link_storage::HeapBuffers`): this replacement takes them (the coordinator, 2026-12-22), and
-`NH-coop` deletes them no more, so each body has one owner. `link_cells::OnHeap`, the kind
-whose source `HeapBuffers` is, goes with it.
+`link_storage::HeapBuffers`): these two are deleted by the step `ALLOC-2`, and neither by this
+replacement nor by `NH-coop`, so each body has one owner.
 
 ## 5. Steps
 
