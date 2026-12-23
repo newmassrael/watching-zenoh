@@ -270,16 +270,26 @@ test module (a macro's arguments parsed too) and of the test-support crates. Its
 whose answer is not the verdict), `helper` (a call of a helper that keeps a deadline of its own),
 `log` (a process read as ready from its output), `port` (written down outside a network of the
 test's own), `free-port` (picked, let go, bound again), `order` (the order of two threads read as
-the answer). A bench's clock is its subject and no site.
+the answer), `unmodeled` (a lock, a condition variable, a barrier or a channel of `std::sync` where
+the model checker searches). A bench's clock is its subject and no site.
+
+The checker runs one thread at a time and gives another the turn at the points it knows. A take of
+a `std::sync` lock is none, so a search passes the orders around it untried, and a thread that waits
+on one holds the only turn. The rule `unmodeled` reads two places: the test code of a file that names
+`wz_host_sync::model`, which is under it from the day it does, and the hooks a `cfg` of `test` puts
+into a product file of a crate the checker can be built into, which every searched test runs
+through. What `cfg(not(feature = "model"))` holds no search reaches. A lock in another file that a
+searched test calls into is not seen.
 
 How many sites there are is no table's: the count is the code's, and a second record of it would
 make two changes that each take sites out contradict each other's rows. The gate counts two trees
 with one reader, this one and the commit it left main at (on main, its first parent), and refuses
 a crate that has more sites of a rule than before, naming the modules that grew. Fewer or as many
 pass, a module that moves within its crate is no new site, and a crate made later starts at none.
-A clone in which git has no such commit fails the gate, which says so. The two trees take 24 s in
-the test profile on a build host where one took 16: a file both hold alike is parsed once. `--census` prints the layer
-table's rows by crate with the sites of each rule: what is left to move, and where. The
+A clone in which git has no such commit fails the gate, which says so. The two trees take 29 s in
+the test profile on a build host where one took 16: a file both hold alike is parsed once.
+`--census` prints the layer table's rows by crate with the sites of each rule: what is left to
+move, and where. The
 `wall-clock-lines.tsv` ratchet stays as it is.
 
 What it does not see: it has no types and follows no value out of its function, so a clock handed

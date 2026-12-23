@@ -244,7 +244,7 @@ const REQUIRED: &[Required] = &[
     },
     Required {
         needles: &["scripts/wz-verify.sh", "host_test_rule_gate"],
-        seconds: "24 (its --check counts this tree and main's, in the test profile, 2026-12-23, on a \
+        seconds: "29 (its --check counts this tree and main's, in the test profile, 2026-12-23, on a \
                   build host of the fleet; one tree took 16), on the binary the test layer's check \
                   beside it runs",
         why: "a host test's deadline, sleep, written port or log line read as readiness is a red \
