@@ -1401,10 +1401,7 @@ pub(super) fn start_scout(
     let node = ZenohNodeConfig::from_json5(&document.to_string())
         .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
         .config;
-    let asked = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
-        .into_iter()
-        .filter(|role| what.matches(*role))
-        .fold(0u8, |bits, role| bits | role as u8);
+    let asked = crate::api::scouting::roles_asked(what);
     let plan = ScoutingPlan::for_scout(&node, asked)
         .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?;
     // The scout's snapshot, resolved from its configuration as an open resolves one.
