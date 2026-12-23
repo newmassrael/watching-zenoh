@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The clock of a FreeRTOS image ran at a tick rate written by hand, 1000, in the pico C ABI's lwIP host and in the demonstration image, while the kernel ticks at the configTICK_RATE_HZ of the image's FreeRTOSConfig.h. On a kernel of any other rate every keepalive, lease and sleep came due out by the ratio of the two, with nothing failing. The kernel's config is now the one source: freertos-sys has the C compiler evaluate the macro, holds the result against the kernel's own headers in the kernel's build, and hands it to Rust as a constant. An image built with no config is refused, and so is a clock whose rate is not its kernel's.
+'''
+changes = '''
+- freertos-sys reads configTICK_RATE_HZ of the config named by WZ_FREERTOS_CONFIG with the C compiler and exports it as TICK_RATE_HZ and tick_rate_hz!.
+- abi_check.c holds the exported rate against the kernel's headers; a rate of 0, or one that is no constant, fails the build.
+- The pico C ABI's lwIP host and the FreeRTOS demonstration image take the rate from there; the image's sys_now is its session clock in milliseconds.
+- FreertosClock does not build at another rate than its kernel's.
+- The stand-in build values lanes lint images with name the reference FreeRTOS config.
+'''
+verification = '''
+- cargo test -p freertos-sys --test tick_rate: 3 passed; configs of 1000, 100 and 1024 Hz are read, 0 Hz and an absent config are refused.
+- cargo test -p wz-runtime-freertos --lib, by name: 5 passed, at 100, 300, 1000 and 1024 Hz and across the tick count's overflow.
+- cargo test -p wz-capi-pico --lib, by name: 3 passed, at 100, 300 and 1024 Hz over up to a day of ticks.
+- Red by mutation: a tick taken for a millisecond fails 4 of the 5 clock tests, the session's keepalive at 100 Hz among them.
+- Red by mutation: a tick's rounded length multiplied fails 4 of the 5 clock tests and 2 of the 3 tick tests of the C ABI.
+- Refused builds: os-lwip with no config fails with WZ_FREERTOS_CONFIG is not set, and clocks of 300, 1000 and 1024 Hz fail against a kernel of 100 Hz.
+- cargo check for thumbv7m-none-eabi: freertos-sys with its kernel at 1024 Hz, and the FreeRTOS demonstration image with two-session, exit 0.
+- cargo clippy, warnings denied: freertos-sys and wz-runtime-freertos in the default form and with all features, wz-capi-pico in the default form and the lwIP one, exit 0.
+- The four judged images were not measured: none names os-lwip or platform-freertos, the only features that reach the FreeRTOS crates.
+'''
+carry = '''
+- No image was run on a board or in an emulator, at 1000 Hz or at another rate: the port to FreeRTOS follows the one engine.
+- z_clock_advance_ms and its siblings round down to whole ticks at each call, as zenoh-pico's pdMS_TO_TICKS does, so a caller that advances one deadline many times by less than a tick stays behind.
+'''
