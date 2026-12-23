@@ -27,10 +27,14 @@ pub use wz_runtime_coop::faces::EndpointRole;
 /// Whether a session that listens on `endpoint` binds a datagram port for it
 /// (`wz_runtime_coop::ip_stack`): a `udp/` endpoint, and a `dtls/` one where the build carries
 /// that link, whose port is a `udp/` port's over a socket that seals its peers' datagrams
-/// (`wz_runtime_coop::dtls_link`).
+/// (`wz_runtime_coop::dtls_link`), written as one or as a `tls/` endpoint whose transport is
+/// `dtls`.
 pub fn binds_datagram_port(endpoint: &str) -> bool {
     #[cfg(feature = "link-dtls")]
-    if crate::tls::dtls::is_dtls(endpoint) {
+    if crate::tls::dtls::is_dtls(endpoint)
+        || (endpoint.starts_with("tls/")
+            && wz_runtime_coop::locator_text::dtls_address_of_tls(endpoint).is_some())
+    {
         return true;
     }
     endpoint.starts_with("udp/")
@@ -979,8 +983,9 @@ mod tests {
     }
 
     /// A `dtls/` endpoint is counted with the `udp/` ones a listen binds a datagram port for,
-    /// where the build carries that link. Turned red by a count that leaves it out, whose port
-    /// then finds no slots lent and is refused at the open.
+    /// where the build carries that link, and so is a `tls/` one whose transport is `dtls`, the
+    /// same link. Turned red by a count that leaves either out, whose port then finds no slots
+    /// lent and is refused at the open.
     #[cfg(feature = "link-dtls")]
     #[test]
     fn a_dtls_endpoint_is_counted_as_a_datagram_port() {
@@ -989,7 +994,9 @@ mod tests {
             "dtls/127.0.0.1:7448",
             "tcp/127.0.0.1:7449",
             "tls/127.0.0.1:7450",
+            "tls/127.0.0.1:7451#psk_identity=n;transport=dtls",
+            "tls/127.0.0.1:7452#psk_identity=dtls;transport=tls",
         ]);
-        assert_eq!((counted.count, counted.udp), (4, 2));
+        assert_eq!((counted.count, counted.udp), (6, 3));
     }
 }
