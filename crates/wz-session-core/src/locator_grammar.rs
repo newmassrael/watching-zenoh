@@ -1379,7 +1379,13 @@ impl<'a, const KEYS: u64, const N: usize> PickedWords<'a, KEYS, N> {
     /// No word yet of any key of the set.
     #[inline]
     pub const fn new() -> Self {
-        const { assert!(Self::KEPT.count() == N, "a row for each key kept") };
+        const {
+            assert!(Self::KEPT.count() == N, "a row for each key kept");
+            assert!(
+                KEYS & !LinkKeys::BUILT.bits() == 0,
+                "a walk counts the rows of the keys the build reads alone"
+            );
+        };
         Self { words: [None; N] }
     }
 
@@ -1426,6 +1432,9 @@ const ROW_KEYS: [LinkKey; 4] = [
     LinkKey::Batching,
 ];
 
+/// Whether the build reads any key that has a row: one that reads none holds no reading of rows.
+const READS_ROWS: bool = LinkKeys::of(&ROW_KEYS).bits() & LinkKeys::BUILT.bits() != 0;
+
 /// What a reading of a span tells of it beside the words it took.
 struct SpanRead<'a> {
     extent: ConfigExtent,
@@ -1453,14 +1462,16 @@ fn read_span<'a>(
     );
     let mut row = LinkConfigRow::default();
     let mut bad = None;
-    for key in ROW_KEYS {
-        let word = if kept.has(key) {
-            words.get(kept.rank(key)).copied().flatten()
-        } else {
-            None
-        };
-        if let Some(Err(refused)) = word.and_then(|value| key.read_into(&mut row, value)) {
-            bad.get_or_insert(refused);
+    if READS_ROWS {
+        for key in ROW_KEYS {
+            let word = if kept.has(key) {
+                words.get(kept.rank(key)).copied().flatten()
+            } else {
+                None
+            };
+            if let Some(Err(refused)) = word.and_then(|value| key.read_into(&mut row, value)) {
+                bad.get_or_insert(refused);
+            }
         }
     }
     SpanRead { extent, row, bad }
@@ -1563,6 +1574,7 @@ fn walk_pairs<'a>(
     mut words: Option<WordsAt<'_, 'a>>,
 ) -> ConfigExtent {
     let mut extent = ConfigExtent::default();
+    let kept = words.as_ref().map_or(LinkKeys::NONE, |words| words.keys);
     let stops = rule.unknown == UnknownKey::Stop;
     let mut rest = config;
     while !rest.is_empty() {
@@ -1587,16 +1599,20 @@ fn walk_pairs<'a>(
             (value, rest) = split_once_byte(value, PAIR_SEPARATOR).unwrap_or((value, ""));
         }
         // Each name is cut out of the one text where the one before it ended, the table walked in
-        // its order.
+        // its order. The kept keys passed on the way are the row of the one found among them
+        // (`LinkKeys::rank`), counted here as a core without a bit count has a body for one.
         let mut from: usize = 0;
-        let Some(at) = LinkKey::TABLE
+        let mut passed: usize = 0;
+        let Some((found, _)) = LinkKey::TABLE
             .iter()
             .zip(&KEY_NAME_ENDS)
-            .position(|(row, end)| {
-                let end = usize::from(*end);
+            .find(|(row, end)| {
+                let end = usize::from(**end);
                 let name = KEY_NAME_BYTES.get(from..end);
                 from = end.wrapping_add(1);
-                keys.has(*row) && name == Some(key.as_bytes())
+                let found = keys.has(**row) && name == Some(key.as_bytes());
+                passed = passed.wrapping_add(usize::from(!found && kept.has(**row)));
+                found
             })
         else {
             extent.left = true;
@@ -1605,12 +1621,10 @@ fn walk_pairs<'a>(
             }
             continue;
         };
-        let slot = match (words.as_mut(), LinkKey::TABLE.get(at)) {
-            (Some(kept), Some(key)) if kept.keys.has(*key) => {
-                kept.words.get_mut(kept.keys.rank(*key))
-            }
-            _ => None,
-        };
+        let slot = words
+            .as_mut()
+            .filter(|_| kept.has(*found))
+            .and_then(|words| words.words.get_mut(passed));
         if let Some(word) = slot.filter(|word| word.is_none() || rule.repeated == RepeatedKey::Last)
         {
             *word = Some(value);
@@ -2453,6 +2467,18 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// A build reads the rows where it reads a key that has one, and no build compiles the reading
+    /// without one. Turned red by a set of the build that leaves out a key of its table, or a row's
+    /// key left out of `ROW_KEYS`'s.
+    #[test]
+    fn a_build_reads_rows_where_it_reads_a_key_of_one() {
+        let reads = super::ROW_KEYS.iter().any(|key| key.read_by_the_build());
+        assert_eq!(super::READS_ROWS, reads);
+        let read =
+            super::read_link_config("batch_size=512", super::BATCH_KEYS, super::PairRule::ZENOH);
+        assert_eq!(read.row.batch.is_some(), cfg!(feature = "link-settings"));
     }
 
     /// A reading of a few keys keeps the word of each at its row among them, as a reading of every
