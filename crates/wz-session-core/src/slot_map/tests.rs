@@ -2326,13 +2326,13 @@ fn two_tables_beside_one_another_each_find_their_own_rows() {
     let lies_two = twos.map(|row| core::ptr::from_ref(two.get(row).unwrap()) as usize);
     let of_one = one.table().cols.cols.marks(one.lend()).unwrap();
     let of_two = two.table().cols.cols.marks(two.lend()).unwrap();
-    for at in 0..8 {
+    for (at, lies_first) in lies_one.into_iter().enumerate() {
         let stride = rows.as_ptr() as usize + (7 - at) * step;
-        assert!((stride + MARK_BYTES..stride + LONGER).contains(&lies_one[at]));
+        assert!((stride + MARK_BYTES..stride + LONGER).contains(&lies_first));
         // SAFETY: the tables made a row for each slot of their marks.
         unsafe {
             let cell = LONGER - MARK_BYTES;
-            assert_eq!(InSlot.place_over(of_one, lies_one[at], cell), Some(at));
+            assert_eq!(InSlot.place_over(of_one, lies_first, cell), Some(at));
             let Some(&lies) = lies_two.get(at) else {
                 continue;
             };
@@ -2340,7 +2340,7 @@ fn two_tables_beside_one_another_each_find_their_own_rows() {
             assert!((slot + MARK_BYTES..slot + SHORTER).contains(&lies));
             let cell = SHORTER - MARK_BYTES;
             assert_eq!(InSlot.place_over(of_two, lies, cell), Some(at));
-            assert_eq!(InSlot.place_over(of_two, lies_one[at], cell), None);
+            assert_eq!(InSlot.place_over(of_two, lies_first, cell), None);
             assert_eq!(InSlot.place_over(of_one, lies, LONGER - MARK_BYTES), None);
         }
     }
@@ -2400,9 +2400,11 @@ fn a_chain_table_steps_down_among_other_tables_slots() {
         assert_eq!(chain.row(at, ROW).as_ptr() as usize, place, "row {at}");
     }
     assert_eq!(chain.take(ROW), None, "its four rows are all it has");
-    let written = &memory[CHAIN_HEAD_BYTES / 16..];
-    let between = written
-        .chunks_exact(STEP / 16)
+    let (strides, []) = memory[CHAIN_HEAD_BYTES / 16..].as_chunks::<{ STEP / 16 }>() else {
+        panic!("the rows are whole strides");
+    };
+    let between = strides
+        .iter()
         .all(|stride| stride[SLOT / 16..].iter().all(|word| *word == 0));
     assert!(between, "the other tables' slots are theirs");
 }
