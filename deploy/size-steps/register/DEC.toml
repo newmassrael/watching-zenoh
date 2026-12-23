@@ -4,7 +4,7 @@ section = "8"
 status = "not-started"
 families = ["codec", "inbound"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "red-b9a0-1219"
+owner = "get-1222"
 # Judged on decode Ir a get (asking 2,235 to <= 1,300, answering 1,730 to <= 780) and the decode
 # chain's frames (3,024 to <= 400 B on x86-64), the four images <= 0 at completion. S0 is a
 # spike that does not land; S1 is a request to SCE (note section 5), the coordinator's to route.

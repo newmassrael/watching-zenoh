@@ -4160,7 +4160,10 @@ mod tests {
             let app_rows = arena
                 .arena_mut()
                 .lend_span(Some(placed::app_row_bytes::<wz_capi_port::PortCallbacks>()))?;
-            let keys = crate::region::StateRegion::place(block.0, &limits, app_rows);
+            let blocks = arena
+                .arena_mut()
+                .lend_span(Some(limits.key_arena_bytes()))?;
+            let keys = crate::region::StateRegion::place(block.0, &limits, app_rows, blocks);
             let registry = crate::region::StateRegion::registry_at(block.0);
             lend_peer_pools(arena.arena_mut(), keys, peers.pools)?;
             let sets = Sets::reserved(

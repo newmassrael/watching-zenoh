@@ -2609,6 +2609,21 @@ wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
 
+# The stacks of the other threads a load test reports when its sessions stop moving on a Windows
+# host with no debugger (`src/link_stability_tests/thread_stacks.rs`): the thread list, each
+# thread suspended and its registers read, its frames walked and named from the image's symbols.
+[target.'cfg(windows)'.dev-dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+]
+
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
 # (scripts/lib/each_feature.py).
