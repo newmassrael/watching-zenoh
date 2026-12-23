@@ -144,9 +144,7 @@ crates/wz-runtime-zephyr/src/fd.rs::tests	5
 crates/wz-shm-host/src/shm_auth_segment.rs::tests	2
 crates/wz-shm-host/src/shm_buffer.rs::reactor_tests	3
 crates/wz-storage-host/src/aligner/tests.rs	5
-crates/wz-storage-host/src/garbage_collector.rs::tests	8
 crates/wz-storage-host/src/manager/tests.rs	3
-crates/wz-storage-host/src/periodic.rs::tests	4
 crates/wz-storage-host/src/plugin/tests.rs	9
 crates/wz-storage-host/src/replication/tests.rs	2
 crates/wz-storage-host/src/tests.rs	3
