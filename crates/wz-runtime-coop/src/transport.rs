@@ -8,6 +8,7 @@
 //! own refusal of an open where the open has reasons of its own (an identity, an arena).
 
 use wz_session_core::link::BoxedLinkDriver;
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::transport_refusal::{EndpointAt, Refusal};
@@ -27,9 +28,9 @@ use crate::ClockSource;
 mod state;
 #[cfg(feature = "reassembly")]
 pub use state::{
-    ActionsCell, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
-    RowSession, RowSessionOf, StackLinkOf, TransportFaces, TransportRouter, TransportState,
-    WireMaking,
+    kernel_params, ActionsCell, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace,
+    RowLink, RowSession, RowSessionOf, StackLinkOf, TransportFaces, TransportRouter,
+    TransportState, WireMaking,
 };
 #[cfg(all(feature = "reassembly", feature = "group"))]
 pub use state::{GroupPlan, RowLend};
@@ -116,47 +117,8 @@ pub trait LinkCalls<
         &self,
         face: FaceId,
         actions: SessionHandle<C, D, K>,
-        records: RecordsPlace<'r, Self::Dispatch>,
-    ) -> (RecordsWritten<'r, Self::Dispatch>, Self::Session);
-}
-
-/// The place the owner of a link keeps the records each step of its session is handed, lent to the
-/// making's calls ([`LinkCalls::wire_parts`]), which write them there.
-pub struct RecordsPlace<'r, D>(&'r mut core::mem::MaybeUninit<D>);
-
-impl<'r, D> RecordsPlace<'r, D> {
-    /// The place `at`, which holds nothing.
-    #[inline(always)]
-    pub fn new(at: &'r mut core::mem::MaybeUninit<D>) -> Self {
-        Self(at)
-    }
-
-    /// The records written whole at the place.
-    #[inline(always)]
-    pub fn write(self, records: D) -> RecordsWritten<'r, D> {
-        RecordsWritten(self.0.write(records))
-    }
-}
-
-/// Records written at their place ([`RecordsPlace::write`]), owned by this value until the making
-/// is whole ([`Self::keep`]): a making refused after they were written drops them where they lie,
-/// so no place is left holding half of a link.
-pub struct RecordsWritten<'r, D>(&'r mut D);
-
-impl<D> RecordsWritten<'_, D> {
-    /// The making is whole: the records stay at their place, the owner's to drop.
-    #[inline(always)]
-    pub fn keep(self) {
-        core::mem::forget(self);
-    }
-}
-
-impl<D> Drop for RecordsWritten<'_, D> {
-    fn drop(&mut self) {
-        // SAFETY: the records were written whole at their place (`RecordsPlace::write`) and are
-        // owned by this value alone, which nothing reads after this.
-        unsafe { core::ptr::drop_in_place::<D>(&mut *self.0) }
-    }
+        records: ValuePlace<'r, Self::Dispatch>,
+    ) -> (ValueWritten<'r, Self::Dispatch>, Self::Session);
 }
 
 /// What the transport reads of a multicast group a session joined, each a face of its own: the
@@ -207,59 +169,6 @@ mod tests {
     };
 
     use crate::faces::EndpointRole;
-
-    /// Records that count their drops in `dropped`.
-    struct Counted<'a> {
-        dropped: &'a core::cell::Cell<u32>,
-    }
-
-    impl Drop for Counted<'_> {
-        fn drop(&mut self) {
-            self.dropped.set(self.dropped.get() + 1);
-        }
-    }
-
-    /// Records written at their place are dropped there, once, when the making is refused after
-    /// them, so no place is left holding half of a link; kept, they stay whole at the place, the
-    /// owner's; a place never written holds nothing to drop. Turned red by `RecordsWritten`'s drop
-    /// left out (the refused making's records leak at the place, which the next link overwrites),
-    /// or run on a kept making (the owner's records dropped under it).
-    #[test]
-    fn records_written_at_their_place_go_with_a_refused_making() {
-        let dropped = core::cell::Cell::new(0);
-        let mut place = core::mem::MaybeUninit::uninit();
-        {
-            let _never_written = RecordsPlace::new(&mut place);
-        }
-        assert_eq!(
-            dropped.get(),
-            0,
-            "CONTROL: a place never written drops nothing"
-        );
-        let written = RecordsPlace::new(&mut place).write(Counted { dropped: &dropped });
-        assert_eq!(
-            dropped.get(),
-            0,
-            "CONTROL: written whole, nothing dropped yet"
-        );
-        drop(written);
-        assert_eq!(
-            dropped.get(),
-            1,
-            "a refused making drops the records where they lie"
-        );
-        RecordsPlace::new(&mut place)
-            .write(Counted { dropped: &dropped })
-            .keep();
-        assert_eq!(dropped.get(), 1, "a whole making leaves them at the place");
-        // SAFETY: the kept records are whole at the place, and this is their one drop.
-        unsafe { place.assume_init_drop() };
-        assert_eq!(
-            dropped.get(),
-            2,
-            "the owner's drop is the kept records' one"
-        );
-    }
 
     /// An endpoint a dial reached or a link was taken on is named by its row of the config's lists:
     /// a dial's row as one to dial, a port's as one to listen on, one named apart as such. Turned

@@ -138,6 +138,8 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// # Safety
     /// The control's bytes and the area's are valid for reads and writes, apart from each other,
     /// reached by nothing else while the allocator lives, and outlive it and every block taken.
+    // One body for every arena an image lays: its callers are many and each lays once.
+    #[inline(never)]
     pub unsafe fn new(control: NonNull<u8>, area: NonNull<u8>, bytes: usize) -> Option<Self> {
         let () = Self::VALID;
         if !(control.as_ptr() as usize).is_multiple_of(size_of::<u32>()) {

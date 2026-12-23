@@ -168,9 +168,7 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{LinksEntropy, SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
-use wz_runtime_coop::transport::{
-    LinkCalls, RecordsPlace, RecordsWritten, TransportFaces, WireMaking,
-};
+use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
@@ -185,6 +183,7 @@ use wz_session_core::entropy::EntropySource;
 ))]
 use wz_session_core::face_send::mark_of_place;
 use wz_session_core::face_send::Holder;
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 // What a droppable put meets of a held face's place, a put's alone.
 #[cfg(all(feature = "push", not(wz_one_link)))]
 use wz_session_core::face_send::Behind;
@@ -9534,12 +9533,16 @@ fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// Whether the link of `actions` has room for a change of the declarations, waited for within a
-/// blocking message's wait. One whose wait was spent is told no change and ends
-/// (`at_once::send`).
+/// blocking message's wait. One whose wait was spent is told no change (`at_once::send`) and
+/// stands, what the change given up on costs settled here by the session's expiry policy, as for
+/// every message that may not be dropped: a session whose expiry closes it is closed.
 #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
 fn room_waited<C: ClockSource + 'static, D: ?Sized + DynSink>(actions: &LinkActions<C, D>) -> bool {
     let priority = wz_session_core::declare_ext_qos::QOS_DECLARE.priority();
-    actions.wait_for_wire_room(priority)
+    actions.wait_for_wire_room(priority) || {
+        let _ = actions.settle_blocking_expiry();
+        false
+    }
 }
 
 /// Whether the hold `tx` says, before any send, that no send through it reaches a link
@@ -11296,8 +11299,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
         &self,
         _face: FaceId,
         actions: LinkHandle<C, D>,
-        records: RecordsPlace<'r, Self::Dispatch>,
-    ) -> (RecordsWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
+        records: ValuePlace<'r, Self::Dispatch>,
+    ) -> (ValueWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
         let written = records.write(direct::FaceRecords {
             // The face's record holds its set before its link is made.
             face: self.face,
@@ -14326,12 +14329,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The parameters a link's session is opened with, with a cookie key of its own.
+    /// The cookie key of a link's session, its own for the attempt ([`Self::link_params`]).
     /// [`TransportRefusal::EntropyUnavailable`] when the platform gives no cookie key for the
     /// attempt: a refusal of the link's making, as the transport's are.
-    // Always inlined: the parameters are built in the frame of the making of the link.
+    // Always inlined: the key is drawn in the frame of the making of the link.
     #[inline(always)]
-    fn link_params(&mut self) -> Result<SessionInitParams, TransportRefusal> {
+    fn link_key(&mut self) -> Result<CookieKey, TransportRefusal> {
         // The cookie key of the attempt is drawn before the parameters are read off the config:
         // drawn among them, its refusal would leave every field read before it in a temporary
         // of its own, moved again into the parameters once the key is there. A build whose
@@ -14343,10 +14346,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let drawn = CookieKey::draw_hashed_by(&mut self.entropy, crate::tls::sha256_two);
         #[cfg(not(feature = "tls-mbedtls"))]
         let drawn = CookieKey::draw(&mut self.entropy);
-        let cookie_signing_key = drawn.map_err(|_| TransportRefusal::EntropyUnavailable)?;
+        drawn.map_err(|_| TransportRefusal::EntropyUnavailable)
+    }
+
+    /// The parameters a link's session is opened with, `cookie_signing_key` its own
+    /// ([`Self::link_key`]), written at `place`, the kernel's of the row the link is made in
+    /// (`kernel_params`), so they are never a value of the making's frames.
+    // Always inlined: the parameters are written from the frame of the making of the link.
+    #[inline(always)]
+    fn link_params<'p>(
+        &self,
+        cookie_signing_key: CookieKey,
+        place: ValuePlace<'p, SessionInitParams>,
+    ) -> ValueWritten<'p, SessionInitParams> {
         // The parameters the tokio engine gives a session (`wz-capi-core`'s `init_params`), with a
         // cookie key of its own per attempt.
-        let params = SessionInitParams {
+        place.write(SessionInitParams {
             whatami: self.config.whatami,
             zid: self.transport.wire_zid,
             seq_num_res: self.config.sn_resolution,
@@ -14371,8 +14386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "region-name"))]
             region: None,
             // A key is judged where it is made, so a link's session sends it as it is held.
-        };
-        Ok(params)
+        })
     }
 }
 
@@ -17994,8 +18008,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// within a blocking message's wait, the send lock held by the caller and nothing of the
     /// session: so the take that decides the change finds the room, as only a holder of that lock
     /// writes a link, and the wait keeps no reader of another link from the session. A link whose
-    /// wait was spent is one of the faces answered, which is told no change and ends
-    /// (`at_once::send`). A build without `push` has no wait apart from a send's, and waits as it
+    /// wait was spent is one of the faces answered, which is told no change (`at_once::send`). A build without `push` has no wait apart from a send's, and waits as it
     /// sends.
     #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
     #[inline(never)]
@@ -19847,6 +19860,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The aggregates the row's going retired, which the router hosted for it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut retired: Vec<DeclaredRow> = Vec::new();
+        // Whether the row's retraction was taken by no link of a client's session
+        // (`Legs::retraction_unsent`).
+        let mut unsent = false;
         // What the tables found of the row, or of its word: on an open session, or on one a step
         // ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = loop {
@@ -19864,6 +19880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 let removed = core.undo(row, word, Going::Told, joins, legs);
+                unsent = legs.retraction_unsent(core.engine.config.whatami);
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
                 // A row that stood in no slot changed nothing more; a listener that counted one that
@@ -19900,18 +19917,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for aggregate in retired {
             self.unhost_in_router(aggregate);
         }
+        let ended = if unsent {
+            wz_capi_port::Retraction::Unsent
+        } else {
+            wz_capi_port::Retraction::Retracted
+        };
         let retraction =
             match found {
                 Some(Ok(Ok((Some(taken), _)))) => {
                     drop(taken);
-                    wz_capi_port::Retraction::Retracted
+                    ended
                 }
                 Some(Ok(Ok((None, joined)))) => {
                     // A write filter's row and a key's hold have no call to wait for.
                     if row.table.listener().is_some() {
                         self.release_joined(row, joined);
                     }
-                    wz_capi_port::Retraction::Retracted
+                    ended
                 }
                 Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
                 Some(_) => wz_capi_port::Retraction::Unknown,
@@ -19941,9 +19963,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
         #[cfg(feature = "liveliness-to-self")]
-        if let Some(token_id) =
-            own_token.filter(|_| matches!(retraction, wz_capi_port::Retraction::Retracted))
-        {
+        if let Some(token_id) = own_token.filter(|_| {
+            matches!(
+                retraction,
+                wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
+            )
+        }) {
             self.hand_own_token(LivelinessSample {
                 kind: LivelinessSampleKind::Delete,
                 keyexpr: own_key.as_str(),

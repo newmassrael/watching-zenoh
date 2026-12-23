@@ -107,8 +107,8 @@ fn a_peer_told_to_dial_a_group_fails_its_open() {
 /// A peer whose connect tries each endpoint once and goes on (`connect/timeout_ms: 0`) opens
 /// without a group it is told to dial, as zenoh's peer does: its unicast open of the group fails
 /// (`io/zenoh-transport/src/unicast/manager.rs` @
-/// `"Can not open a unicast transport with a multicast endpoint"`) and the peer goes on; told to
-/// fail on an endpoint it does not reach, it fails its open.
+/// `"Can not open a unicast transport with a multicast endpoint: {}."`) and the peer goes on; told
+/// to fail on an endpoint it does not reach, it fails its open.
 ///
 /// # Control
 ///
