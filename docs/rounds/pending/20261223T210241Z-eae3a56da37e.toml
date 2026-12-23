@@ -1,0 +1,36 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The read of a session that an executor's driver turns, with a read team beside it, left what came on a face unread for up to the bound of the driver's wait once an owner thread gave that face back. The driver waits with the seat free, on the handles its last turn gathered while the owner still had the face; the give-back sat in the free seat, marked the row and woke nobody. The give-back wakes the driver now, whoever holds the seat. An exhaustive search over the order of a send, an owner's step and the seat found it; it replaces a host test that read a count before the step was over and so failed now and then.
+
+The tests of the seat of a read team and its owners, of the order the session's lock and a face's place are taken in, and of a held place's answer owed to a client ran on host threads against the wall clock. They run in the simulated world now, or, where the order of two threads is the subject, under the model checker, which goes through every schedule of one preemption. A second search covers the read task's form of the give-back that the round of the driver's wake left without a test.
+'''
+changes = '''
+- wz-capi-coop engine/direct.rs: back_owned wakes the reader's waker after every give-back in a driven-reader build
+- wz-capi-coop tests/listen.rs: a model search of the owner's give-back beside the listener's own send, in the simulated world
+- wz-capi-coop tests/sim.rs: a team session hands out one owner to turn on a thread of the search and takes it back
+- wz-capi-coop tests/listen_host.rs, engine.rs and engine/direct.rs: the host test and its three test hooks are gone, with three rows of wall-clock-lines.tsv
+- wz-capi-coop tests/owned_faces.rs: seven tests of the owned faces in the world, in place of eight host tests of tests/listen_host.rs
+- wz-capi-coop tests/face_order.rs: the lock order in the world, one of its tests a model search
+- wz-capi-coop tests/link_interest.rs: a model search of the answer a held place owes, and tests/link_interest_host.rs is gone
+- wz-capi-coop tests/listen.rs: a model search of a face given back while the read task waits
+- wz-capi-coop engine.rs and engine/deliveries.rs: the test hooks that named the seat's thread are gone
+- docs/deterministic-tests: wall-clock-lines.tsv, system-layer.tsv, files.md and counting-tests.md give up the moved rows
+'''
+verification = '''
+- wz-capi-coop, all features, the search by name: 1 passed, rc 0
+- wz-capi-coop, all features, driven_host, listen_host and listen on the tip before the search was given more turns of the seat, the engine the same: 136 passed, 0 failed, 1 ignored, rc 0
+- With the wake left out the search is red. A count over every schedule of the final search without the wake: 56 schedules leave the put unread for 1,005 ms on the world's clock and one for 10 ms, by a ruler of 5 ms steps
+- Clippy with warnings denied, all targets: default, all features, and two chosen forms with and without driven-reader; the final commit again with all features
+- Size against merge base 4b5e47a874: nostd, pdef, api and ship +0 flash and +0 RAM; measured on the same engine sources
+- The static gates pass, rc 0; the whole test suite was not run
+- wz-capi-coop, all features, owned_faces, face_order, link_interest, listen_host and the two searches of a give-back by name: 79 passed, 0 failed, 1 ignored, rc 0
+- Clippy with warnings denied, all targets, all features, rc 0
+- The static gates pass, rc 0; the whole test suite was not run
+- No image is measured: outside the tests the engine loses code that only test builds compile
+- At the merge with the landing it stands on: 79 of the named tests passed, 0 failed, 1 ignored; clippy was not run on the merge
+'''
+carry = '''
+The fault is in builds whose read team is turned by an executor (driven-reader with read-team, the Rust API on a POSIX host) since the round that gave the owners to an executor on 2026-12-07; a read task of the library holds the seat as it waits and was woken. The delay ends at the next event of the seat or at the bound of the driver's wait, which the Rust API states as 100 ms. The line of the give-back that makes the row due at once is held by no test now: the driven read steps every face, so only a read task needs it, and the removed host test was the one that read a task. A search of that form is the next batch.
+
+The mutations of the first forms of these tests ran on an earlier commit: a rank mark skipped, a tell left out, a call left to the seat, a face not given and a link's reader that is always the seat each turned their test red. The search of the read task's give-back has not been seen red: the mutation, the give-back without its row made due, waits for the fleet. Two judgements of tests/owned_faces.rs are named in their docs and not shown by a mutation: a row at rest kept by its owner, and a one-reader session's faces, which two places guard. Clippy of the default form was not run on this tip.
+'''
