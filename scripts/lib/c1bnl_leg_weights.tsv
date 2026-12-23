@@ -1039,9 +1039,7 @@ zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 0  # zenoh --
 zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 0  # zenoh --features <4> api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once
 zenoh:api::session::coop_engine::tests::gossip:::3057e504 0  # zenoh --features <6> api::session::coop_engine::tests::gossip::
 zenoh:api::session::coop_engine::tests::handshake:::908a7560 0  # zenoh --features <8> api::session::coop_engine::tests::handshake::
-zenoh:api::session::coop_engine::tests::links:::5da6be58 0  # zenoh --features <7> api::session::coop_engine::tests::links::
 zenoh:api::session::coop_engine::tests::links_host:::be04c196 1  # zenoh --features <4> api::session::coop_engine::tests::links_host::
-zenoh:api::session::coop_engine::tests::multilink:::5da6be58 0  # zenoh --features <7> api::session::coop_engine::tests::multilink::
 zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 0  # zenoh --features <5> api::session::coop_engine::tests::shared_memory::
 zenoh:api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners:d7d4e010 2  # zenoh --features <4> api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners
 zenoh:api::session::span_witness:::95a1ff24 0  # zenoh --features <1> api::session::span_witness::
