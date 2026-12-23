@@ -714,9 +714,10 @@ the first row an estimate:
 | `AO-block-rows` (pages 629-631 and 864) | -8 | the open's lane |
 | `AO-link-page` (pages 642 and 643) | -4 | the open's lane |
 | `AO-rx-stack`, 3 pages to 2 | -4 | AO |
-| the written fields of the face's row gathered (`AO-face-front`) | -4 | proposed to the open's lane |
-| left after them | 40 to 44 | |
-| over zenoh-pico's 36, taken by no step | 4 to 8 | none |
+| the written fields of the face's row gathered (`AO-face-front`) | -4 | the open's lane, built on its branch |
+| the state's written bytes and the engine's in one run (`AO-image-hot`, section 8.15) | -4 to -8 | AO |
+| left after them | 36 | |
+| zenoh-pico | 36 | |
 
 A listener's private memory after its declarations is a cell of its own: d9 read 208 KiB at
 `a6e2a7ef28c`, where `8a91d32cad9` held 180. The rows a declaration writes make it, not the open.
@@ -906,3 +907,106 @@ handed back by value (136 B) and `WireBuilt` (224 B), lies in the first chain al
 bring that chain under either; `WireBuilt` with `WireMaking` and `PlacedWire` is also what the
 stack lane keeps for the rest of `ST-8e` (`open-in-place.md` 4.2). The largest slots of the first
 chain's frame are one of 784 B and four of 112 to 288 B, not yet named by the value each holds.
+
+### 8.15 The engine's fields the open writes, in two pages (`AO-engine-tail`)
+
+A design, of which nothing is built. The field sizes are those `print_the_parts_of_a_sessions_image`
+printed at `72ee3aa1be4`, with the twin's features and limits and the fields a test build alone has
+taken off. That build carries debug assertions: its fields sum to 26,832 B where the release engine
+is 26,536, and the 296 B between are not named. What the open writes was read off the code of each
+field's making; the pages and the bytes that are not zero were measured in the release build.
+
+**What a session's open writes of the engine.** It starts 3,432 B into page 8 of the block. A write
+of zeros over the zeros the block came with takes its page as any write does, and the bytes that are
+not zero do not show it, so the last column is of the code.
+
+| fields, in the order they lie | bytes | the open writes |
+|-------------------------------|------:|-----------------|
+| the state's clocks, its ledger, how it ended | 152 | all |
+| the config, the limits, the policy, the groups' redial | 1,344 | all |
+| the links, the endpoints, the entropy, the wakes, the lookup | 856 | all |
+| the periodic jobs (`tickers`) | 1,176 | a head of about 24; 16 rows, none of a job |
+| the rest of the state: the faces' table, the watchers, what it holds | 416 | all |
+| the read slots, the due, the reader's seat | 224 | all |
+| the plans (`plans`) | 6,512 | a head, and three fields of each of 4 slots 1,600 B apart |
+| the claims, the owners, the paths' tasks | 224 | all |
+| the answers owed (`answers_owed`) | 2,224 | a head, and the 8 heads of the replies held; not their bytes |
+| the requests kept, the node's clock, the read task, the deliveries | 472 | all |
+| the lists published (`published`) | 3,320 | **every byte, zeros** (`write_bytes`), then a head |
+| the planes' handles, the longest key | 64 | all |
+| the memory report's rows (`memory`) | 672 | all, a copy of the plan's list |
+| the filters' verdicts, then the lock, the flags and the zid | 704 | all |
+| the prepared puts (`prepared`) | 8,472 | the marks |
+
+So 1,293 B that are not zero take six pages: four tables of rows nobody has used yet stand among the
+fields, and three of them are written, with zeros or with an empty mark, where the block is zero.
+
+**The layout.** Each of the tables is parted into its head, which stays among the fields, and its
+rows, which the open does not write:
+
+1. The plans. `PlanRoom::take` clears a slot as an operation takes it, so the slots' making in
+   `init_at` is a second one. A slot is written by its taker alone (`MaybeUninit`), and the head
+   (the free slots, the waiters' lock and condition, two counts) stays.
+2. The lists published. All zero bytes are the empty lists, as the making's own comment says, so
+   `write_bytes` goes; the head (which list the readers are on, the gate, the counts) stays, each
+   list's length and count of readers with it.
+3. The answers owed. `count` says how many heads stand, so a head past it is never read and needs no
+   `None`; the heads lie by the replies' bytes, and the lock, the counts and the mark of the bytes
+   stay.
+4. The periodic jobs. They lie in the state, whose place is the engine's first, so their rows are not
+   moved to the engine's end: they are lent to the table from the rows past the arena, where the
+   application's lie, and the state's drop lets go of the jobs in them as now. The bytes are the same.
+5. The memory report. Its rows are the plan's list again, 672 B copied at every open for a report
+   most programs never ask. The report lays the plan again from the config's counts and the limits,
+   both held by the state, and the copy goes.
+
+The rows of 1 to 3 then end the engine, before the filters' verdicts, ways and prepared puts, which
+`f312be7f07c` (on the open's lane's branch) leaves as the block is taken. The first rows to be used
+stand together: the plans' slots from the last to the first, then the lists published, so the first
+declaration writes one run.
+
+**What it comes to.** The fields without the tables' rows are 5,756 B, less 1,152 of the jobs' rows
+and 672 of the report, and about 180 of heads stay from the three tables: about 4,110 B. From
+3,432 B into page 8 they end about 7,540 B in, inside page 9 with some 650 to spare. Without the
+report's rows gone they end past it, so all five are of one step. Estimates, not measured:
+
+| a session, its engine's pages | now | after | KiB |
+|-------------------------------|----:|------:|----:|
+| opened | 6 | 2 | -16 |
+| a declaration made: a plan's slot and the two lists | 6 | 3 to 4 | -8 to -12 |
+
+The row's own estimate is the open's, -12 to -16, as the release fields may fall otherwise. A read of
+a page never written maps the kernel's zero page and is in no resident figure. No table grows, no
+row is added and nothing is allocated, at the open or after it; an image in static storage holds the
+same bytes, but for what aligning a head apart from its rows takes, which each of the four images is
+to be read for.
+
+**What it deletes:** the four slots' making in `PlanRoom::init_at`; `write_bytes` in
+`PublishedRows::init_at`; the `None` heads of `OwedAnswers::init_at`; the jobs' rows inline in the
+state; `HeldMemory`'s rows and the copy in its `write_at`.
+
+**Its tests:** every table made over zeroed memory reads as empty, and one made over bytes that are
+not zero does too where its owner writes before it reads (the plans, the heads of the replies); a
+slot taken twice reads nothing of the first taker's; the image's layout holds the fields the open
+writes before the first table, and their end inside the engine's second page, in the build's own
+form; the report of a session states the rows it stated before; `region_pages` reads pages 8 and 9
+and not 10 to 13 at the open.
+
+**Two things to settle before it is built.** Laying the plan again for the report puts a plan in the
+asking thread's stack, whose bytes are not read here. And the file's order is the open's lane's:
+`AO-block-rows` and the first rows of the tables move the same fields, so the step stands on their
+tip.
+
+**The 4 to 8 KiB no step took.** After every step above it, a further dialling session stands at 40
+KiB with the engine in two pages and at 44 with it in three. What is left of it over zenoh-pico's 36
+is the seam between two parts of the image. The state's region (36,104 B) writes nothing past byte
+6,670 of the block (pages 0 and 1) and the engine starts at byte 36,200, so the two runs the open
+writes, about 6,670 and 4,110 B, take four or five pages where one run of 10,780 B takes three.
+The step that joins them is `AO-image-hot`: the rows both keep inline for later, the engine's tables
+above and the arrays of the region, laid past the arena with the application's rows, whose place
+there the open's lane built (`AfterArena`, on its branch), and the engine right after the region's
+written fields. It takes 4 KiB after an engine of two pages and 8 after one of three: 36 either way,
+even with zenoh-pico and with no page to spare. The arena's rows an open writes would then follow
+that run on its third page, which has about 1,500 B left, so `AO-block-rows` may take a page more;
+that is not counted. Which arrays of the region stand past byte 6,670 is not read yet, and is the
+step's first task.
