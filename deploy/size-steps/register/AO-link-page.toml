@@ -1,0 +1,20 @@
+title = "a link's transmit slot and its receive buffer written on one page of the block"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-1222"
+# AO's step after AO-block-rows, for ping under the reference's cell, not equal to it. Release,
+# pico form: the link's receive buffer (2,048 B) and its transmit slot (2,048 B) lie apart in the
+# block (the second session's reading: the buffer from page 549's byte 2,352, the slot from page
+# 550's byte 320), so a link writes 2 pages of them at the open, as zenoh-pico writes a page of
+# each of its two buffers. Laid as one room a link holds, its transmit slot at the front of a page
+# and its receive buffer after the slot, a message under 2 KiB each way writes the fronts of both on
+# that page: 1 page where it was 2. Ping's block goes from 5 (after AO-block-rows) to 4 pages, its
+# AO cells from 32 KiB to 28 against the reference's 32: under by 4. The room is the same bytes the
+# two rows hold now, so no role writes a page more; it lands only where region_pages reads that
+# for pub, sub, ping and pong.
+estimate = [-128, 128]
+deletes = ["the link's receive buffers and transmit slots laid as two rows apart in the block", "a page written for each of the two at a link's open"]
+after = ["AO-block-rows"]
