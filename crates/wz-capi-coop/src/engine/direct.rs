@@ -4826,7 +4826,7 @@ pub(super) struct DirectParts<
 pub(super) type GroupTxOf<L, C> = super::group::GroupTx<SinkOf<L>, C>;
 
 /// A hold of a group's row's send place, as a get's leg to the group holds it before the
-/// session's lock (`Session::ask_legs`): the group's send part, held until the hold drops.
+/// session's lock (`Session::issue_order`): the group's send part, held until the hold drops.
 #[cfg(feature = "group")]
 pub(super) struct GroupRowHold<
     'a,
@@ -16673,16 +16673,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Number the take of a publish that holds `core`, and read the places of the faces whose
     /// link is up and that `reach` takes the publish to: the faces the publish's legs go to, read
     /// once under the take that decides it (`Self::put_on_faces`), a set the publish keeps on its
-    /// own stack and its number the set's mark, so no take reads another's.
+    /// own stack and its number the set's mark, so no take reads another's. The faces up are the
+    /// set the links' last change left (`FaceWires::faces_up`); a reach that takes every one of
+    /// them reads no face, and one that states a set, a filter, a node or a gate reads those alone.
     #[cfg(wz_reached_faces)]
     pub(super) fn faces_reached(
         &self,
         core: &EngineState<L, C, Abi>,
         reach: Reach<'_>,
     ) -> DroppedOn {
-        let mut reached = DroppedOn::none(self.next_put());
-        for (at, _) in core.up_wires_on(reach) {
-            reached.insert(at);
+        let up = core.faces_up();
+        let mut reached = up.stamped(self.next_put());
+        if !reach.takes_every_face() {
+            let mut from = 0;
+            while let Some(at) = up.next_from(from) {
+                from = at.saturating_add(1);
+                let goes = core
+                    .faces
+                    .face(at)
+                    .is_some_and(|face| core.reaches_face(&reach, face));
+                reached.set(at, goes);
+            }
         }
         reached
     }

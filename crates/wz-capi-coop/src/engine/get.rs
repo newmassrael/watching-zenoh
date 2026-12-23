@@ -44,7 +44,7 @@ pub(crate) type ReplySink<Abi> = GetSink<<Abi as wz_session_core::callbacks::Abi
 
 impl<R: PortReply> GetSink<R> {
     /// A get handing its replies to `reply`, with a link for its token when `cancellable`, which
-    /// the get's issue registers once the row lies where it stays (`Session::ask_legs`), holding
+    /// the get's issue registers once the row lies where it stays (`Session::issue_order`), holding
     /// the place of the column that owns it while its row stands (`hold`).
     pub(crate) fn new(
         reply: R,
