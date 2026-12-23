@@ -8,7 +8,7 @@
 //!
 //! Two independent measurements pointed here. Upstream's `z_get_lat.c` — the
 //! canonical latency benchmark — was **five** exports from linking, all of them
-//! this family. And R311y527 shipped the publisher-side matching plane whole
+//! this family. And R311y527 exported the publisher-side matching plane whole
 //! (19 exports) while leaving `z_querier_get_matching_status`,
 //! `z_querier_declare_matching_listener` and its background form absent, which
 //! is precisely the asymmetry `matching.rs`'s own header warns against. The

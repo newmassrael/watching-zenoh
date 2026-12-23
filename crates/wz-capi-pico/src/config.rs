@@ -57,7 +57,7 @@ pub const Z_CONFIG_SESSION_ZID_KEY: u8 = 0x49;
 /// pico `Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY` (config.h.in:168) — the private-key PEM
 /// FILE PATH a cert-bearing listener presents. R311y406: value mirrors zenoh-pico's
 /// native key. The name is zenoh's tls-block key, which zenoh reuses for quic;
-/// wz-capi-pico wires it into the QUIC acceptor (it ships `transport-link-quic`, not a
+/// wz-capi-pico wires it into the QUIC acceptor (it carries `transport-link-quic`, not a
 /// tls acceptor), so today it keys a `quic/` listen.
 pub const Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY: u8 = 0x4D;
 /// pico `Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY` (config.h.in:170) — the cert-chain PEM
