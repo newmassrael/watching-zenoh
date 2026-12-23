@@ -928,7 +928,7 @@ tip on the package library and the pico DLL by the package's recipe):
 | Measure | Now | Target |
 |---|---:|---:|
 | record sites in the package's crates (`diag_*!`) | 115 | 115 events |
-| the state machines' runtime's log calls (`vendor/sce`) | 39 | out of the two images: `wz-session-core/log` no longer turns on the runtime's own `log` feature, which compiles them out |
+| the state machines' runtime's log calls (`vendor/sce`) | 39 | events through SCE's event seam (asked 2026-12-23), the `log` crate and its sentences out of the two images; on today's path until the seam lands |
 | catalog, outside the image | none | about 115 events, about 8 KB |
 | .rodata of the package library, sentences and `Display` texts | about 2,000 B | 0 |
 | .rodata, `core`'s digits and the format pieces (RL-13) | 923 B | 0 where no other caller is left |
