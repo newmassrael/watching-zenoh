@@ -205,6 +205,7 @@ fn answers_a_hello_with_its_identity(library: &Path, link: &str, implementation:
 }
 
 /// On wz's library.
+// wz-proves: none -- wz's library under the suite's own upper tester and adapter: no foreign party
 #[test]
 #[ignore = "links the pico upper tester against wz's pico C library and runs it; run by run-ci Layer E"]
 fn the_pico_upper_tester_on_wz_answers_a_hello_with_its_identity() {
@@ -213,6 +214,7 @@ fn the_pico_upper_tester_on_wz_answers_a_hello_with_its_identity() {
 }
 
 /// On zenoh-pico's own library, as the program stands: it calls nothing only wz's library has.
+// wz-proves: none -- grades the suite's upper tester on zenoh-pico's library: no wz side to witness
 #[test]
 #[ignore = "links the pico upper tester against the CMake-built libzenohpico.so and runs it; run by run-ci Layer E"]
 fn the_pico_upper_tester_on_zenoh_pico_answers_a_hello_with_its_identity() {

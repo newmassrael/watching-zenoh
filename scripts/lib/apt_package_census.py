@@ -199,7 +199,7 @@ for _codec_package in ("libsnappy-dev", "liblz4-dev", "libzstd-dev", "zlib1g-dev
 _add("cmake", "Builds the cached native RocksDB engine via the local composite action.",
      ["nondefault", "nondefault-builds", "nondefault-legs", "reduced-docs", "each-feature",
       "allfeat-clippy",
-      # The fourth feature-gates peel (C4, C4b, C1i) reaches no zenoh-pico-sys;
+      # The fourth feature-gates peel (C4, C4b, C1i, C1bv, C1ch) reaches no zenoh-pico-sys;
       # its cmake is the engine's, which C4's preset-ap-full links.
       "feature-gates-peel-4"])
 _add("strace", "Layer C1st's facility oracle reads each packaged artifact's runs through it "

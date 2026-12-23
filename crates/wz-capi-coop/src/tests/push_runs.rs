@@ -188,12 +188,12 @@ fn takes_of_a_frame(
     let takes = &engine.takes;
     let (pushes, ran) = (takes.pushes_handed.load(Ordering::SeqCst), repeats(engine));
     let heard = count();
-    takes.live_sites.lock().unwrap().clear();
+    takes.live_sites.lock().clear();
     takes.track_sites.store(true, Ordering::SeqCst);
     router.send(Command::PushBatch("demo/x", n));
     sim.reads_until(engine, "the frame", || count() == heard + usize::from(n));
     takes.track_sites.store(false, Ordering::SeqCst);
-    let of_runs: usize = std::mem::take(&mut *takes.live_sites.lock().unwrap())
+    let of_runs: usize = std::mem::take(&mut *takes.live_sites.lock())
         .into_iter()
         .filter(|((file, _), _)| file.ends_with("repeats.rs"))
         .map(|(_, took)| took)

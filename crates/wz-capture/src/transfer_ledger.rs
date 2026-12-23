@@ -875,6 +875,32 @@ impl TransferLedger {
         Self::default()
     }
 
+    /// Name every transfer's list by where `moves` says it stands now.
+    #[cfg(feature = "network-codecs")]
+    pub(crate) fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self {
+            kept,
+            current,
+            pieces,
+            begun: _,
+            let_go: _,
+            displaced: _,
+            clock: _,
+            now_ns: _,
+        } = self;
+        for transfer in kept.values_mut() {
+            transfer.key.list = moves.list(transfer.key.list);
+        }
+        *current = core::mem::take(current)
+            .into_iter()
+            .map(|(key, number)| {
+                let list = moves.list(key.list);
+                (TransferKey { list, ..key }, number)
+            })
+            .collect();
+        pieces.renumber_lists(|list| moves.list(list));
+    }
+
     /// How many transfers it keeps.
     pub fn len(&self) -> usize {
         self.kept.len()

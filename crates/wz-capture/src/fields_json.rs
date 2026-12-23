@@ -418,9 +418,9 @@ pub fn fields_json_since_coordinated(
 /// pieces of a row are a fact about the pieces BEFORE it, so the memory keeps the
 /// streams the last walk left and joins the pieces that arrived against them. What
 /// still begins the walk again, at the cost of a pass over what is held, is any
-/// state the prefix test refuses (a flow that left or appeared in front of one, a
-/// message that sorts before one already taken, a handshake that changes who owns
-/// a list).
+/// state the prefix test refuses (a flow that left, a message that sorts before
+/// one already taken, a handshake that changes who owns a list that had carried a
+/// network message).
 ///
 /// # What it does not claim
 ///
@@ -978,17 +978,27 @@ fn document_since_judged<W: DocOut>(
     let advance = memory
         .saved
         .as_ref()
-        .filter(|saved| {
-            saved.origin_ms == origin_ms
-                && saved.grouping.goes_on_as(
-                    &grouping,
-                    crate::filter::MovingFacts::default(),
-                    true,
-                    |list| d.walked_only_transport(list, &saved.marks),
-                )
-        })
-        .and_then(|saved| d.capture_order_since_across_trims(Some(&saved.marks)));
+        .filter(|saved| saved.origin_ms == origin_ms)
+        .and_then(|saved| {
+            d.goes_on_since(
+                &saved.grouping,
+                &saved.marks,
+                &grouping,
+                crate::filter::MovingFacts::default(),
+                true,
+                crate::TrimPolicy::Continue,
+            )
+        });
     let continues = advance.is_some();
+    // What this memory keeps by a list's place is named by where the list stands
+    // now before anything reads it. The pairing's fold renames its own.
+    let relisted = advance.as_ref().is_some_and(|on| !on.moves.stand());
+    if let Some(on) = advance.as_ref().filter(|_| relisted) {
+        memory.walk.tables.relist(&on.moves);
+        if let Some(pieces) = &mut memory.pieces {
+            pieces.relist(&on.moves);
+        }
+    }
     // The heads the last document wrote are what the consumer holds only while
     // it goes on from that document: from a cursor at or past its ceiling.
     if memory
@@ -1040,7 +1050,7 @@ fn document_since_judged<W: DocOut>(
     });
     let resume_plans = (|| {
         let saved = memory.saved.as_ref()?;
-        let (_, _) = advance.as_ref()?;
+        advance.as_ref()?;
         if since.after_seq < saved.through_seq
             || (joins_pieces && !memory.pieces_may_continue())
             || memory
@@ -1209,8 +1219,9 @@ fn document_since_judged<W: DocOut>(
             Some(fold) => (fold.table(), fed),
             None => {
                 // Stopped: a walk that keeps its table may have absorbed some of
-                // the new messages into it, so it begins again next time.
-                if keep_table {
+                // the new messages into it, and what was renamed is not named as
+                // the marks saved beside it name it, so it begins again next time.
+                if keep_table || relisted {
                     memory.saved = None;
                     memory.walk = WalkState::default();
                 }
@@ -1297,7 +1308,10 @@ fn document_since_judged<W: DocOut>(
     // message (which is a sort of every message and would put the cost back).
     // Messages the pairing's walk already absorbed are not absorbed again.
     let (new_frames, advance_marks) = match advance {
-        Some((frames, marks)) => ((keep_table && !absorbed).then_some(frames), Some(marks)),
+        Some(on) => (
+            (keep_table && !absorbed).then_some(on.frames),
+            Some(on.marks),
+        ),
         None => (None, None),
     };
     // A walk that begins with a new table takes the one the pairing's walk filled,
@@ -2010,6 +2024,16 @@ pub(crate) struct CaptureTables {
 }
 
 impl CaptureTables {
+    /// Name every space and every list by what `moves` says it is named now.
+    fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self { spaces, requests } = self;
+        spaces.relist(moves);
+        *requests = core::mem::take(requests)
+            .into_iter()
+            .map(|(list, requests)| (moves.list(list), requests))
+            .collect();
+    }
+
     /// Take one message of the capture, in capture order: the message of list
     /// `list` at packet `packet`.
     fn absorb(
