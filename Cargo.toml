@@ -261,6 +261,9 @@ members = [
     # implementation's API family, is linked against the library under test, and this crate
     # against none of it.
     "crates/wz-conformance-ut-c",
+    # The lower tester's system adapter: the test link and what the lower tester's components ask
+    # of it on their adapter control port. It links nothing of any implementation.
+    "crates/wz-conformance-lt",
     "crates/wz-runtime-core",
     # The keyexpr wildcard matcher, beneath the session core and reading no build configuration,
     # so the upstream key expression crate a procedural macro compiles for the host needs no
