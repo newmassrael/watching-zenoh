@@ -38,6 +38,8 @@ use crate::config::{
     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
 };
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+use core::{mem::MaybeUninit, ptr::addr_of_mut};
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_platform::tls_material::{EndpointTls, TlsRole};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::endpoint::{read_endpoint, Scheme};
@@ -45,7 +47,8 @@ use wz_session_core::endpoint::{read_endpoint, Scheme};
 use wz_session_core::locator_directory::LocatorText;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::locator_grammar::{
-    read_link_config, LinkKeys, LinkWords, PairRule, TLS_MATERIAL, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
+    read_link_config_in, LinkConfigRead, LinkKeys, PairRule, TLS_MATERIAL, TLS_MATERIAL_KEYS,
+    TLS_PSK_KEYS,
 };
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_grammar::{LinkKey, TLS_PSK};
@@ -82,7 +85,7 @@ pub(crate) fn reads_tls_keys(scheme: Scheme) -> bool {
 }
 
 /// What a `tls/` endpoint's `#` config states of pico's twelve keys, read by the one reading of a
-/// span (`wz_session_core::locator_grammar::read_link_config`) by the build's rule, with the keys
+/// span (`wz_session_core::locator_grammar::read_link_config_in`) by the build's rule, with the keys
 /// the engine's reading of a `tls/` text reads (`wz_capi_coop::locator_text::config_keys_of`) and
 /// pico's material: up to the first key the link does not know, the last value of a key given
 /// twice standing, and a config pico refuses told apart.
@@ -90,8 +93,8 @@ pub(crate) fn reads_tls_keys(scheme: Scheme) -> bool {
 pub(crate) struct LocatorTls<'a> {
     /// The endpoint as it was written.
     endpoint: &'a str,
-    /// The words the reading took.
-    words: LinkWords<'a>,
+    /// The reading, whose words are the ones taken.
+    read: LinkConfigRead<'a>,
     /// The locator is written `dtls/`, a link whose material is its pre-shared key or nothing.
     #[cfg(feature = "link-dtls")]
     dtls: bool,
@@ -99,19 +102,29 @@ pub(crate) struct LocatorTls<'a> {
 
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 impl<'a> LocatorTls<'a> {
-    /// Read `endpoint`'s config as pico's `tls/` link reads it.
-    pub(crate) fn read(endpoint: &'a str) -> Self {
+    /// Read `endpoint`'s config as pico's `tls/` link reads it, written at `place`, where the
+    /// caller keeps it: the reading writes its words where they are kept, so no frame holds a copy
+    /// of them to hand back. A place read into before is written whole again.
+    pub(crate) fn read_in<'p>(endpoint: &'a str, place: &'p mut MaybeUninit<Self>) -> &'p Self {
         let view = read_endpoint(endpoint);
         let keys = wz_capi_coop::locator_text::config_keys_of(Scheme::Tls)
             .unwrap_or(LinkKeys::NONE)
             .and(TLS_MATERIAL_KEYS)
             .and(TLS_PSK_KEYS);
-        let read = read_link_config(view.config, keys, PairRule::OF_THE_BUILD);
-        Self {
-            endpoint,
-            words: read.words,
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is the place's own and every field is written once below before the value
+        // is read; `MaybeUninit` has its value's layout, so the field is a place of its reading.
+        unsafe {
+            addr_of_mut!((*at).endpoint).write(endpoint);
             #[cfg(feature = "link-dtls")]
-            dtls: view.scheme == Scheme::Dtls,
+            addr_of_mut!((*at).dtls).write(view.scheme == Scheme::Dtls);
+            read_link_config_in(
+                view.config,
+                keys,
+                PairRule::OF_THE_BUILD,
+                &mut *addr_of_mut!((*at).read).cast::<MaybeUninit<LinkConfigRead<'a>>>(),
+            );
+            place.assume_init_ref()
         }
     }
 
@@ -124,7 +137,7 @@ impl<'a> LocatorTls<'a> {
         }
         TLS_MATERIAL
             .iter()
-            .any(|key| self.words.get(*key).is_some())
+            .any(|key| self.read.words.get(*key).is_some())
     }
 
     /// Whether the locator names a `dtls/` link, which is made of a pre-shared key or not at all:
@@ -144,7 +157,7 @@ impl<'a> LocatorTls<'a> {
     /// (`wz_session_core::locator_grammar::TRANSPORT_KEY`).
     #[cfg(feature = "link-tls-psk")]
     fn transport(&self) -> Option<&'a str> {
-        self.words.get(LinkKey::Transport)
+        self.read.words.get(LinkKey::Transport)
     }
 
     /// The locator of the link the endpoint names, as the engine keeps it in the endpoint's row and
@@ -197,7 +210,9 @@ impl<'a> LocatorTls<'a> {
     /// or its open is refused.
     #[cfg(feature = "link-tls-psk")]
     fn states_psk(&self) -> bool {
-        TLS_PSK.iter().any(|key| self.words.get(*key).is_some())
+        TLS_PSK
+            .iter()
+            .any(|key| self.read.words.get(*key).is_some())
     }
 
     /// The pre-shared key the locator states, `None` when it states neither of [`TLS_PSK`].
@@ -222,7 +237,7 @@ impl<'a> LocatorTls<'a> {
         if !self.states_psk() {
             return Ok(None);
         }
-        let [Some(key), Some(identity)] = TLS_PSK.map(|key| self.words.get(key)) else {
+        let [Some(key), Some(identity)] = TLS_PSK.map(|key| self.read.words.get(key)) else {
             return Err(INVALID);
         };
         if self
@@ -250,7 +265,7 @@ impl<'a> LocatorTls<'a> {
     /// The value the locator states of the session's `key`.
     fn get(&self, key: u8) -> Option<&'a str> {
         let slot = KEY_IDS.iter().position(|own| *own == key)?;
-        self.words.get(*TLS_MATERIAL.get(slot)?)
+        self.read.words.get(*TLS_MATERIAL.get(slot)?)
     }
 }
 
@@ -531,22 +546,35 @@ fn resolve(
     })
 }
 
-/// Each `tls/` endpoint `open` states whose locator states keys of its own, and each `dtls/`
-/// one, with its role, its row among the endpoints of that role the engine is handed, and what
-/// its locator states: the endpoints whose links are made of material of their own.
+/// Hand `each` every `tls/` endpoint `open` states whose locator states keys of its own, and
+/// every `dtls/` one, with its role, its row among the endpoints of that role the engine is
+/// handed, and what its locator states: the endpoints whose links are made of material of their
+/// own. The first refusal `each` answers ends the walk. One place holds the locator each endpoint
+/// is read into, once, and `each` reads it there: no frame holds a copy of its words.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-fn own_endpoints<'a>(
+fn each_own_endpoint<'a, E>(
     open: &crate::session::OpenConfig<'a>,
     port_zero: bool,
-) -> impl Iterator<Item = (TlsRole, usize, LocatorTls<'a>)> + 'a {
+    mut each: impl FnMut(TlsRole, usize, &LocatorTls<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    const { assert!(!core::mem::needs_drop::<LocatorTls<'static>>()) };
     let listen = open.listen;
-    dial_rows(open.connect, listen, open.listen_side(port_zero))
+    let rows = dial_rows(open.connect, listen, open.listen_side(port_zero))
         .enumerate()
         .map(|(row, endpoint)| (TlsRole::Dial, row, endpoint))
-        .chain(listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)))
-        .filter(|(_, _, endpoint)| reads_tls_keys(read_endpoint(endpoint).scheme))
-        .map(|(role, row, endpoint)| (role, row, LocatorTls::read(endpoint)))
-        .filter(|(_, _, own)| own.states_any() || own.is_dtls())
+        .chain(listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)));
+    // Read over again for each endpoint: a locator lets go of nothing (the assertion above).
+    let mut place = MaybeUninit::uninit();
+    for (role, row, endpoint) in rows {
+        if !reads_tls_keys(read_endpoint(endpoint).scheme) {
+            continue;
+        }
+        let own = LocatorTls::read_in(endpoint, &mut place);
+        if own.states_any() || own.is_dtls() {
+            each(role, row, own)?;
+        }
+    }
+    Ok(())
 }
 
 /// The connect locators of `connect` the open hands its engine, in the rows it writes them in:
@@ -579,19 +607,22 @@ pub(crate) fn resolve_session_tls(
 ) -> Result<wz_platform::tls_material::SessionTls, crate::result::ZResult> {
     let session = resolve(&Keys::of_session(cfg))?;
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    let endpoints = own_endpoints(open, port_zero)
-        .map(|(role, row, own)| {
-            Ok(EndpointTls {
+    let endpoints = {
+        let mut endpoints = Vec::new();
+        each_own_endpoint(open, port_zero, |role, row, own| {
+            endpoints.push(EndpointTls {
                 endpoint: String::from(own.link_locator(&mut LocatorText::new())?),
                 row,
                 role,
-                tls: endpoint_material(cfg, &own)?,
+                tls: endpoint_material(cfg, own)?,
                 // pico reads its files at the open and has no handshake key of its own.
                 dials: true,
                 handshake_timeout_ms: None,
-            })
-        })
-        .collect::<Result<Vec<_>, crate::result::ZResult>>()?;
+            });
+            Ok::<(), crate::result::ZResult>(())
+        })?;
+        endpoints
+    };
     // A build with no `tls/` link has no endpoint whose link is made of material.
     #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
     let endpoints = {
@@ -644,14 +675,18 @@ pub(crate) fn tls_files_named(
     let mut files = Vec::new();
     files_of(&Keys::of_session(cfg), &mut files);
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    for (_, _, own) in own_endpoints(open, port_zero) {
+    match each_own_endpoint(open, port_zero, |_, _, own| {
         // A link of a pre-shared key reads no file, of its own or of the session's, and a
         // `dtls/` link is of one or refused.
         #[cfg(feature = "link-tls-psk")]
         if own.states_psk() || own.is_dtls() {
-            continue;
+            return Ok(());
         }
-        files_of(&Keys::of_endpoint(cfg, &own), &mut files);
+        files_of(&Keys::of_endpoint(cfg, own), &mut files);
+        Ok::<(), core::convert::Infallible>(())
+    }) {
+        Ok(()) => {}
+        Err(never) => match never {},
     }
     #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
     let _ = (open, port_zero);
@@ -1026,8 +1061,10 @@ mod tests {
     #[cfg(all(feature = "link-settings", feature = "link-tls"))]
     #[test]
     fn a_socket_buffer_of_a_tls_locator_ends_no_reading_of_its_material() {
-        let read = LocatorTls::read(
+        let mut place = MaybeUninit::uninit();
+        let read = LocatorTls::read_in(
             "tls/127.0.0.1:7447#so_rcvbuf=65536;batch_size=1024;enable_mtls=1;so_sndbuf=8192;so_rcvbuf=1;batching=off",
+            &mut place,
         );
         assert_eq!(read.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY), Some("1"));
     }
@@ -1060,6 +1097,29 @@ mod tests {
             "one text, told apart by its rows alone: {:?}",
             tls.endpoints
         );
+    }
+
+    /// A locator read into the place another was read into keeps none of the other's words: of a
+    /// dial locator of its own material and one of none after it, only the first has material of
+    /// its own. Turned red by a reading that writes only the words it finds over the place
+    /// (`LocatorTls::read_in`), where the second would state the first's root.
+    #[test]
+    fn a_locator_read_after_another_keeps_none_of_its_words() {
+        let own = "tls/127.0.0.1:7447#root_ca_certificate_base64=T1dO";
+        let plain = "tls/127.0.0.1:7448";
+        // The last inserted is dialled, and read, first.
+        let tls = session_tls(&config(&[
+            (Z_CONFIG_CONNECT_KEY, plain),
+            (Z_CONFIG_CONNECT_KEY, own),
+        ]))
+        .unwrap();
+        assert_eq!(
+            material_in_row(&tls, TlsRole::Dial, 0, own)
+                .and_then(|own| own.tls.root_ca_pem.as_deref()),
+            Some(b"OWN".as_slice()),
+            "CONTROL: the first read has its own"
+        );
+        assert_eq!(tls.endpoints.len(), 1, "{:?}", tls.endpoints);
     }
 
     /// An endpoint whose locator names material that cannot be read refuses the open, as the
@@ -1282,7 +1342,7 @@ mod tests {
         /// A `dtls/` endpoint that states no key, a certificate in place of one, half of one, or
         /// one beside mutual TLS or any of the ten certificate and key keys refuses the open with
         /// pico's invalid-value code. Turned red by [`endpoint_material`] letting a `dtls/`
-        /// endpoint of no key through, or by `own_endpoints` passing over one that states none.
+        /// endpoint of no key through, or by `each_own_endpoint` passing over one that states none.
         #[test]
         fn a_dtls_endpoint_of_no_key_refuses_the_open() {
             let mut refused = vec![

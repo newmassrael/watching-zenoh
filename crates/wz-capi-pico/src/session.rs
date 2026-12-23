@@ -1606,9 +1606,10 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
 /// opened), and what the open acts on once the config is admitted. The limits are written over
 /// `stated` where the caller holds them ([`resolve_open`]). `z_open` and the door that describes
 /// the open (`zext_config_get_device_requires`) read a config by this one body, so the door refuses
-/// what `z_open` refuses, with its code, in its order. Not inlined where both call it; a build
-/// without the door has `z_open`'s request its one caller, which holds it inline.
-#[cfg_attr(feature = "device-requires", inline(never))]
+/// what `z_open` refuses, with its code, in its order. Never inlined: its frame, the reading's
+/// iterators and the TLS material's on their way among it, has returned before the open's
+/// assembly runs under `place_session`'s.
+#[inline(never)]
 pub(crate) fn read_open<'cfg>(
     cfg: &'cfg ConfigState,
     stated: &mut crate::config_limits::Stated,

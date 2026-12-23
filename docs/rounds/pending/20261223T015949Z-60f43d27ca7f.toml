@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural step ST-8 (session-two stack, clock opener): the clock opener's parameters are written in place and a place never written leaves its scope; the step's four images are recorded in register row ST-8e1. Kind: structural replacement step, landed as it is ready (owner 12-17).
+'''
+changes = '''
+crates/wz-runtime-coop (transport.rs and the opener's place), deploy/size-steps/register/ST-8e1.toml, and the lane's tests; branch c9-st8 merged with origin/main 7d37a7fe347.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib: 8 failed, all in the known list, none new; lane clippy of the 7 forms rc 0; pico tls ran=3, runtime-coop ran=1. size-verdict against merge base: nostd +803, pdef +839, api +727, ship +960, RAM 0 (recorded in ST-8e1).
+'''
+carry = '''
+ST-8d (params in place) and ST-8d2 (read_link_config_in as one body) follow on the lane's branch.
+'''

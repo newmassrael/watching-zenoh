@@ -168,7 +168,9 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{LinksEntropy, SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
-use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
+use wz_runtime_coop::transport::{
+    LinkCalls, RecordsPlace, RecordsWritten, TransportFaces, WireMaking,
+};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
@@ -6371,6 +6373,13 @@ pub unsafe trait LinksAt<L, C> {
 
     /// Write the links at `place`, over `clock`, the session's.
     fn make_at(self, clock: &C, place: &mut core::mem::MaybeUninit<L>);
+
+    /// The word of the program's time base the links' clock reads, a hold of its own, which the
+    /// session's watch is made of: none for links on the host's clock, or made before the open,
+    /// whose config holds the word where it has one (`CoopConfig::clock_moves`).
+    fn word(&self) -> Option<ClockMovesWord> {
+        None
+    }
 }
 
 /// Links made before the open and handed to it by value ([`Session::assemble`]): moved once,
@@ -11300,14 +11309,36 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         #[cfg(not(feature = "key-wire-forms"))]
         let _ = key_form;
     }
+}
 
-    /// See the task form's: the read that steps the link itself reaches the registry under the
-    /// session's lock for each record (`direct`), and the link holds no gates.
-    fn link_parts<C: ClockSource + 'static, D: ?Sized + DynSink>(
+/// Each record is handed out as it is read, so nothing holds the link back: the link is read as the
+/// stack's links are, by the pump's reference on it.
+impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: EngineCallbacks>
+    LinkCalls<C, SessionLock, L, D> for LinkMaking<'_, Abi>
+{
+    type Dispatch = direct::LinkRecords<C, D, Abi>;
+    type Session = LinkSession<C, D>;
+
+    fn link_made(
+        &mut self,
+        _face: FaceId,
+        actions: &LinkHandle<C, D>,
+        key_form: Option<KeyWireForm>,
+    ) {
+        self.tell_made(actions, key_form);
+    }
+
+    /// The read that steps the link itself reaches the registry under the session's lock for each
+    /// record (`direct`), and the link holds no gates. The records are written at `records`, where
+    /// the face's row keeps them.
+    #[inline(always)]
+    fn wire_parts<'r>(
         &self,
+        _face: FaceId,
         actions: LinkHandle<C, D>,
-    ) -> (direct::LinkRecords<C, D, Abi>, LinkSession<C, D>) {
-        let dispatch = direct::FaceRecords {
+        records: RecordsPlace<'r, Self::Dispatch>,
+    ) -> (RecordsWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
+        let written = records.write(direct::FaceRecords {
             // The face's record holds its set before its link is made.
             face: self.face,
             actions: actions.clone(),
@@ -11328,34 +11359,8 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             // Nor of any answer owed it.
             #[cfg(feature = "interest-answer")]
             owed_answer: Default::default(),
-        };
-        (dispatch, LinkSession { actions })
-    }
-}
-
-/// Each record is handed out as it is read, so nothing holds the link back: the link is read as the
-/// stack's links are, by the pump's reference on it.
-impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: EngineCallbacks>
-    LinkCalls<C, SessionLock, L, D> for LinkMaking<'_, Abi>
-{
-    type Dispatch = direct::LinkRecords<C, D, Abi>;
-    type Session = LinkSession<C, D>;
-
-    fn link_made(
-        &mut self,
-        _face: FaceId,
-        actions: &LinkHandle<C, D>,
-        key_form: Option<KeyWireForm>,
-    ) {
-        self.tell_made(actions, key_form);
-    }
-
-    fn wire_parts(
-        &self,
-        _face: FaceId,
-        actions: LinkHandle<C, D>,
-    ) -> (Self::Dispatch, LinkSession<C, D>) {
-        self.link_parts(actions)
+        });
+        (written, LinkSession { actions })
     }
 }
 
@@ -15042,6 +15047,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the plan reads of the links, which are made once the image is taken.
         #[cfg(not(wz_on_use))]
         let links_shape = links.shape();
+        // Asked before the lend takes the links.
+        #[cfg(feature = "time-base")]
+        let links_word = links.word();
         // The plan of the config's shape is laid out here, where the lend reads it.
         #[cfg(any(feature = "runtime-plan", test))]
         let mut laid_out = core::mem::MaybeUninit::uninit();
@@ -15225,17 +15233,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             any(feature = "quic", all(feature = "listen", feature = "serial-host"))
         ))]
         let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
+        // The word the timed links hand (`Session::assemble_timed`), or the one the config holds.
+        #[cfg(feature = "time-base")]
+        let clock_moves = links_word.as_ref().or(config.clock_moves.as_ref());
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
-        let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
+        let wake = clock_moves.and_then(|_| waits.wake());
         // The session's watch of its time base's word, made of the config's hold, which the config
         // lets go of once it lies where the engine keeps it: from there the watch is the session's
         // hold (`StateHolds::time`). The config is never taken apart here, so it goes from the
         // input to the engine's place in one copy.
         #[cfg(feature = "time-base")]
-        let time = config
-            .clock_moves
-            .as_ref()
-            .map(wz_node_time::time_base::TimeBaseWatch::new);
+        let time = clock_moves.map(wz_node_time::time_base::TimeBaseWatch::new);
         #[cfg(all(feature = "threads", feature = "query"))]
         // SAFETY: the ledger is a field of the session's state declared before its wake
         // (`EngineHalf::wake`), and a local declared after it until it is written there.
