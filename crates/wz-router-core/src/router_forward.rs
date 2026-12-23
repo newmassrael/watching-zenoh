@@ -37085,7 +37085,7 @@ mod tests {
     // implements that only the retired engine's C1x cases witnessed. Each is
     // ported here onto the hat, with its original name and scenario; retiring
     // the engine without them would have dropped the only proof of code the
-    // product runs.
+    // router runs.
 
     /// Every `Declare` a sink recorded, in order (frames that are not a Declare
     /// -- link-state, pushes -- are skipped).

@@ -34,12 +34,12 @@ heap = []
 # is built and a take asks nothing.
 commit-rows = []
 # The door a test's memory commits through, which records what it was asked
-# (`late_commit::recorded`), for the tests of the crates over this one. No build that ships names
+# (`late_commit::recorded`), for the tests of the crates over this one. No build but a test's names
 # it.
 test-doors = []
 # The model checker's atomics in place of `core`'s for the free list of a class several threads
 # take from (`chunks::SharedChunks`), so its tests search the orders of its words under the
-# checker (`wz-host-sync`'s `model`). No build that ships names it.
+# checker (`wz-host-sync`'s `model`). No build but a test's names it.
 model = ["dep:wz-host-sync", "wz-host-sync/model"]
 
 [dependencies]
