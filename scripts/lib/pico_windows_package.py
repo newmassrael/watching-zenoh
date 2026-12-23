@@ -10,16 +10,16 @@ width of Windows: x64 and x86.
                             [--ext-header NAME] [--ext-library NAME] [--run-text LIST]
                             --license-file PATH [--license-file PATH ...] --notice-name NAME
                             --spdx-id EXPRESSION --copyright TEXT [--license-grants PATH]
-                            [--rust-toolchain RELEASE]
+                            [--notes DIR] [--rust-toolchain RELEASE]
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
-                            [--run-text LIST] [--rust-toolchain RELEASE]
+                            [--run-text LIST] [--notes DIR] [--rust-toolchain RELEASE]
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --type-check-release
     pico_windows_package.py --dll-check-release
     pico_windows_package.py --dll-repro ID [ID ...] [--arch x64|x86]
     pico_windows_package.py --compare-builds A B
-    pico_windows_package.py --check
+    pico_windows_package.py --check [--notes DIR]
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
     pico_windows_package.py --size-judge ZIP READING-DIR
@@ -38,8 +38,9 @@ registered profile (`configs/profiles/<ID>.conf`, resolved strictly by the pinne
 interpreter, as `wz_config.py --resolve-features pico` resolves it) for each width `--arch` names,
 both when it names none: the DLL of the `release` build and its import library, the
 headers a program compiles against, the examples, a configuration sample, the
-usage notes and release notes, the licence of the library and the notices of everything it links,
-and `manifest.json`, the size and SHA-256 of every other file. For each width it writes
+usage notes and release notes its maker gives (`--notes`, below), the licence of the library and
+the notices of everything it links, and `manifest.json`, the size and SHA-256 of every other
+file. For each width it writes
 `OUT/<name>/`, `OUT/<name>.zip` and `OUT/<name>.zip.sha256`, the width in `<name>` and the Rust
 target in the manifest's `target`. The symbols of the DLL (its PDB) are not in the package:
 they are kept apart, in `OUT/symbols/<name>.symbols.zip` with its `.sha256` line and a manifest of
@@ -119,8 +120,9 @@ offset and field as `--dll-repro` names it, and a zip's differing entries each w
 when any differ.
 
 `--check` stages the texts a package carries that are its source's and no build's (zenoh-pico's
-headers, wz's headers, the configuration documents, the usage notes, the examples and the written
-part of the release notes; `stage_source_texts`) as `--build` stages them, in the default names
+headers, wz's headers, the configuration documents and the examples, and with `--notes DIR` the
+usage notes and the written part of the release notes DIR holds; `stage_source_texts`) as `--build`
+stages them, in the default names
 and a pinning repository's and for each threading arm, and holds them to what `--build` refuses a
 package for in them: a name of the core, a directory of the source tree, wz's header by a name the
 package does not carry it under (`source_text_findings`). It holds the ceiling table's rows of this
@@ -155,6 +157,15 @@ reading is `profile_input.py`'s, the one `wz_package.py`, `ship_image.py` and th
 take it by, and its docstring says how a run on another machine is given the file. `--release` holds
 a tag's packages to the profiles registered here (`RELEASE_PROFILES`), so it carries no package of a
 profile file.
+
+`--notes DIR` gives a package its usage notes and the written part of its release notes, which are
+its maker's, as its manual is (owner, 2026-12-09), and wz carries none: DIR holds `README.md`, the
+usage notes, of which a package keeps the passages of its own threading arm (`ARM_BLOCK_RE`) and
+writes the marks of its licence, its DLL and its configuration documents as it gives them
+(`LICENCE_MARKS`, `DLL_MARK`, `CONFIG_ROWS_MARK`), and `RELEASE-NOTES.md`, which marks once each
+part the build writes (`BUILD_PARTS`). A DIR without either file is refused, naming it, and so is
+the option given twice (`notes_selection`). A package made without it carries neither file, and
+everything else as one made with it does.
 
 `--library`, `--crate`, `--manifest-path` and `--ext-header` name the package (`Naming`): the
 library, which is the cdylib target of `--crate` in the cargo workspace of `--manifest-path` (a
@@ -523,7 +534,6 @@ ARM_READS = {
         "crates/wz-capi-core/src/lib.rs",
         "crates/wz-capi-pico/examples/c/*",
         "crates/wz-capi-pico/link/*",
-        "crates/wz-capi-pico/package/**",
         "crates/wz-capi-pico/src/lib.rs",
         "crates/wz-capi-pico/src/session.rs",
         "crates/wz-capi-pico/src/revision_generated.rs",
@@ -1046,7 +1056,6 @@ LINK_ARGS = ["-C", "link-arg=/Brepro", "-C", "link-arg=/PDBALTPATH:%_PDB%"]
 POLICY_PREFIX = "WZ_POLICY_"
 STATED_PREFIXES = ("WZ_LIMIT_", POLICY_PREFIX)
 
-PACKAGE_DOCS = CRATES / CRATE / "package"
 EXAMPLES_DIR = CRATES / CRATE / "examples" / "c"
 # The program the C ABI examples job runs as the example of a transport the program supplies.
 TRANSPORT_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_app_transport.c"
@@ -1137,9 +1146,14 @@ FIXED_FILES = (
 # The directories of the files a program or a tool reads besides the binaries: the headers and the
 # configuration documents, read as text by `shipped_text_findings`.
 SHIPPED_TEXT_DIRS = ("include", "config")
-# The usage notes, rendered with the package's names (`named_text`), and wz's own header, copied
-# under the name the package gives it.
-README = PACKAGE_DOCS / "README.md"
+# The usage notes and the written part of the release notes, which are the package's maker's as
+# its manual is (owner, 2026-12-09): given to `--build` and `--check` as one directory that holds
+# both (`notes_selection`), the usage notes rendered with the package's names (`named_text`). A
+# package made without them carries neither.
+NOTES_OPTION = "--notes"
+USAGE_NOTES_FILE = "README.md"
+RELEASE_NOTES_FILE = "RELEASE-NOTES.md"
+NOTES_FILES = (USAGE_NOTES_FILE, RELEASE_NOTES_FILE)
 # A package carries no manual of the core's: the manual is its maker's, made in the maker's own
 # repository from the facts `capi_manual.py --export` writes, and added there (owner, 2026-12-09).
 # Nor does any text of it carry the revision history (`revision_history_findings`).
@@ -1595,6 +1609,32 @@ def grants_selection(options: list[str]) -> tuple[list[str], Grants | None]:
     if not paths[0].is_file():
         raise Refusal(f"the licence grants {paths[0]} are not there")
     return rest, read_grants(paths[0].read_bytes())
+
+
+def notes_selection(options: list[str]) -> tuple[list[str], pathlib.Path | None]:
+    """The options without `NOTES_OPTION` and its directory, and that directory, None when it is not
+    given. Given twice or without a directory, or naming one that lacks a file of `NOTES_FILES`, it
+    is refused, naming each file it lacks."""
+    rest: list[str] = []
+    given: list[pathlib.Path] = []
+    words = list(options)
+    while words:
+        word = words.pop(0)
+        if word != NOTES_OPTION:
+            rest.append(word)
+            continue
+        if not words:
+            raise Refusal(f"`{NOTES_OPTION}` is given with the directory that holds {' and '.join(NOTES_FILES)}")
+        given.append(pathlib.Path(words.pop(0)))
+    if len(given) > 1:
+        raise Refusal(f"`{NOTES_OPTION}` is given once")
+    if not given:
+        return rest, None
+    missing = [name for name in NOTES_FILES if not (given[0] / name).is_file()]
+    if missing:
+        raise Refusal(f"`{NOTES_OPTION} {given[0]}`: no {' and no '.join(missing)} in it, which the notes "
+                      f"of a package are")
+    return rest, given[0].resolve()
 
 
 def grant_contracts(packages: list[tuple[str, str]],
@@ -3038,12 +3078,13 @@ NOTES_REFERENCE_RE = re.compile(
     r"`([A-Za-z0-9_][A-Za-z0-9_.\\/-]*\.(?:md|json5?|h|c|txt|dll|lib|pdb)|[A-Za-z0-9_][A-Za-z0-9_.\\/-]*/)`")
 
 
-def build_added_files(naming: Naming, licensing: Licensing) -> list[str]:
+def build_added_files(naming: Naming, licensing: Licensing, notes: pathlib.Path | None) -> list[str]:
     """The files of a package in `naming`'s names, with `licensing`'s licence, that its build
-    writes beside the texts of its source (`stage_source_texts`): what `--check` stands in for, with
-    no build, to hold what the notes name to what a package carries (`reference_findings`)."""
-    return [STATEMENT, MANIFEST, "THIRD-PARTY-NOTICES.md", "RELEASE-NOTES.md", "licenses/NOTICE",
-            "include/zenoh-pico/config.h", f"release/lib/{naming.library}.lib",
+    writes beside the texts of its source (`stage_source_texts`), its release notes among them when
+    its maker gives `notes`: what `--check` stands in for, with no build, to hold what the notes
+    name to what a package carries (`reference_findings`)."""
+    return [STATEMENT, MANIFEST, "THIRD-PARTY-NOTICES.md", *([RELEASE_NOTES_FILE] if notes is not None else []),
+            "licenses/NOTICE", "include/zenoh-pico/config.h", f"release/lib/{naming.library}.lib",
             f"release/bin/{package_dll(naming)}", *(src.name for src in licensing.files)]
 
 
@@ -3075,7 +3116,7 @@ def reference_findings(directory: pathlib.Path) -> list[str]:
                for path in directory.rglob("*")}
     names = {pathlib.PurePosixPath(rel.rstrip("/")).name + ("/" if rel.endswith("/") else "") for rel in present}
     out = []
-    for notes in ("README.md", "RELEASE-NOTES.md"):
+    for notes in NOTES_FILES:
         if not (directory / notes).is_file():
             continue
         for named in dict.fromkeys(NOTES_REFERENCE_RE.findall((directory / notes).read_text(encoding="utf-8"))):
@@ -4926,31 +4967,32 @@ def stage_headers(stage: pathlib.Path, naming: Naming, licensing: Licensing) -> 
 
 
 def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
-                       statement: dict | None) -> None:
+                       statement: dict | None, notes: pathlib.Path | None) -> None:
     """The texts a package carries that are its source's and no build's, written under `stage` as
     the package carries them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
     headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
-    documents (`fixed_files_of`), the usage notes, which list them (`config_rows`), and the examples
-    of the threading arm `multi` the build of `statement` carries (`build_examples`), every one of
-    them where it is None.
+    documents (`fixed_files_of`), the usage notes of the directory `notes` its maker gives, which
+    list them (`config_rows`), none where it is None, and the examples of the threading arm `multi`
+    the build of `statement` carries (`build_examples`), every one of them where it is None.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
     stage_headers(stage, naming, licensing)
     for fixed in fixed_files_of(statement):
         copy(fixed.src, stage / fixed.rel)
-    notes = config_rows(arm_text(README.read_text(encoding="utf-8"), multi), statement)
-    (stage / "README.md").write_text(
-        licensed_notes(dll_notes(named_text(notes, naming), package_dll(naming)), licensing),
-        encoding="utf-8", newline="\n")
+    if notes is not None:
+        usage = config_rows(arm_text((notes / USAGE_NOTES_FILE).read_text(encoding="utf-8"), multi), statement)
+        (stage / USAGE_NOTES_FILE).write_text(
+            licensed_notes(dll_notes(named_text(usage, naming), package_dll(naming)), licensing),
+            encoding="utf-8", newline="\n")
     for src in package_examples(multi) if statement is None else build_examples(multi, statement)[0]:
         copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
 
 
-def release_notes_template(multi: bool, licensing: Licensing) -> str:
-    """The written part of the release notes of the threading arm `multi`, with `licensing`'s
-    licence tags, which `release_notes` follows with what the build is."""
-    return licensed_text(arm_text((PACKAGE_DOCS / "RELEASE-NOTES.md").read_text(encoding="utf-8"), multi),
-                         licensing)
+def release_notes_template(multi: bool, licensing: Licensing, notes: pathlib.Path) -> str:
+    """The written part of the release notes of the threading arm `multi`, as the directory `notes`
+    its maker gives holds it (`RELEASE_NOTES_FILE`), with `licensing`'s licence tags, which
+    `release_notes` follows with what the build is."""
+    return licensed_text(arm_text((notes / RELEASE_NOTES_FILE).read_text(encoding="utf-8"), multi), licensing)
 
 
 def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensing) -> list[str]:
@@ -4976,7 +5018,7 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
     if (stage / "include").is_dir():
         out += header_encoding_findings(stage / "include", stage)
-    for notes in ("README.md", "RELEASE-NOTES.md"):
+    for notes in NOTES_FILES:
         if (stage / notes).is_file():
             out += foreign_section_findings(notes, (stage / notes).read_text(encoding="utf-8"))
     return out
@@ -5074,29 +5116,28 @@ def revision_history_findings(stage: pathlib.Path, summaries: list[str]) -> list
     return out
 
 
-def check() -> int:
-    """`--check`: the texts a package carries of its source (`stage_source_texts`) and the written
-    part of its release notes, staged as `build` stages them in each naming of `CHECK_NAMINGS`
-    and each threading arm, held to what `build` refuses a package for in them
-    (`source_text_findings`) and to holding no summary of a revision of the ABI
-    (`revision_history_findings`), and the rows of this lane's cases held to the toolchain the lane
-    builds with (`off_pin_findings`). No build and no Windows host: a text that would refuse every
-    package, or a row no run of the lane can grade, is found where the change that wrote it lands.
-    One line a finding, with the stagings it is found in; exit 1 when any."""
+def staged_text_findings(notes: pathlib.Path | None, summaries: list[str],
+                         namings: tuple[tuple[str, Naming], ...] = CHECK_NAMINGS) -> tuple[dict[str, list[str]], int]:
+    """The texts a package carries of its source (`stage_source_texts`), with the notes of the
+    directory `notes` its maker gives and the written part of the release notes they hold when it is
+    not None, staged as `build` stages them in each naming of `namings` and each threading arm, and
+    held to what `build` refuses a package for in them (`source_text_findings`, `reference_findings`)
+    and to holding no summary of `summaries` (`revision_history_findings`): each finding with the
+    stagings it is found in, and the number of stagings."""
     found: dict[str, list[str]] = {}
     stagings = 0
-    summaries = revision_summaries(abi_register.corrected_register(ROOT))
-    for label, naming in CHECK_NAMINGS:
+    for label, naming in namings:
         for multi in (True, False):
             with tempfile.TemporaryDirectory() as tmp:
                 stage = pathlib.Path(tmp) / "package"
-                stage_source_texts(stage, naming, CHECK_LICENSING, multi, None)
-                (stage / "RELEASE-NOTES.md").write_text(release_notes_template(multi, CHECK_LICENSING),
-                                                        encoding="utf-8", newline="\n")
+                stage_source_texts(stage, naming, CHECK_LICENSING, multi, None, notes)
+                if notes is not None:
+                    (stage / RELEASE_NOTES_FILE).write_text(release_notes_template(multi, CHECK_LICENSING, notes),
+                                                            encoding="utf-8", newline="\n")
                 with tempfile.TemporaryDirectory() as whole:
                     carried = pathlib.Path(whole) / "package"
                     shutil.copytree(stage, carried)
-                    for rel in build_added_files(naming, CHECK_LICENSING):
+                    for rel in build_added_files(naming, CHECK_LICENSING, notes):
                         (carried / rel).parent.mkdir(parents=True, exist_ok=True)
                         (carried / rel).touch()
                     for finding in reference_findings(carried):
@@ -5105,6 +5146,17 @@ def check() -> int:
                                 + revision_history_findings(stage, summaries)):
                     found.setdefault(finding, []).append(f"{label}, {THREAD_WORDS[multi]} arm")
             stagings += 1
+    return found, stagings
+
+
+def check(notes: pathlib.Path | None) -> int:
+    """`--check`: the texts a package carries of its source, with the usage notes and the written
+    part of the release notes of the directory `notes` its maker gives when it is not None, staged
+    and held as `staged_text_findings` holds them, and the rows of this lane's cases held to the
+    toolchain the lane builds with (`off_pin_findings`). No build and no Windows host: a text that
+    would refuse every package, or a row no run of the lane can grade, is found where the change that
+    wrote it lands. One line a finding, with the stagings it is found in; exit 1 when any."""
+    found, stagings = staged_text_findings(notes, revision_summaries(abi_register.corrected_register(ROOT)))
     for finding, where in found.items():
         print(f"  pico-package check: {finding} ({'; '.join(where)})", file=sys.stderr)
     print(f"  pico-package check: the texts a package has of its source, staged {stagings} ways: "
@@ -6220,12 +6272,13 @@ def dll_repro(profiles: list[str], arches: list[str]) -> int:
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
-          licensing: Licensing, run_text_list: pathlib.Path = RUN_TEXT_LIST,
+          licensing: Licensing, notes: pathlib.Path | None, run_text_list: pathlib.Path = RUN_TEXT_LIST,
           grants: Grants | None = None, rust_toolchain: str | None = None,
           logs: tuple[build_inputs.ReadLog, ...]) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
     to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
-    the packages `grants` cover under their agreements (`grant_contracts`), the one library's code
+    with the usage and the release notes of the directory `notes` its maker gives, none where it is
+    None, the packages `grants` cover under their agreements (`grant_contracts`), the one library's code
     laid out by `run_text_list`, written to `out`; its zip. `rust_toolchain` is the release the caller
     named, which the commands here are run by already (`main`), None for the pinned one. `logs` are
     what this process read for the package (`build_inputs.ReadLog`), which its input digest counts
@@ -6318,7 +6371,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     # The texts of the source are the same for either width (a width is the compiler's, and the
     # config.h of the build's switches, rendered above for the width's platform, is written below).
-    stage_source_texts(stage, naming, licensing, multi, plan["statement"])
+    stage_source_texts(stage, naming, licensing, multi, plan["statement"], notes)
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     for src in licensing.files:
         copy(src, stage / src.name)
@@ -6495,7 +6548,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
              "statement": plan["statement"], "form": form, "libraries": libraries, "abi_major": abi,
              "abi_revision": revision,
              **({"product_version": naming.product_version.text} if naming.product_version else {})}
-    (stage / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(multi, licensing), facts), encoding="utf-8", newline="\n")
+    if notes is not None:
+        (stage / RELEASE_NOTES_FILE).write_text(release_notes(release_notes_template(multi, licensing, notes), facts),
+                                                encoding="utf-8", newline="\n")
 
     # What the package's build read, by the build's own records, and the digest of it, which the
     # package is keyed by; the record is kept beside the package, as its symbols are.
@@ -8535,6 +8590,41 @@ def linked_twice_cases(expect: Callable[[str, bool], None]) -> None:
                fresh and "twice_one" in again and "twice_more" not in again)
 
 
+def selftest_notes(directory: pathlib.Path) -> pathlib.Path:
+    """`directory`, with notes a package's maker could give (`NOTES_OPTION`) written in it for the
+    selftest: usage notes with a passage of each threading arm and each mark the packager writes
+    (`LICENCE_MARKS`, `DLL_MARK`, `CONFIG_ROWS_MARK`), and the written part of the release notes
+    with each part a build writes marked once (`BUILD_PARTS`). Their tags state a licence and a
+    copyright that are no package's, which a package's replace."""
+    tags = ("<!--\nSPDX-License-Identifier: LicenseRef-core\nSPDX-FileCopyrightText: Copyright (c) the core\n"
+            "-->\n\n")
+    files_mark, spdx_mark, name_mark = LICENCE_MARKS
+    usage = (f"{tags}# A library for Windows\n\n"
+             f"This package holds `{DLL_MARK}`, a library, and the headers a program compiles against.\n\n"
+             "<!-- arm: multi-threaded -->\nA session is stepped by its read task.\n<!-- arm: end -->\n"
+             "<!-- arm: single-threaded -->\nThe program steps every session itself.\n<!-- arm: end -->\n\n"
+             "| Path | What it is |\n|---|---|\n"
+             f"| `release/bin/{DLL_MARK}` | the library |\n"
+             f"| `release/lib/{LIBRARY}.lib` | its import library |\n"
+             f"| `include/{DEFAULT_EXT_HEADER}` | the declarations of the library's own functions |\n"
+             "| `examples/` | programs that use the library |\n"
+             f"{CONFIG_ROWS_MARK}"
+             f"| `{RELEASE_NOTES_FILE}` | the facts of this build |\n"
+             f"| {files_mark} | the licence of the library |\n\n"
+             f"{name_mark} is under `{spdx_mark}`: {files_mark}.\n")
+    written = (f"{tags}# Notes: a library for Windows\n\n## What it carries\n\n"
+               "- The library for one width of Windows and its import library.\n"
+               "<!-- build: carries -->\n"
+               f"- The usage notes, `{USAGE_NOTES_FILE}`, and the licence of the library.\n"
+               "<!-- build: examples -->\n\n## How it was checked\n\n"
+               f"Every file was held to `{MANIFEST}`.\n<!-- build: checked -->\n\n"
+               "## Known limits\n\n<!-- build: limits -->\n- The library is not code-signed.\n")
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / USAGE_NOTES_FILE).write_text(usage, encoding="utf-8")
+    (directory / RELEASE_NOTES_FILE).write_text(written, encoding="utf-8")
+    return directory
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -8569,6 +8659,9 @@ def selftest() -> int:
     # The licence a package's maker gives it, which every check of what a package carries reads.
     licensing = Licensing((pathlib.Path("/p/LICENSE"), pathlib.Path("/p/NOTICE.txt")), "Pinned Pico",
                           "LicenseRef-pinned OR MIT", "Copyright (c) 2026 a maker")
+    # The notes a package's maker gives (`NOTES_OPTION`), which the checks of the notes below read.
+    notes_scratch = tempfile.TemporaryDirectory()
+    maker_notes = selftest_notes(pathlib.Path(notes_scratch.name))
 
     # Every build statement a check below reads is one `wz_config.conformance_statement` writes from
     # the declaration this tree carries, so no fixture states a shape a package's statement has not.
@@ -9560,11 +9653,12 @@ def selftest() -> int:
             expect(f"notes {marked!r} are refused", False)
         except Refusal as err:
             expect(f"notes {marked!r} are refused, saying why ({err})", why in str(err))
-    readme = licensed_notes(named_text(arm_text(README.read_text(encoding="utf-8"), True), Naming()), licensing)
-    expect("the package's usage notes name its maker's licence and not the core's",
+    readme = licensed_notes(named_text(arm_text((maker_notes / USAGE_NOTES_FILE).read_text(encoding="utf-8"), True),
+                                       Naming()), licensing)
+    expect("the package's usage notes name its maker's licence and not the one their tags state",
            "`LICENSE`, `NOTICE.txt`" in readme and "Pinned Pico" in readme
-           and "LicenseRef-pinned OR MIT" in readme and "watching" not in readme.lower()
-           and "LICENSE-COMMERCIAL" not in readme)
+           and "LicenseRef-pinned OR MIT" in readme and "LicenseRef-core" not in readme
+           and "(c) the core" not in readme)
     history = {"revisions": [{"revision": 1, "major": 1, "records": None, "summary": "The first.\n"},
                              {"revision": 2, "major": 1, "records": None,
                               "summary": "It moved to 2 when the size of a pool's slot became its\n"
@@ -9608,12 +9702,12 @@ def selftest() -> int:
             expect(f"notes with {broken!r} are refused", False)
         except Refusal as err:
             expect(f"notes with {broken!r} are refused, saying why ({err})", why in str(err))
-    written = README.read_text(encoding="utf-8")
-    expect(f"{README.name} speaks of each arm in passages of its own, and a package of either keeps "
+    written = (maker_notes / USAGE_NOTES_FILE).read_text(encoding="utf-8")
+    expect("the usage notes speak of each arm in passages of their own, and a package of either keeps "
            "the passages of its arm alone",
            all("<!-- arm:" not in arm_text(written, multi) for multi in (True, False))
            and arm_text(written, True) != arm_text(written, False))
-    written_notes = (PACKAGE_DOCS / "RELEASE-NOTES.md").read_text(encoding="utf-8")
+    written_notes = (maker_notes / RELEASE_NOTES_FILE).read_text(encoding="utf-8")
     expect("the written release notes leave each part a build writes to its statement, once, and speak of "
            "no arm themselves: the arm is the statement's",
            [found.group(1) for found in BUILD_MARK_RE.finditer(written_notes)] == list(BUILD_PARTS)
@@ -9628,6 +9722,57 @@ def selftest() -> int:
     expect("a part with no line leaves nothing where it was marked, and a part's lines stand in its place",
            written_with_build("a\n<!-- build: checked -->\nb\n", {"checked": []}) == "a\nb\n"
            and written_with_build("a\n<!-- build: checked -->\n", {"checked": ["x", "y"]}) == "a\nx\ny\n")
+    for words, why in (([NOTES_OPTION], "with the directory"), ([NOTES_OPTION, str(maker_notes)] * 2, "once")):
+        try:
+            notes_selection(words)
+            expect(f"{words} is refused", False)
+        except Refusal as err:
+            expect(f"{words} is refused, saying why ({err})", why in str(err))
+    expect("the notes' directory is taken out of the options, the rest left as they are, and none given is no notes",
+           notes_selection(["--arch", "x64", NOTES_OPTION, str(maker_notes)]) == (["--arch", "x64"], maker_notes.resolve())
+           and notes_selection(["--arch", "x64"]) == (["--arch", "x64"], None))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in NOTES_FILES:
+            lacking = pathlib.Path(tmp) / f"without-{name}"
+            lacking.mkdir()
+            for other in NOTES_FILES:
+                if other != name:
+                    shutil.copy(maker_notes / other, lacking / other)
+            try:
+                notes_selection([NOTES_OPTION, str(lacking)])
+                expect(f"a notes directory without {name} is refused", False)
+            except Refusal as err:
+                expect(f"a notes directory without {name} is refused, naming it and no other ({err})",
+                       f"no {name}" in str(err) and all(f"no {other}" not in str(err)
+                                                         for other in NOTES_FILES if other != name))
+        try:
+            notes_selection([NOTES_OPTION, str(pathlib.Path(tmp) / "absent")])
+            expect("a notes directory that is not there is refused", False)
+        except Refusal as err:
+            expect(f"a notes directory that is not there is refused, naming both files ({err})",
+                   all(f"no {name}" in str(err) for name in NOTES_FILES))
+        without = pathlib.Path(tmp) / "staged"
+        stage_source_texts(without, Naming(), CHECK_LICENSING, True, None, None)
+        expect("a staging without notes carries neither the usage nor the release notes, and the rest of its texts",
+               not any((without / name).exists() for name in NOTES_FILES)
+               and (without / "include" / DEFAULT_EXT_HEADER).is_file() and any((without / "examples").glob("*.c")))
+        expect("a build adds its release notes when its maker gives notes, and none when it gives none",
+               RELEASE_NOTES_FILE in build_added_files(Naming(), CHECK_LICENSING, maker_notes)
+               and RELEASE_NOTES_FILE not in build_added_files(Naming(), CHECK_LICENSING, None))
+        register_summaries = revision_summaries(abi_register.corrected_register(ROOT))
+        judged, stagings = staged_text_findings(maker_notes, register_summaries)
+        expect(f"--check with notes stages them in every naming and arm and judges them, finding nothing in "
+               f"notes that hold nothing a package is refused for ({judged})",
+               stagings == 2 * len(CHECK_NAMINGS)
+               and not [finding for finding in judged if any(name in finding for name in NOTES_FILES)])
+        refused_notes = pathlib.Path(tmp) / "refused"
+        shutil.copytree(maker_notes, refused_notes)
+        with (refused_notes / USAGE_NOTES_FILE).open("a", encoding="utf-8") as usage:
+            usage.write("Each door of the library.\n")
+        judged, _ = staged_text_findings(refused_notes, register_summaries, CHECK_NAMINGS[:1])
+        expect(f"--check with notes finds in them what a package is refused for ({judged})",
+               any(finding.startswith(f"{USAGE_NOTES_FILE}:") and shipped_names.DESIGN_WORD_KIND in finding
+                   for finding in judged))
     shipped_multi, shipped_single = package_examples(True), package_examples(False)
     expect("a package of the multi-threaded arm carries the examples and the program-supplied transport, "
            "one of the single-threaded arm the program of one session per process, run in its two roles",
@@ -9678,7 +9823,7 @@ def selftest() -> int:
                 "replay-cache"]))[1] == {})
     expect("the single-threaded arm's example needs nothing a build of that arm may lack",
            build_examples(False, built_statement([])) == ([SINGLE_THREAD_EXAMPLE], {}))
-    trimmed_notes = release_notes(release_notes_template(True, licensing), {
+    trimmed_notes = release_notes(release_notes_template(True, licensing, maker_notes), {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
         "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc", "profile": "release",
         "features": ["std"], "statement": trimmed, "abi_major": 1})
@@ -9724,11 +9869,11 @@ def selftest() -> int:
         staged_whole = shipped_tree / "whole"
         full = built_statement([THREAD_SWITCH, DIGEST_DOOR, CATALOG_DOOR, "multicast-transport", "config-limits"],
                                {"PICO_MULTICAST_BATCH_BYTES": 8192})
-        stage_source_texts(staged_whole, Naming(), CHECK_LICENSING, True, full)
-        for rel in build_added_files(Naming(), CHECK_LICENSING):
+        stage_source_texts(staged_whole, Naming(), CHECK_LICENSING, True, full, maker_notes)
+        for rel in build_added_files(Naming(), CHECK_LICENSING, maker_notes):
             (staged_whole / rel).parent.mkdir(parents=True, exist_ok=True)
             (staged_whole / rel).touch()
-        (staged_whole / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(True, CHECK_LICENSING), {
+        (staged_whole / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(True, CHECK_LICENSING, maker_notes), {
             "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
             "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc", "profile": "release",
             "features": ["std"], "statement": full, "abi_major": 1}), encoding="utf-8")
@@ -9751,7 +9896,7 @@ def selftest() -> int:
         documents_of = {}
         for label, stated in stated_as.items():
             stage = pathlib.Path(tmp) / label
-            stage_source_texts(stage, Naming(), CHECK_LICENSING, True, stated)
+            stage_source_texts(stage, Naming(), CHECK_LICENSING, True, stated, maker_notes)
             documents_of[label] = sorted(p.relative_to(stage).as_posix() for p in stage.glob("config/*"))
         expect(f"a package carries the configuration documents of the capabilities its build has, every one "
                f"where no build is named ({documents_of})",
@@ -9766,7 +9911,7 @@ def selftest() -> int:
                and "config/config.schema.json" not in catalog_notes)
         for label in ("bare", "catalog"):
             stage = pathlib.Path(tmp) / label
-            for rel in build_added_files(Naming(), CHECK_LICENSING):
+            for rel in build_added_files(Naming(), CHECK_LICENSING, maker_notes):
                 (stage / rel).parent.mkdir(parents=True, exist_ok=True)
                 (stage / rel).touch()
         expect("the usage notes of a build with fewer documents name no file its package does not carry",
@@ -9840,7 +9985,7 @@ def selftest() -> int:
     lean_facts = {"name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
                   "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc",
                   "profile": "release", "features": ["std"], "statement": lean, "abi_major": 1}
-    lean_notes = release_notes(release_notes_template(True, licensing), lean_facts)
+    lean_notes = release_notes(release_notes_template(True, licensing, maker_notes), lean_facts)
     expect("the notes of a build without end-to-end protection, supervision, instances, the catalog "
            "and the replay cache say it carries none of them",
            all(said not in lean_notes for said in ("end-to-end protection", "supervision of periodic",
@@ -9855,18 +10000,18 @@ def selftest() -> int:
            and "8,192" in lean_notes and "`config-limits`" in lean_notes)
     limited = built_statement([THREAD_SWITCH, "multicast-transport", "config-limits"],
                               {"PICO_MULTICAST_BATCH_BYTES": 8192})
-    limited_notes = release_notes(release_notes_template(True, licensing), {**lean_facts, "statement": limited})
+    limited_notes = release_notes(release_notes_template(True, licensing, maker_notes), {**lean_facts, "statement": limited})
     expect("a build with config-limits is told its config states the group batch up to the build's bound",
            "up to 8,192" in limited_notes and "ZEXT_CONFIG_LIMITS_KEY" in limited_notes)
     small = built_statement([THREAD_SWITCH, "multicast-transport"], {"PICO_MULTICAST_BATCH_BYTES": 1024})
-    small_notes = release_notes(release_notes_template(True, licensing), {**lean_facts, "statement": small})
+    small_notes = release_notes(release_notes_template(True, licensing, maker_notes), {**lean_facts, "statement": small})
     expect("a build whose group batch is under zenoh-pico's default is told its own",
            "a batch of 1,024 bytes" in small_notes and "2,048" not in small_notes)
     unicast = built_statement([THREAD_SWITCH])
     expect("a build without the multicast transport is told nothing of a group's batch",
-           "multicast group" not in release_notes(release_notes_template(True, licensing),
+           "multicast group" not in release_notes(release_notes_template(True, licensing, maker_notes),
                                                   {**lean_facts, "statement": unicast}))
-    for label, text in (("the usage notes", README.read_text(encoding="utf-8")),
+    for label, text in (("the usage notes", (maker_notes / USAGE_NOTES_FILE).read_text(encoding="utf-8")),
                         ("the release notes of a lean build", lean_notes),
                         ("the release notes of a build with config-limits", limited_notes)):
         expect(f"{label} point at no section of another document", foreign_section_findings(label, text) == [])
@@ -9879,16 +10024,16 @@ def selftest() -> int:
            "The check program" not in lean_notes
            and "The check program holds the library to the conformance digest of `build-statement.json` and "
                "reads `config\\message-catalog.sample.json5` through it."
-           in release_notes(release_notes_template(True, licensing),
+           in release_notes(release_notes_template(True, licensing, maker_notes),
                             {**lean_facts, "statement": built_statement([THREAD_SWITCH, DIGEST_DOOR, CATALOG_DOOR])}))
     expect("a build without gossip or scouting is told its peers are the endpoints the program configures, "
            "and one with gossip is told nothing of it",
            "(`gossip`): a session's peers are the endpoints the program configures." in lean_notes
-           and "Gossip" not in release_notes(release_notes_template(True, licensing),
+           and "Gossip" not in release_notes(release_notes_template(True, licensing, maker_notes),
                                              {**lean_facts, "statement": built_statement([THREAD_SWITCH, "gossip"])}))
     expect("a build of the single-threaded arm is told the program steps its sessions",
            "stepped by the program, as in zenoh-pico's single-threaded arm" in release_notes(
-               release_notes_template(False, licensing), {**lean_facts, "statement": built_statement([])}))
+               release_notes_template(False, licensing, maker_notes), {**lean_facts, "statement": built_statement([])}))
 
     expect("the one library's package says it is built without `std`",
            package_name("0.1.0", "p", "x64", "0123456789abc") == "wz-capi-pico-0.1.0-p-windows-x64-nostd-0123456789")
@@ -9991,7 +10136,6 @@ def selftest() -> int:
     expect("the usage notes name the DLL where they mark it",
            dll_notes(f"holds `{DLL_MARK}`; put `{DLL_MARK}` beside it", "x-0_1.dll")
            == "holds `x-0_1.dll`; put `x-0_1.dll` beside it"
-           and DLL_MARK in README.read_text(encoding="utf-8")
            and package_dll(versioned) == "x-0_1.dll"
            and package_dll(Naming()) == dll_file(LIBRARY, abi_named(abi_major(REVISION_RS.read_text(encoding="utf-8")))))
     for text in ("no mark", f"{DLL_MARK} <!-- library: other -->"):
@@ -12778,6 +12922,7 @@ def selftest() -> int:
         expect(f"the deepest path a hosted package build writes, {worst} ({len(worst)} characters), keeps "
                f"{PATH_MARGIN} below Windows' limit of {PATH_LIMIT}", len(worst) <= PATH_LIMIT - PATH_MARGIN)
 
+    notes_scratch.cleanup()
     for failure in failures:
         print(f"  pico_windows_package selftest FAIL: {failure}", file=sys.stderr)
     if failures:
@@ -12799,6 +12944,7 @@ def main(argv: list[str]) -> int:
                 options, run_text_list = run_text_selection(options)
                 options, licensing = licensing_selection(options)
                 options, grants = grants_selection(options)
+                options, notes = notes_selection(options)
                 options, rust_toolchain = toolchain_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
@@ -12817,7 +12963,7 @@ def main(argv: list[str]) -> int:
                 for form in forms:
                     with build_inputs.ReadLog() as log:
                         build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
-                              run_text_list=run_text_list, grants=grants, rust_toolchain=rust_toolchain,
+                              notes=notes, run_text_list=run_text_list, grants=grants, rust_toolchain=rust_toolchain,
                               logs=(given, log))
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
@@ -12836,8 +12982,11 @@ def main(argv: list[str]) -> int:
                 print(f"  pico-compare-builds: {finding}", file=sys.stderr)
             say(f"pico-compare-builds: {first} and {second}: {'FAIL' if findings else 'OK'}")
             return 1 if findings else 0
-        if len(argv) == 2 and argv[1] == "--check":
-            return check()
+        if len(argv) >= 2 and argv[1] == "--check":
+            rest, notes = notes_selection(argv[2:])
+            if rest:
+                raise Refusal(f"`{' '.join(rest)}` is not an option of --check ({NOTES_OPTION} DIR, once)")
+            return check(notes)
         if len(argv) >= 2 and argv[1] == "--measure":
             for arch in measure_selection(argv[2:]):
                 measure(arch)

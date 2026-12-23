@@ -4067,12 +4067,12 @@ mod tests {
         let pico = PicoSession::of(handle);
         let free = || {
             let claimed: alloc::vec::Vec<Slot<u64>> = core::iter::from_fn(|| {
-                Slot::<u64>::take_entity(pico.engine, Kind::AdvancedPublisher)
+                Slot::<u64>::take_entity(pico.engine(), Kind::AdvancedPublisher)
             })
             .collect();
             claimed.len()
         };
-        let memory = EngineHold::as_ref(pico.engine)
+        let memory = EngineHold::as_ref(pico.engine())
             .with_places((), crate::session_places::PicoPlaces::cache_memory)
             .expect("the session keeps cache memory");
         let (places, bytes) = (free(), memory.get().free());
@@ -4155,14 +4155,14 @@ mod tests {
         fillers
             .pop()
             .expect("a session has a queryable for a cache")
-            .retract(pico.engine);
+            .retract(pico.engine());
         undeclare(declared_advanced_publisher(
             loaned,
             c"demo/adv/no_queryable",
             &cached,
         ));
         for filler in fillers {
-            filler.retract(pico.engine);
+            filler.retract(pico.engine());
         }
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
