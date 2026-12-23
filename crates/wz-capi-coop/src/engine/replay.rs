@@ -1843,7 +1843,9 @@ impl AnswerReach {
 /// One step of an Interest's answer ([`InterestAnswer`]).
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 enum AnswerStep<'a> {
-    /// The key expression declared as the id on the key, which the answer reaches.
+    /// The key expression declared as the id on the key, which the answer reaches: told a group's
+    /// member alone, as a linked peer's answer carries each entity's key whole.
+    #[cfg(feature = "group")]
     Keyexpr(ExprId, &'a str),
     /// An entity the answer reaches, told where the Interest's key meets its own.
     Entity(Met<'a>),
@@ -1897,6 +1899,7 @@ fn answer_interest<Abi: EngineCallbacks>(
             break;
         }
         let stopped = match said {
+            #[cfg(feature = "group")]
             Some(Delta::Keyexpr(id, key)) => to.call(AnswerStep::Keyexpr(id, key)),
             Some(Delta::Entity {
                 kind,
@@ -2612,6 +2615,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
     /// expression: each entity's answer carries its key whole.
     fn step(&mut self, step: AnswerStep<'_>) -> bool {
         match step {
+            #[cfg(feature = "group")]
             AnswerStep::Keyexpr(..) => {}
             AnswerStep::Entity(met) => {
                 if self.meets(met.key) {
