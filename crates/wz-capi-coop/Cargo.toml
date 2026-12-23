@@ -674,8 +674,10 @@ link-history-gate = [
     "wz-capi-port/link-history-gate",
 ]
 # `replay-cache`: what the replay cache of a message asks of the engine: what the program runs once an
-# answer's Final left (`wz_capi_port::SessionApi::after_answer`). Without it the engine keeps no
-# byte of one. Off by default, as zenoh-pico has no replay cache.
+# answer's Final left (`wz_capi_port::SessionApi::after_answer`), and the declaration of one entity
+# told each link ahead of the turns of the link's replay, so what is asked of the peer next is asked
+# of one that holds it (`wz_capi_port::SessionApi::tell_entity_ahead`). Without it the engine keeps
+# no byte of either. Off by default, as zenoh-pico has no replay cache.
 replay-cache = ["query", "queryable", "wz-capi-port/replay-cache"]
 
 # `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
