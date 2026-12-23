@@ -527,7 +527,7 @@ async fn replay_of(
 /// level or its cookie is dropped as `ignore` drops it, nothing is sent, and the step keeps
 /// waiting. CONTROL: the same InitAck again is answered. Turned red by a replay that answers any
 /// InitAck the step does not await (`drive::step_verdict`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
     let cookie = [0x44; 8];
@@ -579,7 +579,7 @@ async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered()
 /// is answered. Turned red by a replay that answers any InitSyn
 /// (`drive::step_verdict`).
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
     let first = || craft_initsyn_wire_with_patch(1);
