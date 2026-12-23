@@ -62,7 +62,7 @@ fn a_put_beside_a_run_of_declarations_waits_for_no_more_than_one() {
             let ended = Arc::new(AtomicUsize::new(0));
             let let_in: Arc<Mutex<Option<(std::thread::ThreadId, usize)>>> = Arc::default();
             let session = EngineHold::downgrade(&engine);
-            *engine.takes.at_declares_end.lock().unwrap() = Some(Box::new({
+            engine.takes.at_declares_end.set(Box::new({
                 let (ended, let_in) = (ended.clone(), let_in.clone());
                 move || {
                     if ended.fetch_add(1, Ordering::SeqCst) + 1 != BESIDE {
@@ -103,7 +103,7 @@ fn a_put_beside_a_run_of_declarations_waits_for_no_more_than_one() {
                 put.join().expect("the put returned");
                 by
             });
-            *engine.takes.at_declares_end.lock().unwrap() = None;
+            drop(engine.takes.at_declares_end.take());
             assert_eq!(
                 *let_in.lock().unwrap(),
                 Some((by, BESIDE)),

@@ -10,7 +10,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 ///
 /// The call lies behind the engine's own kind of lock, which a schedule search sees
 /// (`wz_host_sync::model`): on a lock of the host's, a thread the search holds back while it has the
-/// lock leaves another asleep where the search cannot wake it. A point whose call was not set takes
+/// lock leaves another asleep where the search cannot wake it. What a test reads of an engine lies
+/// behind the same kind (`Takes`, `LockSites`). A point whose call was not set takes
 /// no lock, so it adds nothing to the locks a test counts or to the points a search passes: the flag
 /// is one of `core`'s, on which no thread waits.
 pub(crate) struct OnceCall<F> {
