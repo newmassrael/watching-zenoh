@@ -346,9 +346,9 @@ What the body is held to:
 
 - The judgement stays one in the source (`session_actions/judged.rs`), and the callers beside a kept put, a taken
   put, a callback's, a group's and a router's, keep the one body built today. Only a kept put's leg lays it in place.
-- Its price is that second copy. The shared bodies are 1,346 B in `pdef` and in `api` (the dispatch 907, `push` 237,
-  `send_kept` 202) and 2,498 B in `nostd` (742 and 1,756), which holds no kept put and is to pay nothing. The copy is
-  smaller by what a kept put never asks, a group's stage and the second ask, taken out by type and not by a flag;
+- Its price is that second copy. The shared bodies are 2,537 B in `pdef` and in `api` (`push_within` 1,191, the
+  dispatch 907, `push` 237, `send_kept` 202) and 2,498 B in `nostd` (742 and 1,756, `push_within` laid in `push`),
+  which holds no kept put and is to pay nothing. The copy is smaller by what a kept put never asks, a group's stage and the second ask, taken out by type and not by a flag;
   how much smaller is not known before it is built.
 - No table is added. A put's leg calls through none on its way: the calls by pointer there are the message's writer in
   `write_message` and two jump tables of `leg_outcome`. `SendTo`'s tables are the declarations' and answers', which
