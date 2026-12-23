@@ -281,6 +281,8 @@ TIP_GATES = (
     TipGate("1k", "scripts/lib/feature_gate_diagnostic.py",
             ("python3", "-I", "-B", "scripts/lib/feature_gate_diagnostic.py", "--check"),
             clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
+    TipGate("1m", "scripts/lib/neutral_basis_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/neutral_basis_gate.py", "--range", "{range}")),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
