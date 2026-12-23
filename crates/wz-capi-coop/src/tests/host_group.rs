@@ -824,15 +824,17 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
 
 /// A get one member asks of the host's group is answered by the other's queryable and ended by its
 /// Final, which a build whose every send ends in its call sends with no row of it kept. A reply
-/// whose schema is past the protocol's `u8` length comes as the Err in its place, the Final after
-/// it. The CONTROL is the reply with a schema of that length, which comes whole. The gets' timeout
-/// is past the wait for their end, so it ends none of them. Turned red by a Final or an Err in a
-/// reply's place not sent on the group (`GroupTx::final_taken`, `GroupTx::reply`).
+/// whose schema is past the protocol's `u8` length comes as the Err in its place where the member
+/// answers one so (`unwritable-reply` = `answer-err`), the Final after it. The CONTROL is the reply
+/// with a schema of that length, which comes whole. The gets' timeout is past the wait for their
+/// end, so it ends none of them. Turned red by a Final or an Err in a reply's place not sent on the
+/// group (`GroupTx::final_taken`, `GroupTx::reply`).
 #[cfg(all(feature = "threads", feature = "query", feature = "queryable"))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
     use wz_capi_port::ReplyCallback;
+    use wz_session_core::policy::UnwritableReply;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::AnswerParts;
     use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
@@ -858,6 +860,9 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let first = open_member(1, &endpoint, policy);
+    policy
+        .select_unwritable_reply(UnwritableReply::AnswerErr)
+        .expect("policy-selection keeps every value in the test build's domain");
     let second = open_member(2, &endpoint, policy);
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
     SessionDrive::start_read_task(&*second).expect("the second's read task starts");
