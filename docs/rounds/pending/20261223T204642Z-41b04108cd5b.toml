@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A QUIC link reads the handshake on its bidirectional stream alone until the session is established, on both engines, as upstream does (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `associated_link.start_rx(transport, other_lease);`). The datagrams of a mixed-reliability companion and the streams of the other priorities were read from the start, so a message the peer sent right after its OpenAck could reach a dialler that still waited for the OpenAck, and end the open. What arrives beside the handshake is left unread: a stream is held by QUIC's flow control, a datagram by the connection's receive buffer.
+
+The same step found that the cooperative engine wrote its handshake on the wrong stream. A link of that engine did not carry the priority of a message handed over as bytes, so each left at the default priority, and on a connection of one stream per priority the Init and the Open went out on the data stream. A peer that reads the control stream alone until the session is established, upstream among them, never read them. The link now sends such a message at the priority the session gave it.
+'''
+changes = '''
+- runtime-tokio: the reader of a QUIC link with a companion or priority streams holds those sources until the link's queue takes the established session's shape
+- coop: a link sends a message handed over as bytes at its priority, where it sent each at the default one
+- coop, link-quic: a stream socket is told that its session is established, and a QUIC connection reads its other streams and its companion's datagrams from then on; a connection of datagrams alone reads them from the start
+- runtime-tokio: the mixed-reliability link test sends its best-effort frame first and establishes the reading end before it reads it
+'''
+verification = '''
+- wz-runtime-tokio, transport-link-quic: 3 library and 4 end-to-end QUIC tests pass, clippy of all targets passes (run on this step's first commit with the coop commit above it, whose tokio files are the same)
+- wz-link-quic: 21 wire tests pass, clippy of all targets passes (same files)
+- wz-runtime-coop, quic: 41 tests of the QUIC link, the link body and the erased socket pass, clippy of all targets passes; session-slot: 19 tests of the IP stack and the link body pass
+- wz-capi-coop, quic,quic-datagram,push,listen: the 5 host_quic tests pass; without the priority fix 4 of them failed with HandshakeEnded(LinkLost), the InitSyn traced on the data stream
+- The static gates pass; the entity-holders verdict exits 1, as it did before this step
+- Not run: the mutation reds, the union form and the image sizes
+'''
+carry = '''
+- A session without QoS of the cooperative engine still writes its data on the default priority's stream, where upstream writes it on the control stream; a peer reads every stream once established, so it is heard, and it is a difference and not a loss
+- The mutation reds, the union form and the image sizes of this step are measured after the landing queue has moved
+'''
