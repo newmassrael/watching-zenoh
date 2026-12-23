@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+RX step 2: a link's Behind carries whether the last read left more, so a read that filled its buffer still says there is input after the buffer went back to the pool, and the next step does not poll once more for it. This is a structural replacement step.
+'''
+changes = '''
+- wz-runtime-coop: Behind holds the last read's more; the held == len comparison is gone; datagram.rs follows the new form
+- tests: two of the posted read, one of the pooled read
+- docs/size/steps/rx-path.md and deploy/size-steps: the RX-2 row, the design of step 3 and why it is held, the TX-sys notes and its withdrawn row
+'''
+verification = '''
+- cargo test -p wz-capi-coop --all-features --lib at 754f9339d79: 2276 passed, 8 failed, the 8 known heap tests of the tables-on-use form
+- wz-runtime-coop stream_link tests: ran 90, all passed
+- clippy of wz-runtime-coop in three forms: rc 0
+- not run: Windows, and the size of the four images
+'''
+carry = '''
+Step 3 waits for a measurement. The images' sizes are read after the landing.
+'''
