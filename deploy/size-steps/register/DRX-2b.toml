@@ -8,8 +8,8 @@ families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-2"]
-# Judged on instructions, counted on the image before the step (note 5.1): 37 a key's record and 19 an
-# entity's, so -56 in decl/sub, decl/qbl and undecl/sub and -37 in decl/pub and undecl/pub (E). It owes
+# Judged on instructions, counted on the image before the step (note 5.1): 37 a key's record and 17 an
+# entity's, so -54 in decl/sub, decl/qbl and undecl/sub and -37 in decl/pub and undecl/pub (E). It owes
 # back in bytes what DRX-1 and DRX-2 left: nostd 16, pdef 64, api 32, ship 80.
 estimate = [-200, 0]
-deletes = ["the TokenRoom of a record that is no token", "DeclKind::named_by read a second time for one Declare", "BesideSets' own copy of the places beside a face", "the own key space lent for a key declared under no id"]
+deletes = ["the TokenRoom of a record that is no token", "lend_token's own test of the record's kind", "BesideSets' own copy of the places beside a face", "the own key space lent for a key declared under no id"]

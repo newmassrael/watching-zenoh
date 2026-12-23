@@ -1765,17 +1765,16 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     }
 
     /// A Declare of face `face` lent where its frame lies, which the one dispatch's Declare arm
-    /// hands here with the kind it names (`named`, `DeclKind::named_by`'s answer), under one lookup
-    /// of the face: its peer token lent into `token` (`lend_token`), the room a token's record
-    /// alone is handed with, one a pending liveliness get claims going to that get alone, then the
-    /// declaration to the subscribers' aliases and the declaration planes against that face's
-    /// tables (`SlotObserverOf::dispatch_declare_record`), and to the face's legs and the
-    /// snapshots' rows. A face the face table no longer holds hears nothing and lends no token.
+    /// hands here, under one lookup of the face: its peer token lent into `token` (`lend_token`),
+    /// the room a token's record alone is handed with, one a pending liveliness get claims going to
+    /// that get alone, then the declaration to the subscribers' aliases and the declaration planes
+    /// against that face's tables (`SlotObserverOf::dispatch_declare_record`), and to the face's
+    /// legs and the snapshots' rows. A face the face table no longer holds hears nothing and lends
+    /// no token.
     pub(super) fn dispatch_declare_record(
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-        named: Option<wz_session_core::declare::remote::DeclKind>,
         #[cfg(feature = "liveliness")] mut token: Option<&mut TokenRoom>,
     ) {
         #[cfg(feature = "declarations-synced-event")]
@@ -1809,7 +1808,6 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                 &mut set.peer,
                 asks,
                 declare,
-                named,
                 &others,
                 READ_TAKES,
             );
@@ -1817,15 +1815,12 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         if moves {
             self.matching.wrote();
         }
-        // A declaration's Final ends a snapshot's leg, which every member of a group owes. It names
-        // no kind, so a record that names one is not asked.
+        // A declaration's Final ends a snapshot's leg, which every member of a group owes.
         #[cfg(feature = "liveliness-get")]
-        if named.is_none() {
-            if let Some(interest_id) =
-                wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
-            {
-                self.end_snapshot_leg(face, interest_id);
-            }
+        if let Some(interest_id) =
+            wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
+        {
+            self.end_snapshot_leg(face, interest_id);
         }
         self.tell_watches_after(
             face,

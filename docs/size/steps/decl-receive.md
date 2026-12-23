@@ -155,15 +155,15 @@ An entity's record pays both as a key's does.
 |---|---:|---:|---:|---:|---:|---|
 | A | 260 | 260 | 260 | 130 | 130 | kept |
 | B | 800 | 700 | 950 | 430 | 270 | DRX-4 |
-| C | 304 | 304 | 304 | 144 | 144 | DRX-2b (5.1) |
+| C | 306 | 306 | 306 | 144 | 144 | DRX-2b (5.1) |
 | D | 1,670 | 1,519 | 778 | 554 | 275 | DRX-2 |
 | E | 0 | 0 | 0 | 0 | 0 | DRX-1, measured (5) |
-| **sum (E)** | **3,034** | **2,783** | **2,292** | **1,258** | **819** | |
+| **sum (E)** | **3,036** | **2,785** | **2,294** | **1,258** | **819** | |
 | now (D) | 5,230.5 | 4,926 | 4,531 | 1,762 | 1,246 | |
 
 D is 112 less in each case: each holds one key's record, and DRX-2 ends it at its alias. D keeps what the
 alias table's bind or unbind costs, at most 446 and 235 (D), and about 40 around it. C goes down by 37 for a
-key's record and by 19 for an entity's, counted in 5.1. It was written here as 80 a record, by an estimate no
+key's record and by 17 for an entity's, counted in 5.1. It was written here as 80 a record, by an estimate no
 count bore out; what stays of it is the face's lookup, the two calls and the end of the hold. The 20 of the
 key's 37 that lies in `dispatch_declare_record` is counted in this row, not in D's.
 
@@ -218,18 +218,21 @@ The first estimate, 101 a record, was wrong. The hand's own path was read in the
 |---|---|---:|---:|
 | the room of a token, written and its answer read | `DirectSink::declare` | 9 | 9 |
 | the kind asked before the token is read | `lend_token` | 5 | 5 |
-| a Final asked of a record that names a kind | `ControlParts::dispatch_declare_record` | 0 | 2 |
 | the places beside the face, copied twice, 40 bytes each | `FaceSets::split_with` | 11 | 11 |
 | the session's own key space, lent for a key declared under no id | `SubscriberPeer::take_declare` | 20 (E) | 0 |
-| what comes in: the kind read, handed on and asked | | -8 | -8 |
-| **together** | | **37** | **19** |
+| what comes in: the kind read by the sink, the room asked for | | -8 | -8 |
+| **together** | | **37** | **17** |
+
+The kind is not handed on to `dispatch_declare_record`. It is one byte of the body, which that function
+compares once whatever else it asks, so an argument is one compare more: a first form with one read 28
+bytes larger there and 42 at its call, in nostd (M).
 
 By item (E), from what DRX-2 measured. A two-record item holds one of each:
 
 | | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
 |---|---:|---:|---:|---:|---:|
 | records of a key, of an entity | 1, 1 | 1, 1 | 1, 1 | 1, 0 | 1, 0 |
-| DRX-2b | -56 | -56 | -56 | -37 | -37 |
+| DRX-2b | -54 | -54 | -54 | -37 | -37 |
 
 - The copies are not a Declare's alone: each record handed to the tables under its face's lookup makes
   them, so what a put or a query receives loses them too.
@@ -238,8 +241,9 @@ By item (E), from what DRX-2 measured. A two-record item holds one of each:
 - IDLE-1 takes nothing of this: it changes the wait and the step, not the hand of a record.
 
 **Its bytes.** DRX-1 and DRX-2 left `dispatch_declare_record` 16, 64, 32 and 80 larger (nostd, pdef, api,
-ship). This step is to give that back: the kind's second reading, the token's plane asked of every record and
-the second copy go from the images, one argument comes in.
+ship). This step is to give that back: the kind asked in `lend_token` and the copies go from the images that
+hold a token's plane or a second face. An image with neither, nostd, has only the test of a key's scope to
+gain, and no copy to lose.
 
 ### 5.2 Which let-go judges the filters
 
@@ -280,17 +284,17 @@ session's thread does in it. A figure over zero is what wz still pays more.
 | what DRX-2 took (M) | -120 | -120 | -111 | -104 | -101 |
 | IDLE-1 alone, `261f5288a2a` (M) | 8,605 | 8,306 | 7,899 | 5,264 | 4,757 |
 | **over the reference, with both (D)** | **+76** | **-998** | **+10** | **+403** | **+998** |
-| DRX-2b (E, 5.1) | -56 | -56 | -56 | -37 | -37 |
-| after it | +20 | -1,054 | -46 | +366 | +961 |
+| DRX-2b (E, 5.1) | -54 | -54 | -54 | -37 | -37 |
+| after it | +22 | -1,052 | -44 | +366 | +961 |
 | rxs-L1, the link's bytes read once (E) | -547 | -547 | -547 | -547 | -547 |
-| after it | -527 | -1,601 | -593 | -181 | +414 |
+| after it | -525 | -1,599 | -591 | -181 | +414 |
 | DRX-4, the Declare read straight (E) | -315 | -262 | -358 | -144 | -67 |
-| after it | -842 | -1,863 | -951 | -325 | +347 |
+| after it | -840 | -1,861 | -949 | -325 | +347 |
 | one-read 4, `OnUnit` gone (E) | -135 | -135 | -135 | -135 | -135 |
 | one-read 5, the busy step less the wait IDLE-1 took (E) | -327 | -327 | -327 | -327 | -327 |
-| **at the end (E)** | **-1,304** | **-2,325** | **-1,413** | **-787** | **-115** |
+| **at the end (E)** | **-1,302** | **-2,323** | **-1,411** | **-787** | **-115** |
 
-- **decl/qbl is won** and **undecl/sub is won by this lane's own step**, by 46: under one part in a hundred, so it
+- **decl/qbl is won** and **undecl/sub is won by this lane's own step**, by 44: under one part in a hundred, so it
   is said only once it is measured. decl/sub needs rxs-L1 or DRX-4 beside it, either alone.
 - **decl/pub needs rxs-L1.** DRX-4 does not close it alone.
 - **undecl/pub needs every row, and its margin is 115 of 1,113 estimated.** It is lost if they come out a
@@ -341,9 +345,8 @@ the two readers in the wake's half. Measured (5): -2,563, -2,566 and -2,570 in t
 switch does. No declaration plane is handed it, and DRX-1's arm in the remote table goes with its
 test. What the record says of the Interest it answers is read before the return. Stage D.
 
-**DRX-2b. A Declare is handed by its kind once.** `DirectSink::declare` reads the kind and hands it on, and
-makes a `TokenRoom` for a token's record alone: `DeclKind::named_by` is not read in `lend_token` and again in
-`declarations_of_record`. The places beside a face are read where its lookup answers them, and the session's
+**DRX-2b. A Declare is handed by its kind once.** `DirectSink::declare` reads the kind and
+makes a `TokenRoom` for a token's record alone, and `lend_token` is called for such a one alone. The places beside a face are read where its lookup answers them, and the session's
 own key space is lent for a key declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the
 same body.
 
