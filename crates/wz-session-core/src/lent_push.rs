@@ -655,11 +655,6 @@ pub struct KeptHead(pub(crate) PutHead);
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const PUT_HEAD_ROOM: usize = 8;
 
-/// The room a [`PutHead`] and the length of a payload take together: the head's eight bytes and
-/// the room an integer is encoded in, which a `u32`'s five bytes fill only in part.
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const PUT_ROOM: usize = PUT_HEAD_ROOM + wz_codecs::vle::VLE_LEN;
-
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 impl PutHead {
     /// The head of a plain Put on declaration `mapping_id` with `qos`; `None` for the id `0`,
@@ -738,18 +733,20 @@ impl PutHead {
         // A length of one VLE byte lies in the head's own word, past its last byte, and that word
         // is stored whole: the payload lies over what of it is past the front.
         let head_len = usize::from(self.len);
-        let size = self.len_with(value);
-        let flat = value
-            .flat()
-            .filter(|flat| flat.len() < 0x80 && head_len < PUT_HEAD_ROOM && size >= PUT_HEAD_ROOM);
+        let front_len = head_len.saturating_add(1);
+        let flat = value.flat().filter(|flat| {
+            flat.len() < 0x80
+                && head_len < PUT_HEAD_ROOM
+                && front_len.saturating_add(flat.len()) >= PUT_HEAD_ROOM
+        });
         if let Some(flat) = flat {
             let word = u64::from_le_bytes(self.bytes)
                 | (flat.len() as u64).wrapping_shl(u32::from(self.len).wrapping_mul(8));
-            if let Some(run) = out.run(size) {
+            if let Some(run) = out.run(front_len.saturating_add(flat.len())) {
                 if let Some(front) = run.first_chunk_mut() {
                     *front = word.to_le_bytes();
                 }
-                if let Some(to) = run.get_mut(head_len.saturating_add(1)..) {
+                if let Some(to) = run.get_mut(front_len..) {
                     if to.len() == flat.len() {
                         to.copy_from_slice(flat);
                     }
@@ -757,55 +754,26 @@ impl PutHead {
                 return Ok(());
             }
         }
-        self.write_apart(out, size, value)
+        self.write_apart(out, value)
     }
 
-    /// [`Self::write`] store by store, the `size` bytes of the Put asked for first: for a length of
+    /// [`Self::write`] store by store, the room of the whole Put asked for first: for a length of
     /// several VLE bytes, a payload of pieces, a Put shorter than its head's word, and a layout
     /// that lends no run, which counts each store or hands it to its sink.
     #[inline(never)]
     fn write_apart(
         &self,
         out: &mut Layout<'_>,
-        size: usize,
         value: &crate::byte_run::RunRef<'_>,
     ) -> Result<(), CodecError> {
-        let mut front = [0u8; PUT_ROOM];
-        let len = self.write_front(&mut front, value)?;
-        out.hold(size);
-        out.bytes(front.get(..len).unwrap_or(&front));
-        value.each(crate::thin_call::OnBytes::new(&mut |piece| {
-            out.bytes(piece)
-        }));
-        Ok(())
-    }
-
-    /// What the Put carrying `value` starts with, the head and the payload's length, into the
-    /// first bytes of `out`: how many they are. The bytes of `out` after them are not kept.
-    ///
-    /// # Errors
-    ///
-    /// `LengthOutOfRange`, with nothing written, for a payload past the protocol's `u32` length.
-    #[inline(always)]
-    fn write_front(
-        &self,
-        out: &mut [u8; PUT_ROOM],
-        value: &crate::byte_run::RunRef<'_>,
-    ) -> Result<usize, CodecError> {
-        let length = u32::try_from(value.len()).map_err(|_| CodecError::LengthOutOfRange)?;
-        let head_len = usize::from(self.len);
-        // All eight bytes are stored, which is one store, and the length lies over those past the
-        // head.
-        if let Some(to) = out.first_chunk_mut() {
-            *to = self.bytes;
+        if u32::try_from(value.len()).is_err() {
+            return Err(CodecError::LengthOutOfRange);
         }
-        let length_len = out
-            .get_mut(head_len..)
-            .and_then(<[u8]>::first_chunk_mut)
-            .map_or(0, |rest| {
-                wz_codecs::vle::encode_zint(rest, u64::from(length))
-            });
-        Ok(head_len.saturating_add(length_len))
+        out.hold(self.len_with(value));
+        let head = self.bytes.get(..usize::from(self.len));
+        out.bytes(head.unwrap_or(&self.bytes));
+        out.zbuf_run(value);
+        Ok(())
     }
 }
 
