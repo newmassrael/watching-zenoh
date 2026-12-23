@@ -10,7 +10,10 @@ owner = "get-1222"
 after = ["GET-S4b"]
 # Step S2 of GET, judged with the replacement finished: register at most 900 Ir (zenoh-pico 1,031,
 # wz 1,117 at GET-4). GetSend's rid and abi stay: a leg's write reads them after the session's lock
-# is let go of, where the row cannot be read (get.md 10.2.4). Images and Ir are not measured yet.
+# is let go of, where the row cannot be read (get.md 10.2.4). Its Ir is not measured yet.
+# Measured with HEAD 032a8fc196 against merge base cd00a9bd7d: S4a, S4b and S2 together, not this
+# step alone; RAM 0 in each image. faces_reached of S4a is the largest part (get.md 10.2.3).
+measured = ["nostd=+16", "pdef=+1200", "api=+464", "ship=+548"]
 deletes = [
   "Session::ask_legs",
   "GetAsked with its query, snapshot and kind",

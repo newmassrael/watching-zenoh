@@ -879,6 +879,21 @@ querier's encoding over no bytes. The closure is adopted in the door. `write_que
 one body each, called by the doors that need them: every get completes its query and is issued.
 The entry of this form is not measured yet; it is to stay under S4a's 495.
 
+The images of S4a, S4b and S2 together (HEAD 032a8fc196 against merge base cd00a9bd7d): nostd +16,
+pdef +1,200, api +464, ship +548, RAM 0 in each. By symbol, bytes:
+
+| | pdef | api | ship |
+|---|---:|---:|---:|
+| `faces_reached` (S4a) | +751 | +727 | +723 |
+| the shared bodies `lend_held`, `write_query`, `taken`, `issue` (S4b) | +702 | +781 | +825 |
+| the three doors and `has_bare_flag` (S4b) | -487 | -586 | -559 |
+| `issue_order` with its closure in api and ship (S2) | -128 | -511 | -603 |
+
+S4b misses its image target: its shared bodies cost more than the doors gave back, +215, +195 and
++266. The three doors are about 4,030 bytes in api without the shared bodies, against the 2,686 of
+`order_get`. So S4b stands only if its entry measures under S4a's 495, and the doors' bytes are
+still owed.
+
 ### 10.2.4 GET-S2: the issue one body over the order
 
 `Session::issue_order` judges the get, walks its legs and settles them, in one body. `ask_legs` and
@@ -900,7 +915,7 @@ What section 10.2 lists and this step keeps, and why:
 - `PendingGetAsk` as a type: it is what the reservation judges.
 
 Compiled, `ask_legs` was already inlined into `issue_order`, so this step is not expected to close the
-register's gap by itself. Its images and its Ir are not measured yet.
+register's gap by itself. Its images are in 10.2.3, with S4's; its Ir is not measured yet.
 
 ### 10.3 The executor: a wake runs the row its wait found
 

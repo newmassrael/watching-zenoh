@@ -13,11 +13,10 @@ after = ["GET-S4"]
 # Target: the three doors together at most order_get's bytes in each image (api 2,686), and the
 # entry under GET-S4a's 495 Ir. The first form (6a96ebdd52c) put every part out of line for every
 # get: entry 548, op 11,198.4 against S4a's 11,145.2. A get that moves no value in now runs none of
-# the value's bodies; this form's Ir is not measured yet. The figure below is the first form's.
-# Measured against merge base f5b618efe4 with HEAD 6a96ebdd52c: nostd only; pdef, api and ship
-# were not measured (the run was cancelled). nostd has no get door: its +16 is the put path's
-# (faces_reached of GET-S4a, coop put_on_dial closure +11, batch_door +2, wire_key_on -5).
-measured = ["nostd=+16"]
+# the value's bodies; this form's Ir is not measured yet.
+# Images were measured for S4a, S4b and S2 together (row GET-S2). By symbol, this step grows them:
+# pdef +215, api +195, ship +266, its shared bodies over what the doors gave back. The image target
+# is missed; the doors are about 4,030 bytes in api (get.md 10.2.3).
 deletes = [
   "the inlined copies of issue, write_query and the taking and lending of a moved value in get_on_session, get_on_querier and snapshot_on_session",
 ]
