@@ -3894,7 +3894,9 @@ impl KernelParams for SessionInitParams {
     #[inline(always)]
     unsafe fn lay<R: SessionRuntime, T: TimeSource>(self, core: *mut SessionCore<R, T>) {
         // SAFETY: the caller's contract.
-        unsafe { SessionCore::params_place(core) }.write(self);
+        let written = unsafe { SessionCore::params_place(core) }.write(self);
+        // The kernel holds them from here: its drop is theirs.
+        written.keep();
     }
 }
 
