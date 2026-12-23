@@ -226,33 +226,55 @@ What each page breaks, by the principles of `docs/size/steps/listener-face-at-op
 A declaration writes the key's text, its table's metadata and its row; a publisher's is the write
 filters' table, and a subscriber's, a queryable's, a token's or a listener's the entities'.
 
-**The layout.** In one block, in this order: the state with the key space's state in it; the arena
-rows the open writes; the metadata columns, the shortest first; the first rows of each table; then
-the links' buffers, the rest of each table's rows, the reassembly buffers and the keys' blocks.
+### 6.2 The layout, and the forms of a table's columns compared
 
-| the pages written | listener, open | listener, declared | dialler, open | dialler, declared |
+Counted for pdef with `AO-head` in the tree, from the rows `tests/region_pages.rs` prints: plans, not
+measurements. The image head is 12,832 B. The open writes its first 3,936 and nothing of the rest,
+arrays the state and the engine hold inline, so it writes page 0 alone. The head ends 544 B into
+page 3, and what is laid right after it has the 3,552 B left of that page.
+
+**For every form**: the arena rows the open writes come right after the head, the application's
+rows after them (`AO-block-rows`, which this lane builds). A listener's are 1,704 B (records, rooms,
+runtime, texts, pool directory, waits, port rows), so its open writes 2 pages and page 3 keeps about
+1.8 KB. A dialler's are 3,232 B, and its face's row and its link's two buffers take 2 pages more.
+
+A declaration writes seven places: the metadata column and the rows column of the declared keys, of
+the entities and of the write filters, and the keys' text. The metadata columns are 2,656, 1,856 and
+1,056 B; the rows columns 13,280, 38,976 and 17,952; the keys' blocks 11,984. A page holds the
+start of any number of columns shorter than it in all, and then of one more.
+
+| form | how the seven places fall | pages, listener declared | dialler declared |
+|---|---|---:|---:|
+| (a) two columns meet, one growing down and one up | the text on page 3; the entities' rows down against the three metadata columns up; the keys' rows down against the filters' up | 4 | 6 |
+| (b) the metadata in the row | one of the four arrays on page 3, a page for each of the other three | 5 | 7 |
+| (a) and (b) | the text on page 3; the entities against the filters; the keys | 4 | 6 |
+| the rows in pages (`slot_map::Paged`) | the first rows on page 3; the metadata, still one run each, on the next with the text | 3 | 5 |
+| (c): (b), and the first rows of each table apart from its rest | the first rows of the three and the text on page 3 | 2 | 4 |
+
+Against the reading of 6.1, KiB over the base, a page being 4:
+
+| form | listener, open | listener, declared | dialler, open | dialler, declared |
 |---|---:|---:|---:|---:|
-| now | 7 | 12 | 7 | 12 |
-| the keys' blocks past the rows (`AO-head`) | 6 | 12 | 6 | 12 |
-| and the open's arena rows after the state | 2 | 8 | 4 | 10 |
-| and the metadata together, the first rows together | 2 | 3 | 4 | 5 |
-| KiB against now | -20 | -36 | -12 | -28 |
-| the reading above, less that, against its base | -8 | +4 | 0 | -8 |
+| (a), or (a) and (b) | -8 | +8 | 0 | -4 |
+| (b) | -8 | +12 | 0 | 0 |
+| `Paged` | -8 | +4 | 0 | -8 |
+| (c) | -8 | 0 | 0 | -12 |
 
-These are counts off the plan and not a measurement. The keys' text takes a page of its own once
-its blocks lie last, which is why `AO-head` alone gains nothing after a declaration. The listener
-stays one page over its base by this count, so the layout must take one more: the first blocks of
-the key space beside the first rows, its page then written by both.
+**What each costs a lookup.** `SpanCols::find` reads two spans off the set's handle, the metadata of
+the slot, and answers `rows + i * stride`.
 
-**What of it exists.** `AO-head` (branch `ao-head-1222`, not on main) takes the keys' blocks out
-of the state and gives the key space its two halves apart; the last line needs that hand-over of
-the blocks' place. `AO-block-rows` is the third line, for the same rows, and is not started; one of
-the two rows builds it. `ChunkTable::lay` and its order table lay the process's pools, which are one
-page already, and no column of a session's table is a chunk of theirs, so they do not serve here.
-The first rows apart from the rest are a paged column, `slot_map::Paged`, whose pages grow from one
-row: the body stands, and only its list of pages would name places of the block. It is built with
-`alloc` alone today and finds a row by one load more, so its text on nostd and its cost on the
-receive path are read before it is chosen.
+- (a): no load more; the rows' place is `rows - (i + 1) * stride`. The metadata columns are read as
+  slices, so one of them cannot grow down.
+- (b): a load of a span and an addition less, as one address serves both. Every body that takes the
+  metadata as a slice is written again. A walk steps by the row's stride and not by 8 B; it passes
+  the slots a table has made and no others, so it reads a line more for each free slot among them.
+- `Paged`: a load more, of the page's place, on every row found.
+- (c): `rows + i * stride`, and past the first rows a constant gap more. The gap lies in the span
+  word (b) frees, beside the one already read, so it is a compare and a select and no load. Whether
+  (b)'s saving pays for the two is to be measured.
+
+(c) alone holds the listener to its base, and with no page to spare: a page 3 whose first rows pass
+1.8 KB, at about four entities of each kind, writes one page more. No form is chosen here.
 
 ## 7. The steps
 
