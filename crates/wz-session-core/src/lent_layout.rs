@@ -158,7 +158,7 @@ impl<'w> Layout<'w> {
     /// A sender asks a batch it is filling for the room of each message, and a batch that is full
     /// refuses one for every batch it sends, so the refusal is part of a stream of long messages.
     #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
-    #[inline(always)]
+    #[inline(never)]
     pub(crate) fn passes(&mut self, len: usize) -> bool {
         let room = self.rest.len();
         if len <= room || self.sink.is_some() {

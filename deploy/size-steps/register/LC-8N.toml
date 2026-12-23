@@ -10,7 +10,8 @@ owner = "lc8-n-r-1223"
 # Step N of LC-8. The head, a payload length of one or two VLE bytes and a flat payload go down in
 # one run whose room is asked for once: the head and the length as one eight-byte word, then the
 # payload. Any other put of a head (of pieces, of 16,384 bytes or more, shorter than the word) is
-# written by write_plain_put after its whole room is asked for.
+# written by write_plain_put. A batch with no room for a put laid in one run is told its length, and
+# nothing of it is laid.
 # Stores of the kept 8 B put, counted by instruction in the client image's code (3fd6b042758), the
 # copy routine's own left out: the writer took 30 (two calls of Layout::bytes 16), it takes 5, so
 # -25; estimated -20. The processor's count on the measuring machine is not read yet.
