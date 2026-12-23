@@ -12112,8 +12112,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Bounded at nothing, the wait is still made where a step reads only what a wait found
         // ready, as a look of no time: a port is asked for a connection once a wait found it
-        // ready, so steps that made no wait would ask it no more. Elsewhere a step reads every
-        // link and group as it is.
+        // ready, so steps that made no wait would ask it no more. In a build that listens on no
+        // port it is made where the step may end at it (`Self::pump_wait`), nothing owed and no
+        // group to step; any other such step reads every link and group as it is.
         // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a due
         // of the rows does.
         let stack_us = faces_stack_us.min(ports_stack_us);
@@ -12125,8 +12126,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let left_us = session_us.min(stack_us);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let quiet = {
+            #[cfg(feature = "listen")]
+            let owes = owes || own.asks;
+            undue && !(owes || faces_look || session_look)
+        };
+        #[cfg(all(feature = "group", not(feature = "listen")))]
+        let looks = quiet && !self.joins_groups;
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let looks = false;
         #[cfg(not(feature = "listen"))]
-        if left_us == 0 {
+        if left_us == 0 && !looks {
             return Some((None, false));
         }
         let bound = wait_bound(
@@ -12155,9 +12166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.count_wait(&own.room, bound);
         #[cfg(any(feature = "listen", feature = "group"))]
         {
-            #[cfg(feature = "listen")]
-            let owes = owes || own.asks;
-            Some((bound, undue && !(owes || faces_look || session_look)))
+            Some((bound, quiet))
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         Some((bound, false))
