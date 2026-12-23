@@ -18,7 +18,6 @@ mod link_kinds_roundtrip;
 mod listen_set;
 mod listener_auth;
 mod listener_auth_zenohd_interop;
-mod local_delivery_thread;
 mod multicast_endpoints;
 mod node_advanced;
 mod node_group;

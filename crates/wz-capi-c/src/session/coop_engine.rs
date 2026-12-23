@@ -1837,6 +1837,14 @@ mod tests {
     mod key_ids;
     #[cfg(all(
         feature = "peer",
+        feature = "local-subscriber",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod local_delivery;
+    #[cfg(all(
+        feature = "peer",
         feature = "local-queryable",
         feature = "local-subscriber",
         feature = "query",
