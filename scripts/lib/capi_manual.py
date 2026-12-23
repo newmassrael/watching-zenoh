@@ -129,13 +129,13 @@ PICO_INCLUDE = Path("vendor/zenoh-pico/include")
 # example reads, say) is one a page may name, as the package carries it.
 EXAMPLES = Path("crates/wz-capi-pico/examples/c")
 # The other texts of a library's contract a package carries beside its headers and EXAMPLES: the
-# program-supplied transport and the single-threaded program it carries as examples, the
-# configuration documents and the usage and release notes it renders (pico_windows_package.py's
-# TRANSPORT_EXAMPLE, SINGLE_THREAD_EXAMPLE, FIXED_FILES and PACKAGE_DOCS), read for the words of the
-# implementation as the headers are.
+# program-supplied transport and the single-threaded program it carries as examples and the
+# configuration documents (pico_windows_package.py's TRANSPORT_EXAMPLE, SINGLE_THREAD_EXAMPLE and
+# FIXED_FILES), read for the words of the implementation as the headers are. The usage and release
+# notes a package carries are its maker's (pico_windows_package.py's NOTES_OPTION), as its manual is,
+# and read where the maker writes them.
 CONTRACT_TEXTS = (Path("crates/wz-capi-pico/tests/c/pico_app_transport.c"), Path("deploy/wz-config.schema.json"),
-                  CATALOG_SCHEMA, Path("crates/wz-capi-pico/package/README.md"),
-                  Path("crates/wz-capi-pico/package/RELEASE-NOTES.md"),
+                  CATALOG_SCHEMA,
                   Path("crates/wz-capi-pico/tests/c/pico_single_thread.c"),
                   Path("crates/wz-app-frame/catalog/synthetic.json5"))
 SCHEMA = "wz-manual/1"
