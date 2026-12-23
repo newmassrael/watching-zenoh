@@ -1452,7 +1452,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The end of the walk this sink was the hand of (`Session::walk_read`, `Session::step_group`). Nothing for a link's,
     /// whose hold goes with it; a group's is ended as its step's (`Self::group_walked`).
-    fn walked(self) {
+    fn walked(&mut self) {
         #[cfg(feature = "group")]
         if self.group.is_some() {
             self.group_walked();
@@ -1463,7 +1463,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// router told what the step moved of the group's members, with the lock let go of, as the
     /// router's tables are never taken under it.
     #[cfg(feature = "group")]
-    fn group_walked(mut self) {
+    fn group_walked(&mut self) {
         #[cfg(feature = "threads")]
         self.let_go();
         self.end_records();
@@ -13733,45 +13733,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         #[cfg(not(feature = "router"))]
-        let walked = read.walk_beside(input, pass.now_ms, as_rx, |records| {
-            self.hand_of(
-                #[cfg(wz_owes_answers)]
-                face,
-                records,
-                #[cfg(feature = "query")]
-                pass.now_us,
-                #[cfg(feature = "threads")]
-                held,
+        {
+            read.walk_beside(
+                input,
+                pass.now_ms,
+                as_rx,
+                |records| {
+                    self.hand_of(
+                        #[cfg(wz_owes_answers)]
+                        face,
+                        records,
+                        #[cfg(feature = "query")]
+                        pass.now_us,
+                        #[cfg(feature = "threads")]
+                        held,
+                    )
+                },
+                DirectSink::walked,
             )
-        });
+        }
         #[cfg(feature = "router")]
-        let walked = read.walk_beside_through(
-            input,
-            pass.now_ms,
-            as_rx,
-            |records| {
-                self.hand_of(
-                    #[cfg(wz_owes_answers)]
-                    face,
-                    records,
-                    #[cfg(feature = "query")]
-                    pass.now_us,
-                    held,
-                )
-            },
-            |hand, step| match router {
-                Some(router) => wz_router_core::router_inbound::RouterInbound::read_unit(
-                    router,
-                    Self::router_face_id(face),
-                    hand,
-                    step,
-                ),
-                None => step(hand),
-            },
-        );
-        let (walked, hand) = walked?;
-        hand.walked();
-        Some(walked)
+        {
+            read.walk_beside_through(
+                input,
+                pass.now_ms,
+                as_rx,
+                |records| {
+                    self.hand_of(
+                        #[cfg(wz_owes_answers)]
+                        face,
+                        records,
+                        #[cfg(feature = "query")]
+                        pass.now_us,
+                        held,
+                    )
+                },
+                |hand, step| match router {
+                    Some(router) => wz_router_core::router_inbound::RouterInbound::read_unit(
+                        router,
+                        Self::router_face_id(face),
+                        hand,
+                        step,
+                    ),
+                    None => step(hand),
+                },
+                DirectSink::walked,
+            )
+        }
     }
 
     /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
