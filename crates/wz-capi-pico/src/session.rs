@@ -180,13 +180,6 @@ pub(crate) struct ReadEndpoints<'cfg> {
     listen_rows: ListenRows,
     /// The code of the first address to listen on the reading refuses.
     listen_refused: Option<ZResult>,
-    /// The scheme of the listen locator, a refused one's too: its TLS material is read whatever the
-    /// open does with it (`crate::tls_config::resolve_session_tls`).
-    #[cfg(all(
-        any(feature = "transport-link-tls", feature = "tls-mbedtls"),
-        not(feature = "listen-set")
-    ))]
-    pub(crate) listen_scheme: Option<wz_session_core::endpoint::Scheme>,
     /// The connect locators the reading takes, as many as the region holds a row for
     /// (`REGION_DIALS`), in the order they are dialled.
     pub(crate) dials: DialViews<'cfg>,
@@ -205,8 +198,6 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// passed over, as pico's open marks a locator it could not open for a reason no retry changes
     /// failed and goes on to the next (`vendor/zenoh-pico/src/net/session.c` @
     /// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
-    // Out of line: the open's reading and the door that describes the open ask it.
-    #[inline(never)]
     pub(crate) fn of(open: &OpenConfig<'cfg>, port_zero: bool) -> Self {
         let mut read = Self {
             link: None,
@@ -214,50 +205,47 @@ impl<'cfg> ReadEndpoints<'cfg> {
             #[cfg(feature = "listen-set")]
             listen_rows: ListenRows::new_static(),
             listen_refused: None,
-            #[cfg(all(
-                any(feature = "transport-link-tls", feature = "tls-mbedtls"),
-                not(feature = "listen-set")
-            ))]
-            listen_scheme: None,
             dials: DialViews::new_static(),
             dialled: Default::default(),
             refused: None,
         };
+        read.fill(open, port_zero);
+        read
+    }
+
+    /// Read the endpoints of `open` where the caller holds them ([`Self::of`]), which nothing was
+    /// read into yet: no frame of this reading holds the rows a second time.
+    // Out of line: the open's reading and the door that describes the open ask it.
+    #[inline(never)]
+    fn fill(&mut self, open: &OpenConfig<'cfg>, port_zero: bool) {
         #[cfg(feature = "listen-set")]
         let listens = open.listen_each();
         #[cfg(not(feature = "listen-set"))]
         let listens = open.listen.into_iter();
         for (at, endpoint) in listens.enumerate() {
-            let view = read_endpoint(endpoint);
-            #[cfg(all(
-                any(feature = "transport-link-tls", feature = "tls-mbedtls"),
-                not(feature = "listen-set")
-            ))]
-            {
-                read.listen_scheme = Some(view.scheme);
-            }
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
-                continue;
+                break;
             }
+            let view = read_endpoint(endpoint);
             // The first alone names the session's one transport.
             if at == 0 {
-                read.link = listened_link(endpoint, &view);
-                if joins(read.link) {
+                self.link = listened_link(endpoint, &view);
+                if joins(self.link) {
                     continue;
                 }
             }
             match crate::endpoint::checked_view(endpoint, &view, open.listen_side(port_zero)) {
                 Ok(row) => {
                     // An address past the build's rows has no view: `read_open` refuses the list.
-                    let _ = read.listens.push(row);
+                    let _ = self.listens.push(row);
                     #[cfg(feature = "listen-set")]
-                    let _ = read.listen_rows.push(at);
+                    let _ = self.listen_rows.push(at);
                 }
-                Err(code) => read.listen_refused = read.listen_refused.or(Some(code)),
+                Err(code) => self.listen_refused = self.listen_refused.or(Some(code)),
             }
         }
-        let side = if joins(read.link) || !read.listens.is_empty() {
+        let side = if joins(self.link) || !self.listens.is_empty() {
             Side::Peer
         } else {
             Side::Dial
@@ -266,16 +254,15 @@ impl<'cfg> ReadEndpoints<'cfg> {
             match crate::endpoint::checked(endpoint, side) {
                 Ok(row) => {
                     // A dial past the region's rows has no view; the count holds it, to be refused.
-                    let _ = read.dials.push(row);
-                    read.dialled = read.dialled.and([row.written()]);
+                    let _ = self.dials.push(row);
+                    self.dialled = self.dialled.and([row.written()]);
                 }
                 Err(code) => {
-                    let first = read.refused.map_or(code, |(first, _)| first);
-                    read.refused = Some((first, code));
+                    let first = self.refused.map_or(code, |(first, _)| first);
+                    self.refused = Some((first, code));
                 }
             }
         }
-        read
     }
 
     /// Leave nothing to listen on or to dial: beside the group a session joins, its one transport,

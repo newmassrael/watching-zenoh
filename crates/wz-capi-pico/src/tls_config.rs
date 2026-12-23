@@ -79,15 +79,16 @@ const KEY_IDS: [u8; TLS_MATERIAL.len()] = [
     Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
 ];
 
-/// Whether `scheme` names a link whose config is TLS material: pico's `tls/` link, and with
-/// `link-dtls` wz's `dtls/` link, whose material is a pre-shared key alone.
+/// Whether `endpoint` is of a link whose config is TLS material: pico's `tls/` link, and with
+/// `link-dtls` wz's `dtls/` link, whose material is a pre-shared key alone. Told by the bytes it
+/// opens with, so the endpoints of no such link are cut no second time.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-pub(crate) fn reads_tls_keys(scheme: Scheme) -> bool {
+pub(crate) fn reads_tls_keys(endpoint: &str) -> bool {
     #[cfg(feature = "link-dtls")]
-    if scheme == Scheme::Dtls {
+    if endpoint.starts_with("dtls/") {
         return true;
     }
-    scheme == Scheme::Tls
+    endpoint.starts_with("tls/")
 }
 
 /// What a `tls/` endpoint's `#` config states of pico's twelve keys, read by the one reading of a
@@ -576,23 +577,20 @@ fn each_own_endpoint<'a, E>(
 ) -> Result<(), E> {
     const { assert!(!core::mem::needs_drop::<LocatorTls<'static>>()) };
     let dials = read.dials.iter().enumerate();
-    let dials = dials.map(|(row, dial)| (TlsRole::Dial, row, dial.written(), dial.scheme()));
+    let dials = dials.map(|(row, dial)| (TlsRole::Dial, row, dial.written()));
     #[cfg(not(feature = "listen-set"))]
-    let listens = open.listen.zip(read.listen_scheme);
-    #[cfg(not(feature = "listen-set"))]
-    let listens = listens.map(|(endpoint, scheme)| (TlsRole::Listen, 0, endpoint, scheme));
+    let listens = open.listen.map(|endpoint| (TlsRole::Listen, 0, endpoint));
     // Each address the open binds, in the row the engine binds it in.
     #[cfg(feature = "listen-set")]
     let _ = open;
     #[cfg(feature = "listen-set")]
     let listens = read.listens.iter().enumerate();
     #[cfg(feature = "listen-set")]
-    let listens =
-        listens.map(|(row, listen)| (TlsRole::Listen, row, listen.written(), listen.scheme()));
+    let listens = listens.map(|(row, listen)| (TlsRole::Listen, row, listen.written()));
     // Read over again for each endpoint: a locator lets go of nothing (the assertion above).
     let mut place = MaybeUninit::uninit();
-    for (role, row, endpoint, scheme) in dials.chain(listens) {
-        if !reads_tls_keys(scheme) {
+    for (role, row, endpoint) in dials.chain(listens) {
+        if !reads_tls_keys(endpoint) {
             continue;
         }
         let own = LocatorTls::read_in(endpoint, &read_endpoint(endpoint), &mut place);

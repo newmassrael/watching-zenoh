@@ -100,8 +100,9 @@ pub(crate) fn checked_view<'a>(
     let judged = view.scheme.pico_config_keys().is_some() || view.scheme == Scheme::Dtls;
     #[cfg(not(feature = "link-dtls"))]
     let judged = view.scheme.pico_config_keys().is_some();
+    let read = RowText::read(endpoint, view);
     let row = if judged {
-        match RowText::read(endpoint, view) {
+        match read {
             Some(row) if !unread => row,
             _ if side == Side::Peer && !unread => {
                 return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
@@ -109,7 +110,7 @@ pub(crate) fn checked_view<'a>(
             _ => return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID),
         }
     } else {
-        RowText::whole(endpoint, view)
+        read.unwrap_or(RowText::unread(endpoint))
     };
     // Judged for every scheme here, where a refused endpoint is passed over for the next as pico's
     // walk passes over it: the assembly refuses the whole open for a text past its row.
@@ -127,7 +128,7 @@ pub(crate) fn checked_view<'a>(
     // The transport a `tls/` link of a pre-shared key runs on names the link the endpoint is
     // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
     #[cfg(feature = "link-tls-psk")]
-    if crate::tls_config::reads_tls_keys(view.scheme) {
+    if crate::tls_config::reads_tls_keys(endpoint) {
         crate::tls_config::LocatorTls::read_in(
             endpoint,
             view,
