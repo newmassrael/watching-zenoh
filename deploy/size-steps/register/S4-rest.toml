@@ -1,5 +1,5 @@
 title = "the rest of the sessions, transport and driver layers, walked by body past D8-left"
-design = "docs/design/d8-rust-residue.md"
+design = "docs/design/rust-only-residue.md"
 section = "7"
 status = "folded"
 into = ["WP-1", "WP-4", "WS-1", "WP-2", "S4-query"]

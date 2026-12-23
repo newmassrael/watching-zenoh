@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The callbacks this ABI hands the cooperative engine, typed by the ABI
-//! (`docs/design/d3-one-call-path.md`, section 6.3): a subscriber's row holds the parts of the
+//! (`docs/design/one-call-path.md`, section 6.3): a subscriber's row holds the parts of the
 //! program's C closure, and a delivery calls the sample's marshal as a function item, so the one
 //! call through a pointer left is the program's own function, as in zenoh-pico
 //! (`vendor/zenoh-pico/src/session/subscription.c` @ `sub_info->_callback(&sample, sub_info->_arg);`).

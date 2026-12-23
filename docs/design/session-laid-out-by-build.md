@@ -95,7 +95,7 @@ Automatic Program Generation*, 1993, chapters 1 and 4). Rust's `const` evaluatio
 specializer: it knows `size_of` and `offset_of` exactly, which no generator outside the compiler
 does. A build with `runtime-plan` makes the limits open-time. There the same plan function is
 evaluated at the open, so one function serves both binding times and only the input's binding
-time differs (`u1-one-session-core.md` 3.6, `RegionPlan::of`).
+time differs (`one-session-core.md` 3.6, `RegionPlan::of`).
 
 ### 2.2 The session image: one value whose zero is the empty session
 
@@ -264,7 +264,7 @@ The other rows are other lanes' (`LinkSupervisor::listeners` and the ext listene
 U1's, `ANSWERING` D3's, `periodic_requests` the advanced lane's). The bytes of each row are
 measured by the main session.
 
-Owners. D5.4 is `RegionPlan::of` of `u1-one-session-core.md` 3.6. Lane U1 holds no commit of
+Owners. D5.4 is `RegionPlan::of` of `one-session-core.md` 3.6. Lane U1 holds no commit of
 it (U1, 2026-12-02) and this lane takes it. D5.3 shares `engine.rs` and the face rows with U1's
 S1, so its order against S1 is the main session's. Until the main session orders it, D5.3 is
 written after S1.
@@ -388,7 +388,7 @@ change a site's size (2.4).
 |---|---|---|---|
 | `docs/c-abi-architecture.md` | P3 | the region is "laid out by the build as a value of one type, zero its empty state; the open takes it zeroed and writes what differs" (at-open), or takes each table at its first row (on-use), and is "reserved at open" no longer as a walk | D5.3 |
 | `docs/c-abi-architecture.md` | 5 (Migration), 9.1 | the open's cell and its owner | D5.3 |
-| `docs/design/u1-one-session-core.md` | 3.6 | `RegionPlan::of` as the image's tail; the image replaces "place the region by the same walk" | D5.4 |
+| `docs/design/one-session-core.md` | 3.6 | `RegionPlan::of` as the image's tail; the image replaces "place the region by the same walk" | D5.4 |
 | `docs/size/steps/heap-native.md` | 2.1, 9.1 | the two forms of 2.5 over one image | D5.3 |
 | `docs/c-abi-migration/session-open.md` | 4 | O2, O3, O4 and O9 closed by D5.3 (the open no longer lends or moves its tables) | D5.3 |
 | `docs/c-abi-migration/contract-switches.md` | C28 | the at-open form's open as the image | D5.3 |

@@ -137,7 +137,7 @@ dispatch on the same fact. Read by main on the same host against `2eb9be5d0f`: a
 
 ### 2.2 One session layer above both kinds
 
-The session layer (L3, `u1-one-session-core.md` section 2) is the same for both carriers: a face
+The session layer (L3, `one-session-core.md` section 2) is the same for both carriers: a face
 row holds the session's view of one face (its set, its told column, its replay), and each network
 message is handed to the one record hand with the face and the peer it came from, as zenoh-pico
 hands `_z_handle_network_message` the peer. In a group session the face table has one row, the

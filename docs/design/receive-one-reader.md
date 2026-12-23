@@ -1232,7 +1232,7 @@ in it, pointing here, and keeps its text as the record other notes cite.
   thread that pinned.
 - `docs/c-abi-migration/driver-area.md` **section 4** (the target): the one turn's look per due face
   becomes the life on events (4.5).
-- `docs/design/u1-one-session-core.md` **sections 3.3 and 3.4** and S1's remaining steps (S1g-4b and
+- `docs/design/one-session-core.md` **sections 3.3 and 3.4** and S1's remaining steps (S1g-4b and
   after): the read half's slot and the `look` from the read are replaced by 4.1 to 4.5; `RecordHand`
   is `on_message`.
 - `docs/design/session-layer-unpriced-clusters.md` **sections 2.3 and 3.3**: the function-pointer kind table and the one

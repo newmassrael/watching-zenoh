@@ -281,7 +281,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Give back the record of the first kept frame `frame`, kept no more.
     fn let_go_kept(&self, peer: &DatagramPeer, frame: KeptFrame) {
         peer.paced.pop();
-        self.tx.hold().region().abort(frame.slot);
+        self.tx.hold().ring_moves().abort(frame.slot);
     }
 
     /// The answer to a frame handed back in slot `slot` at `start .. start + len`, on a link
@@ -300,11 +300,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return None;
         }
         if peer.paced.gone.get() {
-            self.tx.hold().region().abort(slot);
+            self.tx.hold().ring_moves().abort(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
         }
         let (Ok(at), Ok(long)) = (u32::try_from(start), u32::try_from(len)) else {
-            self.tx.hold().region().abort(slot);
+            self.tx.hold().ring_moves().abort(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
         };
         let frame = KeptFrame {
@@ -334,7 +334,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 .read(slot, start, len, |bytes| self.send_datagram(peer, bytes));
             if !peer.paced.keeps_refused(written) {
                 peer.paced.pacer.set(pacer);
-                self.tx.hold().region().abort(slot);
+                self.tx.hold().ring_moves().abort(slot);
                 return Some(written.unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize)));
             }
         }
@@ -348,7 +348,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 .read(slot, start, len, |_| ())
                 .is_some();
         if !fits {
-            self.tx.hold().region().abort(slot);
+            self.tx.hold().ring_moves().abort(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
         }
         if !peer.paced.push(frame) {

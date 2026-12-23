@@ -150,7 +150,7 @@ answers four things: whether it is up, its slot, whether it has had its transfer
 `send(&Delta) -> Sent`. A group sends in its own dialect (the ids and keys its
 `GroupDeclarations` give, whether it is told retractions, key expressions, liveliness and filter
 asks); a unicast face in the row's. The set of destination types is closed, one enum chosen by
-the build's features (U3's rule, `docs/design/u3-closed-link-set.md`); a build with one kind of
+the build's features (U3's rule, `docs/design/closed-link-set.md`); a build with one kind of
 destination has one variant and no tag test.
 
 **A delta** is read once off a row, before any destination is walked: `Declare(row)`,
@@ -569,7 +569,7 @@ send walks no face where no pace is kept. Text of the lane's twins: `transfer` 9
   predicate in one fan-out and one transfer, the group's slot tested as a face's.
 - `docs/c-abi-migration/entity-machine.md`: E1's one tell is the destination's send; the
   declaration part of E6 (the groups' legs) is D4.3.
-- `docs/design/u1-one-session-core.md` section 3.4: the row "`turn_replay`, `engine/replay.rs`,
+- `docs/design/one-session-core.md` section 3.4: the row "`turn_replay`, `engine/replay.rs`,
   `engine/told.rs` go to the core's tell" splits: `told.rs` is the faces' watch, not the
   declarations', and `replay.rs` becomes this note's fan-out and transfer.
 - `docs/formal/README.md` and `models.json`: the two modules and their runs (D4.0).

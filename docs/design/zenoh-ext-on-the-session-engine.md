@@ -42,7 +42,7 @@ rule. Section 1 answers it without a detachment: the zenoh crate's session is a 
 on both of its arms, so `zenoh-ext` asks the session for its engine through one internal seam
 (section 3) and runs the host the pico and zenoh-c ABIs run. One host, three doors (the pico ABI, the
 zenoh-c ABI, the Rust API), and no second copy of anything. When the narrower trait of the host lands
-(`docs/design/u1-one-session-core.md`, step P2), `zenoh-ext` follows with no change of its own,
+(`docs/design/one-session-core.md`, step P2), `zenoh-ext` follows with no change of its own,
 because it names the host and not the trait.
 
 Two other shapes were read and not taken:

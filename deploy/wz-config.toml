@@ -3728,7 +3728,7 @@ default = "off"
 # @ `} _z_transport_t;`). A behaviour of the cooperative engine (wz-capi-coop's feature of the same
 # name), not a door; the pico door never asks for a group beside unicast links. The tokio engine
 # holds its groups beside its links whatever is named, which is core with the capability on
-# (docs/design/d2-multicast-one-transport.md).
+# (docs/design/multicast-one-transport.md).
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]

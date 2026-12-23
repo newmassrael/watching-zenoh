@@ -1,5 +1,5 @@
 title = "the engine, port and door layers folded into one call path: the steps its design's state still leaves"
-design = "docs/design/d3-one-call-path.md"
+design = "docs/design/one-call-path.md"
 section = "11.12"
 status = "folded"
 into = ["irb-R1", "irb-R2", "D6-left"]

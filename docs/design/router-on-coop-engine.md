@@ -78,7 +78,7 @@ It runs gossip from the router core and drives its own faces (`DirectFace`,
 nothing between faces: each record is dispatched under the session's lock and handed to the
 program's callback. Its lock order is the one section 2.4 states: a face's read lock, then the
 session's lock; a face's send lock taken with neither held, from a plan made under the session's lock
-(`docs/design/u1-one-session-core.md`, section 3.3, and 3.8).
+(`docs/design/one-session-core.md`, section 3.3, and 3.8).
 
 ## 2. The seams the cooperative engine needs
 

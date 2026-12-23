@@ -65,6 +65,25 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     Ok((read(&cursor), false))
 }
 
+/// The Request at the front of `payload`, read and handed to `each` by the one read of its kind
+/// ([`lend_view`]): a record a receive lends apart from the walk of its frame
+/// (`crate::driver_loop::lend_request`). How many bytes of `payload` it was.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
+#[inline(always)]
+pub(super) fn lend_request<'f, E: EachRecord<'f>>(
+    rules: crate::ext_admit::ChainRules,
+    payload: &'f [u8],
+    each: &mut E,
+) -> Result<usize, crate::parse_error::InboundParseError> {
+    let mut cursor = SceCursor::new(payload);
+    lend_view::<super::RequestRead<'f>, E>(rules, &mut cursor, each)?;
+    Ok(payload.len().saturating_sub(cursor.remaining()))
+}
+
 /// The id of the record at `cursor`; `None` at the end of the payload, and where a transport
 /// message begins.
 fn record_at(cursor: &SceCursor<'_>) -> Option<u8> {
