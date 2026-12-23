@@ -1935,27 +1935,37 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// (`SubscriberPeer::take_declare`), which the declaration planes after it resolve
     /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
-    /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
-    /// session reads the peer's declarations for (`Told::moves`): a declaration or an
-    /// undeclaration whose key meets none of the session's own write filters moves nothing their
-    /// verdicts or listeners read, nor does a key's own record, which no plane is handed.
+    /// with `taken`, as [`Self::dispatch_record_among`] does, and the kind it matched with `named`
+    /// (`DeclKind::named_by` of the body): the aliases are asked of a record that names none
+    /// alone, a key's or a Final's. Whether the record moved what the session reads the peer's
+    /// declarations for (`Told::moves`): a declaration or an undeclaration whose key meets none of
+    /// the session's own write filters moves nothing their verdicts or listeners read, nor does a
+    /// key's own record, which no plane is handed.
     #[inline(never)]
     #[cfg(all(wz_lent_records, feature = "codec-declare"))]
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_declare_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
         peers: &mut PeerTables<T>,
         requesters: &mut Q,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        named: Option<crate::declare::remote::DeclKind>,
         others: &O,
         taken: TakenAhead,
     ) -> bool {
+        debug_assert_eq!(
+            named,
+            crate::declare::remote::DeclKind::named_by(&declare.view().body),
+            "the kind the caller read is the record's"
+        );
         // A key's own record is the aliases' alone: a row keeps the text its key resolved to as it
         // was declared, so an alias bound or unbound after it moves no row. What it says beside
         // its body, that the peer answers Interests, is read of it as of any Declare.
-        if peers
-            .subscribers
-            .take_declare(&peers.keys, &mut self.tables, declare)
+        if named.is_none()
+            && peers
+                .subscribers
+                .take_declare(&peers.keys, &mut self.tables, declare)
         {
             let interest_id = declare.view().interest_id.as_option().copied();
             return peers.remote.interest_named(interest_id);
@@ -1965,6 +1975,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             peers,
             requesters,
             declare,
+            named,
             others,
             Taken {
                 replies: false,
@@ -2198,8 +2209,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             {
                 #[cfg(feature = "codec-declare")]
                 if let Some(declare) = record.lent_declare() {
-                    let _ =
-                        self.declarations_of_record(cx, peers, requesters, declare, others, taken);
+                    let named = crate::declare::remote::DeclKind::named_by(&declare.view().body);
+                    let _ = self.declarations_of_record(
+                        cx, peers, requesters, declare, named, others, taken,
+                    );
                 }
             }
             RecordKind::Interest => self.interests_of_record(peers, record, answers),
@@ -2334,12 +2347,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// that GET and to no subscriber.
     #[inline(always)]
     #[cfg(all(wz_lent_records, feature = "codec-declare"))]
+    #[allow(clippy::too_many_arguments)]
     fn declarations_of_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
         peers: &mut PeerTables<T>,
         requesters: &mut Q,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        named: Option<crate::declare::remote::DeclKind>,
         others: &O,
         taken: Taken,
     ) -> bool {
@@ -2425,12 +2440,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let own = |criterion: &crate::declare::remote::Criterion| {
             Self::own_half(own_tables, others, criterion)
         };
-        // Read once: one plane takes a record, and the listeners on tokens a token's alone.
-        #[cfg(any(
-            all(feature = "declare-subscriber", feature = "declare-queryable"),
-            feature = "liveliness-token"
-        ))]
-        let named = DeclKind::named_by(&declare.view().body);
         // What a Declare says of the peer beside its declaration (an Interest answered, its first
         // declarations ended) is read by the plane that takes it, so one takes every record.
         #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -2483,7 +2492,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             requesters.dispatch_record(record, peer_table);
         }
         // Read by the planes the build has, which a build with none of them lacks.
-        let _ = (&cx, &peers, &requesters, declare, others, taken.ahead);
+        let _ = (
+            &cx,
+            &peers,
+            &requesters,
+            declare,
+            named,
+            others,
+            taken.ahead,
+        );
         told.moves()
     }
 
@@ -3531,7 +3548,8 @@ mod tests {
     /// a move whatever key it read, tables that read every key as met
     /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
     /// (`SessionTables::filter_moves`), or a declaration naming a key of our own space handed none
-    /// of it (`LentDeclare::names_own_space`), or a key's record handed to the planes
+    /// of it (`LentDeclare::names_own_space`, `LentDeclare::declares_under_an_id`), or a key's record
+    /// handed to the planes
     /// (`SlotObserverOf::dispatch_declare_record` without its return), or returned before its alias
     /// is bound.
     #[cfg(feature = "rx-control")]
@@ -3593,6 +3611,7 @@ mod tests {
                     &mut peers,
                     &mut requesters,
                     record.lent_declare().expect("a Declare"),
+                    crate::declare::remote::DeclKind::named_by(&declare.body),
                     &NoOtherPeers,
                     TakenAhead::default(),
                 )
@@ -3683,6 +3702,34 @@ mod tests {
             moves(&mut observer, undeclare(5), None),
             "a key named by an id of our own space is the key we declared"
         );
+        let scoped = DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
+            id: 11,
+            keyexpr: WireexprView {
+                body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: own.id,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
+                }),
+            },
+            ..Default::default()
+        });
+        moves(&mut observer, scoped, None);
+        let on_eleven = DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+            id: 7,
+            keyexpr: WireexprView {
+                body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: 11,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
+                }),
+            },
+            ..Default::default()
+        });
+        moves(&mut observer, on_eleven, None);
+        assert!(
+            moves(&mut observer, undeclare(7), None),
+            "a key declared under an id of our own space is bound to the key we declared"
+        );
     }
 
     /// One plane takes a Declare, and reads of the peer what the record says beside its
@@ -3732,6 +3779,7 @@ mod tests {
                 peers,
                 &mut requesters,
                 record.lent_declare().expect("a Declare"),
+                crate::declare::remote::DeclKind::named_by(&declare.body),
                 &NoOtherPeers,
                 TakenAhead::default(),
             )
@@ -3853,6 +3901,7 @@ mod tests {
             &mut peers,
             &mut requesters,
             record.lent_declare().expect("a Declare"),
+            crate::declare::remote::DeclKind::named_by(&declare.body),
             &NoOtherPeers,
             TakenAhead::default(),
         );

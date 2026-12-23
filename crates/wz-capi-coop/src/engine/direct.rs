@@ -1942,8 +1942,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 };
                 let mut held = held;
                 self.begin_declare();
+                let named =
+                    wz_session_core::declare::remote::DeclKind::named_by(&declare.view().body);
                 self.engine
-                    .dispatch_declare(&mut held, &self.records, declare);
+                    .dispatch_declare(&mut held, &self.records, declare, named);
                 self.end_declare(held);
                 true
             }
@@ -2336,19 +2338,41 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// A Declare, under `held`: dispatched under the session's lock by the Declare's own entry,
-    /// which lends its peer token as it reads the face (`Session::dispatch_declare`). An alive token
-    /// answering a pending liveliness get is then handed to that get as a reply is (`replies`);
-    /// any other token is handed to each liveliness subscriber it reaches once the lock is let go
-    /// of (`tokens`). A DeclFinal lends none, and the get it ended is handed out as the lock is
-    /// let go of (`Session::end_held`).
+    /// with the kind it names read here, once. A token's record alone is given room to be lent in as
+    /// the entry reads the face (`Session::dispatch_declare`). An alive token answering a pending
+    /// liveliness get is then handed to that get as a reply is (`replies`); any other token is
+    /// handed to each liveliness subscriber it reaches once the lock is let go of (`tokens`). A
+    /// DeclFinal lends none, and the get it ended is handed out as the lock is let go of
+    /// (`Session::end_held`).
     #[cfg(feature = "liveliness")]
     fn declare(&mut self, mut held: LiveCore<'a, L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
-        use super::registry::TokenLent;
+        use super::registry::{TokenLent, TokenRoom};
+        use wz_session_core::declare::remote::DeclKind;
         let face = self.records.face;
-        let mut token = super::registry::TokenRoom::default();
+        let named = DeclKind::named_by(&declare.view().body);
+        let mut room;
+        let mut token = None;
+        if named == Some(DeclKind::Token) {
+            #[cfg(test)]
+            self.engine
+                .takes
+                .token_rooms
+                .fetch_add(1, Ordering::Relaxed);
+            room = TokenRoom::default();
+            token = Some(&mut room);
+        }
         self.begin_declare();
-        self.engine
-            .dispatch_declare(&mut held, &self.records, declare, &mut token);
+        self.engine.dispatch_declare(
+            &mut held,
+            &self.records,
+            declare,
+            named,
+            token.as_deref_mut(),
+        );
+        let Some(token) = token else {
+            self.end_declare(held);
+            return;
+        };
         #[cfg(feature = "threads")]
         if !matches!(token.lent, TokenLent::Nothing) {
             self.tells_run(false);
@@ -14620,7 +14644,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: &mut LiveCore<'_, L, C, Abi>,
         records: &RecordsLent<'_, X, Abi>,
         declare: LentDeclare<'_, '_, '_>,
-        #[cfg(feature = "liveliness")] token: &mut super::registry::TokenRoom,
+        named: Option<wz_session_core::declare::remote::DeclKind>,
+        #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
     ) {
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
@@ -14630,6 +14655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             hand.control().dispatch_declare_record(
                 face,
                 declare,
+                named,
                 #[cfg(feature = "liveliness")]
                 token,
             );

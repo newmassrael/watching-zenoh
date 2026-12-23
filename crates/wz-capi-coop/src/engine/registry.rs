@@ -1233,7 +1233,9 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     }
 
     fn split_with(&mut self, face: HeldFace, mut with: SplitWith<'_>) -> bool {
-        let Some((place, beside)) = self.split_mut(face.at()) else {
+        // Read where the table answered it: the places beside are no copy a record pays for.
+        let mut split = self.split_mut(face.at());
+        let Some((place, beside)) = &mut split else {
             return false;
         };
         if !holds(place, face.id()) {
@@ -1312,7 +1314,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
 /// The places a face table holds beside a split one, as a dispatch's verdicts read their rows.
 #[cfg(any(feature = "listen", feature = "group"))]
 struct BesideSets<'a, Rec: PeerParts>(
-    wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
+    &'a wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
 );
 
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -1763,16 +1765,18 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     }
 
     /// A Declare of face `face` lent where its frame lies, which the one dispatch's Declare arm
-    /// hands here, under one lookup of the face: its peer token lent into `token` (`lend_token`),
-    /// one a pending liveliness get claims going to that get alone, then the declaration to the
-    /// subscribers' aliases and the declaration planes against that face's tables
-    /// (`SlotObserverOf::dispatch_declare_record`), and to the face's legs and the snapshots'
-    /// rows. A face the face table no longer holds hears nothing and lends no token.
+    /// hands here with the kind it names (`named`, `DeclKind::named_by`'s answer), under one lookup
+    /// of the face: its peer token lent into `token` (`lend_token`), the room a token's record
+    /// alone is handed with, one a pending liveliness get claims going to that get alone, then the
+    /// declaration to the subscribers' aliases and the declaration planes against that face's
+    /// tables (`SlotObserverOf::dispatch_declare_record`), and to the face's legs and the
+    /// snapshots' rows. A face the face table no longer holds hears nothing and lends no token.
     pub(super) fn dispatch_declare_record(
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-        #[cfg(feature = "liveliness")] token: &mut TokenRoom,
+        named: Option<wz_session_core::declare::remote::DeclKind>,
+        #[cfg(feature = "liveliness")] mut token: Option<&mut TokenRoom>,
     ) {
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&*self.faces, face);
@@ -1784,7 +1788,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
             #[cfg(feature = "liveliness")]
-            {
+            if let Some(token) = token.as_deref_mut() {
                 token.lent = lend_token(
                     app,
                     set,
@@ -1805,6 +1809,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                 &mut set.peer,
                 asks,
                 declare,
+                named,
                 &others,
                 READ_TAKES,
             );
@@ -1812,12 +1817,15 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         if moves {
             self.matching.wrote();
         }
-        // A declaration's Final ends a snapshot's leg, which every member of a group owes.
+        // A declaration's Final ends a snapshot's leg, which every member of a group owes. It names
+        // no kind, so a record that names one is not asked.
         #[cfg(feature = "liveliness-get")]
-        if let Some(interest_id) =
-            wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
-        {
-            self.end_snapshot_leg(face, interest_id);
+        if named.is_none() {
+            if let Some(interest_id) =
+                wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
+            {
+                self.end_snapshot_leg(face, interest_id);
+            }
         }
         self.tell_watches_after(
             face,
@@ -1934,8 +1942,8 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
 /// (`MatchingRead::written`): most Declares carry no token, and the entry marks what the planes
 /// moved. An alive token answering a pending liveliness get is that get's, its key written into
 /// `room`'s (`TokenLent::Token`), and any other token bound or unbound is news for the liveliness
-/// subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a declaration of
-/// another kind, and a token whose interest a pending get names.
+/// subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token whose
+/// interest a pending get names. Called with a token's record alone.
 #[cfg(feature = "liveliness")]
 fn lend_token<Abi: EngineCallbacks>(
     app: &App<Abi>,
@@ -1944,11 +1952,7 @@ fn lend_token<Abi: EngineCallbacks>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
 ) -> TokenLent {
-    use wz_session_core::declare::remote::DeclKind;
     let declare = record.view();
-    if DeclKind::named_by(&declare.body) != Some(DeclKind::Token) {
-        return TokenLent::Nothing;
-    }
     let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
     // The aliases are read and the tokens written in one lend of the peer's tables.
     let wz_session_core::peer_tables::PeerTablesMut {
