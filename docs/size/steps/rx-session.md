@@ -628,7 +628,19 @@ before it, lent or not.
 
 **What changes for a program.** A hand-in made from inside the callback of a sample still lent finds the
 ring holding it: a chunk that does not fit beside it is answered full, and the program is told when
-the link drained, as for any full queue. Now an empty ring takes it.
+the link drained, as for any full queue. Now an empty ring takes it. The header must already say that any
+hand-in may be answered full and is told of when it drained; where it does not, that line goes in first.
+
+**The notice is never lost.** The count given back and a refusal are one word of the row. A refusal sets
+its bit there with an exchange and looks once more: where the run came back before it, the ring has the room and the
+chunk is taken. Giving back swaps the word: where it finds the bit, the reader takes the table's lock and
+tells the program once, after the callback. One of the two is first, so the program is either taken or
+told. The model searches it, its control a refusal that sets the bit and does not look again.
+
+| further tests | what holds |
+|---|---|
+| a chunk longer than half the ring, handed in beside a lent one | answered full, told once, taken after |
+| `accepted_order` past the end of a `u32` | the older of two waiting links is still the first, by the sign of their difference |
 
 **RAM first.** The count is 4 B a row. `Link::accepted_order` is a `u64` that only orders the links waiting on
 one listener; as a `u32` compared by its difference it gives the 4 B back. That goes in first, alone.
