@@ -365,6 +365,73 @@ the glue is one body: about -500 B **E**, read by objdump of the two before the 
 and ST-8d2 leave .text above ST-8b4's, what is left is split again by nm and paired before the
 next step.
 
+Measured at ST-8d (983a1ab1784) **M**: nostd +32, pdef +176, api +224, ship +96, RAM 0. The
+machine code of the api image names two causes:
+
+| cause | B (api) | ST-8d2 |
+|---|---:|---|
+| `link_params` inlined into `place_group_link` as well as `place_link_session`, with a `memset` of the kernel in each | +330 | one body both makings call |
+| `init_core`'s stores of zero, dropped by the compiler where the zeroing lay in the same body as a whole write of the kernel | +76 | kept: zeroing the kernel in `init_core` on both sides of its parameters was tried at 4ddaa129e24 and measured 90 B more in `init_core` (nostd), as every store of zero stayed beside the `memset` |
+
+None of the four images is built with `link-settings`, so the readings' glue is in none of them:
+its bytes are the MT twin's.
+
+Its stacks, d9's measure of the same tip **M**: s2 10,664 to 10,360 (-304), all of it in
+`SessionState::look` (3,408 to 3,104), where the estimate was -1,072; s1 6,632, unmoved. The
+estimate took the size of a deleted value for what its frame loses. A frame's slots are shared by
+values whose lives do not meet, so a deleted value takes off only what it held above the next
+largest values of its slot: here 304 of 1,072, the rest still held by what the other branches of
+`look` keep there **E**. And s1's peak is the assembly's chain, which ST-8d does not touch. So an
+estimate of a frame is counted by the bands of its slot table, with what stays in each band, as
+section 1.1 does, and never by the size of the value.
+
+#### ST-8d2: the open's input made by a stage of its own
+
+s1 is the chain `place_session` 3,536 > `assemble_unpublished` 2,480 > `from_config` 320 >
+`lay_out_judged` 192, 8 B over the compared library's 6,624. What stood in `place_session` under
+the assembly, read in the source at 3570ef3312a:
+
+| value | needed by the assembly | after ST-8d2 |
+|---|---|---|
+| the reading (`OpenReading`), in its `Result` and again in the locals it was taken apart into | its texts, policy and material, once | read where its answer holds it |
+| the policy, copied into the snapshots and out of them | one | borrowed where the reading resolved it (`OpenSnapshots`) |
+| the lookup's `Result`, the group's profile and joins on their way, the queue's and the links' numbers, the reconnect pace, the counts, the judgement | none: they are in the input once it is made | values of `state_input`'s frame, which has returned |
+| the entities' sets and the admin space's end of the transport | none | made where the handle takes them |
+| the input (`OpenInput`) | yes | at one place of the frame, written by `state_input` and read there by the assembly; the config is copied once, from there to the engine's place |
+
+The slots of `place_session` at 983a1ab1784 (d9's slot table **M**; 3,528 B, 3,536 with the return
+address) and what ST-8d2 leaves of each **E**:
+
+| slots | B | what lies there | after |
+|---|---:|---|---:|
+| rsp+2760 | 632 | `Stated` | 632 |
+| rsp+640 | 816 | `OpenInput`, sharing its slot with the reading's `Result` (624) | 816 |
+| the reading's own | 0 | shared above today; it lies beside the input after, as what the input names is read there | 624 |
+| rsp+2408 | 264 | `LinkParts` | 264 |
+| rsp+1464, rsp+2688 | 152 + 152 | `SessionTls` twice (the first goes with ST-8's step of one TLS material) | 0, in the reading |
+| rsp+104/108, 432, 528/544, 2032/2064, 2096, 2256/2304 | up to 456 | the policy, 76 B a copy | 0, in the reading |
+| left | about 1,050 | the listen and group texts, `dial_views`, the lookup's temporaries, the stage's words | about 500 |
+| sum | 3,528 | | about 2,840 |
+
+The policy, copy by copy:
+
+| copy | deleted by |
+|---|---|
+| the reading's, moved out of its `Result` | the reading read where its answer holds it |
+| the one with `concurrent-reads` turned off | selected in the reading's |
+| `OpenSnapshots`', and the one read out of it | `OpenSnapshots` holds a reference, the region build's a constant's |
+| the engine's argument | the assembly takes a reference and copies it once, into the engine |
+| the handle's argument (`ExtParts`) | a reference |
+
+The chain is then about 5,940 **E** against 6,624, and about 5,430 **E** once ST-8a2 deletes the
+plan's 504 B from `assemble_unpublished`; a declare's phase, 5,608 **M**, is the peak from there.
+The reading beside the input is the price of the input made apart: a reading that kept only what
+the assembly reads (texts, policy, material: about 380 B) would take 240 B more, and is not part
+of this step.
+
+What it deletes: `place_session`'s destructuring of the reading; `OpenSnapshots`' policy by value;
+`assemble_unpublished`'s input by value and its rebinding of the config. It adds `state_input`,
+`InputAsk`, `OpenBeside` and `OpenInput::written_at`.
 
 The input read twice deletes the input and `Stated` from `place_session` (to about 820) but
 measures in a read's frame above the assembly that holds them again with the measure's own values

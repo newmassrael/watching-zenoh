@@ -1,0 +1,36 @@
+title = "the open's input made by a stage of its own, a link's parameters by one body"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-8d2"
+change = "If3dce33f95b7e5f613eb82c710b763fdb1c921c6"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# s1 is 8 B over the compared library, all of it the open's chain (place_session 3,536 and
+# assemble_unpublished 2,480), so this step's first target is that chain: the input is made by a
+# stage out of line and read where it lies, about -700 B of place_session (the note's table).
+# Read in the api image at 3570ef3312a against cd00a9bd7de: place_group_link's +330 is a second
+# inlined copy of link_params and a memset of the kernel, so link_params is one body two makings
+# call. The estimate is of the code of the images that join a group (pdef, api, ship).
+# The reading of an endpoint's settings is in none of the four images (they have no
+# link-settings); its bytes are read in the MT twin alone and are not measured yet.
+estimate = [-300, 100]
+deletes = [
+    "place_session's destructuring of the reading, a second copy of it",
+    "OpenSnapshots' policy by value",
+    "assemble_unpublished's input by value and its rebinding of the config",
+    "link_params inlined into place_group_link and place_link_session, a copy each",
+    "read_link_words and its words handed back by value; PickedWords::rows and rows_of",
+    "with_endpoint_times' parse of a number for each time",
+]
+adds = [
+    "state_input",
+    "InputAsk",
+    "OpenBeside",
+    "OpenInput::written_at",
+    "PickedWords::read_in",
+    "read_span",
+    "SpanRead",
+]
+after = ["ST-8d"]
