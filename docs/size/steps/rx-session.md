@@ -511,9 +511,10 @@ list of the rows in use is needed; the mark is in the word the walk already load
 
 d9's count of a receive in the simulator, `bd583812519`, `b097d356a51` and zenoh-pico's place in the
 cell: 8 B 4,308, 4,271, 3,669; 64 B 4,330, 4,293, 3,669; 1,024 B 4,593, 4,556, 3,678. The program steps
-four times for a message and one step turns the row. The other three find nothing, and each costs
-about 336: `step_asks` 135, `pump` 64, `zext_session_step` 50, `step_reported` 42, `read_direct` 24,
-the clock and `delivers_here` 21.
+twice for a message: one step finds nothing, and one turns the row. The one that finds nothing costs about
+690 by the bodies: `step_asks` 271, `pump` 128, `zext_session_step` 100, `step_reported` 85,
+`read_direct` 48, the seat 17, the clock and `delivers_here` 41. By the sending session's steps it is about
+773. (This note first said four steps at 336: the count of calls held both sessions'.)
 
 **The question at the head of a step.** Is there anything to ask? The step that last asked everything
 and found nothing leaves in the reader's seat the earliest due it read and the bits of its links in
@@ -536,8 +537,8 @@ kept. A step beside a read task, with a row lent or held back by the router, or 
 joins groups, whose sends lower their row's due through a pointer, keeps nothing either.
 
 **When it is kept.** A step that turned a row walks the rows once more for its report
-(`rows_due_us`). That walk asks as `step_asks` does and leaves the words, so the three steps after a
-message are all short. `rows_due_us` stays for a session over sockets, whose stack marks nothing.
+(`rows_due_us`). That walk asks as `step_asks` does and leaves the words, so the step after a message is
+short. `rows_due_us` stays for a session over sockets, whose stack marks nothing.
 
 **The flag, and what may be lost.** A writer writes its due, then sets the flag by an exchange. The
 look clears the flag by an exchange, then reads the rows. Of two exchanges of one word one comes
@@ -563,7 +564,7 @@ sends that write them set the flag as well. Counted by hand, not measured:
 
 | | where it is paid | instructions |
 |---|---|---|
-| the words read off each row not at rest | each short step, three to a message | about 15 a row |
+| the words read off each row not at rest | each short step, one to a message | about 15 a row |
 | the flag set by the send door | every put: the due word before and after, compared | about 8 a put |
 | the flag set where the due is lowered | the rare send that lowers it | 0 a put, and 8 B a row for the way to the session |
 
@@ -581,9 +582,10 @@ engine's body has one caller in the library, so the two can be one: the report w
 program lent it and no second frame. What stays is the guard, the size check and the handle. How much
 goes is measured in a step of its own, after this one.
 
-**Estimate**, not measured: a short step at about 205 against 336, 131 less three times over, and 57
-more for the look the turning step leaves: 336 of the 602. Left are the doors, `row_turn` and the
-questions of 2.8.
+**Estimate**, not measured: the step that finds nothing at about 350 against 690, 339 less once, and 193 more
+for the look the turning step leaves (271 where `rows_due_us` was 78): **146** of the 602. The 336
+first written here took 131 three times over and 57 for the look, from the wrong count of steps.
+Left are the doors, that look, `row_turn` and the questions of 2.8.
 
 **Of a receive of 1,024 B**, 263 more than one of 64 B, 206 is `memcpy`: the payload is copied into the
 link's ring (`RxRing::push`) and out of it (`RxRing::take_into`), 103 more each way. `read_vle_inner`
@@ -696,70 +698,102 @@ from listings or by hand, and no line of it is a result.
 | | 8 B | 64 B | 1,024 B | |
 |---|---:|---:|---:|---|
 | `b097d356a51`, `6d9d655b2f2` | 4,271 | 4,293 | 4,556 | measured |
-| rxs-Q, a short step (2.9) | -336 | -336 | -336 | estimate |
-| the two doors as one: a frame a step, four steps | -64 | -64 | -64 | estimate |
+| target | 3,669 | 3,669 | 3,678 | measured |
+| to go | 602 | 624 | 878 | |
+| rxs-Q, a short step (2.9) | -146 | -146 | -146 | estimate: 339 less in the empty step, 193 more in the other |
+| the two doors as one | -50 | -50 | -50 | estimate, two steps |
 | a row that rests (2.11) | 0 | 0 | 0 | one row, none rests |
 | a row's facts read once (2.11) | -60 | -60 | -60 | estimate, 0.29 of its excess |
 | what is held inside (2.11) | -48 | -48 | -48 | estimate |
-| the rows the wait found, turned alone | -40 | -40 | -40 | estimate, not written |
+| an empty step known at the door (2.13, a) | -150 | -150 | -150 | estimate |
+| the closing look off the rows' dues (2.13, b) | -180 | -180 | -180 | estimate |
+| the opening look off the marks (2.13, c) | -160 | -160 | -160 | estimate |
+| **after this lane's steps** | **3,477** | **3,499** | **3,762** | -192, -170, **+84** |
 | rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | estimate, another lane's |
 | rxs-R (2.10) | -29 | -29 | -132 | estimate, on top of rxs-L1 |
-| **sum, every estimate whole** | **3,504** | **3,526** | **3,686** | |
-| target | 3,669 | 3,669 | 3,678 | |
-| over (+) or under (-) | -165 | -143 | +8 | |
-| at the last measured yield, 0.36 | 3,995 | 4,017 | 4,243 | over by 326, 348, 565 |
+| **every estimate whole** | **3,258** | **3,280** | **3,440** | -411, -389, -238 |
+| the yield it takes to reach the target | 0.59 | 0.62 | 0.79 | the last one measured: 0.36 |
 
-rxs-R's 80 and 180 of 2.10 counted `take_into` whole; rxs-L1 takes 53 of it first, so what is left to rxs-R is
-less. **The steps do not reach the cell**: 1,024 B is over with every estimate whole, and all three at
-the yield last measured. What follows is therefore the structure, not one more cut.
+rxs-R's 80 and 180 of 2.10 counted `take_into` whole; rxs-L1 takes 53 of it first. The rows the wait
+found, turned alone, are about 40 more and wait until after 2.13. Without 2.13 every other estimate whole
+gives 523 at 8 B, and the cell is lost: the step's own work is the lump, not the lines of the other bodies.
+**1,024 B needs rxs-R as well.** At 0.36 all three are lost, so no cell is counted won before it is measured.
 
 **The boundaries.** Over sockets (`74400f2533e`, one receive, 3,289): 346 instructions save and restore
-registers and frames, 52 are calls and 396 move values to and from the stack, 794 together. In the
-simulator a message enters wz's bodies 91 times (64 B).
+registers and frames, 52 are calls and 396 move values to and from the stack, 794 together.
 
-| | now | after the steps above |
-|---|---:|---:|
-| bodies entered a message, simulator | 91 | about 78 |
-| of them the four steps' (door, report, seat, wait, look) | 33 | about 21 |
-| frames one inside the other, from the door to the sample's callback | 9 | 8 |
+| frames one inside the other, from the door to the sample's callback | |
+|---|---|
+| now, 9 | `zext_session_step`, `step_reported`, `read_direct`, `pump`, `row_turn`, `walk_read`, `receive`, the unit's closure, `walk_lent` |
+| the door and the report as one (done), 8 | |
+| the step's work in one door and one turn, 5 | the step, the turn with `walk_read`, `receive`, the closure, `walk_lent` |
+| zenoh-pico, 7 | its read task, `_z_unicast_handle_transport_message`, `_z_unicast_handle_frame`, `_z_handle_network_message`, `_z_trigger_push`, `_z_trigger_subscriptions_impl`, the callback's caller |
 
-The nine: `zext_session_step`, `step_reported`, `read_direct`, `pump`, `row_turn`, `walk_read`, `receive`, the unit's
-closure, `walk_lent`. Of these the door and the report become one.
+zenoh-pico's are the bodies of its source; which of them its compiler folds is not read.
 
 **Beside zenoh-pico**, the same simulator, 8 B, 3,659 (its arm's own count, `6a881c21dad`). wz's column is
 the 64 B list of `b097d356a51` grouped by hand:
 
-| what is done | wz now | after | zenoh-pico | |
-|---|---:|---:|---:|---|
-| the step: who may read, what is owed, how long nothing is due | 1,489 | 1,049 | 84, its read task's loop, once a message | **the lump** |
-| the bytes in: the program's call, the ring, the framing | about 950 | about 690 | 149 | the call and the ring are the program's transport's |
-| the row's turn: facts, dues, the hand | 537 | 443 | 108, `_z_unicast_handle_frame` | |
-| decode and delivery | about 920 | 920 | 2,346: decode 459, key 373, the rest its copies, allocations and locks | wz is under |
+| what is done | wz now | zenoh-pico | |
+|---|---:|---:|---|
+| the step: who may read, what is owed, how long nothing is due | 1,489, two steps | 84, its read task's loop, entered once a message | **the lump** |
+| the bytes in: the program's call, the ring, the framing | about 950 | 149 | the call and the ring are the program's transport's |
+| the row's turn: facts, dues, the hand | 537 | 108, `_z_unicast_handle_frame` | |
+| decode and delivery | about 920 | 2,346: decode 459, key 373, the rest its copies, allocations and locks | wz is under |
 
-wz loses the first three rows and wins the last. The first is the largest, and its cause is not in a body's
-lines: the program steps four times a message, three find nothing, and each short step still costs
-about 205: the door and the report 92, the seat 32, who delivers and the clock 20, and the look. zenoh-pico's
-task is entered once.
+### 2.13 An empty step is known at the door, before any code
 
-**The question asked again.** A step that finds nothing needs four things: the call's guard, the links' marks
-against those kept, the flag, and the clock against the kept due. It moves nothing, so it needs no seat. Asked
-at the door, a short step is, by hand:
+**Why twice.** The simulator's loop delivers what the network has due, steps each session once, and moves the
+clock to the next event. A message is two passes: the one the program makes right after its put, when
+nothing arrived yet, and the one after the delivery. Neither is made because our door answered that there
+is more: the step that reads the message hands over all its link holds and answers its next due. So no
+promise of the door can take the first step away. The compared library is stepped by the same loop, twice as
+well; zenoh-pico's reads run in a task the loop resumes only when its input came, so its task is
+entered once. The empty step can only be made cheap.
 
-| | instructions |
-|---|---:|
-| the guard, its frame, the report's size, the handle | 40 |
-| whether this thread may step, and is not inside a delivery | 20 |
-| the marks, the flag, the closed flag, the session's due | 20 |
-| each row's due, owed and end words | 15 |
-| the clock | 14 |
-| the report | 15 |
-| **sum** | **about 125**, of 205 |
+**Three steps**, each a commit of its own:
 
-Three of them give about 240 more: 3,264, 3,286 and 3,446 with every estimate whole, under the target by 405,
-383 and 232. At a yield of 0.36 the cell is still over, so nothing is counted won before d9's count
-of rxs-Q says what the yield is. What must hold first: the kept look is read by a step that is not seated, so it
-lies in words of its own, whole or not at all, and whoever sits clears it before it moves anything. That is
-the next note (2.13), with its orders, before any code.
+| | now | after | |
+|---|---:|---:|---|
+| a. the empty step: the door asks the kept look, and sits only where it does not stand | 284 with 2.9 and one door | about 135 | nothing is moved, so no seat is needed |
+| b. the closing look of a step that turned a row: the rows' dues, with the bits the last full look kept | 271 | about 90 | what it asks of each link stands in the word of marks |
+| c. the opening look: a row whose bit is up is turned | 271 | about 110 | the table of the transport is not asked link by link |
+
+**a. What the door reads**, in this order, and answers empty where all hold:
+
+| word | written by | |
+|---|---|---|
+| the report's size, the handle, whether this thread may step and is not inside a step | as now | the refusals come first and are unchanged |
+| whether a delivery runs on this thread | as now | the answer from inside a callback is unchanged |
+| the kept look's due, 0 for none | who holds the seat | read first and once more at the end |
+| the kept look's bits, against the word of marks | who holds the seat; the program's calls | |
+| the flag, the closed flag, the session's due, each awake row's due, owed and end words | as 2.9 | |
+| the clock | | |
+
+The kept look moves from the reader's seat to two words of the session: no RAM more.
+
+**The orders.** A step that is not seated clears nothing, so it can lose nothing: a mark, a flag or a due stays for
+the next step. What it can do is answer from a look that is over, and tell the program a due later than one
+that stands. So:
+
+1. Who sits puts 0 in the kept due before it clears the flag or moves anything.
+2. A look that ends empty writes the bits, then the due.
+3. The door reads the due, then every other word, then the due again. Where the two differ, it sits.
+
+| what overlaps | why the answer holds | the test |
+|---|---|---|
+| a due brought forward and told by the flag, beside the door | the flag stands, or the door read before it was told and the next step reads it | model: a step that begins after the tell does not answer the old due |
+| the same, and a seated look takes the flag meanwhile | the kept due was cleared before the flag was, so the door's second read differs; the same due again means the new look read what was told | the same body with a third thread; its control reads the due once and answers the old one |
+| a link placed or let go beside the door | both are made in the seat, whose first act clears the kept due | the same |
+| input marked beside the door | the mark stands until a read takes it | `a_short_step_finds_what_came_since_the_last` |
+| bits of one look with the due of another | the due is cleared between the two looks | a second control: a look that does not clear it |
+
+**b. The bits stay good through a turn** as long as no link was placed or let go: the count the table of rows
+moves by (`PumpRows::moves`) says so. A turn that moved it has the full look made, as now.
+
+**What goes**: the seat, `read_direct` and the look from an empty step; `step_asks` as the closing look; the
+question of the transport's table for each link in the opening one. The full look stays for a stack that cannot
+tell.
 
 ## 3. Axis 1: the read of the link
 
