@@ -677,7 +677,7 @@ fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
 /// (`zenoh/src/api/key_expr.rs` @ `Some(d) if d.session == *session => WireExpr {`). The client
 /// declares a key of its own first, numbered as the other session numbered the put's key, so a
 /// put that carried the other session's id would name the client's own key at the peer. Turned
-/// red by a put that names its key by another session's declaration (`KeyexprState::mapping`).
+/// red by a put that names its key by another session's declaration (`KeyexprState::wire`).
 #[test]
 fn a_key_declared_on_another_session_is_put_by_its_text() {
     use crate::abi::{
