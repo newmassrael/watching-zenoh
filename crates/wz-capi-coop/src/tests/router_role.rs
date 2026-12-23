@@ -5895,7 +5895,7 @@ mod searches {
     use wz_host_sync::spawn_fn;
     use wz_session_core::locality::Locality;
 
-    use super::super::sim::{every_schedule, Sim};
+    use super::super::sim::{drawn_schedules, every_schedule, Sim};
     use super::{client, hearing, host, hub, put_blocking, KEY, KEY_BACK};
 
     /// The hub's close beside a step of B and a read of the hub, each on a thread of its own.
@@ -5984,29 +5984,50 @@ mod searches {
     }
 
     /// The hub's close ends whatever a step of another session and a read of the hub do beside it,
-    /// from its first wait on: no schedule has the three wait on each other, and the close leaves
-    /// no link held. That B's callback sent on the hub's face before the close returned, in some
-    /// schedule, is the control. Turned red by a drain that waits for a send place another thread
-    /// holds (`FaceLinks::drain_closes`) where that thread waits for the hub's lock, as
-    /// `a_wait_each_way_between_the_close_and_a_step_is_found` plants it.
-    #[test]
-    fn a_hubs_close_ends_beside_its_own_read_and_a_step_that_sends_on_its_face() {
-        static SENT: AtomicUsize = AtomicUsize::new(0);
-        SENT.store(0, Ordering::Relaxed);
-        every_schedule(|sim| close_beside_a_step_and_a_read(sim, &SENT, false));
+    /// from its first wait on: no schedule `search` makes has the three wait on each other, and
+    /// the close leaves no link held. That B's callback sent on the hub's face before the close
+    /// returned, in some schedule, is the control.
+    fn the_close_ends(
+        sent: &'static AtomicUsize,
+        search: impl FnOnce(Box<dyn Fn(&Sim) + Sync + Send>),
+    ) {
+        sent.store(0, Ordering::Relaxed);
+        search(Box::new(move |sim| {
+            close_beside_a_step_and_a_read(sim, sent, false);
+        }));
         assert!(
-            SENT.load(Ordering::Relaxed) > 0,
+            sent.load(Ordering::Relaxed) > 0,
             "CONTROL: B's step sent on the hub's face to C before the close returned"
         );
     }
 
+    /// The close ends (`the_close_ends`) in a drawn sample of the schedules, whose reach
+    /// `a_wait_each_way_between_the_close_and_a_step_is_found` shows. Turned red by a drain that
+    /// waits for a send place another thread holds (`FaceLinks::drain_closes`) where that thread
+    /// waits for the hub's lock, as that test plants it.
+    #[test]
+    fn a_hubs_close_ends_beside_its_own_read_and_a_step_that_sends_on_its_face() {
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        the_close_ends(&SENT, |test| drawn_schedules(test));
+    }
+
+    /// The close ends (`the_close_ends`) in every schedule of one preemption: what is run by name
+    /// where the close, a face's sends or the read's turn change.
+    #[ignore = "minutes long, run by name with --ignored"]
+    #[test]
+    fn a_hubs_close_ends_in_every_schedule_of_one_preemption() {
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        the_close_ends(&SENT, |test| every_schedule(test));
+    }
+
     /// The same three threads with a wait planted each way between the close and B's step are found
-    /// to deadlock, so the search above reaches the schedules a cycle would show in.
+    /// to deadlock by the drawn sample, so the searches above reach the schedules a cycle would
+    /// show in.
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "deadlock: every thread of the run sleeps")]
     fn a_wait_each_way_between_the_close_and_a_step_is_found() {
         static SENT: AtomicUsize = AtomicUsize::new(0);
-        every_schedule(|sim| close_beside_a_step_and_a_read(sim, &SENT, true));
+        drawn_schedules(|sim| close_beside_a_step_and_a_read(sim, &SENT, true));
     }
 }

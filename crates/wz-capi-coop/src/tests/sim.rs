@@ -278,6 +278,19 @@ pub(super) fn each_seed(test: impl Fn(u64)) {
 /// says the run deadlocked.
 #[cfg(all(feature = "threads", feature = "model"))]
 pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
+    search_schedules(true, test);
+}
+
+/// The drawn sample of [`every_schedule`] alone: of a scenario whose sessions pass so many points
+/// that every schedule of one preemption takes minutes, which a test run by name searches whole.
+#[cfg(all(feature = "router", feature = "threads", feature = "model"))]
+pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
+    search_schedules(false, test);
+}
+
+/// The search of [`every_schedule`], or its drawn sample alone where not `bounded`.
+#[cfg(all(feature = "threads", feature = "model"))]
+fn search_schedules(bounded: bool, test: impl Fn(&Sim) + Sync + Send + 'static) {
     use wz_host_sync::model::{check_with, Sampled, Search};
 
     let search = Search {
@@ -287,6 +300,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
             runs: 256,
             depth: 3,
         }),
+        bounded,
         ..Search::default()
     };
     check_with(search, move || {
