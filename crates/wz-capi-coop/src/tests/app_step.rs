@@ -795,7 +795,7 @@ fn a_step_with_nothing_to_do_gathers_no_wait_and_misses_nothing_brought_between_
 fn short(session: &Driven, steps: usize) -> [usize; 2] {
     let takes = &session.engine.takes;
     let read =
-        || [&takes.quiet_steps, &takes.links_asked].map(|count| count.load(Ordering::SeqCst));
+        || [&takes.short_steps, &takes.links_asked].map(|count| count.load(Ordering::SeqCst));
     let before = read();
     for _ in 0..steps {
         let _ = session.step();

@@ -9401,7 +9401,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         {
-            self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
+            self.takes.short_steps.fetch_add(1, Ordering::Relaxed);
             self.takes.passes_ended.fetch_add(1, Ordering::Release);
         }
         at.now_us = now_us;

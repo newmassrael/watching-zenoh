@@ -4036,7 +4036,7 @@ pub(crate) struct Takes {
     /// How many steps ended with nothing asked of the rows, the last look still standing
     /// (`Session::stands_quiet`).
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
+    pub(crate) short_steps: core::sync::atomic::AtomicUsize,
     /// The walks of the rows made for their dues alone (`direct`, `Session::rows_due_us`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) dues_walked: core::sync::atomic::AtomicUsize,
