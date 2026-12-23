@@ -1,6 +1,7 @@
 # One owner of a socket's receive on Windows
 
-Status: design, nothing built, 2026-12-23. It starts once the owner pool's places (`RL-6` in
+Status: in progress, 2026-12-23: section 5 is built, and section 3's order is a rule with its tests
+that no close goes by yet. It starts once the owner pool's places (`RL-6` in
 `docs/size/steps/reloc-free.md`) are on main, since both change `erased_socket.rs` and
 `stream_link.rs`.
 
@@ -38,6 +39,12 @@ since a read slot ranks before that lock, and never waits for it there.
 | another thread | that reader, as it stands up | the reader's word that it is done, or the link's due |
 | the closing thread itself, in a callback (`sits_here`) | the read the callback runs in, as it ends | its own writes alone |
 
+The close leaves the peer's end to a reader **before** it tries the seat, and a reader looks at what
+was left **after** it stood up, with a fence between the two on either side, as `let_go_link` has: a
+close that tried first could find the seat taken, and the reader stand up and look before anything
+was left, and nobody would read the peer. A close that sits down takes it back. The rule is
+`crates/wz-runtime-coop/src/peer_end.rs`, whose test walks every order of the two.
+
 In every row the close writes what the link owes and ends the sending half itself: that is the send
 half's, which it holds.
 
@@ -59,7 +66,7 @@ a due and a reader that end together one alone gives the cause.
 
 ## 5. Whether a call leaves a packet
 
-One function answers it from what the call returned, and the count of packets owed is moved there
+One function (`crates/wz-runtime-posix/src/windows_packets.rs`) answers it from what the call returned, and the count of packets owed is moved there
 alone.
 
 | The call answered | A packet comes |

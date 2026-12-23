@@ -1068,6 +1068,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/lockset.rs` | S5 | |
 | `crates/wz-runtime-coop/src/once_rows.rs` | S7 | |
 | `crates/wz-runtime-coop/src/owned_session.rs` | S5 | |
+| `crates/wz-runtime-coop/src/peer_end.rs` | excluded: test | Compiled for its tests alone until a stream link's close reads its peer by it. |
 | `crates/wz-runtime-coop/src/peer_links.rs` | S5 | |
 | `crates/wz-runtime-coop/src/pump_rows.rs` | S5 | |
 | `crates/wz-runtime-coop/src/quic_link.rs` | S5 | |

@@ -324,6 +324,10 @@ pub mod link_cells;
 // (`stream_link::StreamSocket`), and the batch framing and the driver are here.
 #[cfg(feature = "session-unicast")]
 pub mod stream_link;
+// Who reads a closing link's peer to its end: compiled for its tests alone until a stream link's
+// close is made by it.
+#[cfg(all(test, feature = "alloc", feature = "session-unicast"))]
+mod peer_end;
 
 // A secure channel as a stream over that link's stream, whatever library seals its records: the
 // library supplies one session that moves its records through the stream below
