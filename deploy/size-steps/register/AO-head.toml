@@ -8,9 +8,14 @@ owner = "ao-1222"
 # AO's step 2 of 4 still to land (design: section 8.12). Release, pico form: the head's written
 # pages 0, 2, 3 and 4; the state's key arena (80 B state, 11,984 B blocks) lies inline in the state,
 # its blocks between the fields and the rows the open writes. A stated order alone gives 0, 3, 4.
-# The blocks are lent past the rows, the last row of the arena's plan (Arena::lend_keys), sized by
-# the config's KEY_ARENA_BYTES; the state keeps the key space's state: 4 pages to 2. Within the one
-# block the open takes, so no allocation after the open (the ruling of 2026-12-19).
+# The blocks become the arena plan's last row, sized by the config's KEY_ARENA_BYTES; the key
+# space's state stays in the state region (KeySpace::over takes the two apart): 4 pages to 2.
+# Within the one block the open takes, so no allocation after the open (the ruling of 2026-12-19).
+# Measured (release, pico form, region_pages): the head writes pages 0-1, was 0, 2, 3, 4; the
+# block resident at the open 32 KiB to 24, the dialler's 40 to 32, one face 48 to 40, ten faces
+# 112 to 104. AO-pools' bytes are paid back by the branch pools-payback-1223, which lands first,
+# but for the order of the pools in the kept plan, 32 B of read-only data, which this step hands to
+# the laying instead (ChunkTable::lay).
 estimate = [-64, 64]
-deletes = ["StateRegion's keys field and its opening in StateRegion::place", "the key row as a constant of the block's build rows", "the session keys' blocks among the head's written fields"]
+deletes = ["StateRegion's keys field and its opening in StateRegion::place", "the key row as a constant of the block's build rows", "the session keys' blocks among the head's written fields", "KeySpace::over's blocks read as the bytes after its state", "ChunkPlan's order field"]
 after = ["AO"]

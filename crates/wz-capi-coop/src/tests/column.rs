@@ -587,6 +587,46 @@ unsafe fn walk_seen(at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64)
     }
 }
 
+/// The walk of a machine that panics, its place unread.
+unsafe fn walk_panicking(_at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64) {
+    panic!("the walk's own panic")
+}
+
+/// A panic that unwinds out of a column's walk, where the walk's caller catches it, ends the call
+/// the walk began on the subscriber's row, so the close returns and lets the column's place go. The
+/// CONTROL is the walk's unwind. Turned red by a walk that ends its call only as the machine returns
+/// (`EntityInHand`'s drop in `engine.rs`), whose close waits for good; the count of the calls running
+/// fails first.
+#[test]
+fn a_panic_inside_a_columns_walk_ends_its_call_and_the_close_returns() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    // Left and not closed where an assertion fails: the close would wait for the call left begun.
+    let engine = core::mem::ManuallyDrop::new(sim.open(sim.config()));
+    let row = declared(&engine, "demo/c/unwinds");
+    let (life, runs) = counted_life();
+    // SAFETY: the walk reads nothing of its place, and the let-go is leaked.
+    unsafe {
+        let column = Column::new(core::ptr::NonNull::dangling(), walk_panicking);
+        engine.attach_column(row, column, life)
+    }
+    .expect("a subscriber of the session holds a column");
+
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.walk_column(row, Entry::GetEnd { tag: 1 });
+    }));
+    assert!(unwound.is_err(), "CONTROL: the panic unwinds the walk");
+    let running = engine.read_tables(|tables| {
+        tables
+            .entity_rows()
+            .filter(|(_, row)| row.callback().running())
+            .count()
+    });
+    assert_eq!(running, 0, "the walk's call is ended");
+    drop(core::mem::ManuallyDrop::into_inner(engine));
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "the close let the place go");
+}
+
 /// A column's walk runs as a delivery of the session whose column it is, and of no other session,
 /// whichever thread walked it: a walk made on the test's thread, which delivers for neither, runs
 /// inside its own session's delivery alone, and the other session's column walked from inside it

@@ -93,7 +93,8 @@ const fn state_row(bytes: usize) -> MemoryRow {
     row_of((c"session state", c""), 1, bytes)
 }
 
-/// The row of the session's keys, `bytes` of them.
+/// The row of the session's keys, `bytes` of them, where they take their blocks of their own.
+#[cfg(wz_on_use)]
 const fn key_row(bytes: usize) -> MemoryRow {
     row_of((c"session keys", c"KEY_ARENA_BYTES"), bytes, 1)
 }
@@ -113,13 +114,13 @@ mod placed {
     use crate::engine::app_table;
     use core::ptr::addr_of_mut;
     use wz_session_core::byte_cells::LentByteCells;
-    use wz_session_core::caps;
 
     /// The rows of the block the build lays out whatever the open's config says: the tables of the
     /// application's half of callback set `Abi`, none of a count or a size of zero where the build
-    /// keeps that table, and the session's keys. A constant, so a report walks no description.
-    const fn build_rows<Abi: EngineCallbacks>() -> [MemoryRow; TABLES.len() + 1] {
-        let mut rows = [key_row(caps::KEY_ARENA_BYTES); TABLES.len() + 1];
+    /// keeps that table. A constant, so a report walks no description. The session's keys are a
+    /// row of the arena's plan (`ArenaPart::SessionKeys`).
+    const fn build_rows<Abi: EngineCallbacks>() -> [MemoryRow; TABLES.len()] {
+        let mut rows = [row_of((c"", c""), 0, 0); TABLES.len()];
         let mut at = 0;
         while let (Some((_, [table, ..])), Some((_, [row, ..]))) =
             (TABLES.split_at_checked(at), rows.split_at_mut_checked(at))
