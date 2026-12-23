@@ -2001,6 +2001,10 @@ pub(super) trait FaceNodes {
     fn names(&self, face: FaceId, node: &[u8]) -> bool;
 }
 
+/// The one question of [`FaceNodes`], as a table of faces that has nodes answers it.
+#[cfg(feature = "publish-target")]
+type NamesNode<F> = fn(&F, FaceId, &[u8]) -> bool;
+
 /// What a write filter's verdict and a matching listener's are read off: every face's peer's
 /// declarations, as the face table holds them, each search of them counted for the tests
 /// (`DispatchCounts::peer_looks`).
@@ -2011,7 +2015,7 @@ pub(super) struct Peers<'a, F> {
     /// Which node each face's peer is, where the engine reads it ([`FaceNodes::names`],
     /// [`Self::naming`]); `None` answers no face as any node's.
     #[cfg(feature = "publish-target")]
-    names: Option<fn(&F, FaceId, &[u8]) -> bool>,
+    names: Option<NamesNode<F>>,
     /// What the router answered in the faces' stead, once it speaks for the session
     /// ([`Self::routed`]).
     #[cfg(feature = "router")]
