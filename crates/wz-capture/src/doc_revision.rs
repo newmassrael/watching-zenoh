@@ -4954,8 +4954,8 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
     },
     // Revision 9: `dropped_by_limits` counts the messages whose bodies the byte
     // ceiling took from rows that stay (`bodies`) and the bytes that went with
-    // them (`body_bytes`). Two keys arrive; nothing
-    // retires.
+    // them (`body_bytes`), and `held` has the `body_bytes` held now. Two keys
+    // arrive; nothing retires.
     DocumentShape {
         document: RETENTION,
         revision: 9,
@@ -35337,7 +35337,9 @@ pub const FIELDS_R84_CARRIES: &[KeyCarries] = &[
 ];
 
 /// A row's keys by its `offset_space` at `fields` revision 104: revision 81's, a
-/// declined row naming in `declined_by` whether its body was let go of.
+/// declined row naming in `declined_by` whether its body was let go of. A datagram
+/// row that joined a message whose pieces went has no walk and, as such a stream
+/// row, no `above_transport`.
 pub const FIELD_OFFSET_SPACE_CARRIES_R104: &[WordCarries] = &[
     WordCarries {
         word: "packet",
@@ -35479,6 +35481,48 @@ pub const FIELD_OFFSET_SPACE_CARRIES_R104: &[WordCarries] = &[
             ],
             &[
                 "above_transport",
+                "chain",
+                "declined",
+                "declined_by",
+                "direction",
+                "first_byte",
+                "l2",
+                "packet",
+                "packet_comments",
+                "sn",
+            ],
+            &[
+                "anchor",
+                "batch_index",
+                "chain",
+                "declined",
+                "declined_by",
+                "direction",
+                "first_byte",
+                "l2",
+                "list_id",
+                "packet",
+                "packet_comments",
+                "selected",
+                "seq",
+                "sn",
+            ],
+            &[
+                "anchor",
+                "batch_index",
+                "chain",
+                "declined",
+                "declined_by",
+                "direction",
+                "first_byte",
+                "l2",
+                "list_id",
+                "packet",
+                "packet_comments",
+                "seq",
+                "sn",
+            ],
+            &[
                 "chain",
                 "declined",
                 "declined_by",
@@ -40348,6 +40392,48 @@ pub const ROW_FACTS_OFFSET_SPACE_CARRIES_R45: &[WordCarries] = &[
             ],
             &[
                 "above_transport",
+                "chain",
+                "declined",
+                "declined_by",
+                "direction",
+                "first_byte",
+                "l2",
+                "packet",
+                "packet_comments",
+                "sn",
+            ],
+            &[
+                "anchor",
+                "batch_index",
+                "chain",
+                "declined",
+                "declined_by",
+                "direction",
+                "first_byte",
+                "l2",
+                "list_id",
+                "packet",
+                "packet_comments",
+                "selected",
+                "seq",
+                "sn",
+            ],
+            &[
+                "anchor",
+                "batch_index",
+                "chain",
+                "declined",
+                "declined_by",
+                "direction",
+                "first_byte",
+                "l2",
+                "list_id",
+                "packet",
+                "packet_comments",
+                "seq",
+                "sn",
+            ],
+            &[
                 "chain",
                 "declined",
                 "declined_by",

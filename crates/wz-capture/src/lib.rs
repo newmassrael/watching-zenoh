@@ -10777,7 +10777,7 @@ impl Dissection {
     /// recovered QUIC streams, and what the message lists hold themselves. What
     /// [`DissectionLimits::stream_bytes_total`] bounds. A scouting message is a
     /// few dozen bytes and carries no content, so its list is not among them.
-    fn total_held_bytes(&self) -> usize {
+    pub(crate) fn total_held_bytes(&self) -> usize {
         let streams = self.flows.iter().map(|flow| {
             let plaintext = flow.plaintext.iter().flat_map(|pair| pair.iter());
             flow.low_to_high.retained_len()
@@ -24068,12 +24068,18 @@ mod tls_flow_tests {
         ));
         let step = unit.len() as u32;
 
-        // A byte ceiling of one unit per direction, so the stream list holds
-        // messages whose bytes it has let go: the `stream/no` cell of the grid,
-        // which no list fills structurally since the recovered stream keeps its
-        // plaintext (open-debt item 924, D8).
+        // A byte ceiling of one unit, and a message with a body before them, so
+        // the stream list holds a message whose body it has let go of: the
+        // `stream/no` cell of the grid, which no list fills structurally since
+        // the recovered stream keeps its plaintext (open-debt item 924, D8).
+        let put = crate::datagram_tests::frame_carrying(&crate::datagram_tests::push(
+            crate::datagram_tests::sender_space(0, Some("demo/a")),
+            &[7u8; 64],
+        ));
+        let mut bodied = (put.len() as u16).to_le_bytes().to_vec();
+        bodied.extend_from_slice(&put);
         let mut d = Dissection::with_limits(DissectionLimits {
-            stream_bytes_per_direction: Some(unit.len()),
+            stream_bytes_total: Some(unit.len()),
             ..DissectionLimits::default()
         });
         // Declared rather than sniffed, exactly as `--serial` does it. The
@@ -24084,8 +24090,11 @@ mod tls_flow_tests {
         // 1 — the STREAM list: a TCP flow, both directions, three units each so
         // the direction's byte offsets advance past any packet index here.
         let mut at = 0usize;
+        let first = 1000 + bodied.len() as u32;
+        d.push_packet(LINKTYPE_ETHERNET, at, &tcp_packet(1000, &bodied));
+        at += 1;
         for i in 0..3u32 {
-            d.push_packet(LINKTYPE_ETHERNET, at, &tcp_packet(1000 + i * step, &unit));
+            d.push_packet(LINKTYPE_ETHERNET, at, &tcp_packet(first + i * step, &unit));
             at += 1;
             d.push_packet(
                 LINKTYPE_ETHERNET,

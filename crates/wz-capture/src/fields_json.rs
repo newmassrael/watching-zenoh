@@ -16255,7 +16255,12 @@ pub(crate) mod tests {
     fn a_row_the_stream_cannot_supply_is_declined_with_the_reason() {
         let mut stream = Vec::new();
         for _ in 0..40 {
-            stream.extend_from_slice(&framed_keepalive());
+            let unit = crate::datagram_tests::frame_carrying(&crate::datagram_tests::push(
+                crate::datagram_tests::sender_space(0, Some("demo/a")),
+                &[7u8; 64],
+            ));
+            stream.extend_from_slice(&(unit.len() as u16).to_le_bytes());
+            stream.extend_from_slice(&unit);
         }
         let packet = tcp_packet(1000, &stream);
         let file = crate::pcap::write(1, &[(0, 0, packet.as_slice())]);
@@ -16263,14 +16268,17 @@ pub(crate) mod tests {
         // Keep far fewer bytes than the stream holds, so the early messages'
         // bytes are gone while their frames remain.
         let limits = crate::DissectionLimits {
-            stream_bytes_total: Some(16),
+            stream_bytes_total: Some(400),
             ..Default::default()
         };
         let d = crate::Dissection::from_capture_bounded(&file, limits).expect("the capture reads");
 
         let json = fields_json(&d, &file, None, None);
         assert!(
-            json.contains("\"declined\":\"bytes discarded to stay inside the retained stream"),
+            json.contains(&alloc::format!(
+                "\"declined\":\"{}\",\"declined_by\":\"retired\"",
+                crate::LET_GO
+            )),
             "a message whose bytes were trimmed must be DECLINED with the \
              reason -- not dropped, and not walked from whatever happens to sit \
              at that offset now: {json}"
@@ -16280,7 +16288,7 @@ pub(crate) mod tests {
         // declined everything, which is the same vacuity in the other
         // direction.
         assert!(
-            json.contains("\"fields\":{\"name\":\"KeepAlive\""),
+            json.contains("\"fields\":{\"name\":\"Frame\""),
             "the messages still inside the retained window must still walk: {json}"
         );
     }

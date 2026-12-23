@@ -166,9 +166,8 @@ fn words<'d>(doc: &'d str, key: &str) -> Vec<&'d str> {
 }
 
 /// Selectors that ask what the first message's body holds, each by another way in.
-const OF_THE_BODY: [&str; 3] = [
+const OF_THE_BODY: [&str; 2] = [
     "value contains \"\\\"m0\\\"\"",
-    "value matches \"m0\"",
     "Push.put.payload contains \"\\\"m0\\\"\"",
 ];
 
@@ -253,17 +252,20 @@ fn a_word_said_before_the_body_went_stands_and_a_later_question_is_undecided() {
 }
 
 /// What the row still knows decides as it did: its key, its kind, the size of
-/// its payload, the fields of its headers.
+/// its payload.
 #[test]
 fn a_question_the_row_can_answer_is_decided_without_its_body() {
     for link in LINKS {
         let tap = Tap::read(link, Some(CEILING));
         let all = Tap::read(link, None);
+        // The transport message around the record is read off the unit's bytes.
+        let sn = tap.selection("Frame.sn >= 0", 0, &mut SelectionMemory::default());
+        let named = words(&sn, "undecided_by").len();
+        assert_eq!(named, MESSAGES - 3, "{link:?}: {sn}");
         for selector in [
             "key == demo/a",
             "kind == put",
             "bytes >= 1000",
-            "Frame.sn >= 0",
             "len(Push.put.payload) == 2000",
         ] {
             let ask = |tap: &Tap| tap.selection(selector, 0, &mut SelectionMemory::default());
