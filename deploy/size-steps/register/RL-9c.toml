@@ -8,6 +8,7 @@ families = ["payload", "rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
 # Read on the shared library of main 8a91d32cad: 4 closure tables, 176 B of .data.rel.ro.
+# Instructions at 2420b5cb13e: a receive, receive_lent on its way, +2 with every step before it.
 estimate = [0, 176]
 deletes = [
     "the two closures Session::reached borrows",

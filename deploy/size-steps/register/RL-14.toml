@@ -8,6 +8,7 @@ families = ["rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
 # Read on the shared library at 12b609b2c825: seven cells of .got, no byte of .data.rel.ro.
+# Measured at 2420b5cb13e: .got -56 B.
 estimate = [0, 56]
 deletes = [
     "the call of zext_declare_keyexpr, zext_declare_subscriber, zext_declare_queryable, zext_declare_querier, zext_liveliness_declare_token and zext_liveliness_declare_subscriber by their upstream twins",

@@ -15,6 +15,12 @@ owner = "rl8-3-1223"
 # - gone, the drops: the whole of the 6 shapes that held them, 192 B where 48 counts the functions;
 # - left, the *_DEFAULTS: they stay statics of the source, and are in no table of the library read,
 #   whose one writer takes a row's fields by value there, so nothing of the 960 is claimed here.
+# Measured at 2d92d52f247 against the merge base 36bbdf6af4, RAM +0 in every image, with RL-8b and
+# RL-9b, which lie under it: the three steps together, not this one alone.
+# Instructions, read at 2420b5cb13e with every step of the branch: eight declarations -124 and
+# -104, one publisher or subscriber declared +23. An open declares through the door's row too:
+# subscriber_on +38, declare_row +42 and memcpy +89 of it are owed before the replacement ends.
+measured = ["nostd=-338", "pdef=-190", "api=-1054", "ship=-1152"]
 estimate = [0, 624]
 deletes = [
     "door::AskOf, the functions a door's facts held",
