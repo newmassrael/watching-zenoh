@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of a query's pins asked for the behaviour the code left on 2026-12-23. A walk that stops at a full room is fenced there, so its later pins take the rows the first pin saw and pass a row declared since. The test still wanted that row, and failed on main. It now asks for the fenced walk, and its name says so.
+'''
+changes = '''
+- crates/wz-session-core: query/pinned.rs, one test renamed, its expectation and text changed; no code but the test changes
+- docs/design/unicast-rtt.md: the test's new name
+'''
+verification = '''
+- cargo test: wz-session-core with every feature, the five tests of query::pinned by name, 5 passed
+- cargo clippy: wz-session-core with every feature, all targets, warnings denied, passed
+- its default form was not checked; the change is one test's text and expectation
+'''
+carry = '''
+- none
+'''
