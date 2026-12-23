@@ -1837,7 +1837,7 @@ pub(crate) mod tests {
         // SAFETY: the marshal is dropped before `query`.
         let mut marshal = unsafe { QueryMarshal::new(&query.record()) };
         marshal.bind();
-        call((&marshal as *const QueryMarshal).cast());
+        call(crate::abi::Cell::lending(&marshal).as_loaned::<z_loaned_query_t>());
     }
 
     /// The cached views must point at THIS marshal's own fields — the address
