@@ -2936,6 +2936,21 @@ impl LinksShape {
     }
 }
 
+/// What a stack that hands no part of a dial's `endpoint` on but its locator refuses of it: a size
+/// of the stream it states (`stream-socket-buffers`), as the stack sizes no stream by one, and a
+/// NIC it names, as the stack binds no socket to one. Nothing of a dial no endpoint names.
+///
+/// Absent under `session-slot`, with [`SessionLinks`], whose dials ask it.
+#[cfg(not(feature = "session-slot"))]
+pub(crate) fn refuse_unread_endpoint(endpoint: &str) -> Result<(), LinkOpenError> {
+    #[cfg(feature = "stream-socket-buffers")]
+    crate::stream_link::refuse_stated_buffers(endpoint)?;
+    if crate::udp_link::endpoint_interface(endpoint).is_some() {
+        return Err(LinkOpenError::Unsupported);
+    }
+    Ok(())
+}
+
 /// What a network stack gives a session shell that is written once for all of
 /// them: the means to open the two ends of a UDP session link.
 ///
@@ -3348,12 +3363,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         peer: crate::stream_link::DialPeer<'_>,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        // A stack that does not hand the endpoint on sizes no stream by it.
-        #[cfg(feature = "stream-socket-buffers")]
-        crate::stream_link::refuse_stated_buffers(peer.endpoint())?;
-        if crate::udp_link::endpoint_interface(peer.endpoint()).is_some() {
-            return Err(LinkOpenError::Unsupported);
-        }
+        refuse_unread_endpoint(peer.endpoint())?;
         self.begin_initiator_in(to, place)
     }
 

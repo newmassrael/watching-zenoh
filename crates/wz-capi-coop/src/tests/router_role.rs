@@ -5175,6 +5175,52 @@ mod routed_aggregation {
         });
     }
 
+    /// A sample the router hands an aggregate held by more subscribers than the room of one pin
+    /// reaches each of them once: the hand-out pins the aggregate's holders room after room. The
+    /// CONTROL is the aggregate hosted once for all of them. Turned red by a hand-out that puts
+    /// every holder in one room (`hand_routed_sample`), where those past the room hear nothing.
+    #[test]
+    fn a_routed_sample_reaches_every_subscriber_of_an_aggregate_past_one_room() {
+        use wz_session_core::session_tables::PINNED_ROWS;
+
+        const {
+            assert!(
+                PINNED_ROWS < wz_session_core::caps::MAX_SUBSCRIPTIONS,
+                "the subscribers the build holds pass a pin's room"
+            );
+        }
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let engine = sim.open_ip_on(hub_host(), node_config());
+            assert!(engine.set_declaration_aggregation(
+                DeclarationAggregation::new(vec!["demo/**".to_owned()], Vec::new())
+                    .expect("a key expression, in a build that matches inclusion")
+            ));
+            let (hub, hub_at) = handed_hub(&sim, engine);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let _c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            let holders = PINNED_ROWS + 1;
+            let heard_by: Vec<Heard> = (0..holders)
+                .map(|_| hearing_from(&hub, "demo/a", Locality::Any).0)
+                .collect();
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(1),
+                "CONTROL: the aggregate hosted for all of them"
+            );
+            sim.turns_to_rest();
+            put(&b, "demo/a", b"a");
+            sim.turns_until("every subscriber to hear the put", || {
+                heard_by.iter().all(|got| !heard(got).is_empty())
+            });
+            sim.turns_to_rest();
+            for (index, got) in heard_by.iter().enumerate() {
+                assert_eq!(heard(got), vec![b"a".to_vec()], "subscriber {index}, once");
+            }
+        });
+    }
+
     /// The keys of the node's subscribers in [`a_routed_sample_reaches_each_subscriber_its_key_intersects`]:
     /// the first five on the aggregate `demo/**`, wildcards among them and one on the aggregate's
     /// own key, and the last on a key the aggregate does not include though it intersects it,

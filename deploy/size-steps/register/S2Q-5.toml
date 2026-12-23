@@ -1,0 +1,18 @@
+title = "a dial over the program's transport named by its endpoint's own text"
+design = "docs/size/steps/session2-stack.md"
+section = "4.1"
+status = "branch"
+branch = "s2q5-1222"
+change = "Ic305af7d9a51028084503421e8e4be23c53f578b"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 5 of S2: the dial's chain of session 2 (open 10,312, recover 10,136 at S2Q-1) holds at its
+# bottom the address written as text for the program, 2,328 B with the host library's inet_ntop.
+# The program's links resolve no name, so the endpoint's own locator is that text. To be read in
+# the scene at this step's tip; images that link no program's transport move by 0.
+estimate = [-100, 100]
+deletes = [
+    "the address written again as text under a dial of an endpoint over the program's transport",
+]
+adds = []

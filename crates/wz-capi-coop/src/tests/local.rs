@@ -776,6 +776,126 @@ fn put_own(engine: &IpEngine, key: &str, payload: &[u8]) -> Result<usize, Fanout
     engine.publish_on_wire_all(key, &WireKey::literal(), payload, &opts)
 }
 
+/// A session the world was handed, let go of as its thread unwinds from a panic its subscriber's
+/// callback raised, is left and not closed, so the test ends with what the callback said: the call
+/// the panic left begun is one the close of the session waits for. The CONTROL is the put's
+/// unwind. Turned red by a drop that lets the engine's hold close the session (`HandedSession`'s
+/// drop), where the test waits for good.
+#[test]
+fn a_handed_session_let_go_as_its_callback_unwinds_ends_the_test_with_what_it_said() {
+    let unwound = std::panic::catch_unwind(|| {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::Held);
+            let session = sim.hand(sim.open_delivering());
+            session
+                .declare_entity_on_wire(
+                    "demo/unwinds",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {
+                            panic!("the subscriber's own panic")
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let _ = put_own(&session, "demo/unwinds", b"x");
+        });
+    });
+    let said = unwound.expect_err("CONTROL: the callback's panic unwinds the put");
+    let said = said.downcast_ref::<String>().map(String::as_str);
+    assert!(
+        said.is_some_and(|said| said.ends_with("the subscriber's own panic")),
+        "the test ends with what the callback said: {said:?}"
+    );
+}
+
+/// A panic that unwinds out of a subscriber's callback, where a caller catches it, ends every call
+/// the put's pin began: the one that panicked and those left in the room for the subscribers after
+/// it, none of which is made. A subscriber undeclared from inside the callback before it panicked is
+/// let go of by the end of its call left in the room, a later put reaches the subscribers that
+/// stand, and the close returns. The CONTROL is the put's unwind. Turned red by a hand-out that ends
+/// a call only as its callback returns (`CallsLeft`'s drop in `engine/pinned.rs`), whose close waits
+/// for good; the count of the calls running fails first.
+#[test]
+fn a_panic_inside_a_call_ends_the_calls_left_and_the_close_returns() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let weak = EngineHold::downgrade(&engine);
+        let session = sim.hand(engine);
+        let handed = Arc::new(Mutex::new(Vec::new()));
+        let last: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+        let drops: [Arc<AtomicUsize>; 3] = Default::default();
+        for (index, dropped) in drops.iter().enumerate() {
+            let (handed, taken) = (handed.clone(), last.clone());
+            let owned = Dropped(dropped.clone());
+            let id = session
+                .declare_entity_on_wire(
+                    "demo/unwinds",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            let _owned = &owned;
+                            handed.lock().unwrap().push(index);
+                            let row = taken.lock().unwrap().take();
+                            if let (Some(row), Some(engine)) = (row, weak.upgrade()) {
+                                engine.undeclare_entity(row);
+                                drop(engine);
+                                panic!("the subscriber's own panic");
+                            }
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber")
+                .id;
+            if index == 2 {
+                *last.lock().unwrap() = Some(id);
+            }
+        }
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            put_own(&session, "demo/unwinds", b"x")
+        }));
+        assert!(
+            unwound.is_err(),
+            "CONTROL: the callback's panic unwinds the put"
+        );
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [0],
+            "no call left in the room is made"
+        );
+        let running = session.read_tables(|tables| {
+            tables
+                .entity_rows()
+                .filter(|(_, row)| row.callback().running())
+                .count()
+        });
+        assert_eq!(running, 0, "every call begun is ended");
+        let dropped = || drops.each_ref().map(|count| count.load(Ordering::SeqCst));
+        assert_eq!(
+            dropped(),
+            [0, 0, 1],
+            "the subscriber undeclared inside the call goes with its last call"
+        );
+
+        assert_eq!(
+            put_own(&session, "demo/unwinds", b"y"),
+            Ok(2),
+            "the session stands, its next put reaching both subscribers left"
+        );
+        assert_eq!(*handed.lock().unwrap(), [0, 0, 1]);
+        drop(session);
+        assert_eq!(dropped(), [1, 1, 1], "the close returned, every row let go");
+    });
+}
+
 /// Counts its own drop: what the callback of a subscriber holds, to tell when it was let go of.
 struct Dropped(Arc<AtomicUsize>);
 
@@ -983,6 +1103,93 @@ fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_tha
         assert_eq!(
             (first.load(Ordering::SeqCst), late.load(Ordering::SeqCst)),
             (2, 1)
+        );
+    });
+}
+
+/// A sample that reaches more subscribers than the room of one pin holds is handed to each of them
+/// once, room after room, and a subscriber the first one's callback declares is not handed it: the
+/// walk is fenced where its first room filled, so its later pins reach the rows the tables held
+/// then, as zenoh-pico's delivery calls the subscriptions it listed under its lock however many
+/// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`). The
+/// CONTROL is the next put, which reaches the new subscriber. Turned red by a later pin that
+/// reaches a row declared after the first room filled (the fence in `SessionTables::pin`), or one
+/// that loses a row where a room ends.
+#[test]
+fn a_subscriber_declared_inside_the_first_rooms_call_is_not_handed_that_sample() {
+    use wz_session_core::session_tables::PINNED_ROWS;
+
+    const {
+        assert!(
+            PINNED_ROWS + 2 <= wz_session_core::caps::MAX_SUBSCRIPTIONS,
+            "the subscribers the build holds pass a pin's room"
+        );
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let (heard, late) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let declared = Arc::new(Mutex::new(false));
+        let session = EngineHold::downgrade(&engine);
+        let rows = PINNED_ROWS + 1;
+        for index in 0..rows {
+            let (heard, late, declared, session) =
+                (heard.clone(), late.clone(), declared.clone(), session);
+            engine
+                .declare_entity_on_wire(
+                    "demo/chunk/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            heard.fetch_add(1, Ordering::SeqCst);
+                            let mut declared = declared.lock().unwrap();
+                            if index != 0 || *declared {
+                                return;
+                            }
+                            if let Some(engine) = session.upgrade() {
+                                let late = late.clone();
+                                engine
+                                    .declare_entity_on_wire(
+                                        "demo/chunk/**",
+                                        WireKey::literal(),
+                                        None,
+                                        wz_capi_port::ListenerAsk::subscriber(
+                                            Locality::Any,
+                                            SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                                late.fetch_add(1, Ordering::SeqCst);
+                                            }),
+                                        ),
+                                    )
+                                    .expect("a callback declares a subscriber");
+                                *declared = true;
+                            }
+                        }),
+                    ),
+                )
+                .expect("the build holds more subscribers than a pin's room");
+        }
+        assert_eq!(
+            put_own(&engine, "demo/chunk/a", b"v"),
+            Ok(rows),
+            "the put reached every subscriber it found, past one room"
+        );
+        assert!(*declared.lock().unwrap(), "the first callback declared one");
+        assert_eq!(
+            (heard.load(Ordering::SeqCst), late.load(Ordering::SeqCst)),
+            (rows, 0),
+            "each found once, the one declared inside a call not at all"
+        );
+        assert_eq!(
+            put_own(&engine, "demo/chunk/b", b"v"),
+            Ok(rows + 1),
+            "CONTROL: the next put reaches it"
+        );
+        assert_eq!(
+            (heard.load(Ordering::SeqCst), late.load(Ordering::SeqCst)),
+            (2 * rows, 1)
         );
     });
 }

@@ -1,0 +1,27 @@
+title = "the lend of one Request one body for each sink, which every walk calls"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2q1d-1223"
+change = "I7172391264daf67bdcf59d24918ff34b15163032"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Pays back what S2Q-1b and S2Q-1c wrote again: read at S2Q-1c's tip against its merge base, MT
+# .text +5,040 B, +2,616 of it the lend of one Request (driver_loop::lend_request is
+# inline(always), so walk_lent +1,055, walk_rejoined_records +647 and lend_member_records +790
+# each carry it, and the store's sink KeptHand is one more lend_view instance, +433). The lend
+# becomes one body for each sink, a sink that hands Requests apart is handed none in place by any
+# walk, and the store lends through its sink's own instance (design note, section 4, S2Q-1c's
+# images). Built: the sink's lend out of line (EventSink::lend_request, inline(never), one body
+# for each sink as walk_lent), and the store's kept Request lent through DirectSink, its record
+# handed to EventSink::kept_request by report_lent_record, which deletes KeptHand. The walk's
+# lend in place for a sink that hands Requests apart stays a call of that one body, to be read at
+# the tip before it is taken further.
+estimate = [-1600, -800]
+deletes = [
+    "the lend of one Request inlined in walk_lent, walk_rejoined_records, lend_member_records and lend_left_request",
+    "KeptHand, the store's own sink, with its lend and its lend_view instance",
+]
+adds = ["EventSink::kept_request"]
+after = ["S2Q-1c"]

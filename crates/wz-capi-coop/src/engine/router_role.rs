@@ -1802,14 +1802,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.row().row)?;
-            super::query::QueryableCall::<Abi>::begin(
-                tables(&held.0.app).subscriber(handle)?.callback(),
-            )
+            tables(&held.0.app)
+                .subscriber(handle)?
+                .callback()
+                .begin_of(ListenerKind::Queries)
         });
         match call {
             Some(call) => {
-                self.run_queryable(&call, &query.record(), ROUTED_QUERY);
-                self.entity_call_ended(call.end());
+                let call = super::EntityInHand::new(self, call);
+                self.run_queryable(call.row(), &query.record(), ROUTED_QUERY);
             }
             None => self.release_routed(query.rid(), super::query::Release::Hold),
         }
@@ -1890,58 +1891,84 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 "a routed sample is handed by a call pinned in the room of every pin"
             );
         }
-        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let record = sample.record();
-        {
-            let Some(held) = self.live() else {
-                return;
-            };
-            let tables = tables(&held.0.app);
-            // An aggregate's row hears for the subscribers on it: each whose key the sample's
-            // reaches is handed it, as upstream's session hands a sample to its subscribers
-            // (`zenoh/src/api/session.rs` @ `&& key_expr.intersects(&sub.key_expr)`). They are
-            // rows of the one table of entities, so the room holds a call on each.
-            #[cfg(feature = "open-plan")]
-            let holders = (row.table == DeclaredTable::Aggregates)
-                .then(|| held.0.engine.aggregation.holders(row));
-            #[cfg(not(feature = "open-plan"))]
-            let holders: Option<&[DeclaredRow]> = None;
-            match holders {
-                Some(holders) => {
-                    for holder in holders {
-                        let reached = holder
-                            .handle()
-                            .and_then(|handle| tables.subscribers().get(handle))
-                            .is_some_and(|sub| {
-                                wz_session_core::keyexpr_match::keyexpr_intersects(
-                                    sub.key().as_str(),
-                                    record.keyexpr,
-                                )
-                            });
-                        if let Some(call) = reached.then(|| tables.begin_entity(*holder)).flatten()
-                        {
-                            let kept = calls.put(call).is_ok();
-                            debug_assert!(kept, "the room holds a call on every subscriber");
+        let mut fan = PinnedFanOut::local(record.keyexpr);
+        // An aggregate's holders are pinned a room at a time in the order they were declared,
+        // which is their ids' order: each room goes on past the last id the room before it pinned,
+        // and the walk reaches no holder declared after its first room filled (`bar`, the next id
+        // then), as a walk of the one table of entities does (`SessionTables::pin`).
+        let (mut after, mut bar) = (0u64, u64::MAX);
+        loop {
+            let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+            let whole = {
+                let Some(held) = self.live() else {
+                    return;
+                };
+                let tables = tables(&held.0.app);
+                // An aggregate's row hears for the subscribers on it: each whose key the sample's
+                // reaches is handed it, as upstream's session hands a sample to its subscribers
+                // (`zenoh/src/api/session.rs` @ `&& key_expr.intersects(&sub.key_expr)`).
+                #[cfg(feature = "open-plan")]
+                let holders = (row.table == DeclaredTable::Aggregates)
+                    .then(|| held.0.engine.aggregation.holders(row));
+                #[cfg(not(feature = "open-plan"))]
+                let holders: Option<&[DeclaredRow]> = None;
+                match holders {
+                    Some(holders) => {
+                        let mut whole = true;
+                        for holder in holders {
+                            let Some(id) = holder
+                                .handle()
+                                .and_then(|handle| tables.subscribers().get(handle))
+                                .filter(|sub| {
+                                    wz_session_core::keyexpr_match::keyexpr_intersects(
+                                        sub.key().as_str(),
+                                        record.keyexpr,
+                                    )
+                                })
+                                .map(|sub| u64::from(sub.id()))
+                            else {
+                                continue;
+                            };
+                            if id <= after || id >= bar {
+                                continue;
+                            }
+                            if calls.room_left() == 0 {
+                                if bar == u64::MAX {
+                                    bar = tables.next_entity_id().map_or(u64::MAX, u64::from);
+                                }
+                                whole = false;
+                                break;
+                            }
+                            if let Some(call) = tables.begin_entity(*holder) {
+                                let kept = calls.put(call).is_ok();
+                                debug_assert!(kept, "room for the call was found before it began");
+                            }
+                            after = id;
                         }
+                        whole
+                    }
+                    None => {
+                        let Some(call) = tables.begin_entity(row) else {
+                            return;
+                        };
+                        // The room is empty, and holds a call at least.
+                        let kept = calls.put(call).is_ok();
+                        debug_assert!(kept, "an empty room holds a call");
+                        true
                     }
                 }
-                None => {
-                    let Some(call) = tables.begin_entity(row) else {
-                        return;
-                    };
-                    // The room is empty, and holds a call at least.
-                    let kept = calls.put(call).is_ok();
-                    debug_assert!(kept, "an empty room holds a call");
-                }
+            };
+            self.call_pinned(
+                Some(&mut calls),
+                true,
+                Walk::Sample(&record, &mut fan),
+                false,
+            );
+            if whole {
+                return;
             }
         }
-        let mut fan = PinnedFanOut::local(record.keyexpr);
-        self.call_pinned(
-            Some(&mut calls),
-            true,
-            Walk::Sample(&record, &mut fan),
-            false,
-        );
     }
 
     /// The engine's router, `None` until one is made (`Self::route_faces`).

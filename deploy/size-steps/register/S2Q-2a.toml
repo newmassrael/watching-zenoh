@@ -1,0 +1,26 @@
+title = "the pin's room a chunk of rows, the walk fenced where its first room filled"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2q2-1223"
+change = "I7b8c057a88777bf9cdf5770dba33067476e3b7c6"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# A step of the stack cell: the room of every delivery's pin, 100 calls (808 B) in each delivery's
+# frame, becomes a chunk of 8 (80 B), and no more than the most rows of a kind. A walk that fills
+# its room is pinned again from where it stopped (as before), fenced at the last entity id the
+# tables handed out when it stopped (PinnedFanOut and PinnedQuery hold the fence beside their
+# cursor), so it reaches the rows its first pin saw, as zenoh-pico's delivery reaches the list it
+# took under its lock. An aggregate's holders are pinned a room at a time the same way. Frames E:
+# DirectSink::request 1,496 to about 770, pin_and_call 936 to about 210, the query's chain about
+# -726. Images E +16 to +64 (the fence's compare a row and its write at a stop); no body of the
+# images is deleted, the room's size being data. Measured at each step and written here; paid at
+# S2's completion, which is no completion while any of the four images is larger than at S2's start.
+estimate = [16, 64]
+deletes = [
+    "the room of every row of a kind in each delivery's frame (PinnedRoom sized by the kinds of rows)",
+    "hand_routed_sample's one room for every holder of an aggregate",
+]
+adds = ["PIN_CHUNK", "the walk's fence (PinnedFanOut, PinnedQuery, PinReach::fence_at)"]
+after = ["S2Q-1d"]

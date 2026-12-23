@@ -383,6 +383,35 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
     ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
         self.0.walk_lent(walk)
     }
+
+    #[cfg(all(
+        any(
+            all(
+                feature = "codec-frame",
+                feature = "session-multicast",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile",
+                any(
+                    all(feature = "session-slot", not(feature = "alloc")),
+                    feature = "alloc"
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "session-unicast",
+                feature = "storage-profile"
+            )
+        ),
+        feature = "codec-request",
+        feature = "rx-request"
+    ))]
+    fn lend_request(
+        &mut self,
+        walk: crate::driver_loop::LentWalk<'_>,
+    ) -> Result<usize, crate::parse_error::InboundParseError> {
+        self.0.lend_request(walk)
+    }
 }
 
 /// `input` walked by `rx` at `now_ms` into `hand`, whichever way the walk is run: a read that
