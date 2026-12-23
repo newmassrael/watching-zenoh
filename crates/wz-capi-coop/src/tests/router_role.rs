@@ -5896,7 +5896,10 @@ mod searches {
     use wz_session_core::locality::Locality;
 
     use super::super::sim::{drawn_schedules, every_schedule, Sim};
-    use super::{client, hearing, host, hub, put_blocking, KEY, KEY_BACK};
+    use super::{client, hearing, host, hub, put_blocking, KEY};
+
+    /// The key B puts on for C, which the hub routes on its own read.
+    const KEY_TO_C: &str = "demo/to-c";
 
     /// The hub's close beside a step of B and a read of the hub, each on a thread of its own.
     ///
@@ -5918,7 +5921,7 @@ mod searches {
         let c = client(sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
         assert_eq!(hub.route_faces(), 2, "the router holds both faces");
-        let _at_c = hearing(&c, KEY_BACK);
+        let _at_c = hearing(&c, KEY_TO_C);
         let c_zid = wz_capi_port::SessionApi::zid(&*c);
         let into = hub.holder().clone();
         b.declare_entity_on_wire(
@@ -5950,7 +5953,7 @@ mod searches {
                 .expect("CONTROL: C dialled the hub"),
         );
         put_blocking(&hub, KEY, b"to-b");
-        put_blocking(&b, KEY_BACK, b"to-c");
+        put_blocking(&b, KEY_TO_C, b"to-c");
         let started = Rc::new(RefCell::new(Vec::new()));
         let threads = Rc::clone(&started);
         let (stepped, read) = (b.holder().clone(), hub.holder().clone());

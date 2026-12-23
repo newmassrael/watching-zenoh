@@ -3361,9 +3361,9 @@
 # The close of a routing hub beside a step that sends on its face and its own read, on threads
 # under the model checker: the drawn sample, and the wait each way it has to find
 # (`tests::router_role::searches::`). Every schedule of one preemption is Layer C1mc's.
-"wz-capi-coop:tests::router_role::searches:::hub-close" = "wz-capi-coop|lane|tests::router_role::searches::|"
-"wz-capi-coop:tests::router_role::searches:::hub-close model" = ""
-"wz-capi-coop:tests::router_role::searches:::hub-close router" = ""
+"wz-capi-coop:tests::router_role::searches:::38609510" = "wz-capi-coop|lane|tests::router_role::searches::|"
+"wz-capi-coop:tests::router_role::searches:::38609510 model" = ""
+"wz-capi-coop:tests::router_role::searches:::38609510 router" = ""
 
 # The spans of upstream's routing a session that is no node opens round what its link declares
 # (`tracing-spans`, which brings `router`), its queryable's among them (`queryable`), read by the
