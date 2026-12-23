@@ -112,8 +112,8 @@ The walk of a link's `Frame` reads its records as it does; at a Request it stops
 sink hands Requests apart, `EventSink::hands_requests_apart`) and returns: its frames
 (`frame_in_place`, `walk_lent`, the run of Pushes' hand) leave the stack. The walk of the
 datagram's transport messages (`unit_walk::walk_units`, one body for a link and a group) then asks
-its reader to lend the Request where it lies (`UnitReader::lend_request`). For a link that reader
-(`drive::LinkUnits`) lends it by one out-of-line body, `drive::lend_left_request`: the frame's
+its reader to lend the Request where it lies (since S2Q-1g its read of the message, resumed at the Request). For a link S2Q-1's
+reader lent it by one out-of-line body, `drive::lend_left_request`: the frame's
 head read again at the unit, one record read by the Request's reader (`pull::lend_request`) and
 handed by the sink's hand of a Request (`DirectSink::request`). The walk goes on after it, in the
 same `Frame` once the host takes another record, or at the next transport message. The stop does
@@ -338,6 +338,30 @@ Left after S2Q-1f, for the steps after it: in the library `walk_lending_requests
 member's Requests (`lend_member_records`, `lend_member_request`: 950 less the group step's 482) and the
 readers of a JOIN (789); in nostd about 700 B, most of it the lend of a Request out of the walk.
 `read_request` (+1,085) is `ChainAdmission::judged`'s closure (-1,096) moved.
+
+At S2Q-1f (`4b679b67ca7`), against `cd00a9bd7de` **M**, static RAM +0 in each image: nostd +784,
+pdef +1,568, api +1,440, ship +1,656 of flash; the library with every feature on +2,608 of
+`.text`, session 2's peak 9,608. A query costs that library 15 more instructions, a receive 2 to 3
+more, a declaration 8 fewer.
+
+What is left is most of all the lend of a Request beside the walk. Three loops do one thing, walk to
+a Request, lend it, walk on: `walk_units` over a datagram, with a body for each receive that reads
+the `Frame`'s head again and builds the walk again to lend the one record (`lend_left_request`,
+`lend_member_request`); `walk_lending_requests` over a payload; and `walk_lent_into` for a sink that
+hands none apart. A datagram kept in the middle of a `Frame` is already read on from a record by the
+receive's own read, resumed there: head read again, not admitted again, the walk built once more. So
+the resumed read can lend the Request itself. S2Q-1g makes it do so by one turn of a walk
+(`driver_loop::walk_turn`), which `walk_lending_requests` repeats. By body, with its target:
+
+| body | S2Q-1f | target |
+| S2Q-1g | the read of a message resumed at a Request handed apart lends it, one turn of a walk (`walk_turn`) for the read of a link's `Frame`, of a member's and of a whole payload; the walk of a datagram asks the host of it | `lend_left_request`, `lend_member_request`, `UnitReader` with its two readers, the loop of `walk_lending_requests` beside theirs | nostd -400 to -250 **E**; pdef -900 to -500 **E**; the library with every feature on -1,400 to -800 **E**; stack about -200 **E** |
+|---|---:|---:|
+| `lend_member_request`: library, pdef, api, ship | 395, 466, 470, 441 | 0, gone |
+| `lend_left_request`: nostd, pdef | 210, 234 | 0, gone |
+| library: `lend_member_records`, a body of its own for its second caller | 555 | in its one caller, about 150 over the group step's |
+| `walk_lending_requests`: nostd, pdef, library | 458, 470, 618 | about 250, 250, 350 |
+| the link's receive, which lends in its place | | about +70 |
+| the Request's lend at a unit (`UnitReader`, `LinkUnits`, `KeptUnits`, `MemberLend`'s Request) | | gone |
 
 ### 4.1 The chains that bound session 2 after S2Q-1
 
