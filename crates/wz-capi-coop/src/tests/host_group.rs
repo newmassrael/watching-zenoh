@@ -898,7 +898,7 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
             &wz_capi_port::GetOrder::plain(
                 keyexpr,
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&opts.ask()),
+                wz_capi_port::GetOf::Query(opts.ask()),
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {

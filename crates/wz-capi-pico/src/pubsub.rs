@@ -5313,7 +5313,7 @@ unsafe fn send_on_session<'a>(
         }
     }
     // SAFETY: the caller's: a live loan.
-    let wire = unsafe { wire_key_of(keyexpr, engine) };
+    let wire = unsafe { wire_key_of(&*keyexpr, engine) };
     // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
     if opts.kind == SampleKind::Put {
@@ -7088,7 +7088,7 @@ mod tests {
                 record.row_address(),
                 "slot 2 names the declaration's row, with no mark of a view's"
             );
-            let wire = crate::keyexpr::wire_key_of(lent, shared);
+            let wire = crate::keyexpr::wire_key_of(&*lent, shared);
             assert_eq!(
                 wire.mapping_id, mapping,
                 "named on the wire by the declaration"
@@ -7202,7 +7202,7 @@ mod tests {
             );
             let at = (*lent)._handle;
             let facts = at.expect("the loan names the declaration's row").as_ref();
-            let wire = crate::keyexpr::wire_key_of(lent, shared);
+            let wire = crate::keyexpr::wire_key_of(&*lent, shared);
             assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
             assert_eq!(
                 wire.names_in(key),

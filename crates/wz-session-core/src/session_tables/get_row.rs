@@ -238,17 +238,6 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         Self { answerer, ..self }
     }
 
-    /// The row as a get whose replies' stacks `arrival` completes as each is admitted.
-    #[cfg(feature = "pubsub-ts-stack")]
-    pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
-        Self { arrival, ..self }
-    }
-
-    /// The row as a get asked for `owner`, which an end of that owner's gets picks it by.
-    pub fn asked_for(self, owner: Option<GetsOwner>) -> Self {
-        Self { owner, ..self }
-    }
-
     /// Whom the get was asked for; `None` for a get of no owner.
     pub fn owner(&self) -> Option<GetsOwner> {
         self.owner

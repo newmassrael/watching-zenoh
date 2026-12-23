@@ -9981,7 +9981,7 @@ mod matching_aggregate_tests {
                     "wz/get/port",
                     &WireKey::literal(),
                     wz_capi_port::GetOf::Query(
-                        &QueryOptions::get()
+                        QueryOptions::get()
                             .with_allowed_destination(wz_session_core::locality::Locality::Remote)
                             .ask(),
                     ),
@@ -10044,7 +10044,7 @@ mod matching_aggregate_tests {
             .with_allowed_destination(wz_session_core::locality::Locality::Remote);
         let query = opts.ask();
         let wire = WireKey::literal();
-        let on_every = GetOrder::plain("wz/get/a", &wire, GetOf::Query(&query));
+        let on_every = GetOrder::plain("wz/get/a", &wire, GetOf::Query(query));
         assert_eq!(ask(&on_every), Ok(0), "CONTROL: a query of every link");
         assert_eq!(dropped.load(Ordering::SeqCst), 1, "a get over at once");
         let on_set = GetOrder {
@@ -14852,7 +14852,7 @@ mod sink_release_tests {
             &wz_capi_port::GetOrder::plain(
                 "wz/inside/qbl",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&opts.ask()),
+                wz_capi_port::GetOf::Query(opts.ask()),
             ),
             None,
             wz_capi_port::ReplyCallback::shared(|_| {}),

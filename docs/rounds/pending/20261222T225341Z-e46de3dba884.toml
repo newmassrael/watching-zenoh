@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+GET S1 holds a get's query in its order, with one door per kind, and reads a get door's query with no panic path. That takes get op instructions down by 53. The host-bench stage table names the get door in its entry stage. This is a structural replacement step. Its images: nostd -16, pdef +880, api +1,760, ship +1,736, RAM +0. The GET-S1 row records them, and the verdict is GET-S4's completion condition: get op at or below pico.
+'''
+changes = '''
+- crates/wz-capi-port and wz-capi-pico: get query held in order, one door a kind, no panic path
+- scripts/host-bench/op_stages.tsv: entry stage rule for the get door
+- deploy/size-steps/register/GET*.toml and docs
+'''
+verification = '''
+- wz-capi-coop --all-features --lib: only the 8 known failures
+- op_stages selftest: 107/107
+- forms: the first 30 forms compile, and the remaining 43 are filed for after the landing
+- size-verdict: nostd -16, pdef +880, api +1,760, ship +1,736, RAM +0 (structural step)
+'''
+carry = '''
+GET-S4 (the set of faces that are up, kept per link change) follows; completion is get op at or below pico.
+'''
