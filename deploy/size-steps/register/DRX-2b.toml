@@ -1,4 +1,4 @@
-title = "a Declare is handed by its kind once: no TokenRoom for a key's record"
+title = "a Declare is handed by its kind once: a TokenRoom for a token's record alone"
 design = "docs/size/steps/decl-receive.md"
 section = "6"
 status = "not-started"
@@ -6,6 +6,7 @@ families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-2"]
-# Judged on instructions: stage C of a key's record from 181 to 80 in undecl/pub (E, 101, note 5.1).
+# Judged on instructions: stage C from 181 to 80 a record, of a key or of an entity (E, 101, note
+# 5.1): one record in decl/pub and undecl/pub, two in the other three cases.
 # Starts once rxs-4a-1223 has landed, which changes DirectSink::declare.
-deletes = ["the TokenRoom of a key's record", "DeclKind::named_by read a second time for one Declare"]
+deletes = ["the TokenRoom of a record that is no token", "DeclKind::named_by read a second time for one Declare"]
