@@ -72,6 +72,7 @@ use wz_session_core::inbound::InboundFrame;
 use wz_session_core::passive::{Direction, PassiveFrame};
 
 use crate::link::{FlowEnd, FlowKey};
+use crate::list_moves::ListMoves;
 
 /// How a node came to be known.
 ///
@@ -934,6 +935,31 @@ impl NodeCensus {
         }
     }
 
+    /// Name the lists this census names by where `moves` says they stand now.
+    /// The facts per list ([`Self::take_the_lists_facts`]) are not renamed: a
+    /// census that is kept holds none.
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            anchors: _,
+            list,
+            nodes,
+            links,
+            ends: _,
+            unattributed_bytes: _,
+            words: _,
+            interfaces: _,
+            interface_names: _,
+            round_trips_ns: _,
+        } = self;
+        *list = moves.list(*list);
+        for node in nodes {
+            node.space = moves.anchor_space(node.space);
+        }
+        for link in links {
+            link.list = moves.list(link.list);
+        }
+    }
+
     fn intern(
         &mut self,
         zid: &[u8],
@@ -1341,6 +1367,14 @@ impl ListPart {
         }
     }
 
+    /// This part, its list standing at `list` now: `moves` says so of every
+    /// list, and what the part keeps by the old place it names by the new one.
+    fn relisted(mut self, list: usize, moves: &ListMoves) -> Self {
+        self.list = list;
+        self.census.relist(moves);
+        self
+    }
+
     /// Fold the list's messages from `start` on.
     fn take(&mut self, frames: crate::messages::Messages<'_>, start: usize) {
         self.headed = frames.heads_from(0).next().is_some();
@@ -1380,8 +1414,8 @@ struct NodeSaved {
 /// joined at every call, so the bytes a direction carried before its handshake
 /// are credited to the node it names, and a node a late handshake names on an
 /// earlier list is numbered before the nodes later lists named, without folding
-/// a message again. A list whose place among the lists moved is folded again on
-/// its own.
+/// a message again. A list whose place among the lists moved goes on at its new
+/// one.
 ///
 /// Each datagram flow's scouting list is folded once, as it grows, into what it
 /// named, and that is applied to a copy of the census at every call: a node first
@@ -1574,20 +1608,26 @@ impl NodeMemory {
                 return false;
             }
         }
+        let moves = ListMoves::of(&continues, saved.lists.len());
         let mut parts = Vec::with_capacity(current.len());
         let mut lists = Vec::with_capacity(current.len());
         for (list, (flow, origin, frames)) in current.iter().enumerate() {
-            // A part goes on only at the place it was folded at: its anchors'
-            // space and its link are named by that place.
+            let fresh = ListPart::new(*flow, list);
             let (start, mut part) = match continues[list] {
-                Some(at) if at == list => {
+                Some(at) => {
                     let first = frames.produced() - frames.len() as u64;
+                    let part = core::mem::replace(&mut saved.parts[at], fresh);
                     (
                         (saved.lists[at].produced.max(first) - first) as usize,
-                        core::mem::replace(&mut saved.parts[at], ListPart::new(*flow, list)),
+                        // Its anchors' space and its link are named by its place.
+                        if at == list {
+                            part
+                        } else {
+                            part.relisted(list, &moves)
+                        },
                     )
                 }
-                _ => (0, ListPart::new(*flow, list)),
+                None => (0, fresh),
             };
             if start < frames.len() {
                 part.take(*frames, start);
@@ -1787,16 +1827,49 @@ impl SessionGrouping {
             .resolved_against(&self.named)
     }
 
-    /// Whether the facts a fold that reads `moving` judged by are the same, or
-    /// only grew, under `later`: each list's word as `self` held them begins
-    /// `later`'s.
+    /// Whether the facts of the grouping a fold that reads `moving` judged by are
+    /// the same under `later`: each list `self` held a word of has it still,
+    /// wherever `lists` says it stands now. The place of a list is not the
+    /// grouping's (`crate::Dissection::goes_on_since` asks it).
     ///
     /// The interfaces are not among them: a packet's interface is fixed when
     /// the packet is read, and the description that names it comes before the
     /// first packet that names it, so an `iface` term's answer about a row
     /// already judged does not move.
-    fn moving_facts_hold(&self, later: &Self, moving: crate::filter::MovingFacts) -> bool {
-        !moving.word || later.words.starts_with(&self.words)
+    fn moving_facts_hold(
+        &self,
+        later: &Self,
+        lists: &ListMoves,
+        moving: crate::filter::MovingFacts,
+    ) -> bool {
+        let words_hold = || {
+            self.words
+                .iter()
+                .enumerate()
+                .all(|(list, word)| later.words.get(lists.list(list)) == Some(word))
+        };
+        !moving.word || words_hold()
+    }
+
+    /// Whether the lists `self` attributed have under `later` the owners and the
+    /// zids they had, and what became of both names: the lists as `lists` says
+    /// they moved, and the sides' tokens, which are handed out in the order of
+    /// the lists and so turn when a session is named before another. `None` when
+    /// an owner or a zid is another one, not another name of the same.
+    fn renamed_to(&self, later: &Self, lists: ListMoves) -> Option<ListMoves> {
+        let zids_hold = self
+            .zids_by_list
+            .iter()
+            .all(|(list, zids)| later.zids(lists.list(*list)) == Some(zids));
+        if !zids_hold {
+            return None;
+        }
+        let mut renamed = alloc::vec::Vec::with_capacity(2 * self.by_list.len());
+        for (list, was) in &self.by_list {
+            let now = later.by_list.get(&lists.list(*list))?;
+            renamed.extend(was.iter().copied().zip(now.iter().copied()));
+        }
+        lists.with_sessions(renamed)
     }
 
     /// Whether a fold made under `self` may be CONTINUED under `later`: the
@@ -1804,13 +1877,14 @@ impl SessionGrouping {
     /// moved.
     ///
     /// Everything the grouping derives from the census (the owners, the zids,
-    /// the named nodes, the session count) must be exactly as it was. The words
+    /// the named nodes, the session count) must be exactly as it was, but for the
+    /// names `lists` and the order of the lists give them: the answer is what a
+    /// kept state renames by, and `None` when it cannot be continued. The words
     /// are different in kind, and count only for a fold whose selector reads
-    /// them (`moving.word`): a capture that only appended a list has a longer
-    /// list of them, and the lists the fold had taken have the words they had.
-    /// So `later`'s words must begin with `self`'s, and a flow whose word MOVED
-    /// (its first Init arrived) is a change, because a selector that reads
-    /// `zenoh` judged the earlier messages of that flow by the old word.
+    /// them (`moving.word`): a capture that gained a list has one more of them,
+    /// and the lists the fold had taken have the words they had. A flow whose
+    /// word MOVED (its first Init arrived) is a change, because a selector that
+    /// reads `zenoh` judged the earlier messages of that flow by the old word.
     /// Ordinary equality would restart every fold each time a flow appeared, and
     /// again when its first Init did, for a selector that never asked. The
     /// interfaces only grow with the packets, and the rows already judged keep
@@ -1819,7 +1893,12 @@ impl SessionGrouping {
     ///
     /// Destructured, so a field this type gains is a compile error here until
     /// someone decides which of the two kinds it is.
-    pub(crate) fn continues_as(&self, later: &Self, moving: crate::filter::MovingFacts) -> bool {
+    pub(crate) fn continues_as(
+        &self,
+        later: &Self,
+        lists: ListMoves,
+        moving: crate::filter::MovingFacts,
+    ) -> Option<ListMoves> {
         let Self {
             by_list,
             zids_by_list,
@@ -1830,26 +1909,39 @@ impl SessionGrouping {
             round_trips_ns: _,
             sessions,
         } = self;
-        by_list == &later.by_list
-            && zids_by_list == &later.zids_by_list
+        // As many attributed lists as before, and every one of them among the
+        // later: the same lists.
+        let same = by_list.len() == later.by_list.len()
+            && zids_by_list.len() == later.zids_by_list.len()
             && named == &later.named
             && sessions == &later.sessions
-            && self.moving_facts_hold(later, moving)
+            && self.moving_facts_hold(later, &lists, moving);
+        if !same {
+            return None;
+        }
+        self.renamed_to(later, lists)
     }
 
     /// Whether a reader that judged messages under `self` may go on under
-    /// `later`: nothing it judged by moved ([`Self::continues_as`]), or, for one
+    /// `later`, its lists standing where `lists` says, and what it renames what it
+    /// keeps by: nothing it judged by moved ([`Self::continues_as`]), or, for one
     /// that `regroups`, a session was given to lists it took no network message
     /// of ([`Self::regroups_as`]). The one question every memory kept between
-    /// calls asks of the grouping.
+    /// calls asks of the grouping ([`crate::Dissection::goes_on_since`]).
     pub(crate) fn goes_on_as(
         &self,
         later: &Self,
+        lists: ListMoves,
         moving: crate::filter::MovingFacts,
         regroups: bool,
         quiet: impl Fn(usize) -> bool,
-    ) -> bool {
-        self.continues_as(later, moving) || (regroups && self.regroups_as(later, moving, quiet))
+    ) -> Option<ListMoves> {
+        if regroups {
+            // What this asks holds wherever `continues_as` does.
+            self.regroups_as(later, lists, moving, quiet)
+        } else {
+            self.continues_as(later, lists, moving)
+        }
     }
 
     /// Whether a fold made under `self` may go on under `later` though the two
@@ -1867,17 +1959,19 @@ impl SessionGrouping {
     /// does carry, are judged by nothing else of the grouping that moves
     /// (`Term::reads_of_the_census`). Nor is the session count, which no
     /// fold reads. The words count as for [`Self::continues_as`]. A list whose
-    /// owners moved (a link named before the links of earlier lists renumbers
-    /// theirs) is a change, and the fold begins again.
+    /// owners are numbered again (a session named on a list in front of it takes
+    /// the numbers its own had) keeps them under their new numbers; one whose
+    /// owners are others is a change, and the fold begins again.
     fn regroups_as(
         &self,
         later: &Self,
+        lists: ListMoves,
         moving: crate::filter::MovingFacts,
         quiet: impl Fn(usize) -> bool,
-    ) -> bool {
+    ) -> Option<ListMoves> {
         let Self {
             by_list,
-            zids_by_list,
+            zids_by_list: _,
             named: _,
             words: _,
             interfaces: _,
@@ -1885,18 +1979,18 @@ impl SessionGrouping {
             round_trips_ns: _,
             sessions: _,
         } = self;
-        by_list
-            .iter()
-            .all(|(list, owners)| later.by_list.get(list) == Some(owners))
-            && zids_by_list
-                .iter()
-                .all(|(list, zids)| later.zids_by_list.get(list) == Some(zids))
-            && later
-                .by_list
-                .keys()
-                .filter(|list| !by_list.contains_key(list))
-                .all(|list| quiet(*list))
-            && self.moving_facts_hold(later, moving)
+        let attributed: alloc::collections::BTreeSet<usize> =
+            by_list.keys().map(|list| lists.list(*list)).collect();
+        let goes_on = later
+            .by_list
+            .keys()
+            .filter(|list| !attributed.contains(list))
+            .all(|list| quiet(*list))
+            && self.moving_facts_hold(later, &lists, moving);
+        if !goes_on {
+            return None;
+        }
+        self.renamed_to(later, lists)
     }
 
     /// Every zid the capture names, in the order its node census first met

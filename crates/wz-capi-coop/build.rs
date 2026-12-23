@@ -226,6 +226,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_fans_out)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_up_wires)");
+    println!("cargo:rustc-check-cfg=cfg(wz_walks_reach)");
     println!("cargo:rustc-check-cfg=cfg(wz_reaches)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_face_sets)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_sets)");
@@ -643,6 +644,20 @@ fn main() {
         || set("CARGO_FEATURE_TRANSPORT_STATS");
     if walks_up_wires {
         println!("cargo:rustc-cfg=wz_walks_up_wires");
+    }
+    // A walk of the wires of the faces a reach takes (`EngineState::up_wires_on`): the walk of every
+    // face up, a get asked under the take that decides it, and a put sent under one send place, on
+    // the dial role's one face, under its promises or to the nodes of a set. A write or a get whose
+    // legs go out past its take reads its faces from the kept set (`Session::faces_reached`).
+    let asks_in_take = queries && !request_after_take;
+    let puts_on_wires = pushes
+        && (set("CARGO_FEATURE_PUBLISH_TARGETS")
+            || !(face_places || send_lock)
+            || (!face_places
+                && set("CARGO_FEATURE_LISTEN")
+                && (set("CARGO_FEATURE_ATOMIC_TX") || set("CARGO_FEATURE_ADMISSION_RETRY"))));
+    if walks_up_wires || asks_in_take || puts_on_wires {
+        println!("cargo:rustc-cfg=wz_walks_reach");
     }
     // What a write or a get reaches of the faces and groups (`filter_scope::Reach`): a put's, a
     // get's, a filter's row's, a group's, a reach addressed to nodes, a put retried on admission,

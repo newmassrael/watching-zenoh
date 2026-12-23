@@ -3423,3 +3423,98 @@ fn a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables() {
         );
     });
 }
+
+/// A put or a delete its link's codec cannot encode, stamped by an id that names no clock, is handed to none of
+/// the session's own subscribers and answered as an encoding that failed: zenoh-pico's write fails
+/// it in the encoding and delivers locally only after a send that succeeded
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`). The CONTROLs are a
+/// put under a named clock, which the router receives, and the unnamed put for the session alone,
+/// which no link encodes and its subscriber is handed. Turned red by a put handed to the session's
+/// own subscribers before its links took it (`Session::put_on_links`).
+#[cfg(all(feature = "push", feature = "local-subscriber"))]
+#[test]
+fn a_put_its_link_cannot_encode_reaches_no_subscriber_of_the_session() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::sample::TimestampHint;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let config = sim.config();
+        let policy = super::delivering_locally(&config);
+        let engine = sim.open_under(config, policy);
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        engine
+            .declare_entity_on_wire(
+                "demo/own",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                    let heard = heard.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        let mut zid = [0_u8; 16];
+        zid[0] = 1;
+        let named = TimestampHint::new(7, &zid).expect("a sixteen-byte id");
+        let unnamed = TimestampHint::new(7, &[0_u8; 16]).expect("a sixteen-byte id");
+        let put = |stamp: &TimestampHint, to: Locality| {
+            engine.publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_timestamp(stamp.clone())
+                    .with_locality(to),
+            )
+        };
+        assert!(
+            put(&named, Locality::Remote).is_ok(),
+            "CONTROL: seed {seed:#x}: a put under a named clock"
+        );
+        sim.steps_until(&engine, 0, "the router to receive the named put", || {
+            router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/own"))
+        });
+        assert_eq!(
+            put(&unnamed, Locality::SessionLocal),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the unnamed put for the session alone"
+        );
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: handed to it");
+        assert_eq!(
+            put(&unnamed, Locality::Any),
+            Err(FanoutError::ExceedsCapacity),
+            "seed {seed:#x}: refused as an encoding that failed"
+        );
+        assert_eq!(
+            engine.publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                b"",
+                &PublishOptions::del()
+                    .with_timestamp(unnamed.clone())
+                    .with_locality(Locality::Any),
+            ),
+            Err(FanoutError::ExceedsCapacity),
+            "seed {seed:#x}: a delete as a put"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            1,
+            "seed {seed:#x}: handed to no subscriber of the session"
+        );
+        assert_eq!(
+            router.seen(|s| s
+                .samples
+                .iter()
+                .filter(|(key, _)| key == "demo/own")
+                .count()),
+            1,
+            "seed {seed:#x}: only the named put reached the router"
+        );
+    });
+}

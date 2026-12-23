@@ -769,6 +769,20 @@ pub fn wait_ms(timeout_us: u64) -> u32 {
     u32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(u32::MAX)
 }
 
+/// What an entry holds to read, as its stack tells it without a wait ([`LinkWaits::holds`]). An
+/// entry its stack has no word on is no entry that holds something: read so, a session over the
+/// system's sockets would turn each row and make each receive call at every step.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkHolds {
+    /// Nothing to read.
+    Nothing,
+    /// Something to read, which the next read of the link takes.
+    Something,
+    /// The stack keeps no word of it: only a wait finds out.
+    Untold,
+}
+
 /// The waits of one stack's links, made by a thread that does not drive them and with nothing of
 /// the session held: one value for the stack, taken once when the session opens
 /// ([`SessionLinks::waits`]), that waits on the handles its links name ([`WaitOn`]) and holds
@@ -876,6 +890,21 @@ pub trait LinkWaits: Send + Sync {
     fn any_ready(&self, on: &[LinkWait]) -> bool {
         let _ = on;
         true
+    }
+
+    /// Whether this stack ever tells what an entry holds ([`Self::holds`]): a session over one
+    /// that never does leaves the asking out of its build. The provided form never does.
+    const TELLS: bool = false;
+
+    /// What `on`, a link, a port or an opening of this stack's, holds to read now, told with no
+    /// lock, no call of the system's and no wake kept. What came to it before the look is seen by
+    /// it, and stays to be seen until a read left `on` with nothing, so a session that looks at
+    /// every step misses nothing that comes between two looks. [`LinkHolds::Untold`] for an entry
+    /// the stack has no word of its own on, which only a wait finds out; the provided form's
+    /// answer, and one a stack gives an entry for as long as it stands.
+    fn holds(&self, on: WaitOn) -> LinkHolds {
+        let _ = on;
+        LinkHolds::Untold
     }
 
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
@@ -3857,15 +3886,6 @@ pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::l
             Ok((made, ())) => made.map(Ok),
             Err(why) => Some(Err(why)),
         }
-    }
-
-    /// Whether the dial's answer is handed in between the session's steps, on the thread that
-    /// steps it (a program's transport bound to its drive thread): the step after the answer is
-    /// the first that can read it, so each step asks the dial, as it asks a port whose open is
-    /// under way. `false`, the default, for a dial the stack gives no word of, which is asked
-    /// at the pace of a dial under way (`faces::DIAL_LOOK_MS`).
-    fn answered_between_steps(&self) -> bool {
-        false
     }
 
     /// What a wait names the dial's answer by: an entry whose room comes once the stack answers

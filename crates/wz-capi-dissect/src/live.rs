@@ -1352,11 +1352,10 @@ impl LiveDissection {
     /// The planes are kept between calls, so a census drawn again folds the
     /// messages that arrived, whether or not a ceiling trimmed a list since. They
     /// begin again, over what is held, only where a fold cannot go on at all (a
-    /// flow that appeared among the stream flows or left the table, a handshake
-    /// that changes who owns a message already folded (one that arrives after
-    /// traffic of its flow, or on a list before lists already given a session;
-    /// the handshake of a session that opens after the others changes nothing
-    /// folded and the planes go on), a message that sorts before one
+    /// flow that left the table, a handshake that changes who owns a message
+    /// already folded (one that arrives after traffic of its flow; the
+    /// handshake that opens a session changes nothing folded and the planes go
+    /// on, wherever its flow stands among the others), a message that sorts before one
     /// already folded, a stopped call, a selector whose memory was given up to
     /// make room for another, which with the default of one memory
     /// ([`Self::set_selector_memories`]) is every change of selector) and where
