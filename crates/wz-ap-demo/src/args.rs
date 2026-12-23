@@ -1210,7 +1210,7 @@ pub(crate) fn expand_stock_zenoh_config_for_build(
                 .map(|ep| vec![String::from(ep)])
                 .unwrap_or_default()
         } else {
-            cfg.listen.clone()
+            cfg.listen.to_vec()
         };
         // The two BINDING modes take the same shape -- bind the whole listen
         // list, dial the whole connect list -- so they are one arm with the flag
