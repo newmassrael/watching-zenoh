@@ -1,6 +1,5 @@
 seq = 3556
 id = "5f2939d812d5"
-order = 3558
 
 [submit]
 commit = "044c4dc02d97bbc97d8be98a135693d81d670c5c"
@@ -8,3 +7,7 @@ base = "4b5e47a87400b5fd30170c1554602be82d14ef61"
 machine = "mf977c53d872e"
 at = 1798057331
 after = [3552]
+
+[cancel]
+by = "mf977c53d872e"
+at = 1798063444
