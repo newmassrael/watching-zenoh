@@ -1620,10 +1620,12 @@
 
 # The engine's sessions on two threads under the model checker, in the simulated world
 # (`model`) and over a group the program supplies (`group`, `app-transport`): the tests of the
-# modules named `searches`.
+# modules named `searches`, those of the faces a connectivity plane reads among them
+# (`connectivity`).
 "wz-capi-coop:searches:::ef0eca03" = "wz-capi-coop|hook|searches::|"
 "wz-capi-coop:searches:::ef0eca03 advanced" = ""
 "wz-capi-coop:searches:::ef0eca03 app-transport" = ""
+"wz-capi-coop:searches:::ef0eca03 connectivity" = ""
 "wz-capi-coop:searches:::ef0eca03 group" = ""
 "wz-capi-coop:searches:::ef0eca03 listen" = ""
 "wz-capi-coop:searches:::ef0eca03 liveliness" = ""
