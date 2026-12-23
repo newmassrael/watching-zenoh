@@ -1089,8 +1089,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_told_at_once)]
         if let Some(gone) = &gone {
-            // The row went: a retraction a link refuses is told by none.
-            at_once::tell(self, row, links, gone, legs);
+            // The row went: a retraction a link refuses is told by none, and one a client's one
+            // link did not take answers the undeclaration as zenoh-pico's whose send failed.
+            legs.unsent |= at_once::tell(self, row, links, gone, legs);
         }
         #[cfg(not(any(feature = "group", wz_told_at_once)))]
         let _ = (&gone, links, &legs);
@@ -1571,7 +1572,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// Whether a declaration some destination `refused` failed whole in a session that is `whatami`:
+/// Whether a change some destination `refused` failed whole in a session that is `whatami`:
 /// only in a client's, whose one link is every destination it has, as zenoh-pico's client takes
 /// back what it registered and answers the program with the refusal of its one transport
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);`). A
@@ -2818,6 +2819,9 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// (`at_once::resynced`).
     #[cfg(all(wz_told_at_once, not(wz_in_place)))]
     seated: bool,
+    /// Whether a link refused a retraction the operation told (`Replays::retract`).
+    #[cfg(wz_told_at_once)]
+    unsent: bool,
 }
 
 impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
@@ -2846,6 +2850,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             spent: super::FacesSpent::NONE,
             #[cfg(all(wz_told_at_once, not(wz_in_place)))]
             seated: false,
+            #[cfg(wz_told_at_once)]
+            unsent: false,
         }
     }
 
@@ -2888,6 +2894,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             spent: super::FacesSpent::NONE,
             #[cfg(all(wz_told_at_once, not(wz_in_place)))]
             seated: false,
+            #[cfg(wz_told_at_once)]
+            unsent: false,
         }
     }
 
@@ -2902,6 +2910,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(not(wz_dial_alone))]
             tells: true,
+            #[cfg(wz_told_at_once)]
+            unsent: false,
         }
     }
 
@@ -3032,6 +3042,20 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     pub(super) fn whole(&self) -> Option<DeclaredRow> {
         self.whole
+    }
+
+    /// Whether a retraction the operation told was taken by no link of a session that is
+    /// `whatami`, a client's, whose undeclaration answers so (`Replays::retract`).
+    #[cfg(wz_told_at_once)]
+    pub(super) fn retraction_unsent(&self, whatami: WhatAmI) -> bool {
+        fails_whole(self.unsent, whatami)
+    }
+
+    /// Never where a face is owed what it was not told: its writer tells the retraction once the
+    /// link has room, and a link that ends is told what stands over the next.
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn retraction_unsent(&self, _whatami: WhatAmI) -> bool {
+        false
     }
 
     /// How the faces are written what they are owed through these legs, each change asked for room

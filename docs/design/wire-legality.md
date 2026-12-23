@@ -92,7 +92,7 @@ face's hat.
 | DeclareFinal | R->R | debug-abort | `zenoh/src/net/routing/hat/router/interests.rs` @ `fn route_declare_final(` |
 | DeclareFinal of interest 0 (initial) | R->P | debug-abort, then `bug!` | `zenoh/src/net/routing/hat/peer/interests.rs` @ `bug!("Unknown initial interest");` |
 | DeclareFinal | P->C, R->C, P->P, R->P (id not 0) | legal | |
-| DeclareToken naming an interest | C->R, C->P, P->R | dropped | `zenoh/src/net/routing/dispatcher/token.rs` @ `(illegal)` |
+| DeclareToken naming an interest | C->R, C->P, P->R | dropped | `zenoh/src/net/routing/dispatcher/token.rs` @ `if interest_id.is_some() && self.state.region.bound().is_south() {` |
 | any declaration or data with a node id other than 0 | every pair but R->R | debug-abort | `zenoh/src/net/routing/hat/peer/mod.rs` @ `fn remote_node_id_to_zid(`, and the client and broker hats' |
 | DeclareKeyExpr, DeclareSubscriber, DeclareQueryable, DeclareToken, their Undeclares | any | legal | no direction check |
 
@@ -128,7 +128,8 @@ A node's own Interest goes only where the table makes it legal and useful:
   (`zenoh/src/net/routing/hat/peer/interests.rs` @ `pub(super) fn repropagate_interests(`).
 - A client asks its one north face.
 - The broker hat never propagates an Interest
-  (`zenoh/src/net/routing/hat/broker/mod.rs` @ `fn repropagate_interests(`).
+  (`zenoh/src/net/routing/hat/broker/mod.rs` @
+  `// 1. The broker hat is never the north hat, thus there are no interests to re-propagate`).
 - A router answers every Interest from its own tables and asks nobody
   (`zenoh/src/net/routing/hat/router/interests.rs` @ `fn route_interest(`).
 

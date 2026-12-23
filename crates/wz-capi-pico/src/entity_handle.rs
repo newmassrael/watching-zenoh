@@ -199,11 +199,14 @@ pub(crate) fn undeclare_code(
 
 /// The code an undeclaration answers for what it found, zenoh-pico's: an entity a close had ended
 /// is `Z_ERR_SESSION_CLOSED`, as its undeclaration answers on a session no longer open
-/// (`vendor/zenoh-pico/src/net/primitives.c` @ `return _Z_ERR_SESSION_CLOSED;`), and one the
-/// session holds no row of is `Z_ERR_ENTITY_UNKNOWN`.
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `return _Z_ERR_SESSION_CLOSED;`), one the
+/// session holds no row of is `Z_ERR_ENTITY_UNKNOWN`, and one ended whose retraction its link did
+/// not take is `Z_ERR_TRANSPORT_TX_FAILED`, as its undeclaration answers a send that failed
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
 pub(crate) fn retraction_code(found: wz_capi_port::Retraction) -> crate::result::ZResult {
     match found {
         wz_capi_port::Retraction::Retracted => crate::result::Z_OK,
+        wz_capi_port::Retraction::Unsent => crate::result::Z_ERR_TRANSPORT_TX_FAILED,
         wz_capi_port::Retraction::Closed => crate::result::Z_ERR_SESSION_CLOSED,
         wz_capi_port::Retraction::Unknown => crate::result::Z_ERR_ENTITY_UNKNOWN,
     }
@@ -225,6 +228,7 @@ mod tests {
         use wz_capi_port::Retraction;
         for found in [
             Retraction::Retracted,
+            Retraction::Unsent,
             Retraction::Closed,
             Retraction::Unknown,
         ] {
@@ -257,11 +261,15 @@ mod tests {
     }
 
     /// Each finding of an undeclaration answers its own code, a closed session's apart from an
-    /// unknown entity's.
+    /// unknown entity's, and a retraction its link did not take as zenoh-pico's send that failed.
     #[test]
     fn an_undeclaration_answers_the_code_of_what_it_found() {
         use wz_capi_port::Retraction;
         assert_eq!(retraction_code(Retraction::Retracted), crate::result::Z_OK);
+        assert_eq!(
+            retraction_code(Retraction::Unsent),
+            crate::result::Z_ERR_TRANSPORT_TX_FAILED
+        );
         assert_eq!(
             retraction_code(Retraction::Closed),
             crate::result::Z_ERR_SESSION_CLOSED

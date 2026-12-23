@@ -677,7 +677,7 @@ impl Plan {
             return Err(Unplanned::Empty);
         }
         planned!(self.bytes());
-        self.table = match table_of(&mut self.classes) {
+        self.table = match table_of(&self.classes) {
             Some(table) => table,
             None => return Err(Unplanned::TooLarge),
         };
@@ -711,11 +711,7 @@ impl Plan {
     /// pools a build has, which [`Self::laid`] takes the slots of.
     const fn listed(objects: &Counts) -> Self {
         let mut plan = Self {
-            classes: [ChunkClass {
-                size: 0,
-                count: 0,
-                lead: 0,
-            }; POOLS],
+            classes: [ChunkClass { size: 0, count: 0 }; POOLS],
             payload_bytes: objects.payload_bytes,
             table: ChunkPlan::NONE,
         };
@@ -856,15 +852,15 @@ const fn mark_bytes(slots: usize) -> usize {
 /// (`ZEXT_OBJECT_POOL_KIND_*`): the configs' first, right past the head and the arena's control,
 /// so the one object an open writes in the pools shares their page; the rest in the order of their
 /// numbers.
-const LAID: [usize; POOLS] = {
-    let mut order = [Kind::Config as usize; POOLS];
-    let mut rest: &mut [usize] = &mut order;
+const LAID: [u8; POOLS] = {
+    let mut order = [Kind::Config as u8; POOLS];
+    let mut rest: &mut [u8] = &mut order;
     if let [_, tail @ ..] = rest {
         rest = tail;
     }
     let mut number = 0;
     while let [slot, tail @ ..] = rest {
-        if number == Kind::Config as usize {
+        if number == Kind::Config as u8 {
             number += 1;
         }
         *slot = number;
@@ -877,13 +873,13 @@ const LAID: [usize; POOLS] = {
 // The order names every pool once and the configs' first: a plan of it is made for pools of any
 // counts, so one of the build's is refused for its counts alone.
 const _: () = assert!(
-    LAID[0] == Kind::Config as usize
+    LAID[0] == Kind::Config as u8
         && ChunkPlan::of(
             &[ChunkClass {
                 size: SLOT_ALIGN,
                 count: 1,
-                lead: SLOT_ALIGN,
             }; POOLS],
+            &[SLOT_ALIGN; POOLS],
             &LAID
         )
         .is_some()
@@ -891,13 +887,14 @@ const _: () = assert!(
 
 /// The table `classes` lay in the order of [`LAID`], each pool's marks its lead
 /// ([`mark_bytes`]); `None` for classes no table is laid by.
-const fn table_of(classes: &mut [ChunkClass; POOLS]) -> Option<ChunkPlan<POOLS>> {
-    let mut rest: &mut [ChunkClass] = classes;
-    while let [class, tail @ ..] = rest {
-        class.lead = mark_bytes(class.count);
-        rest = tail;
+const fn table_of(classes: &[ChunkClass; POOLS]) -> Option<ChunkPlan<POOLS>> {
+    let mut leads = [0; POOLS];
+    let mut rows: (&mut [usize], &[ChunkClass]) = (&mut leads, classes);
+    while let ([lead, leads @ ..], [class, tail @ ..]) = rows {
+        *lead = mark_bytes(class.count);
+        rows = (leads, tail);
     }
-    ChunkPlan::of(classes, &LAID)
+    ChunkPlan::of(classes, &leads, &LAID)
 }
 
 /// The bytes of the control of a payload arena of `bytes` bytes, laid apart from its blocks, before
@@ -950,6 +947,15 @@ unsafe fn unmark(marks: NonNull<u8>, at: usize) -> bool {
         byte.write(was & !bit);
         was & bit != 0
     }
+}
+
+/// The first byte of the marks of `pool`'s slots in `table` ([`mark_bytes`]), laid just before
+/// them, the lead of its class; `None` past the pools or before they are laid.
+fn marks_in(table: &ChunkTable<POOLS>, pool: usize) -> Option<NonNull<u8>> {
+    let start = table.class_start(pool)?;
+    let bytes = mark_bytes(table.capacity(pool));
+    // SAFETY: the plan laid the pool's marks as its lead ([`table_of`]), inside the table.
+    Some(unsafe { start.sub(bytes) })
 }
 
 /// Where the memory of the pools came from, and so what giving them up does with it.
@@ -1170,13 +1176,9 @@ impl Pools {
         }
     }
 
-    /// The first byte of the marks of `pool`'s slots ([`mark_bytes`]), laid just before them, the
-    /// lead of its class in the table; `None` past the pools or before they are laid.
+    /// The first byte of the marks of `pool`'s slots ([`marks_in`]).
     fn marks_of(&self, pool: usize) -> Option<NonNull<u8>> {
-        let start = self.table.class_start(pool)?;
-        let bytes = mark_bytes(self.table.capacity(pool));
-        // SAFETY: the plan laid the pool's marks as its lead ([`table_of`]), inside the table.
-        Some(unsafe { start.sub(bytes) })
+        marks_in(&self.table, pool)
     }
 
     /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
@@ -1322,13 +1324,10 @@ impl Pools {
         }
         // A place of the pools that is no slot's start, or of a slot that is not out, is refused
         // and changes nothing; only a build that counts the slots in use reads the kind.
-        let given = self.table.chunk_at(place).filter(|&(pool, at)| {
+        let given = self.table.give_place(place, |table, pool, at| {
             // SAFETY: slot `at` of the pool these marks are of.
-            self.marks_of(pool)
-                .is_some_and(|marks| unsafe { unmark(marks, at) })
-                && self.table.give_in(pool, at)
+            marks_in(table, pool).is_some_and(|marks| unsafe { unmark(marks, at) })
         });
-        let given = given.map(|(pool, _)| pool);
         #[cfg(not(any(test, feature = "object-pool")))]
         let _ = given;
         #[cfg(any(test, feature = "object-pool"))]
@@ -3047,11 +3046,7 @@ mod tests {
             table: ChunkPlan::NONE,
         };
         for &(kind, slots, size) in kinds {
-            plan.classes[kind as usize] = ChunkClass {
-                size,
-                count: slots,
-                lead: 0,
-            };
+            plan.classes[kind as usize] = ChunkClass { size, count: slots };
         }
         with_table(plan)
     }
@@ -3059,7 +3054,7 @@ mod tests {
     /// `plan` with the table its classes lay, as checking it makes it, or a table of no chunk
     /// for classes no table is laid by, whatever else it holds.
     fn with_table(mut plan: Plan) -> Plan {
-        plan.table = table_of(&mut plan.classes).unwrap_or(ChunkPlan::NONE);
+        plan.table = table_of(&plan.classes).unwrap_or(ChunkPlan::NONE);
         plan
     }
 

@@ -488,8 +488,9 @@ recorded; a scaling cell of `N` cores from a host of fewer is skipped, never rea
 
 The cooperative router reads its faces on the pool of owners (decision 6), which is two
 owners wide (`READ_TEAM`) unless the program or `ZENOH_RUNTIME` names a width, up to 16
-(`crates/wz-capi-coop/src/engine/owners.rs`, `width`). The bench names none, so a scaling cell of any
-number of cores reads two owners: the pool, and not one engine thread, but not one owner a core. The fan-out to 16 and the scaling cells are the ones decision 6
+(`crates/wz-capi-coop/src/engine/owners.rs`, `width`). A scaling cell of `N`
+cores names `N` to either engine's router (`ENGINE_WIDTH_OF_ARM`, `scripts/host-bench/ap_matrix.py`), so it
+reads what each makes of `N` cores; every other cell reads each engine at its default of two. The fan-out to 16 and the scaling cells are the ones decision 6
 names as lost by construction on one engine thread; read on the pool, they decide whether the swap
 is T5's or waits for T8.
 

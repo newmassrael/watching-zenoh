@@ -556,6 +556,72 @@ fn bundle() -> Bundle {
     (actions, link)
 }
 
+/// Parameters written where the kernel lies before it is made (`SessionCore::params_place`) are
+/// the kernel's own: the kernel made around them holds them as one made of the same parameters as
+/// a value does, and seeds its first sequence number from them. Turned red by `init_core` zeroing
+/// the kernel or writing its parameters again after they were laid, or by
+/// `KernelParams::lay` of written parameters laying anything.
+#[test]
+fn a_kernel_made_around_its_written_parameters_holds_them_as_a_value() {
+    fn stated() -> SessionInitParams {
+        SessionInitParams {
+            initial_sn: 7,
+            batch_size: 512,
+            ..params()
+        }
+    }
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+    let sink = || -> Arc<dyn BoxedLinkDriver + Send + Sync> { Arc::new(CountingLink::default()) };
+    let mut kernel =
+        core::mem::MaybeUninit::<super::SessionCore<PlainRuntime, StillClock>>::uninit();
+    let mut half = core::mem::MaybeUninit::<super::LinkState<PlainRuntime>>::uninit();
+    // SAFETY: the kernel's place is this test's, holding nothing, and reached by nothing else.
+    let written = unsafe { super::SessionCore::params_place(kernel.as_mut_ptr()) }.write(stated());
+    let in_place = Actions::build_placed(
+        <PlainRuntime as SessionRuntime>::place_link(sink()),
+        written,
+        StillClock,
+        |halves| {
+            // SAFETY: both places are this test's and apart; the kernel holds its parameters
+            // alone, laid there, and each half is read out once, whole.
+            let (half, kernel) = unsafe {
+                halves.write(half.as_mut_ptr(), kernel.as_mut_ptr());
+                (half.assume_init_read(), kernel.assume_init_read())
+            };
+            Ok::<_, HeapRefused>((Actions::hold_link(half)?, Actions::hold_core(kernel)?))
+        },
+    )
+    .expect("the heap has room");
+    let of_a_value = Actions::build(sink(), stated(), StillClock).expect("the heap has room");
+    assert_eq!(
+        (
+            of_a_value.core.params.initial_sn,
+            of_a_value.core.params.batch_size
+        ),
+        (7, 512),
+        "CONTROL: a kernel made of the parameters as a value holds them"
+    );
+    assert_eq!(
+        (
+            in_place.core.params.initial_sn,
+            in_place.core.params.batch_size
+        ),
+        (7, 512),
+        "the parameters written in place are the kernel's"
+    );
+    let first = |actions: &Actions| {
+        actions
+            .core
+            .tx
+            .mint(crate::qos::Priority::DEFAULT, true, crate::sn::Sn::MAX)
+    };
+    assert_eq!(
+        (first(&in_place), first(&of_a_value)),
+        (7, 7),
+        "the kernel seeds its first sequence number from the parameters it was made around"
+    );
+}
+
 /// [`bundle`] of a session made in the namespace `myns`, its ingress hashing under fixed keys.
 #[cfg(all(
     feature = "routing-namespace",
@@ -11654,6 +11720,87 @@ mod unicast_transport {
             actions.end_cause(),
             LinkCause::new(LinkCauseKind::Timeout, 0)
         );
+    }
+
+    /// A session that sends its Close first keeps its link's end as closed here, whichever of its
+    /// closes sends it (the machine's Closing, the session's own ask, the take-down of a session
+    /// its node does not hold), and the peer's Close or
+    /// the link's end that follows does not read as the peer's; a cause told before the Close
+    /// keeps its place, and a handshake this end gives up keeps its own reading. Turned red by a
+    /// Close of this end left unnoted (`close_here`), a note made before the session was reached,
+    /// or one that writes over an earlier cause.
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
+    #[test]
+    fn a_session_that_closes_first_keeps_its_end_as_closed_here() {
+        use crate::close_reason::CloseReason;
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
+        use crate::transport_refusal::HandshakeLoss;
+
+        let here = LinkCause::new(LinkCauseKind::ClosedHere, 0);
+        let (actions, _link) = bundle();
+        let mut machine = engine(&actions, OPEN);
+        assert!(actions.is_established(), "CONTROL: the session stands");
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::UNSTATED,
+            "CONTROL: none told"
+        );
+        step_session(
+            &mut machine,
+            E::SessionClose,
+            &mut crate::driver_loop::Unread,
+        );
+        assert!(
+            machine.get_current_state() == S::Closing,
+            "CONTROL: the machine's Closing sent the Close"
+        );
+        assert_eq!(actions.end_cause(), here, "the machine's Closing");
+        step_session(&mut machine, E::PeerClose, &mut crate::driver_loop::Unread);
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::ClosedByPeer, 0));
+        assert_eq!(
+            actions.end_cause(),
+            here,
+            "the peer's answer reads as no close of its"
+        );
+        assert_ne!(actions.handshake_loss(), HandshakeLoss::ClosedByPeer);
+
+        let (actions, _link) = bundle();
+        let _machine = engine(&actions, OPEN);
+        actions.send_close_with_reason(CloseReason::Generic);
+        assert_eq!(actions.end_cause(), here, "the session's own ask");
+
+        #[cfg(feature = "transport-keepalive")]
+        {
+            let (actions, _link) = bundle();
+            let _machine = engine(&actions, OPEN);
+            actions.close_for_capacity();
+            assert_eq!(actions.end_cause(), here, "a take-down");
+        }
+
+        let (actions, _link) = bundle();
+        let mut machine = engine(&actions, OPEN);
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
+        step_session(
+            &mut machine,
+            E::SessionClose,
+            &mut crate::driver_loop::Unread,
+        );
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0),
+            "a cause told before the Close is kept"
+        );
+
+        let (actions, _link) = bundle();
+        let _machine = engine(&actions, DIALLED);
+        actions.send_close_with_reason(CloseReason::Generic);
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::UNSTATED,
+            "a handshake's Close is not its link's end"
+        );
+        assert_eq!(actions.handshake_loss(), HandshakeLoss::Unanswered);
     }
 
     /// Under the `reliable-gap-reconnect` that ends a link at every jump of its reliable channel,
