@@ -606,15 +606,13 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
 }
 
 impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
-    /// The records of `face`, read through `actions`, whose queries are answered under
-    /// `generation`: a new link's or a new join's, so nothing of its peer's naming is kept yet, nor
-    /// any answer owed it.
+    /// The records of `face`, read through `actions`: a new link's or a new join's, so nothing of
+    /// its peer's naming is kept yet, nor any answer owed it.
     #[inline(always)]
     pub(super) fn new(
         face: HeldFace,
         actions: A,
         #[cfg(feature = "queryable")] plane: PlacedRef<QueryPlane<Abi>>,
-        #[cfg(feature = "queryable")] generation: u64,
     ) -> Self {
         Self {
             face,
@@ -622,8 +620,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             abi: core::marker::PhantomData,
             #[cfg(feature = "queryable")]
             plane,
-            #[cfg(feature = "queryable")]
-            generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
             #[cfg(wz_pushes_apart)]
@@ -14278,7 +14274,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 as_rx,
                 |records| {
                     self.hand_of(
-                        #[cfg(wz_owes_answers)]
+                        #[cfg(any(feature = "queryable", wz_place_waits))]
                         face,
                         records,
                         #[cfg(feature = "query")]
