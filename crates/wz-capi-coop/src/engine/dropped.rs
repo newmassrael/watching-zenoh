@@ -82,7 +82,8 @@ pub(super) fn tell<
             let node = hexadecimal(zid(&peer), &mut nibbles);
             say(error, &format_args!("link to node {node}"), what, so_far);
         }
-        None => say(error, &"a link", what, so_far),
+        // The text formatted, not a `&str` lent: a reference to one is a constant holding an address.
+        None => say(error, &format_args!("a link"), what, so_far),
     }
 }
 

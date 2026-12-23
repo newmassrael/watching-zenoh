@@ -1721,7 +1721,9 @@ pub(crate) fn read_open<'cfg>(
         return Err(OpenRefused::KeySet(code));
     }
     if lacks_owned_address(cfg, &open, zid.is_some(), &policy) {
-        wz_session_core::diag_warn!("z_open: the open refuses this config: {}", NO_OWNED_ADDRESS);
+        // A local, since a `const` lent to the format is a constant holding an address.
+        let why = NO_OWNED_ADDRESS;
+        wz_session_core::diag_warn!("z_open: the open refuses this config: {why}");
         return Err(OpenRefused::NoOwnedAddress);
     }
     // How the session gossips, from the keys its document states for its role.

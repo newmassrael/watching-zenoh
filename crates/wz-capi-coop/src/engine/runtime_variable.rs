@@ -113,19 +113,17 @@ enum Role {
 }
 
 impl Role {
-    const ALL: [(&'static str, Role); 5] = [
-        ("app", Role::App),
-        ("acc", Role::Acc),
-        ("tx", Role::Tx),
-        ("rx", Role::Rx),
-        ("net", Role::Net),
-    ];
+    const COUNT: usize = 5;
 
     fn named(name: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .find(|(text, _)| *text == name)
-            .map(|(_, role)| *role)
+        match name {
+            "app" => Some(Role::App),
+            "acc" => Some(Role::Acc),
+            "tx" => Some(Role::Tx),
+            "rx" => Some(Role::Rx),
+            "net" => Some(Role::Net),
+            _ => None,
+        }
     }
 
     fn index(self) -> usize {
@@ -148,7 +146,7 @@ struct Param {
 
 /// The roles the text names, each with its parameters.
 #[derive(Default)]
-struct Roles([Option<Param>; Role::ALL.len()]);
+struct Roles([Option<Param>; Role::COUNT]);
 
 impl Roles {
     fn of(&self, role: Role) -> Option<Param> {
@@ -452,7 +450,7 @@ impl<'t> Reader<'t> {
 
 #[cfg(test)]
 mod tests {
-    use super::{receive_workers, RuntimeVariableRefused as Refused};
+    use super::{receive_workers, Role, RuntimeVariableRefused as Refused};
     use core::num::NonZeroUsize;
 
     fn read(text: &str) -> Result<Option<usize>, Refused> {
@@ -583,6 +581,27 @@ mod tests {
         ];
         for (text, want) in cases {
             assert_eq!(read(text), Err(*want), "{text}");
+        }
+    }
+
+    /// Each runtime of upstream's pool is named by its own word, and no other word names one.
+    /// Turned red by a word that names another runtime, or one matched by a part of it.
+    #[test]
+    fn each_runtime_is_named_by_its_own_word_alone() {
+        let words = [
+            ("app", Role::App),
+            ("acc", Role::Acc),
+            ("tx", Role::Tx),
+            ("rx", Role::Rx),
+            ("net", Role::Net),
+        ];
+        assert_eq!(words.len(), Role::COUNT);
+        for (at, (word, role)) in words.into_iter().enumerate() {
+            assert_eq!(Role::named(word), Some(role));
+            assert_eq!(role.index(), at, "{word}");
+        }
+        for word in ["", "App", "ap", "apps", "rxtx"] {
+            assert_eq!(Role::named(word), None, "{word}");
         }
     }
 

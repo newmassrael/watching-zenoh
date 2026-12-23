@@ -660,16 +660,25 @@ impl NumberKey {
     }
 
     /// `value`, written for this key: a value that is no `u32` decimal, or one outside
-    /// `least..=most`, is refused with the key and the value. Out of line: one body for every row.
-    #[inline(never)]
+    /// `least..=most`, is refused with the key and the value.
+    #[inline]
     pub fn value(self, value: &str) -> Result<u32, BadStreamBuffer<'_>> {
-        match read_u32(value) {
-            Some(number) if self.least <= number && number <= self.most => Ok(number),
-            _ => Err(BadStreamBuffer {
-                key: self.key,
-                value,
-            }),
-        }
+        number_of(self.key, self.least, self.most, value)
+    }
+}
+
+/// [`NumberKey::value`] of the row's fields. Out of line: one body for every row, given each field
+/// apart, since a row handed whole is passed by the address of a constant that holds one.
+#[inline(never)]
+fn number_of<'a>(
+    key: &'static str,
+    least: u32,
+    most: u32,
+    value: &'a str,
+) -> Result<u32, BadStreamBuffer<'a>> {
+    match read_u32(value) {
+        Some(number) if least <= number && number <= most => Ok(number),
+        _ => Err(BadStreamBuffer { key, value }),
     }
 }
 
@@ -704,8 +713,8 @@ pub const BATCH_SIZE: NumberKey = NumberKey {
 pub struct WordKey {
     /// The key as written in the span.
     pub key: &'static str,
-    /// The words the key takes, each read as its place among them.
-    pub words: &'static [&'static str],
+    /// The words the key takes, each read as its place among them: one text, a space between two.
+    pub words: &'static str,
 }
 
 impl WordKey {
@@ -718,17 +727,24 @@ impl WordKey {
     }
 
     /// The place among [`Self::words`] of `value`, written for this key: a value that is none of
-    /// the words is refused with the key and the value. Out of line: one body for every row.
-    #[inline(never)]
+    /// the words is refused with the key and the value.
+    #[inline]
     pub fn word(self, value: &str) -> Result<usize, BadStreamBuffer<'_>> {
-        match self.words.iter().position(|word| *word == value) {
-            Some(at) => Ok(at),
-            None => Err(BadStreamBuffer {
-                key: self.key,
-                value,
-            }),
-        }
+        word_of(self.key, self.words, value)
     }
+}
+
+/// [`WordKey::word`] of the row's fields. Out of line and given each field apart, as
+/// [`number_of`] is.
+#[inline(never)]
+fn word_of<'a>(
+    key: &'static str,
+    words: &'static str,
+    value: &'a str,
+) -> Result<usize, BadStreamBuffer<'a>> {
+    split_byte(words, b' ')
+        .position(|word| word == value)
+        .ok_or(BadStreamBuffer { key, value })
 }
 
 /// The key of an endpoint's config that has its links write each message as a frame of its own,
@@ -738,7 +754,7 @@ pub const BATCHING_KEY: &str = "batching";
 /// [`BATCHING_KEY`]: `off` alone, the key absent being the session's batching.
 pub const BATCHING: WordKey = WordKey {
     key: BATCHING_KEY,
-    words: &["off"],
+    words: "off",
 };
 
 /// The key of an endpoint's config that states where a write filter sends a write on its links, in
@@ -749,7 +765,7 @@ pub const WRITE_FILTER_SCOPE_KEY: &str = "write_filter_scope";
 /// (`crate::policy::WriteFilterScope`).
 pub const WRITE_FILTER_SCOPE: WordKey = WordKey {
     key: WRITE_FILTER_SCOPE_KEY,
-    words: &["session", "link", "off"],
+    words: "session link off",
 };
 
 /// A key a link reads of its endpoint's `#config` span: a row of the one table of them, read by
@@ -1801,7 +1817,12 @@ mod tests {
         ] {
             assert_eq!(WRITE_FILTER_SCOPE.read(config), Ok(Some(read)), "{config}");
         }
-        assert!(WRITE_FILTER_SCOPE.read("write_filter_scope=peer").is_err());
+        // The words are one text: neither two of them, nor the space between them, nor nothing is a
+        // word.
+        for value in ["peer", "session link", " ", "", "lin", "link "] {
+            let config = alloc::format!("write_filter_scope={value}");
+            assert!(WRITE_FILTER_SCOPE.read(&config).is_err(), "{config}");
+        }
     }
 
     /// A byte split gives the pieces `str::split` gives at the same ASCII byte, an empty piece for
