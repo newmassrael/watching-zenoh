@@ -37,7 +37,7 @@ A parameter (a batch size, a timeout) is a protocol's number and not a table's l
 left as the case states it. Bytes and not instructions are compared: read instruction by
 instruction with the numbers taken out, four functions in five of the Windows twin differed on
 2026-12-01, through register choices and copies that follow a larger layout, which says nothing a
-size reads; the bytes are what the size ledger and the shipped library carry. Each build's defined text symbols are read with `nm -S -C` and summed
+size reads; the bytes are what the size ledger and the packaged library carry. Each build's defined text symbols are read with `nm -S -C` and summed
 by name, the name with every integer argument of a generic list replaced by `N` (`key`): a
 function instantiated at the capacity (`pin_subscribers::<100>` and `::<1>`) is one function,
 and only what its code does differently is a difference. A function's DIFFERENCE is its large
