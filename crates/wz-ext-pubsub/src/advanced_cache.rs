@@ -214,8 +214,8 @@ impl<'a> SampleBody<'a> {
 }
 
 /// The room a cache admitted a put's sample to ([`CacheIn::check_room`]): the block taken for it
-/// in the cache's memory, which the put fills once it was sent ([`CacheIn::keep`]) or gives back
-/// when it fails after the admission ([`CacheIn::withdraw`]). A cache on the heap takes none.
+/// in the cache's memory, which the put fills before it is sent ([`CacheIn::keep`]) or gives back
+/// when it is refused its time ([`CacheIn::withdraw`]). A cache on the heap takes none.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "an admitted room is kept or withdrawn, or its block stays taken"]
 pub struct CacheRoom(Option<Reserved>);
@@ -481,7 +481,7 @@ impl CacheStore {
         Ok(CacheRoom::unreserved())
     }
 
-    /// Keep a sample a put published, with the stamps it went out with, letting the oldest go
+    /// Keep a sample a put publishes, with the stamps it goes out with, letting the oldest go
     /// when the cache is full.
     ///
     /// The record is made before the heap's lock is taken, and what the heap let go of is dropped
@@ -643,15 +643,21 @@ impl CacheRows {
         })
     }
 
-    /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `RecordQueue::admit`).
+    /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `RecordQueue::admit`). Under
+    /// [`Overflow::EvictOldest`] a sample the cache has no room for even with its own samples let go
+    /// of is admitted with no room, so its put goes out and nothing is kept, as zenoh-pico's put
+    /// goes on when its cache cannot keep the sample (`vendor/zenoh-pico/src/api/api.c` @
+    /// `_Z_ERROR("Failed to add sample to advanced publisher cache: %i", res);`).
     pub(crate) fn check_room(
         &self,
         table: &mut CacheTable,
         body: &SampleBody<'_>,
     ) -> Result<CacheRoom, PublishError> {
-        self.queue
-            .admit(table, body, self.overflow)
-            .map(|reserved| CacheRoom(Some(reserved)))
+        match self.queue.admit(table, body, self.overflow) {
+            Ok(reserved) => Ok(CacheRoom(Some(reserved))),
+            Err(_) if self.overflow == Overflow::EvictOldest => Ok(CacheRoom::unreserved()),
+            Err(refused) => Err(refused),
+        }
     }
 
     /// Keep a sample in the room it was admitted to in `table` ([`CacheIn::keep`]). A room that

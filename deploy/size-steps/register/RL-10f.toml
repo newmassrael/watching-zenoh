@@ -1,0 +1,20 @@
+title = "no published row written at the open"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.1"
+status = "branch"
+branch = "open-rows-1224"
+change = "Ie5a629789f3a2d082969a09d6b854125d4a32371"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Step F of RL-10's open call: the lists of the subscribers' rows had 3,304 B set to zero at each
+# open. Their words are written one by one, and the rows, MaybeUninit, are left as they lie: a list
+# reads its first len rows, and each is written before len grows over it. Nothing rests on the room
+# being zero; the test makes the lists over bytes of 0xa5.
+# The open call's instructions, sessions 1 and 2 each: estimated 3,250 less; measured: not yet.
+# The one-session stack: measured not yet.
+# Flash and RAM at 9454ec9fb69 against main 4b5e47a8740: nostd, pdef, api and ship +0, RAM +0 in all
+# four: none of them holds the lists.
+deletes = [
+    "PublishedRows::init_at's fill of the two lists with zeroes",
+]

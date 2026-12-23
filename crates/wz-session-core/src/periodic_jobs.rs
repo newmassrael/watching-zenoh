@@ -5,10 +5,13 @@
 //! each with its period and its next due, which an engine with no task of its own to run them in
 //! keeps under the session's lock and runs as the session is stepped.
 //!
-//! A job is due when the session is stepped after its time, and the wait a step makes is cut short
-//! to its time ([`PeriodicJobs::next_due_ms`]). A job runs outside the session's lock, because what
-//! it does (publish a beacon, say) takes that lock: [`PeriodicJobs::take_next_due`] moves the due
-//! ones out under it one at a time, and [`PeriodicJobs::rearm`] puts each back after its run. The
+//! A job is due a whole period after its start or its last run ended, never less: the time handed in
+//! names the millisecond that has begun, so the period is counted from the end of it (`due_after`),
+//! as a lease's window is. It runs when the session is stepped after its time, and the wait a step
+//! makes is cut short to its time ([`PeriodicJobs::next_due_ms`]). A job runs outside the
+//! session's lock, because what it does (publish a beacon, say) takes that lock:
+//! [`PeriodicJobs::take_next_due`] moves the due ones out under it one at a time, and
+//! [`PeriodicJobs::rearm`] puts each back after its run. The
 //! job is its runner's while it runs, so a run clones nothing and a job stopped meanwhile is let go
 //! of by its runner once the run is over. Its row stands until then, so a stop made on another
 //! thread waits until the row is free ([`PeriodicJobs::holds`]).
@@ -49,6 +52,16 @@ impl DueMoves for MoveCount {
     fn moved(&mut self) {
         self.0 = self.0.wrapping_add(1);
     }
+}
+
+/// When a job is due that starts, or whose run ended, at the reading `now_ms`. The reading names the
+/// millisecond that has begun, and the job may have started anywhere in it: counted from the
+/// reading itself its period would end up to a millisecond early, and its runs would come before
+/// what the program does a period apart. zenoh-pico's executor runs a sleeping job once the
+/// millisecond of its time has passed (`vendor/zenoh-pico/src/runtime/executor.c` @
+/// `if (zp_clock_elapsed_ms_since(&now, &wake_up_time) > 0) {`).
+fn due_after(now_ms: u64, period_ms: u64) -> u64 {
+    now_ms.saturating_add(1).saturating_add(period_ms)
 }
 
 /// One periodic job's row.
@@ -114,8 +127,8 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         }
     }
 
-    /// Hold a job `id`, first due `period_ms` after `now_ms`. A period under a millisecond is
-    /// raised to one. Refused, holding nothing, when every row of the table holds a job, as an
+    /// Hold a job `id`, first due `period_ms` after the millisecond `now_ms` ends (`due_after`). A
+    /// period under a millisecond is raised to one. Refused, holding nothing, when every row of the table holds a job, as an
     /// engine with no periodic jobs refuses one: the job and its hold are handed back for the
     /// taker to let go of with no lock held, as a stopped one is ([`Stopped::Taken`]), since
     /// what the job holds may take the session's lock as it goes.
@@ -141,7 +154,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
             .push(Entry {
                 id,
                 period_ms,
-                due_ms: now_ms.saturating_add(period_ms),
+                due_ms: due_after(now_ms, period_ms),
                 tick: Some(tick),
                 stopped: false,
                 hold,
@@ -262,7 +275,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
             return Some(tick);
         };
         if goes_on && !entry.stopped && !closed {
-            entry.due_ms = now_ms.saturating_add(entry.period_ms);
+            entry.due_ms = due_after(now_ms, entry.period_ms);
             entry.tick = Some(tick);
             return None;
         }
@@ -392,7 +405,7 @@ mod tests {
         );
         assert_eq!(
             tickers.next_due_ms(),
-            Some(10),
+            Some(11),
             "the refused job holds no row"
         );
         assert!(
@@ -403,7 +416,7 @@ mod tests {
             tickers.start(3, 5, job(), unowned(), 0).is_ok(),
             "the row let go of is taken again"
         );
-        assert_eq!(tickers.next_due_ms(), Some(5));
+        assert_eq!(tickers.next_due_ms(), Some(6));
     }
 
     /// A stop takes the row of its id from among the others and leaves theirs, and a stop of an id
@@ -419,7 +432,7 @@ mod tests {
         assert!(!tickers.holds(2), "the stopped job's row is free");
         assert!(tickers.holds(1) && tickers.holds(3), "the others stand");
         assert!(matches!(tickers.stop(1), Stopped::Taken(..)));
-        assert_eq!(tickers.next_due_ms(), Some(30), "the last job's due stands");
+        assert_eq!(tickers.next_due_ms(), Some(31), "the last job's due stands");
         assert!(matches!(tickers.stop(9), Stopped::Not));
         assert!(tickers.holds(3));
     }
@@ -438,7 +451,7 @@ mod tests {
             .is_err());
         assert_eq!(
             tickers.next_due_ms(),
-            Some(10),
+            Some(11),
             "the refused job holds no row"
         );
     }
@@ -452,19 +465,19 @@ mod tests {
         assert_eq!(tickers.next_due_ms(), None, "no job");
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         assert!(tickers.start(2, 30, job(), unowned(), 0).is_ok());
-        assert_eq!(tickers.next_due_ms(), Some(10), "CONTROL: both wait");
-        let first = tickers.take_next_due(10).expect("the first is due");
+        assert_eq!(tickers.next_due_ms(), Some(11), "CONTROL: both wait");
+        let first = tickers.take_next_due(11).expect("the first is due");
         assert_eq!(first.0, 1);
         assert_eq!(
             tickers.next_due_ms(),
-            Some(30),
+            Some(31),
             "the running one has no time"
         );
-        let second = tickers.take_next_due(30).expect("the second is due");
+        let second = tickers.take_next_due(31).expect("the second is due");
         assert_eq!(second.0, 2);
         assert_eq!(tickers.next_due_ms(), None, "every job runs");
         assert!(tickers.rearm(1, first.1, true, 40).is_none());
-        assert_eq!(tickers.next_due_ms(), Some(50), "put back a period on");
+        assert_eq!(tickers.next_due_ms(), Some(51), "put back a period on");
         assert!(tickers.rearm(2, second.1, true, 40).is_none());
     }
 
@@ -514,6 +527,59 @@ mod tests {
         }
     }
 
+    /// A job is due once its period has passed from the end of the millisecond the reading named, at
+    /// its start and after each run, whatever its period: at no reading before it. Turned red by a
+    /// due counted from the reading itself, whose job comes up to a millisecond early.
+    #[test]
+    fn a_job_is_due_a_whole_period_after_the_reading_it_is_counted_from() {
+        let mut tickers = Tickers::reserved(1);
+        assert!(tickers.start(1, 0, job(), unowned(), 7).is_ok());
+        assert_eq!(tickers.next_due_ms(), Some(9), "a period of none is one");
+        assert!(
+            tickers.take_next_due(8).is_none(),
+            "its period has not passed"
+        );
+        let (id, tick) = tickers.take_next_due(9).expect("due");
+        assert!(tickers.rearm(id, tick, true, 20).is_none());
+        assert!(tickers.take_next_due(21).is_none(), "nor has the next");
+        assert!(tickers.take_next_due(22).is_some());
+    }
+
+    /// A job never runs before its whole period has passed, wherever in a millisecond it started and
+    /// wherever its run ended, and is due within two milliseconds of it: every microsecond of one
+    /// millisecond, the reading truncated to the millisecond as the engine's clock hands it.
+    /// Turned red by a due counted from the reading itself (`due_after`), early at every place in
+    /// the millisecond but its first.
+    #[test]
+    fn no_place_in_a_millisecond_shortens_a_jobs_period() {
+        for period_ms in [1u64, 4_000] {
+            for place_us in 0..1_000u64 {
+                let started_us = 5_000 + place_us;
+                let mut tickers = Tickers::reserved(1);
+                assert!(tickers
+                    .start(1, period_ms, job(), unowned(), started_us / 1_000)
+                    .is_ok());
+                let mut counted_us = started_us;
+                for run in 0..3 {
+                    let whole_us = counted_us + period_ms * 1_000;
+                    let due_us = tickers.next_due_ms().expect("a job waits") * 1_000;
+                    assert!(
+                        (whole_us..whole_us + 2_000).contains(&due_us),
+                        "run {run} at place {place_us} of period {period_ms}: {due_us} us"
+                    );
+                    assert!(
+                        tickers.take_next_due((whole_us - 1) / 1_000).is_none(),
+                        "run {run} at place {place_us}: a microsecond short of the period"
+                    );
+                    let (id, tick) = tickers.take_next_due(due_us / 1_000).expect("due");
+                    // The run ends at another place of its millisecond than it began.
+                    counted_us = due_us + (place_us * 7 + 1) % 1_000;
+                    assert!(tickers.rearm(id, tick, true, counted_us / 1_000).is_none());
+                }
+            }
+        }
+    }
+
     /// A due job is moved out for its run, its row holding none and no time meanwhile, and put
     /// back due one period after the run. Turned red by a run that clones the job: the row would
     /// still hold one, and a stop during the run would hand it out.
@@ -522,8 +588,8 @@ mod tests {
         let mut tickers = Tickers::reserved(1);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
-        assert!(tickers.take_next_due(9).is_none(), "not due yet");
-        let (id, tick) = tickers.take_next_due(10).expect("due at its period");
+        assert!(tickers.take_next_due(10).is_none(), "not due yet");
+        let (id, tick) = tickers.take_next_due(11).expect("due at its period");
         assert_eq!(id, 1);
         assert_eq!(tickers.next_due_ms(), None, "a running job has no time");
         assert!(tickers.take_next_due(100).is_none(), "nor is it run twice");
@@ -532,7 +598,7 @@ mod tests {
             tickers.rearm(id, tick, true, 15).is_none(),
             "a job that goes on is put back"
         );
-        assert_eq!(tickers.next_due_ms(), Some(25), "one period after the run");
+        assert_eq!(tickers.next_due_ms(), Some(26), "one period after the run");
         assert_eq!(alloc::sync::Arc::strong_count(&held), 2, "the row holds it");
         assert!(
             matches!(tickers.stop(1), Stopped::Taken(..)),
@@ -551,7 +617,7 @@ mod tests {
         let mut tickers = Tickers::reserved(1);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
-        let (id, tick) = tickers.take_next_due(10).expect("due");
+        let (id, tick) = tickers.take_next_due(11).expect("due");
         assert!(
             matches!(tickers.stop(id), Stopped::Running),
             "its runner holds the job"
@@ -579,7 +645,7 @@ mod tests {
             tickers.start(2, 50, job(), unowned(), 12).is_ok(),
             "and takes a job again"
         );
-        let (id, tick) = tickers.take_next_due(62).expect("due");
+        let (id, tick) = tickers.take_next_due(63).expect("due");
         assert!(
             matches!(tickers.stop(id), Stopped::Running),
             "a stop made while it runs again"
@@ -600,7 +666,7 @@ mod tests {
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.start(2, 50, job(), unowned(), 0).is_ok());
-        let (id, tick) = tickers.take_next_due(10).expect("due");
+        let (id, tick) = tickers.take_next_due(11).expect("due");
         tickers.close();
         let taken = tickers
             .take_closed()
@@ -639,7 +705,7 @@ mod tests {
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.start(2, 50, job(), unowned(), 0).is_ok());
-        let (id, tick) = tickers.take_next_due(10).expect("due");
+        let (id, tick) = tickers.take_next_due(11).expect("due");
         tickers.close();
         assert_eq!(
             tickers.next_due_ms(),
@@ -674,7 +740,7 @@ mod tests {
     fn a_job_that_ends_frees_its_row_and_is_handed_back() {
         let mut tickers = Tickers::reserved(1);
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
-        let (id, tick) = tickers.take_next_due(10).expect("due");
+        let (id, tick) = tickers.take_next_due(11).expect("due");
         assert!(tickers.rearm(id, tick, false, 11).is_some());
         assert_eq!(tickers.next_due_ms(), None);
         let _ = tickers.let_go(id);
@@ -700,9 +766,9 @@ mod tests {
         let mut seen = tickers.moves();
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         moved(&tickers, &mut seen, "a start");
-        assert_eq!(tickers.next_due_ms(), Some(10));
+        assert_eq!(tickers.next_due_ms(), Some(11));
         assert_eq!(tickers.moves(), seen, "a reading moved the count");
-        let (id, tick) = tickers.take_next_due(10).expect("due at its period");
+        let (id, tick) = tickers.take_next_due(11).expect("due at its period");
         moved(&tickers, &mut seen, "a job taken for its run");
         assert!(tickers.rearm(id, tick, true, 10).is_none());
         moved(&tickers, &mut seen, "a rearm");

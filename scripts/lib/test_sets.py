@@ -86,9 +86,11 @@ and the commit naming the run, its workflow and its commit. The unit is the laye
 job that failed holds the layers before its red, passed. A layer is taken when its block is whole
 and closed (the rule `unit_readings` reads a unit by) and its log holds the line `run_layer` prints
 after the last reading that can refuse the pass (`PASSED`). A run is read only when it is a
-completed push or schedule run of main (a dispatched run may have checked out a candidate) whose
-commit is an ancestor of `--base`. A timing is taken from a failed or cancelled job too, since a
-lane prints one only for a piece that finished (below).
+completed push, schedule or dispatched run of main and the commit its jobs checked out is an
+ancestor of `--base`: a dispatched run given a candidate checks that out and says so in its name
+(`judged_commit`), and a lane of nightly cadence runs in a dispatched night alone. A timing is
+taken from a failed or cancelled job too, since a lane prints one only for a piece that finished
+(below).
 
 ## The runs of a lane runner of its own tree (`--pend-kept`)
 
@@ -510,9 +512,27 @@ def layer_passes(text: str) -> tuple[dict[str, set[str]], dict[str, str]]:
     return taken, refused
 
 
-#: The events of a hosted run whose jobs ran the commit the run names. A dispatched run may check
-#: out a candidate its inputs name (`night_dispatch`), which the run's record does not say.
-HARVESTED_EVENTS = ("push", "schedule")
+#: The events of a hosted run the records are gathered from.
+HARVESTED_EVENTS = ("push", "schedule", "workflow_dispatch")
+
+#: The name of a dispatched run that judges a candidate (`night_dispatch.candidate_title`, the
+#: `run-name` of each night's workflow): `<title> @ <commit>`.
+_CANDIDATE_RUN = re.compile(r".* @ ([0-9a-f]{40})")
+
+
+def judged_commit(run: dict) -> str | None:
+    """The commit a hosted run's jobs checked out: the one a dispatched run's name gives after
+    `@`, else the branch's commit the run is of. None when a dispatched run has no name, or one
+    whose candidate is no whole commit id: what it ran is then not known. A push run's name is its
+    commit's subject, which may hold an `@` of its own, and is not read."""
+    head = str(run.get("head_sha") or "") or None
+    if run.get("event") != "workflow_dispatch":
+        return head
+    name = str(run.get("display_title") or "")
+    if " @ " in name:
+        candidate = _CANDIDATE_RUN.fullmatch(name)
+        return candidate.group(1) if candidate else None
+    return head if name else None
 
 
 class Harvest(NamedTuple):
@@ -527,15 +547,18 @@ class Harvest(NamedTuple):
 def hosted_blocks(run: dict, jobs: list[dict], logs: dict[int, str], on_main: bool) -> Harvest:
     """The rows of the layers a hosted run's jobs show passed (`layer_passes`), the unit of a
     verdict being the layer and not its job: a job that failed holds the layers before its red,
-    passed; and the timings every job printed, a failed or cancelled one's too. Only a completed push or schedule run of main is read, and only when its
-    commit is an ancestor of the target."""
-    sha = str(run.get("head_sha") or "")
+    passed; and the timings every job printed, a failed or cancelled one's too. Only a completed run
+    of main is read, and only when the commit its jobs checked out (`judged_commit`) is an ancestor
+    of the target (`on_main`)."""
+    sha = judged_commit(run)
     if run.get("status") != "completed":
         return Harvest({}, {}, [], f"run {run.get('id')} has not completed")
     if run.get("head_branch") != "main" or run.get("event") not in HARVESTED_EVENTS:
         return Harvest({}, {}, [], (f"run {run.get('id')} is a {run.get('event')} run of "
                                     f"{run.get('head_branch')}: only a {' or '.join(HARVESTED_EVENTS)} "
-                                    "run of main ran the commit it names"))
+                                    "run of main is read"))
+    if sha is None:
+        return Harvest({}, {}, [], f"run {run.get('id')} does not say which commit its jobs checked out")
     if not on_main:
         return Harvest({}, {}, [], f"its commit {sha} is not an ancestor of the target")
     blocks: dict[str, set[str]] = {}
@@ -578,10 +601,10 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
         jobs = [json.loads(line) for line in _gh(
             "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100",
             "--jq", ".jobs[] | {id, name, status, conclusion}").splitlines() if line.strip()]
-        sha = str(run.get("head_sha") or "")
+        sha = judged_commit(run) or ""
         ancestry = git("merge-base", "--is-ancestor", sha, base).returncode if sha else 2
-        if ancestry not in (0, 1):
-            print(f"test-sets: {sha or 'no commit'} is not in this clone; fetch {base} first", file=sys.stderr)
+        if sha and ancestry not in (0, 1):
+            print(f"test-sets: {sha} is not in this clone; fetch {base} first", file=sys.stderr)
             return 2
         # A skipped job ran nothing; any other completed one may hold layers that passed.
         logs = {job["id"]: _gh(f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs")
@@ -2429,13 +2452,27 @@ def selftest() -> int:
            got.refused is None and got.blocks == {"C1h": {row_key("h one", "p|src/lib.rs|a")}}
            and len(got.said) == 2 and "layer C1c not read" in got.said[0]
            and "layer C1r not read, no line says it passed" in got.said[1], got)
-    refusals = [hosted_blocks(dict(run, event="workflow_dispatch"), jobs, {}, True).refused,
+    # Red if a night of the branch, or a candidate's run, is read at another commit than its jobs
+    # checked out, or a run that does not say its commit is read at the branch's.
+    night, whole = dict(run, event="workflow_dispatch", display_title="CI night"), "c" * 40
+    expect("a dispatched night is read at the branch's commit, a candidate's run at the one it names, "
+           "and one that names none is not read",
+           [judged_commit(r) for r in (run, dict(run, display_title="fix: a @ b"), night,
+                                       dict(night, display_title=f"CI change @ {whole}"),
+                                       dict(night, display_title="CI night @ main"),
+                                       dict(run, event="workflow_dispatch"))]
+           == ["ab", "ab", "ab", whole, None, None]
+           and hosted_blocks(night, jobs, {2: hosted(passed_h)}, True).blocks
+           == {"C1h": {row_key("h one", "p|src/lib.rs|a")}}
+           and "which commit" in str(hosted_blocks(dict(night, display_title="CI night @ main"), jobs, {},
+                                                   True).refused))
+    refusals = [hosted_blocks(dict(run, event="pull_request"), jobs, {}, True).refused,
                 hosted_blocks(dict(run, head_branch="other"), jobs, {}, True).refused,
                 hosted_blocks(dict(run, status="in_progress"), jobs, {}, True).refused,
                 hosted_blocks(run, jobs, {}, False).refused]
-    expect("a dispatched run, a run of another branch, an unfinished run and a commit main does not "
+    expect("a pull request's run, a run of another branch, an unfinished run and a commit main does not "
            "hold are refused whole",
-           all(refusals) and "workflow_dispatch" in str(refusals[0]) and "other" in str(refusals[1])
+           all(refusals) and "pull_request" in str(refusals[0]) and "other" in str(refusals[1])
            and "not completed" in str(refusals[2]) and "not an ancestor" in str(refusals[3]), refusals)
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
