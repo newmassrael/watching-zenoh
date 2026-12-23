@@ -2254,9 +2254,6 @@ pub struct SessionRows {
     /// Where it laid the face table's places out and their bytes ([`ArenaPlan::lay_face_rows`]).
     #[cfg(wz_face_spans)]
     face_rows_at: (At, usize),
-    /// Where it laid the blocks of the session's keys out ([`ArenaPlan::lay_keys`]).
-    #[cfg(not(wz_on_use))]
-    keys_at: At,
 }
 
 impl SessionRows {
@@ -2281,8 +2278,6 @@ impl SessionRows {
         pools_at: (At::START, 0),
         #[cfg(wz_face_spans)]
         face_rows_at: (At::START, 0),
-        #[cfg(not(wz_on_use))]
-        keys_at: At::START,
     };
 
     /// Where the plan laid the kept Requests' place out.
@@ -2307,12 +2302,6 @@ impl SessionRows {
     #[cfg(wz_face_spans)]
     pub(crate) const fn face_rows_at(&self) -> (At, usize) {
         self.face_rows_at
-    }
-
-    /// Where the plan laid the blocks of the session's keys out ([`ArenaPlan::lay_keys`]).
-    #[cfg(not(wz_on_use))]
-    pub(crate) const fn keys_at(&self) -> At {
-        self.keys_at
     }
 
     /// The bytes of the place the Requests read while their links owe answers are kept in
@@ -3600,8 +3589,23 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_keys(&mut self, limits: &SessionLimits) {
         if let Ok(bytes) = key_bytes(limits) {
-            self.session.keys_at = self.put(ArenaPart::SessionKeys, bytes, 1);
+            self.put(ArenaPart::SessionKeys, bytes, 1);
         }
+    }
+
+    /// Where the plan of an open laid the `bytes` of the session's keys out ([`Self::lay_keys`]):
+    /// the last row of the body but the program's queues, so it ends where they start, or where the
+    /// body does for a plan that laid none, and the plan keeps no word of its own for it. Read of
+    /// a plan whose queues were laid out or refused a row ([`Self::lay_program_queues`]).
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn keys_at(&self, bytes: usize) -> At {
+        let end = self.body as usize;
+        #[cfg(feature = "app-transport")]
+        let end = match self.transport.program_queues {
+            (_, _, Some(_)) => self.transport.program_queues_at.offset(),
+            _ => end,
+        };
+        At::ending_in_body(end, bytes)
     }
 
     /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
@@ -6875,8 +6879,10 @@ mod tests {
 
     /// The blocks of the session's keys are one row of the body, of the bytes the limits state,
     /// which the plan says where it laid, so they lie past every row the open writes; a lowered
-    /// value lays fewer. Turned red by keys laid in the head, of other bytes than the limit's, or
-    /// at another offset than the plan says.
+    /// value lays fewer. The plan reckons their place from the row's end, so it stands whether the
+    /// program's queues follow them or none do. Turned red by keys laid in the head, of other bytes
+    /// than the limit's, or at another offset than the plan says, as one reckoned from the body's
+    /// end past the queues.
     #[cfg(not(wz_on_use))]
     #[test]
     fn a_plans_session_keys_are_one_body_row_of_the_limits_bytes() {
@@ -6889,6 +6895,15 @@ mod tests {
             let mut plan = ArenaPlan::planned(PlanShape::dial_only(1, 2048, &policy), &limits)
                 .expect("the build's limits");
             plan.lay_keys(&limits);
+            #[cfg(feature = "app-transport")]
+            let queued = {
+                let mut queued = plan.clone();
+                queued.transport.program_queues = (3, 1, Some(Quota::at_most(64)));
+                queued.lay_program_queues(true);
+                queued
+            };
+            #[cfg(feature = "app-transport")]
+            plan.lay_program_queues(false);
             assert_eq!(plan.settled(), Ok(()));
             let rows = plan
                 .rows()
@@ -6902,9 +6917,18 @@ mod tests {
                     entry_bytes: 1,
                 }]
             );
-            let at = plan.session().keys_at();
+            let at = plan.keys_at(limits.key_arena_bytes());
             assert_eq!(offset_of(&plan, ArenaPart::SessionKeys), Some(at));
             assert!(at.is_body(), "the open writes no byte of the keys' blocks");
+            #[cfg(feature = "app-transport")]
+            {
+                assert_eq!(queued.settled(), Ok(()));
+                assert!(
+                    offset_of(&queued, ArenaPart::ProgramLinkQueues).is_some(),
+                    "CONTROL: the queues are a row past the keys"
+                );
+                assert_eq!(queued.keys_at(limits.key_arena_bytes()), at);
+            }
         }
     }
 
