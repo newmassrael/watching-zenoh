@@ -40,7 +40,7 @@
 //! The typed reader and the one writer of the wire, the profiles' frames, and what else reads or
 //! writes a sample, are `wz-app-frame`'s, which re-exports these modules at its own paths. The
 //! split is the boundary between what runs once, or a few times for a message, and what runs per
-//! sample: the release profiles build this crate for size and the other for speed. A function here
+//! sample: the optimised profiles build this crate for size, the other for speed. A function here
 //! that every sample runs is `#[inline]`, so it is built in the crate that calls it, at that
 //! crate's level. Without `alloc` the crate is the static tables, the layouts of a message, the
 //! messages of a transfer, the runs of a message's bytes, the CRC parameters and table and the judge's configuration, which an
