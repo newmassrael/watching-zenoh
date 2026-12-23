@@ -18,6 +18,7 @@ use wz_open_plan::open_plan::{
     dial_role, refuse_unrouted_router, EngineBuild, EngineCarries, OpenPlan, OpenRefusal,
     StatedEndpoints,
 };
+use wz_open_plan::secret_text::SecretText;
 use wz_session_core::bounded::{heap_text_copy, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy::Original;
@@ -320,8 +321,13 @@ pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
     // A heap with no room for the document leaves none, which the plan refuses as unreadable.
     let document = stating_mode(cfg, role.to_str())
         .ok()
-        .and_then(|stated| stated.render_nested().ok());
-    let plan = OpenPlan::resolve::<E>(role, stated, document.as_deref(), STANDS_IN_FOR)?;
+        .and_then(|stated| stated.read_nested().ok());
+    let plan = OpenPlan::resolve::<E>(
+        role,
+        stated,
+        document.as_ref().map(SecretText::expose),
+        STANDS_IN_FOR,
+    )?;
     // Each engine opens a router as a node; a library built without one has no router to open,
     // and the session it would open in its place forwards nothing between its faces.
     refuse_unrouted_router(role, E::CARRIES.router_node)?;

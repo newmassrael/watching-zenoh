@@ -75,8 +75,8 @@ const ALL_ROLES: u8 = (Z_WHATAMI_ROUTER | Z_WHATAMI_PEER | Z_WHATAMI_CLIENT) as 
 /// `scouting/multicast/address` is not a socket address in zenoh's form, which the scout refuses
 /// rather than scouting somewhere the config did not name.
 fn scout_plan(cfg: &ConfigState, what: u8) -> Option<(ScoutingPlan, SessionPolicy)> {
-    let document = cfg.render_nested().ok()?;
-    let node = ZenohNodeConfig::from_json5(&document).ok()?.config;
+    let document = cfg.read_nested().ok()?;
+    let node = ZenohNodeConfig::from_json5(document.expose()).ok()?.config;
     let plan = ScoutingPlan::for_scout(&node, what).ok()?;
     // The policies the config states, each one it leaves unstated at zenoh-c's own value, as an
     // open resolves them.

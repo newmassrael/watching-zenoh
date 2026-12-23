@@ -50,3 +50,27 @@ fn a_list_taken_apart_keeps_its_texts() {
     assert_eq!(texts, texts.clone().into_iter().collect::<Vec<_>>());
     assert_eq!(Vec::<String>::from(texts), ["tcp/h:1", "udp/h:2"]);
 }
+
+/// A document written out to be read again lies in one block, wiped with it. CONTROL: a `String`
+/// written the same way leaves it. Turned red by a text that grows as it is written
+/// (`SecretText::of`).
+#[test]
+fn a_document_written_out_leaves_no_secret() {
+    /// A document whose secret is written first and what follows it in many pieces.
+    struct Document;
+    impl std::fmt::Display for Document {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("0badc0de-key")?;
+            (0..100).try_for_each(|n| write!(f, ",{n}"))
+        }
+    }
+    let left = left_by(SECRETS, || {
+        let text = SecretText::of(&Document);
+        assert!(text.expose().starts_with("0badc0de-key,0,") && text.expose().ends_with(",99"));
+    });
+    assert_eq!(left, 0);
+    assert!(
+        left_by(SECRETS, || drop(Document.to_string())) > 0,
+        "CONTROL"
+    );
+}

@@ -93,6 +93,25 @@ impl SecretText {
         Self(text.into())
     }
 
+    /// The text `shown` writes, in one block made its size first: a text that grew leaves a part
+    /// of it in each block it grew out of. `shown` writes the same text each time it is asked.
+    pub fn of(shown: &impl core::fmt::Display) -> Self {
+        use core::fmt::Write as _;
+
+        struct Size(usize);
+        impl core::fmt::Write for Size {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                self.0 = self.0.saturating_add(s.len());
+                Ok(())
+            }
+        }
+        let mut size = Size(0);
+        let _ = write!(size, "{shown}");
+        let mut text = Self(String::with_capacity(size.0));
+        let _ = write!(text.0, "{shown}");
+        text
+    }
+
     /// The text. Called where the credential is presented, and nowhere else.
     pub fn expose(&self) -> &str {
         &self.0

@@ -5,18 +5,20 @@
 //! stated as a leaf or in an object. The allocator that looks is this executable's own, which is
 //! why the file is an executable of its own.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 
 #[path = "../../wz-platform/tests/support/freed_secret.rs"]
 mod freed_secret;
 
 use freed_secret::{left_by, FreedSecrets};
-use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t};
+use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_string_t};
 use wz_capi_c::config::{
     z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
-    zc_config_insert_json5,
+    zc_config_from_file, zc_config_insert_json5,
 };
+use wz_capi_c::config_verdict::wz_capi_c_config_validate;
 use wz_capi_c::result::Z_OK;
+use wz_capi_c::string::z_string_drop;
 
 #[global_allocator]
 static GLOBAL: FreedSecrets = FreedSecrets;
@@ -39,6 +41,34 @@ fn insert(config: &mut z_owned_config_t, key: &CStr, value: &CStr) {
 fn end(mut config: z_owned_config_t) {
     // SAFETY: a config this test owns, dropped once.
     unsafe { z_config_drop((&mut config as *mut z_owned_config_t).cast::<z_moved_config_t>()) };
+}
+
+/// The document this library writes of a config to read it itself, at an open and at a validation,
+/// and the file one is read from. Turned red by either text dropped as it is
+/// (`ConfigState::read_nested`, `read_file_text`).
+#[test]
+fn a_config_read_whole_leaves_no_secret() {
+    let path = std::env::temp_dir().join(format!("wz-config-secret-{}", std::process::id()));
+    let document = "{ connect: { endpoints: ['tls/h:1#connect_private_key_raw=0badc0de-key'] } }";
+    std::fs::write(&path, document).expect("a file");
+    let named = CString::new(path.to_str().expect("a UTF-8 directory")).expect("no NUL");
+    let left = left_by(SECRETS, || {
+        let mut config = place();
+        // SAFETY: a place for one config, and a NUL-terminated path.
+        assert_eq!(
+            unsafe { zc_config_from_file(&mut config, named.as_ptr()) },
+            Z_OK
+        );
+        // SAFETY: a string's place is plain bytes, and all zeros is one of no string.
+        let mut defects: z_owned_string_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live config, and a place for one string.
+        let _ = unsafe { wz_capi_c_config_validate(z_config_loan(&config), &mut defects) };
+        // SAFETY: a string this test owns, dropped once.
+        unsafe { z_string_drop((&mut defects as *mut z_owned_string_t).cast()) };
+        end(config);
+    });
+    std::fs::remove_file(&path).expect("the file is this test's");
+    assert_eq!(left, 0);
 }
 
 /// Turned red by a config with no `Drop`, or by an insert that drops the value it replaces, or
