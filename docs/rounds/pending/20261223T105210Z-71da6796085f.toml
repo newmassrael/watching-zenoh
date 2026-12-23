@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A router's tick writes its tables only where a tree is due. It took them for writing every period, so a node at rest published a version, told its own session its tables had changed and was turned a second time at once, ten times a second. The rest of the tick, the queries and interests past their time and what the links took no room for, writes no table and runs under a read.
+'''
+changes = '''
+- crates/wz-router-core/src/router_forward.rs: the tick looks for a due tree under a read and takes the tables for writing only for one
+- crates/wz-capi-coop/src/tests/router_role.rs: a node at rest is turned once for each tick of its router
+- docs/router-table-snapshots.md: what a tick writes, and when a replaced version a reader held is freed
+'''
+verification = '''
+- wz-router-core a_tick_with_nothing_due_publishes_and_tells_nothing: ran 1, passed; no version published, no change told and no wake rung over 16 idle ticks, under both sharing values
+- wz-capi-coop a_node_at_rest_is_turned_once_a_tick: ran 1, passed
+- zenoh on the cooperative engine, the_peers_of_a_region_reach_each_other_and_none_of_another: ran 1, passed; its world came to no rest before
+- clippy of wz-router-core and wz-capi-coop with the router: rc 0; the static gates the lane may run: rc 0
+- no whole suite, size verdict or instruction measurement was run by the lane
+'''
+carry = '''
+- A version of the tables replaced while a reader held it is freed at the next write or grace period, not by the next tick.
+'''
