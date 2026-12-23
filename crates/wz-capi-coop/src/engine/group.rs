@@ -95,7 +95,8 @@ use super::direct::PlaceKey;
 use wz_session_core::face::{member_link_kind, EndpointId, FaceLinkRow};
 #[cfg(feature = "connectivity")]
 use wz_session_core::face_plane::FaceReports;
-use wz_session_core::session_init_params::{SessionInitParams, TxQueueConf};
+use wz_session_core::placed::{ValuePlace, ValueWritten};
+use wz_session_core::session_init_params::{CookieKey, SessionInitParams, TxQueueConf};
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_mcu::group_drive::ReplyOffer;
 #[cfg(feature = "query")]
@@ -1670,6 +1671,57 @@ pub(super) struct GroupFace<
     sent: Cell<wz_session_core::stats::TransportStatsReport>,
 }
 
+/// What a join's link's parameters hold apart from a link's of the session: the width, batch,
+/// lease and waits its JOIN states, the origin its endpoint states, and its own cookie key. Written
+/// over a link's parameters where the join's kernel lies ([`Self::write`]), so the join's frames
+/// hold these alone, never the whole of the parameters.
+pub(super) struct JoinParams {
+    /// The origin its conduits start at, where its endpoint states it.
+    #[cfg(feature = "link-settings")]
+    initial_sn: u64,
+    seq_num_res: wz_session_core::policy::SnResolution,
+    batch_size: u16,
+    lease_ms: u64,
+    tx_queue: TxQueueConf,
+    key: CookieKey,
+}
+
+impl JoinParams {
+    /// The join's parameters, written at `place`, its kernel's: a link's of `engine`'s session
+    /// with these over them.
+    #[inline(always)]
+    pub(super) fn write<'p, L, C, Abi>(
+        self,
+        engine: &super::EngineHalf<L, C, Abi>,
+        place: ValuePlace<'p, SessionInitParams>,
+    ) -> ValueWritten<'p, SessionInitParams>
+    where
+        L: super::CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    {
+        let Self {
+            #[cfg(feature = "link-settings")]
+            initial_sn,
+            seq_num_res,
+            batch_size,
+            lease_ms,
+            tx_queue,
+            key,
+        } = self;
+        let mut params = engine.link_params(key, place);
+        #[cfg(feature = "link-settings")]
+        {
+            params.initial_sn = initial_sn;
+        }
+        params.seq_num_res = seq_num_res;
+        params.batch_size = batch_size;
+        params.lease_ms = lease_ms;
+        params.tx_queue = tx_queue;
+        params
+    }
+}
+
 /// A group's face: made over the column of its join, and each of its members' rows.
 pub(super) trait GroupFaces<
     L: super::CoopLinks + 'static,
@@ -1712,7 +1764,7 @@ pub(super) trait GroupFaces<
             &mut super::EngineState<L, C, Abi>,
             SlotRef<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
             super::GroupOf<L>,
-            SessionInitParams,
+            JoinParams,
         ) -> Result<super::LinkHandle<C, super::SinkOf<L>>, LinkOpenError>,
     ) -> Result<(), super::TransportRefusal>
     where
@@ -1764,7 +1816,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             &mut super::EngineState<L, C, Abi>,
             SlotRef<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
             super::GroupOf<L>,
-            SessionInitParams,
+            JoinParams,
         ) -> Result<super::LinkHandle<C, super::SinkOf<L>>, LinkOpenError>,
     ) -> Result<(), super::TransportRefusal>
     where
@@ -1826,10 +1878,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         #[cfg(feature = "queryable")]
         let generation = self.plane.next_generation();
         // The group's link runs on the parameters a link of the session does, of the width, batch,
-        // lease and waits its JOIN states. A group's message past its wait is dropped alone, as
-        // zenoh-pico's group send drops one.
-        let session = SessionInitParams {
-            // The origin its conduits start at, where its endpoint states it.
+        // lease and waits its JOIN states, written where its kernel lies (`JoinParams::write`). A
+        // group's message past its wait is dropped alone, as zenoh-pico's group send drops one.
+        let session = JoinParams {
             #[cfg(feature = "link-settings")]
             initial_sn: plan.stated().initial_sn().unwrap_or_default(),
             seq_num_res: wz_session_core::policy::SnResolution::from_wire_code(params.seq_num_res),
@@ -1839,7 +1890,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 expiry_keeps_session: true,
                 ..params.tx_queue
             },
-            ..self.engine.link_params()?
+            key: self.engine.link_key()?,
         };
         let transport = halves.transport;
         let receive = halves.receive;

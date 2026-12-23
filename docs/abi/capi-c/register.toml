@@ -515,6 +515,26 @@ so, a put the session dropped for congestion put again at the next drive.
 `zext_transfer_endpoint_bind` and `_drive` are the same doors, one body behind both.
 '''
 
+[[revision]]
+revision = 36
+major = 1
+records = ["capi-c-transfer-endpoint-linger-names", "capi-c-transfer-endpoint-rejects"]
+summary = '''
+A transfer that is over no longer holds its place for the linger_ms of
+wz_capi_c_transfer_endpoint_options_t: the place is given to the next transfer offered at once and
+keeps the name of the one it held, whose late end is still answered and whose late offer still
+starts nothing. Before, a place whose transfer failed was not given to another until it stopped
+lingering, so every offer meanwhile was told the receiver is busy; now only a place that already
+keeps the name of a failure still remembered is.
+A change of meaning, approved by the owner's delegate, 2026-12-23: a failed transfer held its place's bytes for twice its lease, refusing every offer
+
+A message a program judges may be rejected for a reason of the protocol's own:
+wz_capi_c_transfer_endpoint_reject takes the value its sender is told, where
+wz_capi_c_transfer_endpoint_judge takes a wz_capi_c_transfer_abort_reason_t whose value the
+protocol's description names. The message fails WZ_CAPI_C_TRANSFER_FAILURE_REJECTED; a value the
+abort's reason does not hold answers Z_EINVAL and leaves the message to be judged.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
@@ -1888,3 +1908,7 @@ since = 35
 [[symbol]]
 name = "wz_capi_c_transfer_endpoint_drive"
 since = 35
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_reject"
+since = 36

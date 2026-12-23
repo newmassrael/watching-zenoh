@@ -120,7 +120,7 @@ use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
-    LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RecordsPlace, RowLink,
+    kernel_params, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
@@ -134,6 +134,7 @@ use wz_session_core::link_life::{
     FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
 };
 use wz_session_core::peer_row::{PeerCommon, PeerRow};
+use wz_session_core::placed::ValuePlace;
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_timers::RowTimers;
 #[cfg(feature = "group")]
@@ -7310,7 +7311,7 @@ fn place_group_link<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'_, L, C, Abi>>,
     state: &mut EngineState<L, C, Abi>,
     sender: GroupOf<L>,
-    params: SessionInitParams,
+    params: super::group::JoinParams,
     part: impl FnOnce(LinkHandle<C, SinkOf<L>>) -> GroupTxOf<L, C>,
 ) -> Result<LinkHandle<C, SinkOf<L>>, LinkOpenError>
 where
@@ -7346,6 +7347,13 @@ where
     } else {
         made_in.unregistered()
     };
+    // The join's parameters, written in the kernel's place of the row, which the last join's
+    // session left holding nothing.
+    // SAFETY: the row's place holds no session (above), and is this join's alone while the look
+    // that makes it holds the place.
+    let params = params.write(&state.engine, unsafe {
+        kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
+    });
     let (held, actions) = transport.place_actions(
         opened,
         (params, made_in),
@@ -15469,9 +15477,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.at(),
             endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),
         );
-        // The one value of the link's parameters, moved down to the link's actions, the endpoint's
-        // statements written over it on the way.
-        let params = state.engine.link_params()?;
+        // The one value of the link's parameters, written in the kernel's place of the row, which
+        // the room's last session left holding nothing, the endpoint's statements written over it
+        // there on the way.
+        let key = state.engine.link_key()?;
+        // SAFETY: the room holds no session (above), and the row's place is this making's alone
+        // while the caller holds it.
+        let params = state.engine.link_params(key, unsafe {
+            kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
+        });
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = face.face_id(state).ok_or(TransportRefusal::NoEndpoint)?;
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -15484,7 +15498,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (place, stage) = rx.placing(&state.engine.face_chains);
         // The records each step of the link's session is handed are made where the row keeps
         // them, not as a value of this frame; the row holds them once the link is whole.
-        let records = RecordsPlace::new(beside.link_place());
+        let records = ValuePlace::new(beside.link_place());
         // The link's session is made in the session's namespace and keeps it for its life, as
         // upstream's face takes it from its session's config at open.
         #[cfg(feature = "routing-namespace")]

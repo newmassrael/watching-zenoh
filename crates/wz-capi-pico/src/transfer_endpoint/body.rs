@@ -116,7 +116,7 @@ pub const ZEXT_TRANSFER_FAILURE_LEASE: zext_transfer_failure_t = 3;
 pub const ZEXT_TRANSFER_FAILURE_CANCELLED: zext_transfer_failure_t = 4;
 pub const ZEXT_TRANSFER_FAILURE_VERSION: zext_transfer_failure_t = 5;
 pub const ZEXT_TRANSFER_FAILURE_GONE: zext_transfer_failure_t = 6;
-/// The program rejected it whole (`zext_transfer_endpoint_judge`).
+/// The program rejected it whole (`zext_transfer_endpoint_judge`, `zext_transfer_endpoint_reject`).
 pub const ZEXT_TRANSFER_FAILURE_REJECTED: zext_transfer_failure_t = 7;
 
 /// Why an endpoint gives a transfer up, as the abort it sends says, by the protocol's word for it.
@@ -1396,19 +1396,43 @@ pub(super) unsafe fn judge(
         let Some(mut state) = state_of(this_) else {
             return NULL;
         };
-        let Some(verdict) = verdict_of(reason) else {
+        let Some(verdict) = verdict_of(reason, |reason| state.endpoint.reason(reason)) else {
             return INVALID;
         };
-        let Ok(place) = usize::try_from(place) else {
-            return NOT_FOUND;
-        };
-        let now_ms = now_of(&state, now_ms);
-        match state.endpoint.judge(place, verdict, now_ms) {
-            Ok(()) => OK,
-            Err(Unjudged::NotJudging) => NOT_FOUND,
-            Err(Unjudged::Unnamed) => INVALID,
-        }
+        judged(&mut state, place, verdict, now_ms)
     })
+}
+
+/// The body of the door that rejects a message received whole for a reason of the protocol's own.
+///
+/// # Safety
+/// As the door's: `this_` is null or an endpoint's handle word, and each pointer is as the door
+/// states it.
+pub(super) unsafe fn reject(
+    this_: *const *mut c_void,
+    place: u32,
+    reason: u64,
+    now_ms: u64,
+) -> ZResult {
+    guarded(|| {
+        let Some(mut state) = state_of(this_) else {
+            return NULL;
+        };
+        judged(&mut state, place, Verdict::Reject(reason), now_ms)
+    })
+}
+
+/// The program's `verdict`, at `now_ms`, on the message received whole in `place` of `state`.
+fn judged(state: &mut State, place: u32, verdict: Verdict, now_ms: u64) -> ZResult {
+    let Ok(place) = usize::try_from(place) else {
+        return NOT_FOUND;
+    };
+    let now_ms = now_of(state, now_ms);
+    match state.endpoint.judge(place, verdict, now_ms) {
+        Ok(()) => OK,
+        Err(Unjudged::NotJudging) => NOT_FOUND,
+        Err(Unjudged::Unwritable) => INVALID,
+    }
 }
 
 /// The body of the door that gives back a message received whole.
@@ -1445,8 +1469,12 @@ fn admission_of(answer: zext_transfer_answer_t, room: u64) -> Option<Admission> 
     Some(Admission::Refuse(refusal))
 }
 
-/// What the program says of a message it judges, by its C reason; `None` for no reason there is.
-fn verdict_of(reason: zext_transfer_abort_reason_t) -> Option<Verdict> {
+/// What the program says of a message it judges, by its C reason, whose value in the protocol is
+/// `value`'s; `None` for no reason there is, or one the protocol names no value for.
+fn verdict_of(
+    reason: zext_transfer_abort_reason_t,
+    value: impl FnOnce(AbortReason) -> Option<u64>,
+) -> Option<Verdict> {
     let reason = match reason {
         ZEXT_TRANSFER_ABORT_REASON_NONE => return Some(Verdict::Keep),
         ZEXT_TRANSFER_ABORT_REASON_BROKEN => AbortReason::Broken,
@@ -1454,5 +1482,5 @@ fn verdict_of(reason: zext_transfer_abort_reason_t) -> Option<Verdict> {
         ZEXT_TRANSFER_ABORT_REASON_GONE => AbortReason::Gone,
         _ => return None,
     };
-    Some(Verdict::Reject(reason))
+    value(reason).map(Verdict::Reject)
 }

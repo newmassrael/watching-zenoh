@@ -114,7 +114,10 @@ pub(in crate::engine) fn lend_session<
         state,
         engine: claim,
     } = crate::image::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(memory)?;
-    let transport = plan.transport().counted()?;
+    let transport = plan.transport().counted(
+        #[cfg(feature = "reassembly-router")]
+        policy.reassembly_router(),
+    )?;
     // What the open fills or keeps once nothing after it refuses, each taken of the allocator
     // before any part is written where the engine keeps it, so nothing the open makes of the
     // memory refuses after the lend.
