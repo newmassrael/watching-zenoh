@@ -2053,6 +2053,10 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false, features = 
 [lints]
 workspace = true
 
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
+
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
 # (scripts/lib/each_feature.py).

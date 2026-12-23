@@ -489,6 +489,142 @@ async fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
     assert_eq!(engine.get_current_state(), S::SentInitAck);
 }
 
+/// What `ignore-and-replay` does with `repeat` given to a session that took `first` in its step
+/// (an initiator its InitAck, an acceptor its InitSyn): the outcome, how many messages it sent in
+/// answer, and the state the machine is left in. `None` when the build leaves the value out.
+async fn replay_of(
+    acceptor: bool,
+    first: Vec<u8>,
+    repeat: Vec<u8>,
+) -> Option<(DriverLoopOutcome, usize, S)> {
+    let (driver, actions, mut engine) =
+        recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)?;
+    if acceptor {
+        engine.process_event(E::InboundStart);
+    } else {
+        engine.process_event(E::OutboundStart);
+        engine.process_event(E::LinkOpened);
+    }
+    let _ = deliver(&actions, &mut engine, first).await;
+    let awaiting = if acceptor {
+        S::SentInitAck
+    } else {
+        S::GotInitAck
+    };
+    assert_eq!(
+        engine.get_current_state(),
+        awaiting,
+        "the step took the first"
+    );
+    let before = driver.snapshot().sends.len();
+    let outcome = deliver(&actions, &mut engine, repeat).await;
+    let answered = driver.snapshot().sends.len() - before;
+    Some((outcome, answered, engine.get_current_state()))
+}
+
+/// `ignore-and-replay`, initiator: the held OpenSyn answers only the InitAck it was made for, so
+/// a repeat that differs from that InitAck in its version, its role, its zid, its batch, its patch
+/// level or its cookie is dropped as `ignore` drops it, nothing is sent, and the step keeps
+/// waiting. CONTROL: the same InitAck again is answered. Turned red by a replay that answers any
+/// InitAck the step does not await (`drive::step_verdict`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
+    use wz_session_wire_fixtures::craft_initack_wire_with_patch;
+    let cookie = [0x44; 8];
+    let first = || craft_initack_wire(&cookie);
+    let Some(control) = replay_of(false, first(), first()).await else {
+        return;
+    };
+    assert!(
+        matches!(control.0, DriverLoopOutcome::HandshakeStrayReplayed),
+        "CONTROL: the same InitAck is answered: {control:?}"
+    );
+    assert_eq!(control.1, 1, "CONTROL: one message, the held OpenSyn");
+
+    let edited = |at: usize, byte: u8| {
+        let mut wire = first();
+        wire[at] = byte;
+        wire
+    };
+    let repeats = [
+        ("another version", edited(1, 0x08)),
+        ("another role", edited(2, 0x30)),
+        ("another zid", edited(3, 0x77)),
+        (
+            "another batch",
+            craft_initack_wire_with_caps(&cookie, 0x00, 512),
+        ),
+        (
+            "another patch level",
+            craft_initack_wire_with_patch(&cookie, 1),
+        ),
+        ("another cookie", craft_initack_wire(&[0x45; 8])),
+    ];
+    for (what, repeat) in repeats {
+        let (outcome, answered, state) = replay_of(false, first(), repeat)
+            .await
+            .expect("the build holds the value, as the CONTROL showed");
+        assert!(
+            matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
+            "{what}: dropped, {outcome:?}"
+        );
+        assert_eq!(answered, 0, "{what}: nothing is sent");
+        assert_eq!(state, S::GotInitAck, "{what}: the step keeps waiting");
+    }
+}
+
+/// `ignore-and-replay`, acceptor: the held InitAck answers only the InitSyn it was made for, so a
+/// repeat that differs from it in its version, its role, its zid, its batch or its patch level is
+/// dropped unanswered and the acceptor still awaits the OpenSyn. CONTROL: the same InitSyn again
+/// is answered. Turned red by a replay that answers any InitSyn
+/// (`drive::step_verdict`).
+#[cfg(feature = "session-unicast-accept")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
+    use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
+    let first = || craft_initsyn_wire_with_patch(1);
+    let Some(control) = replay_of(true, first(), first()).await else {
+        return;
+    };
+    assert!(
+        matches!(control.0, DriverLoopOutcome::HandshakeStrayReplayed),
+        "CONTROL: the same InitSyn is answered: {control:?}"
+    );
+    assert_eq!(control.1, 1, "CONTROL: one message, the held InitAck");
+
+    let edited = |at: usize, byte: u8| {
+        let mut wire = first();
+        wire[at] = byte;
+        wire
+    };
+    let mut narrower = first();
+    // The batch, LE, after the 4-byte zid and the resolution byte.
+    narrower[8..10].copy_from_slice(&512u16.to_le_bytes());
+    let repeats = [
+        ("another version", edited(1, 0x08)),
+        ("another role", edited(2, 0x32)),
+        ("another zid", edited(3, 0x77)),
+        ("a narrower batch", narrower),
+        ("a higher patch level", craft_initsyn_wire_with_patch(2)),
+        ("no patch level", craft_initsyn_wire()),
+    ];
+    for (what, repeat) in repeats {
+        let (outcome, answered, state) = replay_of(true, first(), repeat)
+            .await
+            .expect("the build holds the value, as the CONTROL showed");
+        assert!(
+            matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
+            "{what}: dropped, {outcome:?}"
+        );
+        assert_eq!(answered, 0, "{what}: nothing is sent");
+        assert_eq!(
+            state,
+            S::SentInitAck,
+            "{what}: the acceptor still awaits the OpenSyn"
+        );
+    }
+}
+
 /// Under `ignore` nothing is held, so the same repeat sends nothing.
 #[tokio::test]
 async fn under_ignore_no_answer_is_held_or_sent_again() {

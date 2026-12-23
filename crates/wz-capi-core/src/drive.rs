@@ -7880,11 +7880,21 @@ mod multicast_face_tests {
             ResolvedGroup::link_of("udp/224.0.0.224:7447#join=ff02::1", &policy).is_none(),
             "a join of the other family"
         );
-        let mut long = String::from("udp/224.0.0.224:7447#x=");
-        while long.len() <= wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN {
-            long.push('e');
-        }
-        assert!(ResolvedGroup::link_of(&long, &policy).is_none());
+        // Padded with a key every rule reads: the bound holds the text the reading read, and
+        // zenoh-pico's rule stops at a key it does not know.
+        let bound = wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
+        let padded = |len: usize| {
+            let head = "udp/224.0.0.224:7447#ttl=3;tout=";
+            format!("{head}{}", "1".repeat(len - head.len()))
+        };
+        assert!(
+            ResolvedGroup::link_of(&padded(bound), &policy).is_some(),
+            "CONTROL: an endpoint of the bound"
+        );
+        assert!(
+            ResolvedGroup::link_of(&padded(bound + 1), &policy).is_none(),
+            "one byte past it"
+        );
     }
 
     /// A group of a session is resolved under the session's snapshot and not the build's: its
