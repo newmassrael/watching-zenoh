@@ -40,10 +40,7 @@ use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5}
 use crate::drive_mode::{wz_capi_c_config_drive, WZ_CAPI_C_DRIVE_APPLICATION};
 use crate::result::{ZResult, WZ_CAPI_C_E_LINK_FULL, Z_OK};
 use crate::session::{session_handle, z_open, z_session_drop, z_session_loan};
-#[cfg(all(
-    feature = "transfer-endpoint",
-    not(feature = "zenoh-c-no-unstable-api")
-))]
+#[cfg(feature = "transfer-endpoint")]
 use crate::session::{z_close, z_session_loan_mut};
 use crate::session_step::wz_capi_c_session_step;
 
@@ -458,10 +455,7 @@ impl World {
 
     /// Close `node` (`z_close`), on the test's thread, which steps it: its links close, and the
     /// other end of each is told. The turns step it no more; the code the close answered.
-    #[cfg(all(
-        feature = "transfer-endpoint",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
+    #[cfg(feature = "transfer-endpoint")]
     pub(crate) fn close(&self, node: &mut Node) -> ZResult {
         let key = node.key();
         self.state().stepped.retain(|&session| session != key);

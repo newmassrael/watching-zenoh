@@ -76,7 +76,6 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_capi_port::Refusal;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot};
 
 use crate::abi::{
@@ -86,7 +85,7 @@ use crate::abi::{
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
-use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use crate::result::{watch_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::{session_handle, EngineHold, ZENOH_UDP_MTU};
 use crate::zid::z_id_t;
 
@@ -672,16 +671,6 @@ struct ListenerState {
 impl Drop for ListenerState {
     fn drop(&mut self) {
         wz_capi_port::SessionApi::unwatch_faces(&*self.engine, self.watcher);
-    }
-}
-
-/// What a declare answers when the engine refused its watch: the error zenoh-c
-/// declares on a closed session with, and `Z_EUNAVAILABLE` for an engine that has
-/// no room for another watcher, as the other declares of this ABI answer.
-fn watch_refused(refusal: Refusal) -> ZResult {
-    match refusal {
-        Refusal::Closed => Z_EGENERIC,
-        _ => Z_EUNAVAILABLE,
     }
 }
 
@@ -2168,7 +2157,7 @@ unsafe fn declare_link_listener(
             },
         )),
     )
-    .map_err(watch_refused)?;
+    .map_err(watch_refusal)?;
     if history {
         for snapshot in wz_capi_port::SessionApi::face_snapshots(&*engine) {
             if passes(filter, &snapshot) {
@@ -2288,7 +2277,7 @@ unsafe fn declare_transport_listener(
             },
         )),
     )
-    .map_err(watch_refused)?;
+    .map_err(watch_refusal)?;
     if history {
         for snapshot in wz_capi_port::SessionApi::face_snapshots(&*engine) {
             deliver_transport_event(&closure, FaceEventKind::Up, &snapshot);

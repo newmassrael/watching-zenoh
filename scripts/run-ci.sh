@@ -4617,6 +4617,7 @@ layer_c0_test_discipline() {
     # escape hatch.
     #
     # In Layer C0 with its two siblings: `--check` reads nothing but the tree.
+    _runci_leg zenoh_c_arm_headers.selftest -- python3 scripts/lib/zenoh_c_arm_headers.py --selftest
     _runci_leg zenoh_c_census_arm_reach.selftest -- python3 scripts/lib/zenoh_c_census_arm_reach.py --selftest
     _runci_leg zenoh_c_census_arm_reach --after zenoh_c_census_arm_reach.selftest -- python3 scripts/lib/zenoh_c_census_arm_reach.py --check
     # R2538 (open-debt item 717) — THE BUMP SWEEP, and it belongs beside the two
@@ -13644,15 +13645,16 @@ layer_c1ch_capi_c_config_surface() {
     # door behind a feature that no lane turned on would be graded by nothing. `identity-make` (the
     # identity a client makes, off by default for its size) is one more such door, and so are the
     # lifecycle doors (`lifecycle-doors`), the statement doors (`switch-doors`), the segment
-    # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`), the time
-    # base a program supplies (`time-base`), the end-to-end sender, config verdict and group
+    # sender (`segment-sender`), the endpoint of a transfer protocol (`transfer-endpoint`), the
+    # offloaded subscriber (`rx-callback-offload`), the time base a program supplies (`time-base`),
+    # the end-to-end sender, config verdict and group
     # doors (`e2e-sender`, `config-verdict`, `group`), the layout report (`layout-doors`) and the
     # config surface (`config-surface`, the doors `capi_c_config_surface.py` calls), off by default
     # as in zenoh-c's own build. So are the doors of the program's own drive (`app-transport`,
     # `config-drive`, `session-step`) and the router's lent reassembly (`reassembly-router`). So is
     # the door an advanced publisher states its link gate through
     # (`wz_capi_c_declare_advanced_publisher_ext`), which is `advanced`'s, off by default.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router,advanced"
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,transfer-endpoint,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router,advanced"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.
@@ -28405,6 +28407,11 @@ layer_c1cc_api_compat_c() {
     # subscriber's stats). The build above carries `rx-callback-offload`
     # (`_runci_build_capi_c_for_oracle`).
     _runci_leg c.offload --after capi-c.oracle-coop -- _c1cc_c_consumer "offload" c_offload_consumer "c_offload_consumer: ok" -pthread
+    # A transfer endpoint bound to a session, from C the same way: the options' default, the bind
+    # and its refusals, and the drive. The build above carries `transfer-endpoint`
+    # (`_runci_build_capi_c_for_oracle`); the arm without zenoh-c's unstable API, which no oracle
+    # here is, runs the same program in check-capi-c-opaque-arms.sh.
+    _runci_leg c.transfer-binding --after capi-c.oracle-coop -- _c1cc_c_consumer "transfer binding" c_transfer_binding_consumer "c_transfer_binding_consumer: ok"
     # R2278 (open-debt item 612) — RE-DERIVE which build upstream publishes,
     # now that this lane has established an oracle is present. `--require`
     # rather than the bare form on purpose: past this point the checkout and
