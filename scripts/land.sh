@@ -57,8 +57,10 @@
 #      `file-round.sh` on the candidate, and returns the item with the gate's words. The same
 #      commit carries what main's lanes read of the instructions per operation below their rows,
 #      which the integrator files as the new rows (`scripts/lib/opcount_lowered.py --pend`: the
-#      receipts of the hosted runs, asked of GitHub in a bounded time). A landing with no round
-#      and one of the ledger alone carry none; what cannot be read is said and holds nothing back;
+#      receipts of the hosted runs, asked of GitHub in a bounded time), and the tests those runs
+#      ran that main's records lack (`scripts/lib/test_sets.py --carry`), which it files into them.
+#      A landing with no round and one of the ledger alone carry none; what cannot be read is said
+#      and holds nothing back;
 #   4. submits that commit (or the descriptor's on it) with `bx --land --submit` (never before the items `--land-after` names),
 #      prints `LAND_ITEM=<id>` and ends: it does not wait.
 #
@@ -404,6 +406,12 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
         step_end readings "$step_rc"
         [[ -z "$said" ]] || mapfile -t readings <<<"$said"
         [[ $step_rc -eq 0 ]] || echo "land: the lower instruction counts of main's lanes were not all read (above); a later landing carries them" >&2
+        step_rc=0
+        step_begin
+        said="$(python3 -I scripts/lib/test_sets.py --carry --base "$main_tip")" || step_rc=$?
+        step_end tests "$step_rc"
+        [[ -z "$said" ]] || mapfile -t -O "${#readings[@]}" readings <<<"$said"
+        [[ $step_rc -eq 0 ]] || echo "land: the tests main's runs ran were not all read (above); a later landing carries them" >&2
     fi
     validated_index="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-index.XXXXXX")"
     if cp -- "$(git rev-parse --git-path index)" "$validated_index" \

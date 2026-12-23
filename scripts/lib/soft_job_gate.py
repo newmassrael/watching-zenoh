@@ -1404,7 +1404,13 @@ class Api:
         return out
 
     def log(self, job_id) -> list:
-        return normalize_log(_gh(f"{self.base}/jobs/{job_id}/logs"))
+        import commit_verdict
+
+        try:
+            log = commit_verdict.gh_fetch(f"{self.base}/jobs/{job_id}/logs")
+        except commit_verdict.Unreadable as exc:
+            raise Unreadable(str(exc)) from exc
+        return normalize_log(log)
 
 
 def run_hosted(argv: list) -> int:

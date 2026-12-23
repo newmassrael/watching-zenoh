@@ -12016,10 +12016,6 @@ mod unicast_transport {
                 true
             }
 
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
