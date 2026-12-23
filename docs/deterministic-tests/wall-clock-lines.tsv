@@ -14,7 +14,7 @@ crates/wz-capi-c/src/log.rs::tests	3
 crates/wz-capi-c/src/offload.rs::tests	7
 crates/wz-capi-c/src/platform.rs::tests	1
 crates/wz-capi-c/src/scout.rs::tests	1
-crates/wz-capi-c/src/session/coop_engine.rs::tests	76
+crates/wz-capi-c/src/session/coop_engine.rs::tests	70
 crates/wz-capi-c/src/session/coop_engine/tests/blocked_callback.rs	12
 crates/wz-capi-c/src/session/coop_engine/tests/lease_expiry.rs	4
 crates/wz-capi-c/src/shm.rs::foreign_backend_tests	3
@@ -160,7 +160,7 @@ crates/wz-zenoh/src/api/handlers/callback.rs::ordered::tests	2
 crates/wz-zenoh/src/api/plugins.rs::tests	8
 crates/wz-zenoh/src/api/scouting.rs::tests	6
 crates/wz-zenoh/src/api/session.rs::tests	152
-crates/wz-zenoh/src/api/session/coop_engine.rs::tests	96
+crates/wz-zenoh/src/api/session/coop_engine.rs::tests	82
 crates/wz-zenoh/src/api/session/coop_engine/group.rs::tests	5
 crates/wz-zenoh/src/api/session/coop_engine/links.rs::family_tests	2
 crates/wz-zenoh/src/api/session/coop_engine/links.rs::support	2
