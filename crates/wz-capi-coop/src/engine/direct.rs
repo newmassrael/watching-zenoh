@@ -14797,12 +14797,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of their wait for room (`DirectFace::owed_spent`). A session of datagram links alone keeps
     /// no Request, so its read stops as soon as the link owes.
     #[cfg(wz_owes_answers)]
+    #[inline(always)]
     fn reads_stop_for_room(&self, debts: owed::Debts) -> bool {
-        debts.owes()
-            && (debts.holds_final()
-                || !self
-                    .requests_kept
-                    .takes_another(|at, link| self.holds_link(at, link)))
+        debts.owes() && (debts.holds_final() || self.keeps_no_other_request())
+    }
+
+    /// Whether no other Request could be kept beside those kept while their links owe
+    /// (`Self::reads_stop_for_room`). Out of line: asked of a link that owes alone.
+    #[cfg(wz_owes_answers)]
+    #[inline(never)]
+    fn keeps_no_other_request(&self) -> bool {
+        !self
+            .requests_kept
+            .takes_another(|at, link| self.holds_link(at, link))
     }
 
     /// Whether place `at` holds the link whose generation is `link` (`FaceGate::link`).
@@ -14832,10 +14839,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Send what the session's reader owes its links (`face_owes`), place by place
     /// (`Self::send_owed_at`). Made with nothing of the session held: after each Request a read
-    /// hands out, at a walk's start and end, and at a look.
+    /// hands out, at a walk's start and end, and at a look: one load where nothing is owed, as
+    /// most of them find.
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn send_answers_owed(&self) {
+        if self.answers_owed.owing_any() {
+            self.send_owed_places();
+        }
+    }
+
+    /// Send what each place is owed (`Self::send_answers_owed`). Out of line: one body for all its
+    /// callers, whose frame no walk that owes nothing makes.
     #[cfg(wz_owes_answers)]
     #[inline(never)]
-    pub(super) fn send_answers_owed(&self) {
+    fn send_owed_places(&self) {
         let mut from = 0;
         while let Some(at) = self.next_owed_place(from) {
             let _ = self.send_owed_at(at);
