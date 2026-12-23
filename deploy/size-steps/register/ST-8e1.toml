@@ -20,6 +20,9 @@ owner = "stack-paths-1221"
 # ST-8 branch from 7,016 is -480, and s1 is 88 under the compared library's 6,624. s2 11,720
 # unchanged. MT .text -16 against ST-8d1, +1,360 against ST-8b4: paid by ST-8d (the parameters
 # read where they lie, and the handshake's 1,072 B copy on s2), then split again by nm.
+# The four images of the whole branch (ST-8b2 to ST-8e1, at aee8a287a1d against its merge-base
+# with main): nostd +803, pdef +839, api +727, ship +960, RAM 0. A step of the replacement, its
+# code paid back by ST-8d and judged at the replacement's end.
 estimate = [-1600, -1000]
 deletes = [
     "the records as a value: wire_parts' answer, WireBuilt::dispatch and PlacedWire::dispatch",
