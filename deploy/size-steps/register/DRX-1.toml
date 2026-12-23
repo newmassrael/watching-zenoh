@@ -1,0 +1,12 @@
+title = "a peer's key declaration and undeclaration mark no table a write filter reads"
+design = "docs/size/steps/decl-receive.md"
+section = "6"
+status = "not-started"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+# Judged on instructions (note 6): decl/qbl -1,713, decl/pub and undecl/pub -211 each, and the due
+# and the listeners' reading the mark owed, at most 794 more. Estimated, not measured. One arm of a
+# match, so no body goes and the bytes are its check.
+estimate = [-48, 16]
+deletes = []
