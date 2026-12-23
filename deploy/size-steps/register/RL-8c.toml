@@ -16,8 +16,12 @@ owner = "rl8-3-1223"
 # +96 against main, 12 a get, not counted as owed: the same copies from the same callers, whose
 # cost reads one of two values in 39 runs whatever the code, by the place of the stack it seems.
 # Owed before the replacement ends: an open +211 over one link and +164 over two; and a link
-# reopened +6,920, two a call of publish_verdicts_at (2,027 calls) and three of serve_session
-# (1,012 calls), whose cause is not read in the code yet.
+# reopened +6,920, two a call of publish_verdicts_at (2,027 calls), its arguments moved before the
+# compare, and three of serve_session (1,012 calls), whose cause is not read yet.
+# Stack: one session's peak 6,440 to 7,176 B, over its 6,624, two sessions' 9,176 as before. The
+# frame of assemble_unpublished is +736: the config, 672 B, is copied into it as it is entered,
+# about 100 of the open's instructions too. ST-8d2 hands the assembly its input by its place, which
+# leaves no value to copy; the two together are not measured yet.
 estimate = [0, 384]
 deletes = [
     "the &dyn FaceSets and &dyn FaceNodes of every reader",
