@@ -20,13 +20,21 @@
 //! The tokens a session knows without a subscriber that asked for them, on the cooperative engine.
 //! The nodes meet in the simulated world (`crate::api::sim_world`).
 
+use std::sync::Arc;
+
 use zenoh_core::Wait;
 
 use super::heard;
 use crate::api::sim_world::{Node, World};
 
 /// A node of `world` in `mode`, which listens at the first locator and dials the others.
-fn opened(world: &World, named: &str, mode: &str, listens: Option<u16>, dials: &[u16]) -> Node {
+fn opened(
+    world: &Arc<World>,
+    named: &str,
+    mode: &str,
+    listens: Option<u16>,
+    dials: &[u16],
+) -> Node {
     let locators = |ns: &[u16]| {
         ns.iter()
             .map(|&n| format!("{:?}", World::locator(n)))
