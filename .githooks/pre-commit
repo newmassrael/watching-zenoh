@@ -608,11 +608,12 @@ fi
 # `_runci_guarded_test`, is the hand-kept number that judgement replaced, and the
 # record tables have one form. The check reads the index (`--tree ':'`), so it
 # grades what this commit carries, in under a second, and only when this commit
-# stages a script, a workflow, a hook or a record. It also holds the census's
-# count of jobs to its record and legs, so a change of the legs is read too.
+# stages a script, a workflow, a hook or a record. A census count of jobs this
+# commit writes is held to the record and the legs; one the legs have moved past
+# is the landing queue's to write (bx.toml, census-shards) and is not asked here.
 staged_test_sets=$(_staged_matching '^(scripts/[^/]+\.sh|scripts/lib/[^/]+\.(py|sh)|scripts/lib/nondefault_test_legs\.toml|scripts/lib/c1cn_census_weights\.tsv|\.github/workflows/|\.githooks/|deploy/test-sets/)') || exit 1
-# A merge of two sides that each moved the legs or the record derives a census count
-# neither side states, and only a commit of its own may state it (`_merge_owes`).
+# A merge can hold a record row neither side does, and only a commit of its own may
+# repair it (`_merge_owes`).
 if [[ -n "$staged_test_sets" ]] || (( merge_follows )); then
     test_sets_rc=0
     python3 -I scripts/lib/test_sets.py --check --tree ':' || test_sets_rc=$?
