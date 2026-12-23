@@ -4,10 +4,12 @@
 //! The unicast handshake of a session of the core, driven through the session's own receive with
 //! no engine under it (`world`): what each role reads in an Init and an Open, what it answers,
 //! and what it closes on. The bundle a test builds here is the heap profile's
-//! (`SessionLinkActions::new_generic`), and both roles and the codecs of every message of the
-//! handshake are in the build.
+//! (`SessionLinkActions::new_generic`), and both roles, the codecs of every message of the
+//! handshake and each extension a test negotiates are in the build: one form, which one leg of
+//! `scripts/lib/nondefault_test_legs.toml` runs whole.
 
 #![cfg(all(
+    feature = "accept-cookie",
     feature = "alloc",
     not(feature = "session-slot"),
     feature = "session-unicast",
@@ -17,7 +19,9 @@
     feature = "codec-open-body",
     feature = "codec-close",
     feature = "codec-frame",
-    feature = "codec-keep-alive"
+    feature = "codec-keep-alive",
+    feature = "session-extqos",
+    feature = "south-subregions"
 ))]
 
 mod world;

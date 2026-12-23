@@ -15,8 +15,6 @@
 //! set the wrong reason would otherwise still tear the session down and pass
 //! every test that only looks at the state.
 
-#![cfg(feature = "session-extqos")]
-
 use std::sync::Arc;
 
 use super::world::{
