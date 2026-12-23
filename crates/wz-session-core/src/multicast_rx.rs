@@ -924,8 +924,10 @@ where
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
     match lend {
-        MemberLend::Records { apart: true, .. } => on_event.walk_lent(walk.with_requests_apart()),
-        MemberLend::Records { apart: false, .. } => on_event.walk_lent(walk),
+        MemberLend::Records { apart: true, .. } => on_event.walk_lent(walk),
+        MemberLend::Records { apart: false, .. } => {
+            crate::driver_loop::walk_lending_requests(walk, on_event)
+        }
         #[cfg(all(feature = "codec-request", feature = "rx-request"))]
         MemberLend::Request => {
             let lent = on_event.lend_request(walk);

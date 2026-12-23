@@ -2664,6 +2664,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // A session that keeps no Request lends no kept one; without this the default's hand of a record
+    // would be linked for one.
+    #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
+    fn kept_request(&mut self, _record: InPlaceRecord<'_, '_>) {}
+
     /// A link's Request, and a group member's, is lent once the walk of its frame has returned
     /// (`wz_session_core::drive`, `wz_session_core::multicast_rx`), so what its queryables and
     /// subscribers are called with runs on none of the walk's frames.

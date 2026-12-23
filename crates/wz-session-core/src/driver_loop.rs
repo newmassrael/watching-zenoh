@@ -2166,7 +2166,9 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "session-unicast",
             feature = "storage-profile"
         ))]
-        if kept.is_some() {
+        // Asked of a Request alone: this is compiled into the read of each kind, and what no other
+        // kind can be is no hand of theirs.
+        if kept.is_some() && record.request_read().is_some() {
             sink.kept_request(record);
             return;
         }
@@ -2496,7 +2498,7 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     /// Whether the walk lends its records ([`LentWalk::lends`]).
     lends: bool,
     /// Whether the walk stops before each Request, for its caller to lend apart
-    /// ([`LentWalk::apart`], [`EventSink::hands_requests_apart`]).
+    /// ([`EventSink::hands_requests_apart`]).
     apart: bool,
     /// Whether a record is asked of something the sink's lock guards before it is handed: an
     /// ingress ([`LentWalk::admit`]) or the sending member's aliases.
@@ -2878,7 +2880,8 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         feature = "storage-profile"
     ))]
     let reaches = reaches || walk.place.aliases.is_some();
-    let apart = walk.apart && walk.lends && on_event.hands_requests_apart();
+    // Whoever called it: the walk of a sink that hands them apart is built with no lend in place.
+    let apart = on_event.hands_requests_apart();
     let (mut at, mut dispatched) = (0usize, false);
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
@@ -3127,46 +3130,100 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     )
 }
 
-/// Walk `walk`'s records into `sink` as [`EventSink::walk_lent`] does, each Request lent apart
-/// where the sink hands them so ([`EventSink::hands_requests_apart`]): the walk stops before it
-/// unread and returns, the Request is lent by the one read of a Request ([`lend_request`]), and
-/// the walk goes on after it, as a link's walk of a `Frame` does (`drive::lend_left_request`).
-/// The walk of a message rejoined from its fragments, which lies in its buffer until the walk
-/// ends, so none of its Requests is left unread. How far the records went, and whether the walk
-/// stopped before their end.
+/// Walk `walk`'s records into `sink` as [`EventSink::walk_lent`] does, to their end: where the
+/// sink hands Requests apart ([`EventSink::hands_requests_apart`]) its walk stops before each and
+/// returns, the Request is lent by the one read of a Request ([`lend_request`]), and the walk goes
+/// on after it, as a link's receive does for a `Frame` it stopped in (`drive::lend_left_request`).
+/// For a receive that holds the whole payload and leaves none of it unread: a message rejoined from
+/// its fragments, a lean batch, a member's frame of a datagram no transport keeps, and a frame
+/// stepped over ([`LentWalk::unlent`]). How far the records went, and whether the walk stopped
+/// before their end.
 #[cfg(all(
-    feature = "reassembly",
-    feature = "codec-frame",
-    feature = "session-unicast",
-    feature = "storage-profile",
+    any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                feature = "alloc"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        )
+    ),
     feature = "codec-request",
     feature = "rx-request"
 ))]
-fn walk_lending_requests<F: EventSink + ?Sized>(
+// Out of line, one body for each sink: what a Request is handed to lies above this frame, and
+// inlined it was written again in each receive.
+#[inline(never)]
+pub(crate) fn walk_lending_requests<F: EventSink + ?Sized>(
     mut walk: LentWalk<'_>,
     sink: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    let apart = sink.hands_requests_apart();
-    let request_at = |payload: &[u8], at: usize| {
-        payload
-            .get(at)
-            .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_REQUEST)
-    };
+    let id_at = |payload: &[u8], at: usize| payload.get(at).map(|header| header & 0x1F);
     let mut at = 0usize;
     loop {
-        let (read, stopped) = sink.walk_lent(walk.rest(at).with_requests_apart())?;
+        let (read, stopped) = sink.walk_lent(walk.rest(at))?;
         at = at.saturating_add(read);
-        if !(stopped && apart && request_at(walk.payload, at)) {
+        let left = stopped
+            && sink.hands_requests_apart()
+            && id_at(walk.payload, at) == Some(wz_codecs::wire_const::N_MID_REQUEST);
+        if !left {
             return Ok((at, stopped));
         }
         let lent = sink.lend_request(walk.rest(at));
-        sink.end_records();
+        // A walk that lends nothing has no records to end.
+        if walk.lends {
+            sink.end_records();
+        }
         let lent = lent?;
         at = at.saturating_add(lent);
-        if lent == 0 || at >= walk.payload.len() {
+        // The records end at the payload's end or at a transport message of the same batch, and a
+        // walk entered there would tell of an empty frame.
+        let follows = lent != 0
+            && id_at(walk.payload, at)
+                .is_some_and(|id| !crate::network_message::is_transport_mid(id));
+        if !follows {
             return Ok((at, false));
         }
     }
+}
+
+/// [`EventSink::walk_lent`], in a build that reads no Request and so has none to lend apart.
+#[cfg(all(
+    any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                feature = "alloc"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        )
+    ),
+    not(all(feature = "codec-request", feature = "rx-request"))
+))]
+#[inline(always)]
+pub(crate) fn walk_lending_requests<F: EventSink + ?Sized>(
+    walk: LentWalk<'_>,
+    sink: &mut F,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    sink.walk_lent(walk)
 }
 
 /// What a walk of a payload lent where it lies is handed ([`EventSink::walk_lent`]): the payload
@@ -3199,10 +3256,6 @@ pub struct LentWalk<'a> {
     /// What the carrying frame says of each record, and whose it is.
     pub(crate) place: RecordPlace<'a, 'a>,
     pub(crate) may_stop: bool,
-    /// Whether the walk's caller lends a Request apart where the sink hands them so
-    /// ([`EventSink::hands_requests_apart`]): the walk then stops before each, unread. Only a
-    /// link's walk of a `Frame` it lends the datagram of is set so ([`Self::with_requests_apart`]).
-    pub(crate) apart: bool,
     /// Whether the walk lends its records: one that does not reads each only to step over it,
     /// tells nothing and answers how far the records went ([`Self::unlent`]).
     pub(crate) lends: bool,
@@ -3256,7 +3309,6 @@ impl<'a> LentWalk<'a> {
             payload,
             place: RecordPlace::of_frame(reliable, sn, priority),
             may_stop,
-            apart: false,
             lends: true,
             #[cfg(feature = "alloc")]
             has_ext: false,
@@ -3296,7 +3348,6 @@ impl<'a> LentWalk<'a> {
             payload: wire,
             place,
             may_stop: false,
-            apart: false,
             lends: true,
             #[cfg(feature = "alloc")]
             has_ext: false,
@@ -3361,13 +3412,6 @@ impl<'a> LentWalk<'a> {
         self
     }
 
-    /// The same walk stopping before each Request for its caller to lend apart, where the sink
-    /// hands them so ([`EventSink::hands_requests_apart`]).
-    pub(crate) fn with_requests_apart(mut self) -> Self {
-        self.apart = true;
-        self
-    }
-
     /// The walk of this one's records from `from` on, judged, counted and admitted as these are,
     /// for as long as it is borrowed: what a Request the walk stopped before is lent by
     /// ([`lend_request`]), and the walk goes on by.
@@ -3378,7 +3422,6 @@ impl<'a> LentWalk<'a> {
             payload: self.payload.get(from..).unwrap_or_default(),
             place: self.place,
             may_stop: self.may_stop,
-            apart: self.apart,
             lends: self.lends,
             #[cfg(feature = "alloc")]
             has_ext: self.has_ext,
@@ -3842,20 +3885,7 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
         let walk = walk.with_frame(frame);
         // A rejoined Request is lent apart from the walk as a `Frame`'s is, so what its hand calls
         // runs on none of the walk's frames.
-        #[cfg(all(
-            feature = "session-unicast",
-            feature = "codec-request",
-            feature = "rx-request"
-        ))]
-        {
-            walk_lending_requests(walk, sink)
-        }
-        #[cfg(not(all(
-            feature = "session-unicast",
-            feature = "codec-request",
-            feature = "rx-request"
-        )))]
-        sink.walk_lent(walk)
+        walk_lending_requests(walk, sink)
     };
     // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
     #[cfg(not(any(
@@ -4889,6 +4919,128 @@ mod rejoined_frame_tests {
         );
         assert!(failed.is_none(), "the message walks");
         assert_eq!((sink.0, sink.1), (true, 2), "held again after both records");
+    }
+}
+
+/// The walk of a payload its receive holds whole, into a host that hands Requests apart.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "codec-request",
+    feature = "rx-request",
+    feature = "session-unicast",
+    feature = "storage-profile",
+    feature = "codec-push",
+    feature = "rx-push"
+))]
+mod lending_walk_tests {
+    use super::{
+        walk_lending_requests, EventSink, InPlaceRecord, IterationEvent, LentWalk, RecordKind,
+    };
+    use alloc::vec::Vec;
+
+    /// A host that hands Requests apart, and notes the records it is handed, the events beside
+    /// them and how often its records were ended.
+    #[derive(Default)]
+    struct Apart {
+        handed: Vec<RecordKind>,
+        events: usize,
+        ended: usize,
+    }
+
+    impl EventSink for Apart {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {
+            self.events += 1;
+        }
+
+        fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+            self.handed.push(record.kind());
+        }
+
+        fn hands_requests_apart(&self) -> bool {
+            true
+        }
+
+        fn end_records(&mut self) {
+            self.ended += 1;
+        }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// `payload` walked into such a host, its records lent or stepped over.
+    fn walked(payload: &[u8], lends: bool) -> ((usize, bool), Apart) {
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let walk = LentWalk::new(
+            crate::ext_admit::ChainRules::PICO,
+            payload,
+            true,
+            1,
+            crate::qos::Priority::Data,
+            false,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
+        );
+        let walk = if lends { walk } else { walk.unlent() };
+        let mut host = Apart::default();
+        let answer = walk_lending_requests(walk, &mut host).expect("the payload walks");
+        (answer, host)
+    }
+
+    fn push() -> Vec<u8> {
+        crate::push_build::build_push_literal("demo/put", b"v")
+            .expect("a literal put")
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec()
+    }
+
+    /// Each record is handed once, in order, past the Request the walk stops before; the same
+    /// payload stepped over is read to its end and the host handed, told and asked nothing. Turned
+    /// red by a receive that takes the stop before a Request for the payload's end
+    /// (`walk_lending_requests` answering the first walk), and by a walk stepped over that ends the
+    /// host's records.
+    #[test]
+    fn a_payload_is_walked_past_the_requests_its_host_hands_apart() {
+        let query = crate::request_build::laid_out::literal(5, "demo/query");
+        let payload = [push(), query.clone(), query, push()].concat();
+        let (answer, host) = walked(&payload, true);
+        assert_eq!(answer, (payload.len(), false));
+        assert_eq!(
+            host.handed,
+            [
+                RecordKind::Push,
+                RecordKind::Request,
+                RecordKind::Request,
+                RecordKind::Push
+            ]
+        );
+        assert_eq!(host.events, 0, "no empty frame is told of");
+        let (answer, host) = walked(&payload, false);
+        assert_eq!(answer, (payload.len(), false), "stepped over to its end");
+        assert_eq!((host.handed.len(), host.events, host.ended), (0, 0, 0));
+    }
+
+    /// The records end at the transport message that follows a Request in the same batch: none is
+    /// read past it, and no empty frame is told of there. Turned red by a walk entered again at it.
+    #[test]
+    fn a_payloads_records_end_at_the_transport_message_after_a_request() {
+        let query = crate::request_build::laid_out::literal(5, "demo/query");
+        let mut payload = query.clone();
+        payload.push(wz_codecs::wire_const::T_MID_KEEP_ALIVE);
+        for lends in [true, false] {
+            let (answer, host) = walked(&payload, lends);
+            assert_eq!(answer, (query.len(), false), "lends: {lends}");
+            assert_eq!(host.handed.len(), usize::from(lends));
+            assert_eq!((host.events, host.ended), (0, usize::from(lends)));
+        }
     }
 }
 

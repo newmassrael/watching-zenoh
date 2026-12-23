@@ -2469,8 +2469,7 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         &mut uncounted,
     )
     .unlent();
-    on_event
-        .walk_lent(walk)
+    crate::driver_loop::walk_lending_requests(walk, on_event)
         .map_or(payload.len(), |(read, _)| read)
 }
 
@@ -2628,8 +2627,9 @@ pub(crate) struct RecordCarrier {
     /// Whether the walk may stop before a record the host has no room for (a link that keeps its
     /// datagram).
     may_stop: bool,
-    /// Whether the walk stops before a Request its receive lends apart: a link's `Frame`, whose
-    /// unit the receive still holds when the walk returns ([`lend_left_request`]).
+    /// Whether a walk that stops before a Request returns to its receive, which lends it: a link's
+    /// `Frame`, whose unit the receive still holds then ([`lend_left_request`]). Any other's
+    /// Requests are lent where it is walked (`driver_loop::walk_lending_requests`).
     apart: bool,
 }
 
@@ -2690,7 +2690,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     ingress: &mut dyn crate::lent_ingress::LentIngress,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    on_event.walk_lent(records_walk(
+    let walk = records_walk(
         rules,
         payload,
         carrier,
@@ -2699,7 +2699,12 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
         count,
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         ingress,
-    ))
+    );
+    if carrier.apart {
+        on_event.walk_lent(walk)
+    } else {
+        crate::driver_loop::walk_lending_requests(walk, on_event)
+    }
 }
 
 /// The walk of `payload`'s records as `carrier`, `frame`, `count` and `ingress` say
@@ -2728,11 +2733,6 @@ fn records_walk<'a>(
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count,
     );
-    let walk = if carrier.apart {
-        walk.with_requests_apart()
-    } else {
-        walk
-    };
     #[cfg(feature = "alloc")]
     let walk = walk.with_ext(carrier.has_ext);
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
