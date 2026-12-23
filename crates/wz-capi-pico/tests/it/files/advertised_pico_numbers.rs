@@ -174,7 +174,7 @@ fn the_init_syn_advertises_the_numbers_the_build_states() {
 }
 
 /// The profile of the batches zenoh-pico's `make` gives a host program
-/// (`configs/session-profiles/zenoh-pico-make.toml`), which a host release library declares.
+/// (`configs/session-profiles/zenoh-pico-make.toml`), which a host all-doors library declares.
 #[cfg(all(feature = "link-tcp", feature = "config-policy"))]
 const MAKE_PROFILE: &str = "zenoh-pico-make";
 

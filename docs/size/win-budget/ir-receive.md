@@ -1,7 +1,7 @@
 # Winning budget: the Ir of receiving one message
 
 Status: design, 2026-11-26. Scope: the instructions one received PUT costs a subscriber, from the
-socket to the return of the application's callback, in the shipped nostd form (the
+socket to the return of the application's callback, in the packaged nostd form (the
 `zenoh-pico_defconfig` preset: `os-posix`, `link-udp`, `scout`, `peer`, `multicast-transport`,
 `query`, `queryable`, `liveliness`, `liveliness-get`, `multi-thread`) and in the std and heap form.
 It builds on [c-abi-architecture.md section 8](../../c-abi-architecture.md) (every face read where it
@@ -17,9 +17,9 @@ open, the declarations and the close cancel out):
 
 | form | wz (W) | zenoh-pico (P) | excess |
 |---|---:|---:|---:|
-| shipped nostd | 6,097 | 2,941 | 3,156 |
+| packaged nostd | 6,097 | 2,941 | 3,156 |
 | std and heap | about 6,500 (read thread inclusive, *to measure* as a slope) | 2,941 (same library) | about 3,600 |
-| shipped nostd, window harness (main `cf6ca0963`, 2026-11-26) | 4,855.9; net 4,836.7 | 4,049.2; net 4,042.4 | 794 net (1.20) |
+| packaged nostd, window harness (main `cf6ca0963`, 2026-11-26) | 4,855.9; net 4,836.7 | 4,049.2; net 4,042.4 | 794 net (1.20) |
 | std and heap, window harness | measure, harness f5f8ce646 | 4,042.4 (same library) | measure |
 
 **The first two rows are biased on the pico arm; the window row is the reading.** A zenoh-pico
@@ -52,7 +52,7 @@ loses on the executor and round (removed by section 8) and on the length of ever
 
 ## 2. The stages and their budget
 
-Ir per received message, shipped nostd form. "wz now" sums the named exclusive costs of the
+Ir per received message, packaged nostd form. "wz now" sums the named exclusive costs of the
 stage; "pico" the same for zenoh-pico (the biased run's, a lower bound of each stage; M7 reads
 them on the window); "target" is the stage's budget after the change, every one at or under
 pico's. The whole-message row is the window harness's (section 1).
@@ -61,7 +61,7 @@ pico's. The whole-message row is the window harness's (section 1).
 |---|---|---:|---:|---:|---|---|---|
 | 1 | socket and wait | 356 (`poll_on` 99, `wait_ready` 88, `waited` 97, `now_us` 72) + part of `Core::idle_wait` 262 | 270 (`_z_socket_wait_readable` 127, `select` 91, `_z_unicast_wait_iter_next` 52) + part of `_zp_unicast_read_task_fn` 128 | <= 120 | with `threads`, a face's read is one blocking `recv` on its own socket, no poll and no clock read; without, one persistent wait set and a drain of each ready link until it would block (section 3) | `wz-runtime-posix/src/net.rs`, `wz-runtime-coop/src/session_drive.rs`, `wz-runtime-coop/src/faces.rs` | R1 |
 | 2 | stream framing | 297 (`StreamDriver::recv_with` 191, `memcpy` 106) | the rest of `_zp_unicast_read_task_fn` 128 and `_z_zbuf_compact` (*to measure*) | <= 100 | every whole batch in the buffer handed out in one call, the read slot's concrete link (no `dyn`), the partial tail moved only when the free room is under one batch (section 4) | `wz-runtime-coop/src/stream_link.rs`, `wz-runtime-coop/src/link_storage.rs` | R1 |
-| 3 | batch and frame header | 223 (`UnicastRx::dispatch_datagram`) + `dispatch_units`, `frame_in_place`, `walk_records_in_place` (*to measure*) | 169 (`_z_unicast_handle_frame` 108, `_z_unicast_process_messages` 61) | <= 100 | one generated frame-header read, the SN check on the read slot's own receive state, no resume of a stopped datagram and no path counter in the shipped form (section 5) | `wz-session-core/src/drive.rs`, `wz-session-core/src/unicast_rx.rs`, `wz-session-core/src/session_actions.rs` | R2 |
+| 3 | batch and frame header | 223 (`UnicastRx::dispatch_datagram`) + `dispatch_units`, `frame_in_place`, `walk_records_in_place` (*to measure*) | 169 (`_z_unicast_handle_frame` 108, `_z_unicast_process_messages` 61) | <= 100 | one generated frame-header read, the SN check on the read slot's own receive state, no resume of a stopped datagram and no path counter in the package form (section 5) | `wz-session-core/src/drive.rs`, `wz-session-core/src/unicast_rx.rs`, `wz-session-core/src/session_actions.rs` | R2 |
 | 4 | record decode | 620 (`read_push` 225, `read_vle_inner` 102, `walk_records` 79, `ExtEntryView::decode_into` 78, `lend_pulled` 69, `lent_body` 67) | 583 (`_z_zint64_decode` 167, `_z_uint8_decode` 88, `_z_network_message_decode` 86, `_z_bytes_decode` 66, `_z_push_decode` 51, `_z_msg_ext_decode_iter` 47, `_z_wireexpr_decode` 40, `_z_zsize_decode` 38) | <= 350 | one pass of generated code from the record header to a flat `PushRef`: one-byte ZInt read inline, the extension chain read once into known slots with its admission judged in the same pass, no default-then-overwrite of a variant, a generic record walk (section 6; generator design in section 7) | `wz-session-core/src/network_message.rs`, `network_message/pull.rs`, `network_message/push_read.rs`, `pubsub/in_place.rs`, `ext_admit.rs`; SCE `forge-runtime/src/codec.rs` and the codec templates; `out/wz-codecs/` | R3 (SCE), then R2 |
 | 5 | key resolution | 83 (`resolve_wireexpr_viewed_held_over`) + the composition through `dyn KeyexprOut` (*to measure*) | 116 (`_z_get_keyexpr_from_wireexpr` 75, `_z_string_concat_substr` 41) + one mutex pair | <= 40 | a wire expression with a declared id and no suffix resolves to the peer's resource row by index, with no string built; a string is composed only for a suffix, into the read slot's room (section 8) | `wz-session-core/src/wireexpr_resolve.rs`, `wz-session-core/src/key_arena.rs` | R4 |
 | 6 | finding the subscribers | 311 (`SubscriberPeer::dispatch_iteration_event`, with `scan_subscribers` and `admit_from_peer` inlined) | 177 (`_z_trigger_subscriptions_impl` with its LRU cache) + one mutex pair (about 100 of the 205) | <= 80 | the match set kept on the resource row (a fixed bit set of subscriber slots) and on a direct-mapped cache for suffix keys, both valid while the subscriber epoch is unchanged; no session lock on the data path (section 9) | `wz-session-core/src/session_tables.rs`, `wz-session-core/src/pubsub.rs`, `pubsub/in_place.rs` | R4 |
@@ -163,7 +163,7 @@ The structure:
 - **No `RefCell`, no per-call loss check.** The receive buffer is the read slot's (`&mut` through
   the slot's hold); the loss is seen where the read fails, once.
 - A batch kept by a callback past its return (`keeping`) is the case section 8 removes with the
-  round: a direct callback returns before the next batch is read, so the shipped form has no kept
+  round: a direct callback returns before the next batch is read, so the package form has no kept
   batch. The `keeping` cell goes with the round (architecture step 8.11.5).
 
 Target <= 100 Ir per message: the length read, two index updates and the call.
@@ -190,13 +190,13 @@ The structure:
   read by the frame codec's generated header reader (section 7), the SN with the one-byte fast path.
 - **The SN on the read slot's state.** The receive SN pair is the face's pump state (section 8.3),
   reached by `&mut`, no lock. A frame out of order is dropped as pico drops it.
-- **No resume in the shipped form.** With section 8, a record's callbacks run before the walk reads
+- **No resume in the package form.** With section 8, a record's callbacks run before the walk reads
   the next record, so a datagram is never stopped part-way: `dispatch_units` is one loop over
   units, and `DatagramResume`, `holds_datagram`, `takes_another` and `set_datagram_resume` go with
   the round (architecture step 8.11.5). The units loop is generic over the sink, not `?Sized` behind
   `dyn EventSink`.
 - **The path counter is a diagnostic.** `RxPathCounts` is behind a feature of its own
-  (`rx-path-counts`), which test and profiling builds name and no shipped preset does.
+  (`rx-path-counts`), which test and profiling builds name and no package preset does.
 - **One carrier shape.** `RecordCarrier` is one struct in every build (the `alloc` and non-`alloc`
   destructurings of `walk_records_in_place`, `wz-session-core/src/drive.rs:2919`, become one).
 
@@ -240,8 +240,8 @@ The structure:
   the multi-byte loop out of line and `#[cold]`; one bound check (`buf.get(pos)`) per byte, not two.
 - **The walk is generic.** `EachRecord` is a type parameter of the walk, not `&mut dyn EachRecord`,
   and `Records` is a plain struct owned by the walk (`&mut self`), not cells shared through `&`.
-- **The forms collapse to one in the shipped preset.** `RecordForm::Owned` and `RecordForm::Lent`
-  remain for the builds that hold records past the walk (the router's namespace path); the shipped
+- **The forms collapse to one in the package preset.** `RecordForm::Owned` and `RecordForm::Lent`
+  remain for the builds that hold records past the walk (the router's namespace path); the package
   form compiles `LentControl` alone, as now, and the match in `walk_records` is resolved at compile
   time.
 
@@ -338,7 +338,7 @@ Target <= 40 Ir per message for a declared key, *to measure* for a suffixed one.
 
 Measured: `SubscriberPeer::dispatch_iteration_event` (`wz-session-core/src/pubsub.rs:1930`) reaches
 `deliver_from_peer` (`wz-session-core/src/session_tables.rs:3822`), which admits the key through
-`admit_from_peer` and then, in the shipped form (`no_allocation` and a capacity-enforcing storage),
+`admit_from_peer` and then, in the package form (`no_allocation` and a capacity-enforcing storage),
 scans every subscriber row and intersects its pattern with the key (`scan_subscribers`,
 `pubsub.rs:2712`); the match memory `fire_into_memoized` (`pubsub.rs:2597`) is used only by the other
 forms. All of it runs under the session's lock (section 8.4 of the architecture).
@@ -353,7 +353,7 @@ The structure:
 
 - **`SubscriberSet`: a fixed bit set over subscriber slots.** Its width is the session's subscriber
   count from the open configuration (bounded by the preset's limit, the 2026-11-26 heap ruling);
-  in the shipped form a few words of `u64`.
+  in the package form a few words of `u64`.
 - **The match set lives on the resource row.** Each resource row (ours and each peer's) carries
   `matches: SubscriberSet` and `matched_at: u32` (the subscriber epoch it was computed at). A record
   on a declared key reads the session's subscriber epoch; if it equals `matched_at` the set is the
@@ -407,7 +407,7 @@ The structure:
 - **The in-callback mark is the read slot's.** Section 8.5 already gives the read slot an owner
   word (the thread holding it); a call from inside a callback is recognised by that word, and the
   separate thread-local `InCallback` mark goes. `ffi::catch` is compiled out where the build
-  aborts on panic, as the shipped nostd form does.
+  aborts on panic, as the packaged nostd form does.
 
 Target <= 100 Ir per message for one subscriber: the latch, the sink's indirect call, the closure's
 indirect call.

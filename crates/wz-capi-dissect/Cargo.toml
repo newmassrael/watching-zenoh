@@ -39,7 +39,7 @@ name = "live_keys_cost"
 harness = false
 
 # R2103 (open-debt item 521) — build.rs gives the cdylib its SONAME. This is
-# the crate the downstream C/C++ consumer reported: it was linking the artifact
+# the crate a C/C++ caller reported: it was linking the artifact
 # by path, so its own DT_NEEDED held an absolute build-tree path and it was
 # working around that with `patchelf --set-soname` on every copy.
 [build-dependencies]
@@ -58,7 +58,7 @@ wz-cdylib-build = { path = "../wz-cdylib-build" }
 # line below, because `wz-capture` is the crate whose reader it switches on and
 # whose tests grade it.
 #
-# And `filter-regex`, the selector's `matches`: a linking product hands this
+# And `filter-regex`, the selector's `matches`: a linking program hands this
 # library a selector a person typed, which is the case that feature exists for
 # (see `wz-capture`'s manifest). The field list reports it (`matches`).
 wz-capture = { path = "../wz-capture", features = ["dissect", "compression", "filter-regex"] }
@@ -97,7 +97,7 @@ wz-tls-record = { path = "../wz-tls-record" }
 # wire form rather than hand-laid.
 #
 # A dev-dependency and never a real one: this library's contract is a decode
-# out of a capture, and nothing in its shipped path constructs a zenoh message.
+# out of a capture, and nothing in its library path constructs a zenoh message.
 # The fixture, though, has to CARRY one — a census over a capture of KeepAlives
 # answers zero on every plane, HONESTLY, and a boundary test pinned to those
 # zeros would pass just as well against four planes that were never handed a
@@ -129,10 +129,10 @@ features = [
 # The shared captures, for the joined-buffer door's test: it needs a
 # session whose record arrives as a COMPLETED fragment chain, and that capture
 # is defined once in `wz-capture::fixtures` rather than re-laid here. A
-# dev-dependency, so the shipped library does not carry the feature.
+# dev-dependency, so the library does not carry the feature.
 # The census fixture's subscriber, written by the session's one writer
 # (`lent_control::LentDeclaration`), whose kinds are a build's planes. A dev-dependency: the
-# shipped library writes no declaration.
+# library writes no declaration.
 [dev-dependencies.wz-session-core]
 path = "../wz-session-core"
 default-features = false
@@ -148,7 +148,7 @@ path = "../wz-packet-fixtures"
 # The QUIC packet builders, for the decryption doors' QUIC tests: a handle that
 # decrypts QUIC is proved against a connection somebody built, and the builders
 # live once, beside the reader they are written against. A dev-dependency
-# naming the feature, so the shipped library builds no QUIC packet; the crate
+# naming the feature, so the library builds no QUIC packet; the crate
 # itself is a dependency above.
 [dev-dependencies.wz-tls-record]
 path = "../wz-tls-record"

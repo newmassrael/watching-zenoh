@@ -8,7 +8,7 @@
 # This skeleton is **schema-stable from review #13** but does not
 # emit at Phase A–C — building this deploy currently fails with
 # `deploy/platform-os-not-implemented-in-current-phase` until the
-# `sce_link_runtime_tokio` crate ships at Phase D.1. The skeleton is
+# `sce_link_runtime_tokio` crate lands at Phase D.1. The skeleton is
 # authored now so that Phase D.1 entry only requires plumbing the
 # runtime crate, not a fresh deploy authoring pass.
 #

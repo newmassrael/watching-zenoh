@@ -83,7 +83,7 @@ The family, not one kind's path, is the bar (section 4.3).
 ## 3. wz's same declaration, body by body
 
 Bytes nostd / pdef / api, receipts of main at `e54abad383` (this note's size verdict; the
-release DLL was not measured, its build failing on an input defect owned elsewhere).
+all-doors DLL was not measured, its build failing on an input defect owned elsewhere).
 
 | step | layer | body | where | bytes |
 |---|---|---|---|---:|

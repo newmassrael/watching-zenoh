@@ -99,10 +99,10 @@ pub struct Row {
     pub count: usize,
     /// Why the places are two facts and not one copy, read from them: the item is not red.
     pub allow: Option<String>,
-    /// The function bytes the item's places hold in each shipped image the census header
+    /// The function bytes the item's places hold in each measured image the census header
     /// names, as a reading carried from the committed row.
     pub linked: Vec<(String, i64)>,
-    /// The shipped images whose sources include a file of the item's places.
+    /// The measured images whose sources include a file of the item's places.
     pub images: Vec<String>,
     /// The entities whose fold removes the item: `--fold <entity>` is red while it remains.
     pub folds: Vec<String>,

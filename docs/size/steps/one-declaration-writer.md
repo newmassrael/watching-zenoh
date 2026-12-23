@@ -4,7 +4,7 @@ Status: 2026-12-17, lane pp-send. Step DW-A (section 3) landed; its group's repl
 first part, section 5) landed with it. The rest of DW-B is built on `pp-dwb2r2-1217`: no owned
 or borrowed declaration builder is left beside the writer. DW-N (section 4) waits on SR23.
 DW-A measured against its base: pico-client-coop-nostd +80 B, pico-api-coop-nostd +88 B,
-pico-default -1,064 B, the release library +96 B; its row in `deploy/size-steps/register` holds
+pico-default -1,064 B, the all-doors library +96 B; its row in `deploy/size-steps/register` holds
 the two ledger cases.
 
 ## 1. The reading
@@ -117,7 +117,7 @@ declaration it sends is made the same way, read from the bytes the one writer wr
 a second body. Its egress (numbering, the interceptors, the face's key names, the held lane, the
 shared-memory relay) takes owned messages of every kind; carrying lent or written messages through
 it is a replacement of that whole egress, not of the declarations, and is a step of its own
-(`router-egress-one-form`, not started, judged on the release library against the zenoh router).
+(`router-egress-one-form`, not started, judged on the all-doors library against the zenoh router).
 
 ## 6. Verification
 

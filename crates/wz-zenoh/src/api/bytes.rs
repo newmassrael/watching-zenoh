@@ -297,7 +297,7 @@ const _: () = {
 /// header in the metadata of the provider that made it (`wz_shm_host::shm_buffer`'s
 /// `reference_state` and `is_invalidated`): the door of the tests that witness a chunk's
 /// lifecycle against a foreign process, which upstream's API has no door for. Behind `internal`,
-/// and so in no library a release ships: the pico and C libraries do not link this crate.
+/// and so in no packaged library: the pico and C libraries do not link this crate.
 #[cfg(all(feature = "internal", feature = "shared-memory"))]
 impl ZBytes {
     /// The descriptor of the one chunk of shared memory this payload is, `None` for a payload

@@ -1387,7 +1387,7 @@ const NUMBER_DIGITS: usize = 2;
 const ROLE_BYTES: usize = NAME_BYTES - 2 - NUMBER_DIGITS;
 
 /// What a kind of thread the library starts is for, which names each of its threads by the role
-/// (a public name: a debugger shows it, and the library that ships holds it, so it is in the
+/// (a public name: a debugger shows it, and the packaged library holds it, so it is in the
 /// extension's namespace, `zext-<what it does>`; `scripts/lib/abi_register.py` holds it to that)
 /// and how many of the role's threads were spawned before it (`spawn_as`, `std_thread`): the same
 /// names in every run that spawns the role's threads in the same order. The count is the host's own

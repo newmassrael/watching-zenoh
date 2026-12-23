@@ -121,6 +121,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_pushes_apart)] mut apart: Option<&mut PushApart>,
         #[cfg(wz_push_runs)] repeats: Option<&mut super::repeats::PushRepeats<Abi>>,
     ) {
+        // Before the sample, which may borrow the stamp it is given.
+        #[cfg(feature = "stamp-received")]
+        let mut stamp = None;
         let mut room = PeerRoom::default();
         let mut key = KeyexprRow::new_static();
         let mut came = (
@@ -130,7 +133,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.delivery.counts.lookups();
-        let push = held.0.hand().lend_push(
+        let mut push = held.0.hand().lend_push(
             face,
             record,
             &mut room,
@@ -139,18 +142,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_pushes_apart)]
             apart.as_deref_mut().map(|apart| &mut apart.naming),
         );
-        let sample = match push {
-            Ok(Some(sample)) => {
-                // The payload lies in the buffer the link lent it from: a subscriber that keeps it
-                // takes a share of that buffer.
-                #[cfg(wz_links_lent)]
-                let sample = SampleRef {
-                    payload_cell: held.0.payload_cell(sample.payload),
-                    ..sample
-                };
-                Some(sample)
-            }
-            Ok(None) => None,
+        // The sample is worked where the lend wrote it, and handed from there.
+        let sample = match &mut push {
+            Ok(sample) => sample,
             Err(OwedToProjection) => {
                 return self.hand_projected_push_held(
                     held,
@@ -168,6 +162,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(sample) = sample else {
             return;
         };
+        // The payload lies in the buffer the link lent it from: a subscriber that keeps it takes a
+        // share of that buffer.
+        #[cfg(wz_links_lent)]
+        {
+            sample.payload_cell = held.0.payload_cell(sample.payload);
+        }
+        #[cfg(feature = "stamp-received")]
+        if !self.stamp_received(sample, &mut stamp) {
+            return;
+        }
         let reached = self.hand_sample_held(
             held,
             #[cfg(any(feature = "link-peer", feature = "link-dispatch"))]
@@ -200,6 +204,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))] lookups: u64,
         #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
     ) {
+        #[cfg(feature = "stamp-received")]
+        let mut stamp = None;
         let mut came = (
             None,
             None,
@@ -212,11 +218,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         // The projection's key is resolved apart from the peer's table: no plan is read for it.
+        let mut sample = owned.record();
+        #[cfg(feature = "stamp-received")]
+        if !self.stamp_received(&mut sample, &mut stamp) {
+            return;
+        }
         self.hand_sample_held(
             held,
             #[cfg(any(feature = "link-peer", feature = "link-dispatch"))]
             face,
-            owned.record(),
+            &mut sample,
             came,
             #[cfg(wz_pushes_apart)]
             apart,
@@ -225,8 +236,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
     }
 
+    /// Stamp `sample`, a received Push, where the node's clock stamps, before any subscriber is
+    /// handed it: a node whose clock stamps takes a received Put's time into its clock, or stamps a
+    /// bare one, as zenoh's node treats a Put it routes
+    /// (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`). The stamp
+    /// is kept in `stamp`, which the sample borrows, and the sample written where it lies. `false`
+    /// where the clock drops the Push.
+    #[cfg(feature = "stamp-received")]
+    #[inline(always)]
+    fn stamp_received<'s>(
+        &self,
+        sample: &mut SampleRef<'s>,
+        stamp: &'s mut Option<wz_session_core::sample::TimestampHint>,
+    ) -> bool {
+        match self
+            .node_clock
+            .view()
+            .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
+        {
+            None => false,
+            Some(None) => true,
+            Some(Some(fresh)) => {
+                let stamped: &'s wz_session_core::sample::TimestampHint = stamp.insert(fresh);
+                sample.timestamp = Some((stamped.time, stamped.zid_prefix()));
+                sample.plain = false;
+                true
+            }
+        }
+    }
+
     /// Hand `sample`, a Push of face `face` read under `held`, to each subscriber its key reaches
-    /// ([`Self::pin_and_call`]), stamped where the node's clock stamps, and keep what `apart`
+    /// ([`Self::pin_and_call`]), stamped by its caller (`Self::stamp_received`) and written
+    /// where its caller made it, and keep what `apart`
     /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
     /// into each so neither adds a frame. `came` is what the read of the Push found: its key's
     /// delivery plan where the lend read one (`PinnedFanOut::of_peer`), and the class and the link
@@ -237,7 +278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         held: LiveCore<'_, L, C, Abi>,
         #[cfg(any(feature = "link-peer", feature = "link-dispatch"))] face: HeldFace,
-        sample: SampleRef<'_>,
+        sample: &mut SampleRef<'_>,
         came: (
             Option<wz_session_core::session_tables::Planned>,
             Option<wz_session_core::key_gate::ClassId>,
@@ -249,33 +290,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &InPlaceRecord<'_, '_>,
         )>,
     ) -> usize {
-        // A node whose clock stamps takes a received Put's time into its clock, or stamps a bare
-        // one, before any subscriber is handed it, as zenoh's node treats a Put it routes
-        // (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`).
-        #[cfg(feature = "stamp-received")]
-        let stamped;
-        #[cfg(feature = "stamp-received")]
-        let sample = match self
-            .node_clock
-            .view()
-            .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
-        {
-            None => return 0,
-            Some(None) => sample,
-            Some(Some(stamp)) => {
-                stamped = stamp;
-                SampleRef {
-                    timestamp: Some((stamped.time, stamped.zid_prefix())),
-                    plain: false,
-                    ..sample
-                }
-            }
-        };
         #[cfg(feature = "link-peer")]
-        let sample = SampleRef {
-            link_peer: link_peer_of(&held.0.faces, face),
-            ..sample
-        };
+        {
+            sample.link_peer = link_peer_of(&held.0.faces, face);
+        }
         let (plan, class, link) = came;
         // A Push of a path whose dispatch task runs goes into the path's lane, its callbacks run
         // there. Neither the Pushes after it handed apart from the session's hold nor a kept run
@@ -285,7 +303,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-dispatch")]
         if let Some(task) = dispatched {
             let came = super::path_tasks::Came::new(class, link);
-            if self.dispatch_sample(task, &sample, came) {
+            if self.dispatch_sample(task, sample, came) {
                 return 0;
             }
         }
@@ -313,7 +331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
         let reached = self.pin_and_call(
             held,
-            Walk::Sample(&sample, &mut fan),
+            Walk::Sample(sample, &mut fan),
             false,
             #[cfg(wz_push_runs)]
             repeats,
@@ -342,50 +360,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         record: &InPlaceRecord<'_, '_>,
         #[cfg(wz_push_runs)] repeats: Option<&mut super::repeats::PushRepeats<Abi>>,
     ) -> bool {
-        let Some(face) = apart.face else {
+        let Some(face) = apart.face.as_ref() else {
             return false;
         };
         // A closed session hands the record nothing, as `Session::live` refuses it.
         if self.closed.load(Ordering::Acquire) {
             return true;
         }
+        // Before the sample, which may borrow it.
+        #[cfg(feature = "stamp-received")]
+        let mut stamp = None;
         let mut source_info = None;
-        let sample = match apart.naming.lend(record, &mut source_info) {
+        // The sample is worked where the lend wrote it, and handed from there.
+        let mut lent = apart.naming.lend(record, &mut source_info);
+        let sample = match &mut lent {
             Ok(Some(sample)) => sample,
             // Nothing to hand anyone, as the hand with the session held finds.
             Ok(None) => return true,
             Err(NotKept) => return false,
         };
         #[cfg(wz_links_lent)]
-        let sample = SampleRef {
-            payload_cell: super::payload_cell_in(&face.rx_shares, sample.payload),
-            ..sample
-        };
+        {
+            sample.payload_cell = super::payload_cell_in(&face.rx_shares, sample.payload);
+        }
         // As the hand with the session held stamps it, before any subscriber is handed it.
         #[cfg(feature = "stamp-received")]
-        let stamped;
-        #[cfg(feature = "stamp-received")]
-        let sample = match self
-            .node_clock
-            .view()
-            .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
-        {
-            None => return true,
-            Some(None) => sample,
-            Some(Some(stamp)) => {
-                stamped = stamp;
-                SampleRef {
-                    timestamp: Some((stamped.time, stamped.zid_prefix())),
-                    plain: false,
-                    ..sample
-                }
-            }
-        };
+        if !self.stamp_received(sample, &mut stamp) {
+            return true;
+        }
         #[cfg(feature = "link-peer")]
-        let sample = SampleRef {
-            link_peer: face.link_peer,
-            ..sample
-        };
+        {
+            sample.link_peer = face.link_peer;
+        }
         let mut fan = PinnedFanOut::new(sample.keyexpr, face.class).through(face.link);
         let mut calls = wz_session_core::session_tables::PinnedSubscribers::<CoopRows<Abi>>::new();
         #[cfg(wz_push_runs)]
@@ -406,7 +412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let (Some(repeats), true, Some(call)) = (repeats, whole && open, calls.only()) {
             repeats.note(
                 record,
-                &sample,
+                sample,
                 call,
                 reached_at,
                 #[cfg(wz_links_lent)]
@@ -416,7 +422,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reached = self.call_pinned(
             Some(&mut calls),
             whole,
-            Walk::Sample(&sample, &mut fan),
+            Walk::Sample(sample, &mut fan),
             false,
         );
         #[cfg(test)]

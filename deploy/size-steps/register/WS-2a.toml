@@ -11,7 +11,7 @@ owner = "ws-text-scout-1216"
 # fe06a832cf: parse_multicast_locator 557 in api and pdef, none in nostd; 256 of it in the
 # peer-client pair (frames 2026-12-15).
 estimate = [300, 700]
-# Measured on its lane's tip merged with main (96692e61d0): pdef -1,377 and the shipped
+# Measured on its lane's tip merged with main (96692e61d0): pdef -1,377 and the package
 # DLL -2,636 beside the two cases below.
 measured = ["pico-client-coop-nostd=-2747", "pico-api-coop-nostd=-2"]
 change = "Ic0ec6fcc8884b9f87edcc2c0275ac214bf4f5165"

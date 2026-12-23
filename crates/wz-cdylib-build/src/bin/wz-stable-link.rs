@@ -55,7 +55,7 @@ fn link() -> Result<ExitCode, Box<dyn Error>> {
         fs::read(path).map_err(|err| format!("{path}: {err}"))
     })?;
     let rule = std::env::var(LINK_ROOTS_ENV)
-        .map_err(|_| format!("{LINK_ROOTS_ENV} names no argument file of the ship rule"))?;
+        .map_err(|_| format!("{LINK_ROOTS_ENV} names no argument file of the packaging rule"))?;
     let text = fs::read_to_string(&rule).map_err(|err| format!("{rule}: {err}"))?;
     let mut roots = link_roots(&text, |path| Path::new(path).is_dir())?;
     if let Some(dir) = rustc_link_dir(&args, host)? {

@@ -29,7 +29,7 @@ here and is read by a run with `PICO_CMP_OPPROF_INCLUSIVE`.
 A put of the window walks the same 305 of the session; the transport's `push_within` takes 146,
 `TxRoute::write` 94 and `dispatch_network_message_in` 191, and the link's bodies are the flush's.
 
-The release library is read in the package arm: `PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin`
+The package library is read in the package arm: `PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin`
 (`face-send-places`, `reader-never-waits`) given to the run's own environment
 (`bx -- env PICO_CMP_PACKAGE_PROFILE=... bash scripts/pico-compare.sh opcount ...`; a variable
 set before `bx` does not reach a run on another machine, whose environment `bx.toml` `[env]`
@@ -302,7 +302,7 @@ Each is a row of the size register:
 | `S3-6-3` | 3 | the link's one write | section 2.5 |
 | `S3-6-4` | 4 | the window's door | section 8.1 |
 
-Section 7 reads the face-places form, the release library's. The default arm's form shares the
+Section 7 reads the face-places form, the package library's. The default arm's form shares the
 session's send lock (`wz_send_lock`), whose prepared puts are kept as plain values under that
 lock (`HeldPuts`), and whose walk of a put is `put_on_faces`, `put_by_passes`,
 `send_by_passes`, `legs_after_take`, `lend_after_take`, the leg's `send_on` through

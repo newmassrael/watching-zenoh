@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the release DLL of a tree, linked on a Linux host and printed as
+"""R<landing> (no register item) -- the package DLL of a tree, linked on a Linux host and printed as
 a receipt of `scripts/size-verdict.sh` (its `ship` image).
 
 ## Why the DLL itself
@@ -63,7 +63,7 @@ import types
 from collections.abc import Callable
 from pathlib import Path
 
-#: The release's width: one DLL is judged, and the other width compiles the same bodies.
+#: The package's width: one DLL is judged, and the other width compiles the same bodies.
 ARCH = "x64"
 #: The functions of the packager `dll_check` calls by name and this file replaces.
 TAKEN = ("library_features", "linked_findings", "resolve_build")
@@ -291,7 +291,7 @@ def selftest() -> int:
         named = ("--profile", "p")
         expect("the whole profile is linked", link(whole, whole.library, named, scratch)
                == (Path("/t/x.dll"), ["os-host", "peer", "query"], Path("/t/x.map"), None))
-        expect("... the profile asked for, at the release's width", whole.asked[:2] == (named, [ARCH]), whole.asked)
+        expect("... the profile asked for, at the package's width", whole.asked[:2] == (named, [ARCH]), whole.asked)
         outside = packager(["os-host"])
         kept = ("--profile-file", "/t/mine.conf")
         expect("a profile file is resolved by the packager's own option, and recorded as the packager does",

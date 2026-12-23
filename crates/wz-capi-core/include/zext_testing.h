@@ -4,8 +4,8 @@
  *
  * zext_testing.h -- the functions that exist so a test can force a state of a
  * session (rule H4 of docs/design/zext-conventions.md): wz's test hooks, not
- * its product API. A library exports them only when built with testing-doors,
- * which no release profile turns on, and no package ships this header. A test
+ * its public API. A library exports them only when built with testing-doors,
+ * which no host profile turns on, and no package carries this header. A test
  * includes it after zenoh-pico.h and zext.h; zext.h does not include it.
  */
 

@@ -11,8 +11,8 @@ ruling compares.
 
 The owner's rulings this note keeps (2026-11-27, delegated): every behaviour zenoh-pico does not
 have is a Kconfig capability, on in a build that names nothing and off in the zenoh-pico preset;
-the release profiles (`host-peer-ext`, `host-peer`) keep wz's behaviours on, and a like-for-like
-comparison is made on the zenoh-pico preset; the storage policy is a preset axis (the release D12,
+the host profiles (`host-peer-ext`, `host-peer`) keep wz's behaviours on, and a like-for-like
+comparison is made on the zenoh-pico preset; the storage policy is a preset axis (the package D12,
 the zenoh-pico preset `OnUse`, `docs/size/steps/heap-native.md` section 9); the receive's instructions a message
 do not grow.
 
@@ -98,7 +98,7 @@ form, and it is most of what is left in section 6.
 
 Each is a capability of `deploy/wz-config.toml` (`[[capability]]`, `upstream_off = ["zenoh-pico"]`,
 `abis = ["core", "pico"]`), on in a build that names nothing, off in the zenoh-pico preset, on in the
-release profiles. The bytes are the peer case's in the zenoh-pico preset; the release case
+host profiles. The bytes are the peer case's in the zenoh-pico preset; the package case
 `pico-api-coop-nostd` keeps each, 0.
 
 | | capability (Kconfig) | on: what wz does | off (zenoh-pico preset): what the peer does instead | bytes off, peer case | receive Ir | turns red |
@@ -118,15 +118,15 @@ The plan's bytes leave the like-for-like case when the on-use open covers `runti
 (`docs/size/steps/heap-native.md` section 10.2, the peer twin `pico-peer-coop-on-use`): each face's tables counted
 at its attach, the registry made by value. Expected on that twin against today's peer case: -12,000
 to -16,000 of G2 (the plan, the lend, `RegistryOf<ManyHolders>::new`, the lent pools); each face's
-tables made at its attach stay. The release keeps D12 and the plan.
+tables made at its attach stay. The package keeps D12 and the plan.
 
 ## 5. Form: structural steps
 
 Ordered by the like-for-like case (the peer case in the zenoh-pico preset's form: on-use storage,
-W1, W2 and W6 off), which is the comparison the owner's ruling names; the release case's column
+W1, W2 and W6 off), which is the comparison the owner's ruling names; the package case's column
 says where a step is larger there.
 
-| step | what changes | peer case, B | release case `pico-api-coop-nostd`, B | receive Ir, and why | turns red | owner |
+| step | what changes | peer case, B | package case `pico-api-coop-nostd`, B | receive Ir, and why | turns red | owner |
 |---|---|---:|---:|---|---|---|
 | **F1 (landed with this note)** | the runtime's task table of a build whose read steps every face itself is no table (`RuntimeForm::Taskless`) whether it dials, listens or reads on a thread: chosen by the fact that no link runs as a task (`not(wz_round)`), not by the feature `listen` or `threads`; a build that joins groups keeps its cells | -2,500 to -2,700: `run_among` 1,209, `claim_among` 540, `drop_among` 341, `settle` 160, `classify` 147, the wakers 67, `TaskCell::write_owned` 53, `RuntimeTables::runtime`'s 240, less the no-cell table's 102 | 0: it joins groups, whose sessions are tasks | none: the direct form runs no pass (`Core::run_tasks` is `wz_round`'s), and the read never calls the executor | `tests::direct_runtime::a_listening_session_whose_read_steps_its_faces_opens_a_runtime_of_no_cell` | this lane |
 | **F4 (landed, section 9.1)** | the accepting session machine of the reactive class: its eventless step from `SentOpenAck` to `Established` made an evented one in its SCXML source, so the reactive turn SCE is asked for (`docs/size/win-budget/size.md` section 10.3) covers the accepting build too | -1,500 to -2,500 (`Turn::run` 664 -> 1,336, `event_queue` +502, the general turn's other bodies) | -1,500 to -2,500 | per transport event fewer checks, never per sample | `machine_class_tests` with `session-unicast-accept`: the accepting machine of the class | the SCXML source here, the turn SCE's |
@@ -331,9 +331,9 @@ room from the plan's counts, writing the sequences of a registry placed zeroed w
 `reply_hold`, `slot_map`, `decl_sink`, `pubsub`, and the `declare` tables), `RegionLines` and
 `place_seqs`, the arena plan's count of the registry's rows, and the registry's two forms. It is
 the next step of this lane: it was not written blind in this run, because every line of it is a
-layout the region's and the plan's tests must hold together, and the plan form is the release
+layout the region's and the plan's tests must hold together, and the plan form is the package
 case's (`pico-api-coop-nostd`); a description wrong in one offset writes a sequence over another.
-Expected as section 5 says (-4,000 to -7,000 on the release case, 0 on the on-use twin, which has
+Expected as section 5 says (-4,000 to -7,000 on the package case, 0 on the on-use twin, which has
 no plan); receive Ir none.
 
 ### 9.4 F3: the steps landed, and the ones left
