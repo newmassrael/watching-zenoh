@@ -296,10 +296,7 @@ type SecuredLinks = host::Joined;
 /// build has serial links (`transport_serial`). A `ws/` link runs over the host's own TCP stream,
 /// which that place holds already.
 #[cfg(feature = "transport_serial")]
-type TtyPlace = wz_capi_coop::OneOf<
-    <SecuredLinks as ComposedLinks>::Place,
-    wz_capi_coop::host_serial::SerialStream,
->;
+type TtyPlace = wz_capi_coop::host_serial::SerialPlace<<SecuredLinks as ComposedLinks>::Place>;
 #[cfg(not(feature = "transport_serial"))]
 type TtyPlace = <SecuredLinks as ComposedLinks>::Place;
 
@@ -317,7 +314,7 @@ type PipePlace = TtyPlace;
     all(feature = "transport_unixsock-stream", not(windows)),
     all(feature = "transport_vsock", target_os = "linux")
 ))]
-type FamPlace = wz_capi_coop::OneOf<PipePlace, host::SockStream>;
+type FamPlace = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::OneStream<host::SockStream>>;
 #[cfg(not(any(
     all(feature = "transport_unixsock-stream", not(windows)),
     all(feature = "transport_vsock", target_os = "linux")
@@ -328,7 +325,7 @@ type FamPlace = PipePlace;
 /// (`transport_quic`): every stream the stacks wrapping the host's links place, so a link of any
 /// of them is one body.
 #[cfg(feature = "transport_quic")]
-type WrappedPlace = wz_capi_coop::OneOf<FamPlace, host::QuicStream>;
+type WrappedPlace = wz_capi_coop::OneOf<FamPlace, wz_capi_coop::OneStream<host::QuicStream>>;
 #[cfg(not(feature = "transport_quic"))]
 type WrappedPlace = FamPlace;
 
@@ -1621,6 +1618,7 @@ fn open_planned(
         .collect();
     // The parts of the session's links, where the open keeps them until it makes the links.
     let mut parts = core::mem::MaybeUninit::uninit();
+    let mut input = core::mem::MaybeUninit::uninit();
     let engine = Engine::assemble_timed(
         (wz_capi_coop::session_time::TimedLinks {
             time_base,
@@ -1654,8 +1652,9 @@ fn open_planned(
         .clocked(&mut parts)?,
         host::entropy(),
         wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
-            .joining(&group_views),
-        policy,
+            .joining(&group_views)
+            .written_at(&mut input),
+        &policy,
         key_ids,
         wz_capi_coop::arena::OpenStorage {
             memory: &HostPages,
@@ -2025,6 +2024,8 @@ mod tests {
     /// takes the engine's Router whatever it names, or a document's on that does not reach the
     /// session.
     #[test]
+    #[ignore = "judges the library in a graph of its own features, which a workspace build joins \
+                with its neighbours'; run by run-ci Layer C1ch"]
     fn a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named() {
         use wz_session_core::policy::ReassemblyRouter;
         use wz_session_core::policy_binding::PolicyValue;
@@ -2079,6 +2080,8 @@ mod tests {
     /// with nothing sent, and zenoh-c's session is zenoh's. Turned red by an engine taken with
     /// features that carry the Close whatever the library names (its defaults do).
     #[test]
+    #[ignore = "judges the library in a graph of its own features, which a workspace build joins \
+                with its neighbours'; run by run-ci Layer C1ch"]
     fn lease_expiry_closes_exactly_where_the_library_names_it() {
         assert_eq!(
             wz_session_core::close_reason::LEASE_EXPIRY_CLOSES,
@@ -6298,12 +6301,125 @@ mod tests {
         }
     }
 
+    /// A put by a key joined to a declared one reaches the subscriber of the whole key: the peer
+    /// reads the declaration's id and the bytes of the key past what it covers. Turned red by a
+    /// wire key that names the declaration alone, which the peer hands to the shorter key's
+    /// subscriber, or a rest cut at another length.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_keyexpr_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_keyexpr_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{
+            keyexpr_mapping, z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_join, z_keyexpr_loan,
+            z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        };
+
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let heard: &'static Heard = Box::leak(Box::default());
+        let shorter: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let mut views: [z_view_keyexpr_t; 3] = std::mem::zeroed();
+            for (view, text) in
+                views
+                    .iter_mut()
+                    .zip([c"wz/coop/head", c"more/still", c"wz/coop/head/more/still"])
+            {
+                assert_eq!(z_view_keyexpr_from_str(view, text.as_ptr()), Z_OK);
+            }
+            let mut subscriber = subscribe(&peer, z_view_keyexpr_loan(&views[2]), heard);
+            let mut head = subscribe(&peer, z_view_keyexpr_loan(&views[0]), shorter);
+
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&client),
+                    &mut declared,
+                    z_view_keyexpr_loan(&views[0])
+                ),
+                Z_OK
+            );
+            let mut joined: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_keyexpr_join(
+                    &mut joined,
+                    z_keyexpr_loan(&declared),
+                    z_view_keyexpr_loan(&views[1])
+                ),
+                Z_OK
+            );
+            let engine = crate::session::session_handle(z_session_loan(&client))
+                .expect("an open session")
+                .engine_ref();
+            let id = keyexpr_mapping(z_keyexpr_loan(&declared), engine);
+            assert!(id.is_some(), "the declaration binds an id");
+            assert_eq!(
+                keyexpr_mapping(z_keyexpr_loan(&joined), engine),
+                id,
+                "the joined key is named by the declaration"
+            );
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(9);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        z_keyexpr_loan(&joined),
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the put reached the subscriber of the whole key"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 9);
+            assert_eq!(
+                shorter.samples.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "no put named the declared key alone"
+            );
+
+            for key in [&mut joined, &mut declared] {
+                z_keyexpr_drop((key as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>());
+            }
+            for entity in [&mut subscriber, &mut head] {
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (entity as *mut crate::abi::z_owned_subscriber_t)
+                            .cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// A key declared on one session names nothing on another: a put on another session names it
     /// by its text, as upstream names a key by its declaration only on the session that declared it
     /// (`zenoh/src/api/key_expr.rs` @ `Some(d) if d.session == *session => WireExpr {`). The client
     /// declares a key of its own first, numbered as the other session numbered the put's key, so a
     /// put that carried the other session's id would name the client's own key at the peer. Turned
-    /// red by a put that names its key by another session's declaration (`KeyexprState::mapping`).
+    /// red by a put that names its key by another session's declaration (`KeyexprState::wire`).
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -11858,5 +11974,48 @@ mod tests {
             z_session_drop((&mut upgraded as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
+    }
+}
+
+/// The place the links of the build hold their sockets in.
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    /// Every socket the build's links hold has a rank in [`Place`], each read off the stack or the
+    /// family that holds it: no link of the build is refused at its open as one the build cannot
+    /// open. Turned red by a family composed beside the host's links whose socket the place leaves
+    /// out.
+    #[test]
+    fn every_socket_the_builds_links_hold_has_a_rank_in_its_place() {
+        use wz_capi_coop::held_sockets as held;
+        use wz_capi_coop::held_sockets::{Held, HeldSockets};
+        let host = SecuredLinks::held();
+        let beside: &[Held] = &[
+            #[cfg(feature = "transport_serial")]
+            Held::of::<wz_capi_coop::host_serial::SerialStream>("a serial/ line", held::Flow::Line),
+            #[cfg(all(feature = "transport_unixpipe", unix))]
+            Held::of::<wz_capi_coop::host_unixpipe::PipeStream>(
+                "a unixpipe/ FIFO pair",
+                held::Flow::Stream,
+            ),
+            #[cfg(any(
+                all(feature = "transport_unixsock-stream", not(windows)),
+                all(feature = "transport_vsock", target_os = "linux")
+            ))]
+            Held::of::<host::SockStream>("a socket of another family", held::Flow::Stream),
+            #[cfg(feature = "transport_quic")]
+            Held::of::<host::QuicStream>("a quic/ connection", held::Flow::Stream),
+        ];
+        #[cfg(feature = "app-transport")]
+        let app = held::app();
+        #[cfg(not(feature = "app-transport"))]
+        let app: [Held; 0] = [];
+        let every = [host.as_ref(), beside, &app].concat();
+        let unranked: std::vec::Vec<_> = held::unranked::<Place>(&every).collect();
+        assert!(
+            unranked.is_empty(),
+            "sockets the place gives no rank: {unranked:?}"
+        );
     }
 }

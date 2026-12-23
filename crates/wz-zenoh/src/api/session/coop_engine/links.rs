@@ -41,6 +41,8 @@ use wz_capi_coop::tls::{HostTlsError, MaterialCause, MaterialError, MaterialPart
 use wz_open_plan::open_plan::OpenPlan;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_open_plan::open_plan::{EndpointMaterial, TlsUnread};
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+use wz_open_plan::zenoh_config::EndpointTexts;
 use wz_open_plan::zenoh_config::LinkSocketBuffers;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_platform::tls_material::CapiTlsConfig;
@@ -84,7 +86,7 @@ type Secured = host::Links;
 ))]
 type FamilyPlace = wz_capi_coop::OneOf<
     <Secured as wz_capi_coop::ComposedLinks>::Place,
-    wz_runtime_posix::sock_stream::PosixSockStream,
+    wz_capi_coop::OneStream<wz_runtime_posix::sock_stream::PosixSockStream>,
 >;
 #[cfg(not(any(
     all(feature = "transport_unixsock-stream", not(windows)),
@@ -115,7 +117,10 @@ type PipePlace = TtyPlace;
 /// links: every stream the stacks wrapping [`Secured`] place, so a link of any of them is one
 /// body.
 #[cfg(feature = "transport_quic")]
-type WrappedPlace = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::quic::QuicConnection<Udp>>;
+type WrappedPlace = wz_capi_coop::OneOf<
+    PipePlace,
+    wz_capi_coop::OneStream<wz_capi_coop::quic::QuicConnection<Udp>>,
+>;
 #[cfg(not(feature = "transport_quic"))]
 type WrappedPlace = PipePlace;
 
@@ -215,9 +220,9 @@ pub(super) struct HostPlan {
     endpoint_tls: Vec<EndpointMaterial>,
     /// The endpoints, by the rows the endpoints' own material names them at.
     #[cfg(feature = "transport_tls")]
-    connect: Vec<String>,
+    connect: EndpointTexts,
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    listen: Vec<String>,
+    listen: EndpointTexts,
 }
 
 impl HostPlan {
@@ -1586,5 +1591,57 @@ mod family_tests {
     #[test]
     fn a_build_without_vsock_refuses_a_vsock_endpoint() {
         refused_to_listen_and_dial(&vsock_endpoint());
+    }
+}
+
+/// The place the links of the build hold their sockets in.
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    /// Every socket the build's links hold has a rank in [`Place`], each read off the stack or the
+    /// family that holds it: no link of the build is refused at its open as one the build cannot
+    /// open. Turned red by a family composed beside the host's links whose socket the place leaves
+    /// out.
+    #[test]
+    fn every_socket_the_builds_links_hold_has_a_rank_in_its_place() {
+        use wz_capi_coop::held_sockets as held;
+        use wz_capi_coop::held_sockets::{Held, HeldSockets};
+        let host = Secured::held();
+        let beside: &[Held] = &[
+            #[cfg(any(
+                all(feature = "transport_unixsock-stream", not(windows)),
+                all(feature = "transport_vsock", target_os = "linux")
+            ))]
+            Held::of::<wz_runtime_posix::sock_stream::PosixSockStream>(
+                "a socket of another family",
+                held::Flow::Stream,
+            ),
+            #[cfg(feature = "transport_serial")]
+            Held::of::<wz_capi_coop::host_serial::SerialStream>("a serial/ line", held::Flow::Line),
+            #[cfg(all(
+                feature = "transport_unixpipe",
+                any(target_os = "linux", target_os = "android", target_os = "macos")
+            ))]
+            Held::of::<wz_capi_coop::host_unixpipe::PipeStream>(
+                "a unixpipe/ FIFO pair",
+                held::Flow::Stream,
+            ),
+            #[cfg(feature = "transport_quic")]
+            Held::of::<wz_capi_coop::quic::QuicConnection<Udp>>(
+                "a quic/ connection",
+                held::Flow::Stream,
+            ),
+        ];
+        #[cfg(feature = "app-transport")]
+        let app = held::app();
+        #[cfg(not(feature = "app-transport"))]
+        let app: [Held; 0] = [];
+        let every = [host.as_ref(), beside, &app].concat();
+        let unranked: Vec<_> = held::unranked::<Place>(&every).collect();
+        assert!(
+            unranked.is_empty(),
+            "sockets the place gives no rank: {unranked:?}"
+        );
     }
 }

@@ -530,6 +530,8 @@ struct NetState {
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
+    /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
+    stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
     /// though its writer is told of the whole, by the address each is bound at
     /// (`Sim::tear_the_next_write_of`).
@@ -2645,6 +2647,7 @@ impl StreamSocket for SimStream {
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
         let mut net = self.net.state();
+        net.stream_reads += 1;
         if net.reset.contains(&self.id) {
             return Err(StreamReset);
         }
@@ -3761,7 +3764,7 @@ impl Sim {
     pub(super) fn hand(&self, engine: EngineHold<IpEngine>) -> HandedSession {
         HandedSession {
             turned: Some(self.beside(&engine)),
-            engine,
+            engine: core::mem::ManuallyDrop::new(engine),
         }
     }
 
@@ -4625,7 +4628,7 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(any(feature = "lease-beside-read", feature = "query"))]
+    #[cfg(any(feature = "lease-beside-read", feature = "query", feature = "ticker"))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);
@@ -4806,6 +4809,17 @@ impl Sim {
     ))]
     pub(super) fn waits_on_one_stream(&self) -> usize {
         self.net.state().stream_waits
+    }
+
+    /// How often a stream of the world was read, as a host's stack counts its receive calls.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "listen",
+        feature = "push",
+        feature = "link-settings"
+    ))]
+    pub(super) fn stream_reads(&self) -> usize {
+        self.net.state().stream_reads
     }
 
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
@@ -5094,7 +5108,8 @@ impl Drop for Sim {
     wz_initial_final
 ))]
 pub(super) struct HandedSession {
-    engine: EngineHold<IpEngine>,
+    /// Dropped by the session's drop, and left where the thread unwinds (`Drop` below).
+    engine: core::mem::ManuallyDrop<EngineHold<IpEngine>>,
     /// The world's hold, let go of before the close, `None` from then on.
     turned: Option<Beside>,
 }
@@ -5158,10 +5173,15 @@ impl core::ops::Deref for HandedSession {
 impl Drop for HandedSession {
     fn drop(&mut self) {
         drop(self.turned.take());
-        // A panic may have been raised under the session's lock, which the close would wait for.
-        if !std::thread::panicking() {
-            SessionDrive::close(&*self.engine);
+        // A panic may have been raised under the session's lock, or between a row's call begun
+        // and its end, which the close of the engine's last hold waits for: a session let go of
+        // as its thread unwinds is left, hold and all, so the test ends with what it said.
+        if std::thread::panicking() {
+            return;
         }
+        SessionDrive::close(&**self.engine);
+        // SAFETY: dropped once, here, and the session is not reached after its drop.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.engine) };
     }
 }
 

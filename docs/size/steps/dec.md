@@ -66,6 +66,63 @@ zenoh-pico handles two entries of a chain in 323 Ir: the read 202, the judgment 
 cell.** About 530 Ir of each side's walk is the walk and its admission, which have no
 counterpart in zenoh-pico.
 
+### 1.1 The asking side, part by part against zenoh-pico
+
+One tcp get of 8 B at `17f32cf27a7` (`opcount`, host-peer-admin, the get stages): the Response
+with its two entries, its Reply and Put, and the Final. zenoh-pico 1,434, wz 2,235, **+801**. Both
+sides' Ir are the run's, by function, each its own lines only; the run gives no line of either, so
+what a body's lines do is read from the source and no Ir is put on a single line.
+
+| part | zenoh-pico | Ir | wz | Ir | wz less zenoh-pico | target |
+|---|---|---:|---|---:|---:|---:|
+| the message's kind, its record's place, its hand | `_z_network_message_decode` (2 messages) | 162 | `lend_view` of the Response 148, of the Final 130 | 278 | +116 | 180 |
+| the Response's own fields | `_z_response_decode` | 66 | `read_response` | 152 | +86 | 90 |
+| the key | `_z_wireexpr_decode` 44, `_z_string_decode` 29 | 73 | `WireexprView::read_into` | 119 | +46 | 75 |
+| the Response's chain, two entries | `_z_msg_ext_decode_iter` 66, `_z_msg_ext_decode` 56, `_z_msg_ext_decode_zbuf` 26, `_z_response_decode_extension` 79 | 227 | `walk_chain_with` 326, `admit_judged` 206, `judge_entry_body` 138, `ExtEntryView::read_into` 62 | 732 | **+505** | 230 |
+| the Reply | `_z_reply_decode` | 33 | `ReplyView::read_into_with` | 62 | +29 | 35 |
+| the Put and its payload | `_z_push_body_decode` 30, `_z_bytes_decode` 78 | 108 | `MsgPutView::read_into_with` 152, `PublicationBody::lent` 38 | 190 | +82 | 110 |
+| the ZInts and the single bytes | `_z_zint64_decode` 384, `_z_uint8_decode` 210, `_z_zsize_decode` 91 | 685 | `SceCursor::read_vle_inner` 277, `SceReader::read_vle_inner` 140, `cold::read_u8` 48 | 465 | **-220** | 465 |
+| bodies the run's list does not name | | 80 | | 237 | +157 | 80 |
+| **sum** | | **1,434** | | **2,235** | **+801** | **1,265** |
+
+The targets are this note's, inside section 6's 1,300; none is a measurement. The 237 is what the
+stage holds past its fourteen named bodies, and this run does not name them. An older run of another
+scene (core `fc4d44604c`) does, at 239: `ChainAdmission::show` 36, `ExtZbufIn` 32, `EntityGlobalIdIn`
+31, `end_frame` 26, `RuleScan::after` 24, `begin_frame` 22, `begin_within` 20, `RuleScan::next` 9,
+`take_slice` 9, `ExtZint` 7, `end_within` 6, `RuleScan::close` 5, `read_vle_u64` 4, `read_vle_u32` 4,
+`admitted` 4. By group: the entry's and the responder's bodies 105, the frame's open and close 48,
+`show` and `admitted` 40, the `RuleScan` 38, ZInt thunks 8.
+
+Line by line, what each side does and which of it the other lacks:
+
+| zenoh-pico | wz | in wz only |
+|---|---|---|
+| `network.c`:630-668: the message zeroed, one byte taken by reference, one `switch` | `pull.rs` @ `fn lend_view<`: `ResponseRead::default()` made, read, then `hand_over` to the kind's consumer; the Final by `lend_where_read` | the Final: a `ChainAdmission` made and `hook.judged` round a read of one ZInt; the refusal named by the hook. The consumer's hand is in `lend_view`'s own lines, and zenoh-pico's is outside its decode |
+| `network.c`:337-343: the request id, the key, `if Z` | `out/wz-codecs/response.rs` @ `pub fn read_into_with<H: ResponseHook`: the header, the request id, the key, three empty slots, `if Z` | three slots made and moved out; `header`, `request_id`, `extensions` and the slots held as locals and stored at the end |
+| `message.c`:132-151: the id held to 16 bits, the suffix aliased | `out/wz-codecs/wireexpr.rs` @ `pub fn read_into(`: the arm chosen by the mapping bit, set where the view holds another, then the id and the suffix | a second match to reach the arm, and the arm installed where the key's mapping is not the default's (Local) |
+| `ext.c`:226-238 and 130-142: a unit entry made, the header, the body by its encoding, the callback, the entry cleared, Z tested | `chain.rs` @ `pub fn walk_chain_with<`: the scan and its admission looked up; an entry: mark, read, `failed`, carrier, `admit`, the body step, `show_entry`, `failed`, count, `advance`, `ended`, `counted`, `after` | everything but the read, the count's loop and the Z test (section 3.1) |
+| `network.c`:306-335: one `switch` on the full id: the QoS stored; the responder's zid and eid read into the message | `chain.rs` @ `fn admit_judged(`, then `pub fn judge_entry_body<`; later `reply.rs` @ `pub fn decode_responder_ext_body(` | the identity ranked among the known ones; the responder's body read once to judge it and again to use it |
+| `network.c`:344-352: the body's header, one `switch` | the body's byte peeked, the arm installed unless held, `ReplyView::read_into_with` | the peek, then the header read again by the body; the refusal of a Reply's own chain asked of the view (`response_read.rs` @ `fn reply_refusal(`) |
+| `message.c`:535-548: the consolidation, `if Z`, the put's header, one call | `out/wz-codecs/reply.rs` @ `pub fn read_into_with<H: ReplyHook`: the same, by a peek and an arm | the peek, as above; the Put is the default's arm and none is installed |
+| `message.c`:337-357 and `codec.c`:264-274: three flag tests, the payload's length, its slice counted into the batch | `out/wz-codecs/msg_put.rs` @ `pub fn read_into_with<H: MsgPutHook`: the same tests, then two slots and one note for a chain that is absent, the length held to 32 bits, the slice bounded | the shared-memory gate asked of the notes three times (the length, the slice count, the arm of `extensions_has_0x12`) where the message has no chain; two slots made and moved |
+
+Three things follow, and they move this note's plan:
+
+1. **The ZInt is no loss on this side.** zenoh-pico pays a call a byte and wz pays 220 less for the
+   same reads. Nothing here supports the 187 that section 8.1 first gave a ZInt step (section 4).
+2. **Section 8.1's steps do not reach the target.** Its sum starts at 2,087, which leaves out
+   `lend_view` of the Response (148 here; 2,235 less 2,087). With it, the straight read (-528) and the
+   responder's second read (-40) take 2,235 to about 1,667: above zenoh-pico's 1,434 and above the
+   target. Section 8.2 counts what is left. This adds measured and targeted figures of two trees,
+   so it is a reading for the plan and not a result.
+3. **What no step holds is +359**: the record's place and hand (+116), the Response's own fields
+   (+86), the Put (+82), the key (+46) and the Reply (+29). No arm is installed over
+   a default for the Reply or the Put of this get: `ResponseViewVariant`'s default is the Reply and
+   `ReplyViewVariant`'s the Put. Only a key of the mapping that is not the default's pays it. What
+   the Response, the Reply and the Put do share is a tag peeked and read again by the body, and
+   fields held as locals and stored at the end. The request to SCE (S1) names each. The Final's
+   130 is wz's own to take: a Final with no chain has nothing to judge, so its read needs no hook.
+
 ## 2. zenoh-pico, line by line
 
 | body | bytes | frame | what it does |
@@ -177,10 +234,10 @@ body = the MID's arm, read where msg.body stands
   - What a session decides at run time is judged once, after the read, over the fields, by one
     function. Those are C33's rules where `ext-body-rules` is on, and `reply-ext-chain`.
   - Decode holds no per-entry hook.
-- **A ZInt of one byte in one test.** `SceCursor::read_vle_inner` drops its short path where the
-  build asks for size (`FOR_SIZE`, `forge-runtime/src/codec.rs` @ `let short = if FOR_SIZE {`),
-  so every one-byte ZInt runs the whole loop, 52 Ir. A test of bit 7 on the first byte, before
-  the loop, costs one compare and one branch, once, in the one out-of-line read.
+- **A ZInt of one byte in one test**, before the loop, in the one out-of-line read. This is the shape
+  and not a repair: wz's builds do not set `FOR_SIZE`, so the short path (`forge-runtime/src/codec.rs`
+  @ `let short = if FOR_SIZE {`) is already in the read that costs 52 Ir a call. What those 52 are is
+  not read yet.
 - **Borrowed from the received buffer.** The message is scalars and slices of the batch, read
   where the record stands: no slot of a kept entry, no temporary view, no copy. This shrinks the
   frames of section 3.3 and the Ir together.
@@ -364,19 +421,74 @@ The order of the walk:
 
 | step | whose | removes, asking side Ir | removes, answering side Ir | frames |
 |---|---|---:|---:|---|
-| VLE inline, reads of at most 2 bytes | SCE | `SceCursor::read_vle_inner` 262 to at most 75 (5 calls of at most 15): -187 | 111 (about 2 calls of 52) to at most 30: about -81 | none |
+| a short ZInt answered in place | SCE | no figure: its cause was misread (section 4) | no figure | none |
 | R1 or S1, the straight read | SCE | measured by S0: -528 (2,087 to 1,559) | measured by S0: -446 (1,477 to 1,031) | S0 grew them +232 / +200; S1 prints the read in the view's body, no frame over `read_frame` |
 | R2, views read in place | SCE | | the Query's copy: -154 | the temporary `QueryView` leaves `read_request`'s frame |
 | R3, a keep slot holds the body view | SCE | the second read, `decode_responder_ext_body`: -40; the ZBuf read (`ExtZbufIn::read_into` 32) becomes the body's (`EntityGlobalIdIn::read_into`, 31 in arm B): about 0 | none: a ZInt is read once either way | the slots of the first table |
 | S2, the pin and regeneration | the pin's lane | | | |
 | S3, the hook and `show` out of the lent reads | wz | the per-entry call | the per-entry call | |
 | S4, the consumers read the bodies | wz | the second reads of the table above | | `lend_view`'s record frame to at most 256 B |
-| **sum after S0** | | **-227 of the gap of 259, 1,559 to 1,300** | **-235 of the gap of 251, 1,031 to 780** | |
+| **sum after S0** | | **-40 of the gap of 259, 1,559 to 1,300** | **-154 of the gap of 251, 1,031 to 780** | |
 
-The VLE figures are its target, not a measurement. The rest, 32 Ir asking and 16 answering, is
-where the entry's read lies: S0 calls it out of line (`ExtEntryView::read_into`, 62 Ir on each
-side), and S1 prints it in the site's body. Whether that closes the rest is not claimed here:
-every row is read again at S4 by the measuring lane, on the same get and the same arms.
+These steps alone do not reach the targets. Section 8.2 counts the rest against zenoh-pico. Every
+row is read again at S4 by the measuring lane, on the same get and the same arms.
+
+### 8.2 The two cells, step by step, and whose each is
+
+The cells as counted at `101af0bce23` (`get.md` 10.8): asking 2,234 against 1,434, answering 1,824
+against 861. S0's figures and the Query's copy were counted on older trees, so the sums below are a
+plan's arithmetic and not a result. A target is section 1.1's.
+
+| step | whose | asking | answering | how it is known |
+|---|---|---:|---:|---|
+| the straight read of a chain | SCE | -528 | -446 | measured on the spike S0 |
+| the Query read where it stands | SCE | | -154 | the copy's own count, older tree |
+| the responder's second read | wz, after the pin | -40 | | counted, older tree |
+| the record's place and hand: a Final read without a hook, a network read that carries no handshake facts | wz | -98 | not read | target |
+| the Response's own fields | SCE | -62 | | target |
+| the key | SCE | -44 | not read | target |
+| the Reply | SCE | -27 | | target |
+| the Put and its payload | SCE, and wz's `PublicationBody::lent` (38) | -80 | | target |
+| **left** | | **about 1,355** | **about 1,224** | |
+| zenoh-pico | | 1,434 | 861 | |
+
+- **Asking, the targets reach under zenoh-pico only all together**: with the straight read and the
+  second read alone the cell stands at about 1,666, 232 over.
+- **Answering, about 363 has no step yet.** wz's own bodies there are `read_request` (314, the
+  generated read inlined in it) and `lend_view` (113); `query-decode.md` puts at most 101 of the first
+  on wz, so at most 214 is wz's and 149 stays unnamed after it. It is to be counted line by line from
+  the compiled bodies.
+
+**The request to SCE (S1) and its answer.** The pin `d92d927eb41` holds nothing that answers the
+walk. The request asks for the straight read and names four costs beside it: the Put's shared-memory
+group built twice, the key's arm, the body's tag read twice, the frame's open and close. The answer
+of 2026-12-23, relayed and not landed there yet:
+
+- the straight read answers the chain, and moving the pin is not enough: a read names its admission as
+  a type, `cursor.read_frame_by(ByDocument, &mut hook, ..)`;
+- a codec not named hot shares one body out of line, so a read need not be hot to be straight;
+- one read left on `BySet` links both walkers. So wz moves every read of an image to `ByDocument` in
+  one step, and the images are judged on that form alone;
+- the Declare's own read and the frame's open and close come after it.
+
+This lane owns the move once the pin stands, and the declare-receive lane hands it the list of its
+own reads.
+
+**What the move needs in wz**, as the branch `dec-r4-1223` tried it (it did not compile, and is not
+kept): one alias for the admission of a network read in `ext_admit/chain.rs`, `ByDocument` in a build
+without `ext-body-rules` and `BySet` in one with it; `ChainAdmission` reading by it in place of
+`judged` and `decode_with`; and its callers in `inbound.rs`, `join_decode.rs` and
+`network_message/` (`pull.rs`, `push_read.rs`, `request_read.rs`, `response_read.rs`). It also named
+`"request", "response"` hot in `xtask/src/main.rs`, which the answer above makes unnecessary: on the
+present pin that line alone saves 7.0 Ir asking and 17.1 answering and grows the images by 864 to
+1,252 B.
+
+**Which bodies are whose.** The decode's steps are taken in the bodies that turn bytes into fields:
+the implementations of `LentView::lend`, `lend_where_read`, `read_request`, `read_response`,
+`read_push`, `ChainAdmission`, the generated reads and the second readers of an extension
+(`decode_responder_ext_body`, `decode_source_info_payload`). The walk of a batch and the hand of a
+record (`receive`, `walk_lent`, `hand_records`, `lend_next`, `lend_request`, `hand_over`) belong to the
+receive lane, and `lend_view` is split between the two: its decode here, its hand there.
 
 ## 9. What this note does not claim
 

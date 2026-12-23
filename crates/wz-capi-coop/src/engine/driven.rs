@@ -88,8 +88,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Read under the reader's lock, which every stop moves the run under too.
         let run = self.begin_run();
+        // A host that gives no owner at this start leaves the faces with the seat, the driven
+        // read reading them alone.
         #[cfg(wz_owners)]
-        let pooled = team && self.makes_owner_sets();
+        let pooled = team && self.makes_owner_sets() && self.open_owners();
         #[cfg(not(wz_owners))]
         let _ = team;
         *reader = Some(ReadTask::Driven {
@@ -184,7 +186,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        super::direct::took_nothing(self.read_within(0, &mut 0))?;
+        super::direct::took_nothing(self.read_within(0, &mut super::direct::StepRead::default()))?;
         let ms = self.driven_waits(super::step_bound_us(most_ms), |wait| {
             waits.push(handle_of(wait));
         })?;

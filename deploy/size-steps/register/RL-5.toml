@@ -1,0 +1,18 @@
+title = "a pico entity's facts and defaults as plain values, a pool's drop by its row type"
+design = "docs/size/steps/reloc-free.md"
+section = "3.5"
+status = "not-started"
+families = ["payload", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Step of RL. Read on the MT twin x86_64 library of 65db704116 by symbol: wz_capi_pico's 24
+# *_DEFAULTS (40 B each, 960) and 22 entity descriptors (24 B each, 528), each a record that
+# holds an address; row_pool's drop_value and drop_as held by address (48). Each record becomes
+# an index into one table of plain values, the order function a match, and a pool generic over
+# its row drops it by its type.
+estimate = [1400, 1600]
+deletes = [
+    "every *_DEFAULTS and *_FACTS record of wz_capi_pico that holds an address",
+    "row_pool::drop_value and drop_as held by address",
+]
+after = ["RL-1"]

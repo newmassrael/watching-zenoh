@@ -1186,6 +1186,24 @@ impl<S: LimitIds> LimitEntry<S> {
         snapshot: &mut S,
         value: LimitValue,
     ) -> Option<Result<(), OutsideLimitDomain>> {
+        Some(
+            self.select_placed(snapshot, value)?
+                .map_err(|(value, why)| OutsideLimitDomain {
+                    limit: self.id(),
+                    value,
+                    domain: self.row.domain(),
+                    why,
+                }),
+        )
+    }
+
+    /// [`Self::select`] with the refusal as the value judged and why, not naming the limit: a
+    /// reader that holds the limit by its place reads none of the ids.
+    pub fn select_placed(
+        &self,
+        snapshot: &mut S,
+        value: LimitValue,
+    ) -> Option<Result<(), (LimitValue, Outside)>> {
         if !self.row.read_from_snapshot() {
             return None;
         }
@@ -1193,7 +1211,7 @@ impl<S: LimitIds> LimitEntry<S> {
         // index of the limit's word in `S`, and `snapshot` is borrowed for the write.
         Some(unsafe {
             self.row
-                .select_at(ptr::from_mut(snapshot).cast::<usize>(), value, self.id())
+                .select_at(ptr::from_mut(snapshot).cast::<usize>(), value)
         })
     }
 
@@ -1357,9 +1375,8 @@ impl LimitRow {
         &self,
         base: *mut usize,
         value: LimitValue,
-        id: &'static str,
-    ) -> Result<(), OutsideLimitDomain> {
-        let word = self.admit(value, id)?;
+    ) -> Result<(), (LimitValue, Outside)> {
+        let word = self.admits(value)?;
         if !self.domain().is_singleton() {
             // SAFETY: the caller's contract.
             unsafe { base.add(self.word()).write(word) };
@@ -1386,16 +1403,10 @@ impl LimitRow {
         }
     }
 
-    /// The word `value` is kept in where the domain allows it, else why not. A bound states the
-    /// value as its quota does, so every bit set is `unbounded`; a parameter has no `unbounded`,
-    /// refused before its domain is asked, whatever the domain keeps.
-    fn admit(&self, value: LimitValue, id: &'static str) -> Result<usize, OutsideLimitDomain> {
-        self.admits(value)
-            .map_err(|(refused, why)| self.outside(refused, why, id))
-    }
-
-    /// [`Self::admit`] in a constant: the word, or the value as it was judged and why it was
-    /// refused.
+    /// The word `value` is kept in where the domain allows it, else the value as it was judged and
+    /// why it was refused. A bound states the value as its quota does, so every bit set is
+    /// `unbounded`; a parameter has no `unbounded`, refused before its domain is asked, whatever
+    /// the domain keeps.
     const fn admits(&self, value: LimitValue) -> Result<usize, (LimitValue, Outside)> {
         let (stated, word) = match (self.kind(), value) {
             (LimitKind::Bound, _) => {
@@ -1410,16 +1421,6 @@ impl LimitRow {
         match self.domain().check(stated) {
             Ok(()) => Ok(word),
             Err(why) => Err((stated, why)),
-        }
-    }
-
-    /// The refusal of `value` of the limit whose id is `id`, for `why`.
-    fn outside(&self, value: LimitValue, why: Outside, id: &'static str) -> OutsideLimitDomain {
-        OutsideLimitDomain {
-            limit: id,
-            value,
-            domain: self.domain(),
-            why,
         }
     }
 }

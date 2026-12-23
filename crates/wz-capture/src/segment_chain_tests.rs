@@ -63,6 +63,29 @@ fn feed_carried(
     ledger.receive(profile, &piece, 0, Some(true), key, carrier)
 }
 
+/// A ledger whose list was numbered again joins the rest of a message under the
+/// list's new number, and holds nothing under the old one.
+#[test]
+fn a_transfer_open_on_a_list_goes_on_under_the_lists_new_number() {
+    let (p, mut l) = (demo_profile(), SegmentLedger::new());
+    let piece = |l: &mut SegmentLedger, list, range: core::ops::Range<usize>| {
+        let total = MESSAGE.len() as u32;
+        let bytes = demo_piece(1, 1, total, range.start as u32, &MESSAGE[range]);
+        let piece = recognise(&p, &bytes).expect("a piece");
+        l.receive(&p, &piece, list, Some(true), key(), Carrier::Push)
+    };
+    assert_eq!(piece(&mut l, 1, 0..8).place, Some(Place::First));
+    l.renumber_lists(|list| list + usize::from(list >= 1));
+    assert_eq!(
+        piece(&mut l, 1, 8..12).place,
+        Some(Place::First),
+        "another list"
+    );
+    let closing = piece(&mut l, 2, 8..12);
+    assert_eq!(closing.place, Some(Place::Closing));
+    assert_eq!(closing.joined.as_deref(), Some(MESSAGE));
+}
+
 #[test]
 fn pieces_in_order_join_into_the_message_on_the_closing_one() {
     let (p, mut l) = (demo_profile(), SegmentLedger::new());

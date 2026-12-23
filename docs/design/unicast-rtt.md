@@ -176,5 +176,5 @@ instruction on the bench host U1 to U3 take some 55 ns off each hop, so they do 
 | U3 | `runtime_impl::tests::the_time_to_the_next_timer_reads_no_clock_where_none_is_registered` (`wz-runtime-coop`, `alloc`) | the clock is read before the timer queue is asked (CONTROL: a registered timer's time is the deadline less the clock) |
 | G3 | `tests::listen::an_operation_tries_the_places_of_the_walked_rows_alone` | an operation's hold tries the place of a row past those a read walks (CONTROL: the table keeps such rows; the client's place is held) |
 | G2 | `selector_params` tests (`an_empty_list_holds_no_key`), the get and link-set tests of `wz-capi-coop` | an empty list answers a key; a get asks a face out of its reach or skips one in it |
-| G4 | `query::pinned::tests::a_querys_pin_takes_every_queryable_it_reaches_in_one_hold` (its last pin) | a pin into `PinnedCalls` takes other rows than a pin into a table |
+| G4 | `query::pinned::tests::a_walk_of_pins_takes_every_queryable_the_first_saw_and_none_declared_since` (its last pin) | a pin into `PinnedCalls` takes other rows than a pin into a table |
 | U4 | `tests::direct_receive::a_read_that_handed_its_records_in_its_walk_enters_no_delivery` | a read whose Pushes were handed in its walk enters a delivery (CONTROL: one ask a read, the batch heard) |

@@ -2286,7 +2286,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     }
     let opts = remote().with_congestion_control(CongestionControl::Block);
     let expected = usize::try_from(puts).expect("a count") * 2;
-    listener.takes.live_sites.lock().unwrap().clear();
+    listener.takes.live_sites.lock().clear();
     listener.takes.track_sites.store(true, Ordering::SeqCst);
     let before = Flood::sites(&listener);
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst);
@@ -2319,7 +2319,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     let face_turns = listener.takes.face_turns.load(Ordering::SeqCst) - face_turns;
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst) - pushes;
     listener.takes.track_sites.store(false, Ordering::SeqCst);
-    let live = std::mem::take(&mut *listener.takes.live_sites.lock().unwrap())
+    let live = std::mem::take(&mut *listener.takes.live_sites.lock())
         .into_iter()
         .collect();
     let lock = listener.lock_sites();
@@ -2913,6 +2913,17 @@ fn owned_at_rest() -> (Stepped, Stepped) {
     (listener, peer)
 }
 
+/// Wait until each step `listener`'s owners began before this call has ended
+/// (`Takes::owner_steps`): a put is heard inside the step that read it, so what the step tells
+/// after its walk may still be to come when the put is counted.
+#[cfg(wz_owners)]
+fn until_owner_steps_ended(listener: &Engine) {
+    let begun = listener.takes.owner_steps[0].load(Ordering::Acquire);
+    until("the owners' steps begun to end", || {
+        listener.takes.owner_steps[1].load(Ordering::Acquire) >= begun
+    });
+}
+
 /// How many waits `session`'s owners ended so far.
 #[cfg(wz_owners)]
 fn owner_waits_ended(session: &Engine) -> usize {
@@ -2992,6 +3003,9 @@ fn a_face_given_back_while_a_send_holds_its_link_is_stepped_by_the_seat_at_once(
     ));
     until_known(&peer);
     until_owned(&listener, &peer, &heard);
+    // The step that read the last put is over: it took input, and one still under way as the send
+    // is said to be under way would give the face back for that put.
+    until_owner_steps_ended(&listener);
     let at = (0..crate::arena::MAX_FACE_SETS)
         .find(|&at| listener.holding_the_send_place_of(at, || ()).is_some())
         .expect("the client's face holds its link");
@@ -3581,34 +3595,45 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
 }
 
 /// A callback that marks its wait (`Session::blocking_in_callback`) leaves the other face its
-/// owner holds to another thread at once, in a pool one owner wide: the first peer's callback
-/// waits for the second's, which runs on an owner the pool made past its width for the blocked
-/// one. CONTROL: both puts heard, and the mark holds nothing on the test's thread and an owner on
-/// the callback's. Turned red by a blocked owner counted in the width (`OwnerPool::active`): no
-/// owner more is made, and the second face waits out the first callback's bound on the one owner.
+/// owner holds to another owner at once, one not in a turn, in a pool two owners wide holding
+/// three faces: two of them are one owner's, which a put on each in turn finds by the thread its
+/// callback ran on; the first of the two waits in its callback for the second's, which runs on the
+/// other owner while the first waits. No owner is made for the wait: the pool's width stands from
+/// the open. CONTROL: every put heard, two faces found on one owner, and the mark holds nothing on
+/// the test's thread and an owner on the callback's. Turned red by a blocked owner whose other
+/// faces no owner takes (`OwnerPool::block_here`, `OwnerPool::take_stuck`): the second face
+/// waits out the first callback's bound on the blocked owner.
 #[cfg(wz_owners)]
 #[test]
 fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
     const BOUND: Duration = Duration::from_secs(5);
     let (listener, endpoint) = listening_to_own(|config| {
-        config.max_faces = 2;
+        config.max_faces = 3;
         config.lease_ms = 60_000;
     });
-    in_pool(&listener, pool_of(1));
+    in_pool(&listener, pool_of(2));
     assert!(
         !listener.blocking_in_callback().holds(),
         "CONTROL: the test's thread is no owner"
     );
     // The engine outlives every callback: the close joins the owners' turns before it goes.
     let at = &*listener as *const Engine as usize;
+    let waits = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ran_on = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
     let inside = Arc::new(AtomicUsize::new(0));
     let (most, heard, marked) = (
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
     );
-    let (calls, highest, count, marks) =
-        (inside.clone(), most.clone(), heard.clone(), marked.clone());
+    let (waiting, words, calls, highest, count, marks) = (
+        waits.clone(),
+        ran_on.clone(),
+        inside.clone(),
+        most.clone(),
+        heard.clone(),
+        marked.clone(),
+    );
     listener
         .declare_entity_on_wire(
             QUIET,
@@ -3616,6 +3641,11 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
             None,
             wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    words.lock().unwrap().push(wz_platform::os::current_word());
+                    if !waiting.load(Ordering::SeqCst) {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
                     // SAFETY: the listener's engine, alive while its faces are read.
                     let engine = unsafe { &*(at as *const Engine) };
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
@@ -3635,20 +3665,37 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
             }),
         )
         .expect("the listener declares the subscriber");
-    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    let peers = [
+        client(&endpoint, 0xc1),
+        client(&endpoint, 0xc2),
+        client(&endpoint, 0xc3),
+    ];
     for peer in &peers {
         until_known(peer);
     }
-    until("both faces owned", || {
-        listener.takes.faces_owned.load(Ordering::SeqCst) >= 2
+    until("every face owned", || {
+        listener.takes.faces_owned.load(Ordering::SeqCst) >= 3
     });
-    put(&peers[0]);
+    let mut owner_of = Vec::new();
+    for (puts, peer) in peers.iter().enumerate() {
+        put(peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) > puts);
+        owner_of.push(*ran_on.lock().unwrap().last().expect("a callback ran"));
+    }
+    let (first, second) = (0..peers.len())
+        .flat_map(|one| (one + 1..peers.len()).map(move |other| (one, other)))
+        .find(|&(one, other)| owner_of[one] == owner_of[other])
+        .expect("CONTROL: two of three faces on one owner of two");
+    waits.store(true, Ordering::SeqCst);
+    ran_on.lock().unwrap().clear();
+    let before = heard.load(Ordering::SeqCst);
+    put(&peers[first]);
     until("the first callback running", || {
         inside.load(Ordering::SeqCst) == 1
     });
-    put(&peers[1]);
+    put(&peers[second]);
     until_reporting("both puts heard", &[("listener", &*listener)], || {
-        heard.load(Ordering::SeqCst) == 2
+        heard.load(Ordering::SeqCst) == before + 2
     });
     drop(peers);
     assert!(
@@ -3660,10 +3707,114 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
         2,
         "the second callback ran while the first waited"
     );
+    let ran = ran_on.lock().unwrap().clone();
+    assert_eq!(ran.len(), 2, "both waiting callbacks ran: {ran:?}");
+    assert_ne!(
+        ran[0], ran[1],
+        "the blocked owner's other face ran on another owner"
+    );
     assert_eq!(
         listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
         0,
         "no face stepped by two reads at once"
+    );
+}
+
+/// A callback that marks its wait in a pool one owner wide leaves its owner's other face waiting:
+/// no owner is made for the wait, as the pool's width stands from the open, and the second face's
+/// callback runs on the same owner once the first returned. The first callback is held at a gate
+/// the test opens once the second put is sent. CONTROL: both puts heard, the mark held the owner,
+/// and one owner ran before the wait. Turned red by an owner made past the
+/// width for a blocked one (`OwnerPool::block_here`, `OwnerPool::choose`): two run, the second
+/// callback runs while the first waits, on a thread of its own.
+#[cfg(wz_owners)]
+#[test]
+fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_its_end() {
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let pool = pool_of(1);
+    in_pool(&listener, pool);
+    // The engine outlives every callback: the close joins the owners' turns before it goes.
+    let at = &*listener as *const Engine as usize;
+    let ran_on = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let (inside, most, heard, marked) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    let (words, calls, highest, count, marks) = (
+        ran_on.clone(),
+        inside.clone(),
+        most.clone(),
+        heard.clone(),
+        marked.clone(),
+    );
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    // SAFETY: the listener's engine, alive while its faces are read.
+                    let engine = unsafe { &*(at as *const Engine) };
+                    words.lock().unwrap().push(wz_platform::os::current_word());
+                    let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    highest.fetch_max(now, Ordering::SeqCst);
+                    let blocked = engine.blocking_in_callback();
+                    if blocked.holds() {
+                        marks.fetch_add(1, Ordering::SeqCst);
+                        let _ = gate.lock().unwrap().recv_timeout(STALL);
+                    }
+                    drop(blocked);
+                    calls.fetch_sub(1, Ordering::SeqCst);
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    until("both faces owned", || {
+        listener.takes.faces_owned.load(Ordering::SeqCst) >= 2
+    });
+    assert_eq!(pool.owners_now(), 1, "CONTROL: one owner before the wait");
+    put(&peers[0]);
+    until("the first callback marked its wait", || {
+        marked.load(Ordering::SeqCst) == 1
+    });
+    put(&peers[1]);
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        0,
+        "the second callback waits for the first"
+    );
+    assert_eq!(pool.owners_now(), 1, "no owner made for the wait");
+    go.send(()).expect("the first callback waits at its gate");
+    let _ = go.send(());
+    until_reporting("both puts heard", &[("listener", &*listener)], || {
+        heard.load(Ordering::SeqCst) == 2
+    });
+    drop(peers);
+    assert!(
+        marked.load(Ordering::SeqCst) >= 1,
+        "CONTROL: the callback's mark held its owner"
+    );
+    assert_eq!(most.load(Ordering::SeqCst), 1, "one callback ran at a time");
+    let ran = ran_on.lock().unwrap().clone();
+    assert_eq!(ran.len(), 2, "both callbacks ran: {ran:?}");
+    assert_eq!(ran[0], ran[1], "the second face ran on the blocked owner");
+    assert_eq!(
+        pool.owners_now(),
+        1,
+        "the pool's width stood through the wait"
     );
 }
 

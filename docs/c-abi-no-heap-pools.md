@@ -1420,7 +1420,7 @@ Lines of one file, one class and one form share a row.
 | `engine.rs` | 4220, 4225, 4226, 16840, 16847, 16850, 16983, 16984, 16993, 17217, 17218, 17227, 17789, 17797, 17800, 17806 | 16 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |
 | `engine.rs` | 6811, 6827, 6831, 19783, 23996, 24015 | 6 | none | A | the configuration document's reader (`wz-open-plan`), which hands the open counted views |
 | `engine.rs` | 7260, 7261, 17716, 17722, 17723, 25364, 25365, 25367, 25373, 25375, 25379, 26421 | 12 | none | A | a host-only listing or thread, the host adapter's (`wz-zenoh`, `wz-capi-c`) |
-| `engine.rs` | 7770, 7822, 7826 | 3 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine.rs` | 7770, 7822, 7826 | 3 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena; repaid by RL-6 step 3 (`docs/size/steps/reloc-free.md` 3.8.3) |
 | `engine.rs` | 17054, 17056, 17064, 17065, 17075, 18534, 18543, 18545, 18551 | 9 | none | A | the host's admin space (`wz-admin`); the C library answers with `wz-capi-pico`'s own `admin_space.rs` |
 | `engine.rs` | 19775, 20076, 23971, 23980, 23982, 24109, 25423, 25430, 26433 | 9 | none | A | the router role's host family (`wz-router-core`), built for a host only |
 | `engine.rs` | 25396, 25397, 25401 | 3 | none | F | the port walks the faces with a callback, no list |
@@ -1430,7 +1430,7 @@ Lines of one file, one class and one form share a row.
 | `engine/decl_watch.rs` | 850 | 1 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |
 | `engine/direct.rs` | 331 | 1 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
 | `engine/direct.rs` | 7629 | 1 | none | F | the pace word a reference to the engine's own wake (`kept`), no count of its own |
-| `engine/direct.rs` | 9188 | 1 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine/direct.rs` | 9188 | 1 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena; repaid by RL-6 step 3 (`docs/size/steps/reloc-free.md` 3.8.3) |
 | `engine/direct.rs` | 9309, 9322, 16652, 16656, 16668, 16669, 16676, 16846, 16854, 16869, 16875, 16890, 16902, 16994, 17000, 17033, 17037, 17051, 17067, 17546, 17884, 17888 | 22 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |
 | `engine/driven.rs` | 18, 19 | 2 | none | I | an import, removed with the last use in its file |
 | `engine/driven.rs` | 113, 179, 209, 228 | 4 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
@@ -1451,13 +1451,13 @@ Lines of one file, one class and one form share a row.
 | `engine/lease_turn.rs` | 40 | 1 | none | I | an import, removed with the last use in its file |
 | `engine/lease_turn.rs` | 84, 101, 200, 215 | 4 | none | F | the pace word a reference to the engine's own wake (`kept`), no count of its own |
 | `engine/owners.rs` | 51, 52, 53 | 3 | none | I | an import, removed with the last use in its file |
-| `engine/owners.rs` | 319, 360, 387, 396, 403, 426, 427, 434, 442, 445, 454, 464, 479, 506, 572, 636, 637, 667, 676, 697, 863, 963, 1119, 1143, 1160, 1321, 1485, 1592, 1598, 1628, 1635, 1637, 1706 | 33 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine/owners.rs` | 319, 360, 387, 396, 403, 426, 427, 434, 442, 445, 454, 464, 479, 506, 572, 636, 637, 667, 676, 697, 863, 963, 1119, 1143, 1160, 1321, 1485, 1592, 1598, 1628, 1635, 1637, 1706 | 33 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena; repaid by RL-6 step 3 (`docs/size/steps/reloc-free.md` 3.8.3) |
 | `engine/path_tasks.rs` | 30, 32, 33 | 3 | none | I | an import, removed with the last use in its file |
 | `engine/path_tasks.rs` | 94, 102, 169, 230, 231, 233, 234, 253, 261 | 9 | none | P | the path tasks' table and lanes, rows of the arena counted from the open's link statements |
 | `engine/path_tasks/dispatch.rs` | 27 | 1 | none | I | an import, removed with the last use in its file |
 | `engine/path_tasks/dispatch.rs` | 82, 89, 247, 281 | 4 | none | P | the path tasks' table and lanes, rows of the arena counted from the open's link statements |
 | `engine/path_tasks/reads.rs` | 17, 18 | 2 | none | I | an import, removed with the last use in its file |
-| `engine/path_tasks/reads.rs` | 43, 46, 48, 87, 89 | 5 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena |
+| `engine/path_tasks/reads.rs` | 43, 46, 48, 87, 89 | 5 | none | P | the owner pool's rows of `MOST_OWNERS` in the process's static, the ready set in place, the session's reach a `kept::Shared` in its arena; repaid by RL-6 step 3 (`docs/size/steps/reloc-free.md` 3.8.3) |
 | `engine/push/atomic.rs` | 80, 87 | 2 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
 | `engine/push/put.rs` | 963 | 1 | none | A | shared memory is a host's (`wz-shm-host`); its resolver is the host adapter's value |
 | `engine/query.rs` | 286, 288 | 2 | none | T | a test seam in a library file, under `cfg(test)`: no library form compiles it |

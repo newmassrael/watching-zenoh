@@ -261,6 +261,8 @@ pub mod message_context;
 pub mod node;
 #[cfg(feature = "network-codecs")]
 mod verdict_column;
+// How the lists a kept fold stopped at are named now. Documents itself.
+mod list_moves;
 // A fold over a capture that remembers where it stopped, and the census planes
 // built on it. Documented by its own `//!` text and carrying no outer `///`
 // here, for the reason the transport build modules give.
@@ -294,6 +296,10 @@ mod payload_size_tests;
 // again at every call, and the work it did.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod selection_since_tests;
+// Every reading kept between calls, across stream flows that come to stand in
+// front of the datagram flows it holds.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod list_moves_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod window_tests;
 // A map that is cheap to copy while it is being grown, which is what lets a plane
@@ -1392,14 +1398,16 @@ pub enum MessageListOrigin {
 }
 
 /// For each list of the enumeration `current`, the mark of `prev` it CONTINUES,
-/// or `None` for a list that is new; or `None` altogether when `prev` is not a
-/// prefix of the enumeration: a list the mark held is gone, or a list appeared in
-/// front of one (a stream flow in front of the datagram lists), which moves the
-/// position a list is known by.
+/// or `None` for a list that is new; or `None` altogether when a list the marks
+/// name is gone, or stands on the other side of another.
 ///
-/// The serial list is the last of the enumeration whatever else appears, so the
-/// lists in front of it are what a position means; it continues in place when no
-/// list appeared, and is otherwise compared by being empty on both sides.
+/// A list is known by its flow and its producer, which never change, and not by
+/// its position, which a stream flow that appears in front of the datagram lists
+/// moves. New lists may stand anywhere among the ones that continue; what a
+/// caller keeps by position it renames by where they stand now
+/// ([`list_moves::ListMoves`]). The enumeration itself never puts two lists it
+/// holds in another order: each flow table only grows at its end, and so do the
+/// lists of one flow.
 ///
 /// The structure half of [`Dissection::capture_order_since`], shared with the
 /// node census's memory, which has no use for the order half.
@@ -1407,38 +1415,16 @@ pub(crate) fn list_continuations(
     current: &[(FlowKey, MessageListOrigin, messages::Messages<'_>)],
     prev: Option<&[ListMark]>,
 ) -> Option<alloc::vec::Vec<Option<usize>>> {
-    let body = |lists: usize, serial_last: bool| lists - usize::from(serial_last);
-    let current_body = body(
-        current.len(),
-        current
-            .last()
-            .is_some_and(|(_, o, _)| *o == MessageListOrigin::Serial),
-    );
-    let mut continues: alloc::vec::Vec<Option<usize>> = alloc::vec![None; current.len()];
-    if let Some(p) = prev {
-        let prev_serial = p
-            .last()
-            .is_some_and(|m| m.origin == MessageListOrigin::Serial);
-        let prev_body = body(p.len(), prev_serial);
-        if prev_body > current_body {
-            return None;
-        }
-        for (i, slot) in continues.iter_mut().enumerate().take(prev_body) {
-            *slot = Some(i);
-        }
-        if prev_serial {
-            let serial_at = current.len() - 1;
-            if prev_body == current_body {
-                // Same position: the serial list continues like any other.
-                continues[serial_at] = Some(p.len() - 1);
-            } else if p[p.len() - 1].produced != 0 || current[serial_at].2.produced() != 0 {
-                // A list appeared in front of a serial list that holds messages,
-                // which moved its position.
-                return None;
-            }
-        }
-    }
-    Some(continues)
+    let mut marks = prev.unwrap_or_default().iter().enumerate().peekable();
+    let continues = current
+        .iter()
+        .map(|(flow, origin, _)| {
+            marks
+                .next_if(|(_, mark)| mark.flow == *flow && mark.origin == *origin)
+                .map(|(at, _)| at)
+        })
+        .collect();
+    marks.next().is_none().then_some(continues)
 }
 
 /// Where a fold over the messages of one list stopped: what
@@ -1715,6 +1701,17 @@ pub(crate) struct OrderMarks {
     pub(crate) last_key: Option<(usize, usize, u64)>,
 }
 
+/// What a memory that goes on goes on with ([`Dissection::goes_on_since`]).
+pub(crate) struct GoingOn<'a> {
+    /// The messages it has not taken, in capture order.
+    pub(crate) frames: OrderedFrames<'a>,
+    /// Where it stands once it has.
+    pub(crate) marks: OrderMarks,
+    /// Where what it keeps by a list's position or a session's token is named
+    /// now.
+    pub(crate) moves: list_moves::ListMoves,
+}
+
 /// Which list a message `DissectionLimits::frames_total` counts is in. Ordered,
 /// because the order breaks a tie between two lists whose oldest messages resolve
 /// to one packet, and a tie broken by anything else would make which message goes
@@ -1756,7 +1753,9 @@ pub(crate) enum TrimPolicy {
     #[default]
     Restart,
     /// A trim is not a reason to begin again: the fold takes the messages that
-    /// arrived and the ones it already took stay folded.
+    /// arrived and the ones it already took stay folded. Only the readers the
+    /// field layer carries keep a history.
+    #[cfg(feature = "dissect")]
     Continue,
 }
 
@@ -8624,20 +8623,20 @@ impl Dissection {
     /// is the checked fallback: it costs what the walk always cost, and it can only
     /// be wrong by being slow.
     ///
-    /// * **The lists are the same lists.** Each list the mark names is at the same
-    ///   position, under the same flow and origin. A flow that appeared among the
-    ///   stream flows moves every datagram list's position, and a position is half
-    ///   of a keyexpr space's name, so it ends the point; a datagram flow that
-    ///   appeared after the others does not, and neither does the serial list while
-    ///   it is empty.
+    /// * **The lists are the same lists.** Each list the mark names is still there,
+    ///   under the same flow and origin. Its position is not its name: a flow that
+    ///   appeared among the stream flows moves every datagram list's, and the fold
+    ///   renames what it keeps by position before it takes another message
+    ///   ([`Self::goes_on_since`]).
     /// * **Nothing was trimmed from a list's front.** A trim renumbers the
     ///   positions behind it, and a fold that already counted the trimmed message
     ///   is a fold over a list that no longer exists.
     /// * **Nothing is held that was not produced.** `produced` only grows.
     /// * **Every new message sorts AFTER the last one folded**, by the key the walk
-    ///   sorts on (packet, list, position). A message that sorts before it is one
-    ///   the fold would have met earlier, for instance a declaration decoded after
-    ///   a packet that followed it, and the fold's state has no place for it.
+    ///   sorts on (packet, list, position), the list being where it stands now. A
+    ///   message that sorts before it is one the fold would have met earlier, for
+    ///   instance a declaration decoded after a packet that followed it, and the
+    ///   fold's state has no place for it.
     ///
     /// The packet a message resolves to is a function of the message and of its
     /// flow's run map, and a run map only extends over bytes that have arrived in
@@ -8655,6 +8654,7 @@ impl Dissection {
     /// for a list it does not name (one that appeared since), every one no
     /// longer held. 0 when the lists are not the ones `prev` was taken over,
     /// which no walk from it goes on across.
+    #[cfg(feature = "dissect")]
     pub(crate) fn trimmed_unwalked(&self, prev: &OrderMarks) -> u64 {
         let current: alloc::vec::Vec<(FlowKey, MessageListOrigin, messages::Messages<'_>)> =
             self.message_lists_with_origin().collect();
@@ -8712,14 +8712,51 @@ impl Dissection {
                 .all(|head| carries_no_network_message(head.kind))
     }
 
-    /// [`Self::capture_order_since`] for a fold that holds the HISTORY of the
-    /// messages it has taken and so may go on across a front trim: the same four
-    /// conditions with the second one lifted. See [`TrimPolicy::Continue`].
-    pub(crate) fn capture_order_since_across_trims(
+    /// WHETHER WHAT WAS KEPT OF THIS CAPTURE GOES ON, and with what: the one
+    /// question every memory kept between calls asks, before it takes a message.
+    /// `marks` is where it stopped and `was` the session grouping it read the
+    /// messages under, `now` the grouping as it is; `moving` and `regroups` say
+    /// what it read of them ([`node::SessionGrouping::goes_on_as`]; the places of
+    /// the lists it took a message of are asked here, where the marks are), and
+    /// `trims` what a front trim is to it: under [`TrimPolicy::Continue`] the
+    /// second condition of [`Self::capture_order_since`] is lifted.
+    ///
+    /// The answer names the lists and the sessions as they stand now, and what
+    /// the memory keeps names them as they stood: a memory whose
+    /// [`GoingOn::moves`] do not [`list_moves::ListMoves::stand`] renames what it
+    /// keeps by them first.
+    pub(crate) fn goes_on_since(
         &self,
-        prev: Option<&OrderMarks>,
-    ) -> Option<(OrderedFrames<'_>, OrderMarks)> {
-        self.capture_order_since_policy(prev, TrimPolicy::Continue)
+        was: &node::SessionGrouping,
+        marks: &OrderMarks,
+        now: &node::SessionGrouping,
+        moving: filter::MovingFacts,
+        regroups: bool,
+        trims: TrimPolicy,
+    ) -> Option<GoingOn<'_>> {
+        let lists = {
+            let current: alloc::vec::Vec<_> = self.message_lists_with_origin().collect();
+            let continues = list_continuations(&current, Some(&marks.lists))?;
+            list_moves::ListMoves::of(&continues, marks.lists.len())
+        };
+        // A list nothing was taken of has no row judged by its place, and the
+        // empty lists at the end of the enumeration move with every new flow.
+        let judged_places_stand = || {
+            let mut had = marks.lists.iter().enumerate();
+            had.all(|(at, mark)| mark.produced == 0 || lists.list(at) == at)
+        };
+        if moving.place && !judged_places_stand() {
+            return None;
+        }
+        let moves = was.goes_on_as(now, lists, moving, regroups, |list| {
+            self.walked_only_transport(list, marks)
+        })?;
+        let (frames, marks) = self.capture_order_since_policy(Some(marks), trims)?;
+        Some(GoingOn {
+            frames,
+            marks,
+            moves,
+        })
     }
 
     fn capture_order_since_policy(
@@ -8797,7 +8834,14 @@ impl Dissection {
         let remembered = |&(packet, list, position): &(usize, usize, usize)| {
             (packet, list, marks[list].first_produced + position as u64)
         };
-        let prev_last = prev.and_then(|p| p.last_key);
+        // The last key of the walk before, its list where it stands now.
+        let moved = prev.map(|p| list_moves::ListMoves::of(&continues, p.lists.len()));
+        let prev_last = prev
+            .and_then(|p| p.last_key)
+            .map(|(packet, list, produced)| {
+                let list = moved.as_ref().map_or(list, |moved| moved.list(list));
+                (packet, list, produced)
+            });
         if let (Some(before), Some(first)) = (prev_last, keys.first()) {
             if remembered(first) <= before {
                 return None;

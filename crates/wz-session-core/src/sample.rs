@@ -80,6 +80,16 @@ use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryStorage};
 #[cfg(test)]
 use wz_codecs::lent::{ExtEntry, ExtEntryVariant};
 
+/// Whether `zid` names a clock. An id of no set bit, the empty one among them, names none, and no
+/// timestamp is written with it: zenoh-pico's encoder refuses it
+/// (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+/// `_Z_DEBUG("Attempted to encode invalid ID 0");`), and a zenoh peer cannot read one
+/// (`commons/zenoh-codec/src/core/timestamp.rs` @
+/// `let id = uhlc::ID::try_from(&id[..size]).map_err(|_| DidntRead)?;`).
+pub fn names_a_clock(zid: &[u8]) -> bool {
+    zid.iter().any(|byte| *byte != 0)
+}
+
 /// The zenoh id a timestamp names its clock by: the bytes the wire carries for it, zero to sixteen
 /// (the codec's `zid_len` and its bound), held inline with their length.
 ///
@@ -125,6 +135,12 @@ impl TimestampZid {
         // other arm to link.
         let len = usize::from(self.len).min(crate::session_zid::ZID_MAX);
         self.bytes.get(..len).unwrap_or(&[])
+    }
+
+    /// Whether the id names a clock, as [`names_a_clock`] judges its bytes: those past its length
+    /// are zero, so the sixteen are read as one word, which is less code than the call.
+    pub fn names_a_clock(&self) -> bool {
+        u128::from_ne_bytes(self.bytes) != 0
     }
 
     /// The entity `eid` of the session this id names; `None` for the empty id, which names none.
@@ -274,9 +290,12 @@ impl TimestampHint {
     /// an outbound `MsgPut`/`MsgDel`. Mirrors the same byte-level
     /// shape (NTP64 `time` word + variable-length `zid` prefix).
     ///
-    /// `LengthOutOfRange` stays the answer for an id the codec cannot hold, which a hint made by
-    /// [`Self::new`] never is.
+    /// `LengthOutOfRange` for an id that names no clock ([`TimestampZid::names_a_clock`]), and for
+    /// one the codec cannot hold, which a hint made by [`Self::new`] never has.
     pub fn to_codec(&self) -> Result<wz_codecs::lent::Timestamp<'_>, CodecError> {
+        if !self.zid.names_a_clock() {
+            return Err(CodecError::LengthOutOfRange);
+        }
         Ok(wz_codecs::lent::Timestamp {
             time: self.time,
             zid_len: self.zid.len() as u64,
@@ -1662,6 +1681,28 @@ mod tests {
         let hint = TimestampHint::from_codec(&codec);
         assert_eq!(hint.time, 0xDEAD_BEEF);
         assert_eq!(hint.zid, vec![1, 2, 3, 4]);
+    }
+
+    /// An id names a clock by any set bit of it, and a timestamp whose id has none is not handed to
+    /// the codec. Turned red by a `to_codec` that writes an id no peer can read.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_timestamp_of_no_clock_is_not_written() {
+        let judged = |zid: &[u8], names: bool| {
+            assert_eq!(names_a_clock(zid), names, "{zid:?}");
+            let hint = TimestampHint::new(1, zid).expect("at most sixteen bytes");
+            assert_eq!(hint.zid.names_a_clock(), names, "{zid:?}");
+            assert_eq!(hint.to_codec().is_ok(), names, "{zid:?}");
+        };
+        judged(&[], false);
+        for len in [1, 15, 16] {
+            judged(&[0; 16][..len], false);
+            for set in 0..len {
+                let mut zid = [0_u8; 16];
+                zid[set] = 1;
+                judged(&zid[..len], true);
+            }
+        }
     }
 
     #[cfg(feature = "alloc")]

@@ -1,0 +1,13 @@
+title = "one read, step 4a: a take reads on from every unit its link holds whole, whatever the unit called"
+design = "docs/design/one-read.md"
+section = "6"
+status = "branch"
+branch = "rxs-4a-2-1223"
+change = "I74f5a510036fcc2c5b7d5834a988beb88c289ac6"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# The part of step 4 that the branch stay-in-take-1220 wrote, written again over main's bounded run
+# (RUN_UNITS), which reads the clock once a run: no clock is read between two units of a take, as
+# zenoh-pico's read handles what one receive left. Judged on bytes.
+deletes = ["EventSink::runs_on with its implementations", "DirectSink::loud", "AfterRecord", "the answers of DirectSink::declare, DirectSink::end_declare and Session::end_held"]

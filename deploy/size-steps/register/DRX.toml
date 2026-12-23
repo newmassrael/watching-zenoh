@@ -5,11 +5,10 @@ status = "not-started"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
-after = ["DRX-1"]
-# Judged on instructions: the record's half of decl/sub, decl/qbl, undecl/sub, decl/pub and
-# undecl/pub from 5,230 / 4,926 / 4,531 / 1,762 / 1,246 to 2,610 / 2,510 / 2,260 / 1,130 / 755
+after = ["DRX-2b"]
+# Finished when each of the five received items costs no more than the reference, not their sum (note
+# 5.3). Judged on instructions: the record's half of decl/sub, decl/qbl, undecl/sub, decl/pub and
+# undecl/pub from 5,230 / 4,926 / 4,531 / 1,762 / 1,246 to 3,036 / 2,785 / 2,294 / 1,258 / 819
 # (note 4), of which DRX-1 took the first 1,713 or 211, measured (note 5), and the rest is estimated.
-# Alone it wins decl/qbl; the others need the wake's half cut by its own lanes, and undecl/pub is not
-# proved even so (note 5.1). Steps 2 to 4 of the note; its step 3 is
-# rxs-T3's subject.
-deletes = ["SubscriberPeer::take_declare's match of the body", "the TokenRoom and the declaration planes of a key's record", "DeclKind::named_by read a second time for one Declare"]
+# Step 4 of the note; its step 3 is withdrawn (note 6). The wake's half is its own lanes'.
+deletes = ["SubscriberPeer::take_declare's match of the body"]
