@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four fixes of the transfer endpoint, found on a branch that never landed, are on main. An answer to an abort named the answering node as the one that gave the transfer up; it now repeats the initiator the abort stated, or its sender where it stated none. A program that judges a message could reject it only for a reason the description names; it may now give any value the abort's reason holds, by a door of its own in both C ABIs. A protocol whose not_held shares the value of another refusal was refused as a description; it is taken now, so the end of a failed transfer is answered at once. A failed transfer held its place for twice its lease and every offer meanwhile was told busy; the place now goes to the next transfer at once and keeps the failed one's name alone, so its late messages are still answered.
+'''
+changes = '''
+- crates/wz-app-schema/src/transfer_endpoint: the initiator of an abort's answer, Verdict::Reject of a value, the former transfer a place remembers
+- crates/wz-app-schema/src/transfer_protocol.rs: not_held may share any result's value but accepted's
+- crates/wz-capi-pico/src/transfer_endpoint/body.rs: the one body of the reject door, zext_transfer_endpoint_reject and wz_capi_c_transfer_endpoint_reject around it
+- crates/wz-capi-core/include/zext/transfer_endpoint.h, crates/wz-capi-c/include/wz_capi_c.h: the reject door and what linger_ms means
+- docs/abi/pending: an addition and a meaning for each of the two C ABIs
+'''
+verification = '''
+- The five new endpoint tests of the abort's initiator, the shared not_held and the linger, over main's own code: 5 failed of 5
+- cargo test -p wz-app-schema --features transfer-endpoint, by name, at 656a4690bc1: 8 passed
+- cargo test -p wz-capi-pico and -p wz-capi-c --features transfer-endpoint, by name, at 656a4690bc1: 3 passed and 2 passed
+- clippy of the three crates with transfer-endpoint, and of wz-app-schema in its default form, -D warnings: exit 0
+- abi_register.py --check at 80334e83602: PASS for both families, two pending records each
+- size-verdict at 656a4690bc1: nostd flash +0, RAM +0; pdef, api and ship were not measured when this was written
+'''
+carry = '''
+- Debt: abi_register.py --check passes when a meaning record is filed for one C ABI and the other has none, though both compile the one body crates/wz-capi-pico/src/transfer_endpoint/body.rs. Seen here: the capi-c record of the linger change was missing, its header comment had changed, and the check passed.
+- The check owed: a change of meaning of a body two ABI families compile needs a record in each family, or a line in the one record that says why the other's meaning stays; a pending meaning record of one family with neither is refused. Its selftest must turn red on a pico record alone.
+- The binding tests of the transfer endpoint were not run on this change, nor was a Windows build.
+'''
