@@ -265,10 +265,11 @@ commit_of() {
                 >/dev/null 2>&1 || continue
             git --git-dir="$git_dir" --work-tree="$from" add -A -f -- "$input" || exit 2
         done
+        ! git -C "$tree" diff-index --cached --quiet HEAD -- || exit 0
         git --git-dir="$git_dir" --work-tree="$from" write-tree
     )" || { rm -f -- "$index"; return 2; }
     rm -f -- "$index"
-    if [[ "$written" == "$(git -C "$tree" rev-parse 'HEAD^{tree}')" ]]; then
+    if [[ -z "$written" ]]; then
         git -C "$tree" rev-parse HEAD
         return
     fi
@@ -405,7 +406,9 @@ store_selftest() {
     take_sources "$taken"
     sources="$(sources_digest "$taken")"
     committed="$(git -C "$tree" rev-parse HEAD)"
+    whole="$(git -C "$tree" count-objects)"
     expect "the commit of sources that are HEAD's is HEAD" test "$(commit_of "$taken")" = "$committed"
+    expect "and names no new object" test "$(git -C "$tree" count-objects)" = "$whole"
     printf '// edit\n' >>"$tree/tools/wz-verify/src/main.rs"
     printf 'fn g() {}\n' >"$tree/tools/wz-verify/src/added.rs"
     rm -f -- "$tree/rust-toolchain.toml"
