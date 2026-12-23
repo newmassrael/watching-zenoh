@@ -285,6 +285,86 @@ fn an_entity_told_ahead_of_its_turn_is_told_at_once_and_the_rest_in_theirs() {
     });
 }
 
+/// On, a declaration told ahead as the replay's next turn is due takes that turn in its own write,
+/// and the turn after it still comes: the peer is told the subscriber left for it. The CONTROL is
+/// that the write told two and left that one. Turned red by a look at the face that arms its life
+/// without the replay's next turn (`Session::look`), which ends the replay there.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn the_turn_after_one_taken_by_a_declaration_told_ahead_still_comes() {
+    let Some((policy, limits)) =
+        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off)
+    else {
+        return;
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, live, rows) = relinked(&sim, policy, limits);
+        sim.rest(&engine);
+        assert_eq!(read(&peer).0, live[..1], "CONTROL: one a turn");
+        let _last = engine
+            .declare_entity_on_wire(
+                "pace/4",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a session with ids left declares");
+        sim.advance_ms(INTERVAL_MS);
+        assert_eq!(engine.tell_entity_ahead(rows[2]), Ok(()));
+        sim.rest(&engine);
+        if !cfg!(wz_told_at_once) {
+            assert_eq!(
+                read(&peer).0,
+                [live[0], live[2], live[1]],
+                "CONTROL: seed {seed:#x}"
+            );
+        }
+        for _ in 0..KEYS.len() + 1 {
+            sim.advance_ms(INTERVAL_MS);
+            sim.rest(&engine);
+        }
+        let told = read(&peer).0;
+        assert!(
+            told.iter().any(|id| !live.contains(id)),
+            "seed {seed:#x}: the last of {told:?}"
+        );
+    });
+}
+
+/// On, with the Final counted in a burst, the write that tells a declaration ahead and takes the
+/// last turn's burst leaves the Final to the turn after it. Turned red by a Final sent in that
+/// write, or by one whose turn never comes.
+#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+#[test]
+fn the_final_waits_a_turn_after_a_declaration_told_ahead_took_the_last_burst() {
+    let Some((policy, limits)) =
+        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::On)
+    else {
+        return;
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, live, rows) = relinked(&sim, policy, limits);
+        sim.rest(&engine);
+        sim.advance_ms(INTERVAL_MS);
+        assert_eq!(engine.tell_entity_ahead(rows[2]), Ok(()));
+        sim.rest(&engine);
+        let told = vec![live[0], live[2], live[1]];
+        assert_eq!(read(&peer), (told.clone(), Vec::new()), "seed {seed:#x}");
+        sim.advance_ms(INTERVAL_MS);
+        sim.rest(&engine);
+        assert_eq!(
+            read(&peer),
+            (told, final_at(KEYS.len() + 1)),
+            "seed {seed:#x}: the Final a turn later"
+        );
+    });
+}
+
 /// A declaration is told ahead while its entity stands and its session is open: undeclared, and
 /// closed, the session refuses it by name and its peer is told nothing for it. The CONTROL is the
 /// entity told while it stood. Turned red by a `Session::tell_entity_ahead` that answers a row of

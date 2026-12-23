@@ -13150,7 +13150,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             brought_up =
                 input == LinkInput::Established && matches!(place.life.phase(), LinkPhase::Up);
             replays = brought_up || place.replay.turn_due(now_us / 1000);
-            wake_us = place.life.wake_at(now_us);
+            // An up link's life has no wake of its own, and the turn of a replay that another write
+            // took leaves the next one to be armed here.
+            wake_us = place.life.wake_at(now_us).or_else(|| {
+                place
+                    .replay
+                    .next_turn_ms()
+                    .filter(|_| !replays)
+                    .map(|due_ms| due_ms.saturating_mul(1000))
+            });
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 rests = !matches!(place.link, Link::Dialing | Link::Made(_))
