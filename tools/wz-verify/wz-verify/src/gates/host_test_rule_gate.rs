@@ -68,10 +68,6 @@ const HEADER: [&str; 3] = ["path", "rule", "sites"];
 /// The file of the one function a test waits on the host through, and the name of that function.
 pub const GUARD: (&str, &str) = ("crates/wz-host-test-support/src/stall.rs", "until");
 
-/// The modules whose `until` is the guard: its own, and the name the cooperative engine's tests
-/// take it by.
-const GUARD_MODULES: [&str; 2] = ["stall", "host_guard"];
-
 /// The end of the name of a crate that holds test support alone, whose sources are test code.
 const SUPPORT: &str = "-test-support";
 
@@ -285,7 +281,7 @@ fn act_of(path: &[String]) -> Option<Act> {
         }
         (_, "free_port" | "unbound_unautoselected") => Some(Act::FreePort),
         (Some("thread"), "yield_now") | (Some("hint"), "spin_loop") => Some(Act::Yield),
-        (Some(module), "until") if GUARD_MODULES.contains(&module) => Some(Act::Guard),
+        (Some("stall"), name) if name == GUARD.1 => Some(Act::Guard),
         _ => None,
     }
 }

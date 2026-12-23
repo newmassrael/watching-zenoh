@@ -26,10 +26,10 @@ use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::host_guard::{until, STALL};
 use super::stated::{listened, Stated};
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
+use wz_host_test_support::stall::{until, STALL};
 
 /// The puts each side's program makes, each of [`SIZE`] bytes: far more than two loopback
 /// sockets and a session's queue hold, so each link fills. A put fits one of the build's batches,

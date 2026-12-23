@@ -184,8 +184,7 @@ move lowers its row, and the table ends empty.
    searched yet, since the world is one thread's and the checker runs no session read on two
    (a harness gap, the next one of section 3).
 5. The host guard module and the ratchet table (section 5). Built: `STALL` and `until` are
-   `wz_host_test_support::stall`'s, the one guard of every crate, which `tests/host_guard.rs` names
-   for this crate's tests; the gate holds the ratchet
+   `wz_host_test_support::stall`'s, the one guard of every crate's host tests; the gate holds the ratchet
    (`CLOCK_TABLE`, `HARNESS`) with its own selftest cases, and the table's first rows are every
    lib test module's count at this step.
 6. The other modules of section 2, the ones with the most counting tests first. Under way:

@@ -33,11 +33,11 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
-use super::host_guard::{until, STALL};
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
+use wz_host_test_support::stall::{until, STALL};
 #[cfg(wz_leaders)]
 use wz_session_core::policy::ConcurrentReads;
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
