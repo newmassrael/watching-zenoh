@@ -33,7 +33,7 @@ use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
 use wz_open_plan::configured_zid::ConfiguredZid;
-use wz_open_plan::secret_text::SecretText;
+use wz_open_plan::secret_text::{SecretText, WipedDocument};
 use wz_session_core::bounded::{heap_text_copy, insert_heap_row, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
@@ -1067,7 +1067,7 @@ pub unsafe extern "C" fn zc_config_insert_json5(
         let Some(state) = (unsafe { config_state(this_) }) else {
             return Z_ENULL;
         };
-        let parsed = match read_json5_value(value) {
+        let mut parsed = match read_json5_value(value) {
             Ok(parsed) => parsed,
             Err(code) => return code,
         };
@@ -1076,6 +1076,7 @@ pub unsafe extern "C" fn zc_config_insert_json5(
         // later, at the open, would be the two-step failure upstream's typed
         // insert does not have.
         if ConfigState::refuses(key, &parsed) {
+            parsed.wipe();
             return Z_EGENERIC;
         }
         // A path below the `zext` member through a value that is not an object is refused at the
@@ -1318,8 +1319,8 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
 /// A heap with no room for the document, or for the config it states, answers `Z_EINVAL` with
 /// nothing installed, as no fault of the text.
 unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
-    let document = match read_json5_value(text) {
-        Ok(document) => document,
+    let mut document = match read_json5_value(text) {
+        Ok(document) => WipedDocument(document),
         Err(code) => return code,
     };
     // The ROOT must be an object. `leaf_paths` yields nothing for a scalar root
@@ -1327,28 +1328,16 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
     // install an EMPTY config and report success, which is the vacuous accept
     // this crate refuses everywhere else. Upstream refuses it too: its
     // `json5::from_str::<Config>` cannot make a struct out of a number.
-    let Json5Value::Object(members) = document else {
+    let Json5Value::Object(members) = &mut document.0 else {
         return Z_EPARSE;
     };
     // The `zext` members are held whole, each as stated (see `ConfigState`); the rest of the
     // document is zenoh's keys, decomposed into leaves.
     // Both before any leaf is stored, so a flat path of the member (`"zext/profile"`) is applied
     // to the member the document states wherever in it the two are written.
-    let mut ext = Vec::new();
-    let mut zenoh = Vec::new();
-    for (key, value) in members {
-        let placed = if key == EXT_MEMBER {
-            push_heap_row(&mut ext, value).is_ok()
-        } else {
-            push_heap_row(&mut zenoh, (key, value)).is_ok()
-        };
-        if !placed {
-            return Z_EINVAL;
-        }
-    }
     let mut state = ConfigState {
         entries: Vec::new(),
-        ext,
+        ext: Vec::new(),
         // A document names no time base: one is the program's object, given by its own door.
         #[cfg(feature = "time-base")]
         time_base: None,
@@ -1358,6 +1347,18 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
         #[cfg(feature = "config-drive")]
         drive: crate::drive_mode::Drive::Library,
     };
+    let mut at = 0usize;
+    while let Some((key, _)) = members.get(at) {
+        if key != EXT_MEMBER {
+            at = at.saturating_add(1);
+            continue;
+        }
+        let (_, value) = members.remove(at);
+        if let Err(CapacityFull(mut value)) = push_heap_row(&mut state.ext, value) {
+            value.wipe();
+            return Z_EINVAL;
+        }
+    }
     /// Why the document's leaves were not all stored.
     enum Unread {
         /// A leaf the document cannot hold: the door's `Z_EPARSE`.
@@ -1370,8 +1371,7 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
             Unread::NoRoom
         }
     }
-    let zenoh = Json5Value::Object(zenoh);
-    let walked = zenoh.try_for_each_leaf::<Unread>("", |path, leaf| {
+    let walked = document.try_for_each_leaf::<Unread>("", |path, leaf| {
         // The same typed refusal the insert doors make, and a DOCUMENT's own
         // code for it: measured on `libzenohc.so` 1.10.0, `zc_config_from_str`
         // answers `Z_EPARSE` for an `id` the insert door answers `Z_EGENERIC`
@@ -1538,12 +1538,13 @@ pub unsafe extern "C" fn zc_config_insert_json5_from_substr(
         let Some(state) = (unsafe { config_state(this_) }) else {
             return Z_ENULL;
         };
-        let parsed = match read_json5_value(value) {
+        let mut parsed = match read_json5_value(value) {
             Ok(parsed) => parsed,
             Err(code) => return code,
         };
         // The counted form is the same door: the same refusals, the same code.
         if ConfigState::refuses(key, &parsed) {
+            parsed.wipe();
             return Z_EGENERIC;
         }
         match state.insert(key, parsed) {

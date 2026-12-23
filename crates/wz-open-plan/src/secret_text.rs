@@ -61,17 +61,14 @@ fn shown_at(path: &str, value: &Json5Value) -> Json5Value {
 
 /// A document read, its values overwritten before their memory is given back: what the reader
 /// takes of it is held in types of their own.
-#[cfg(feature = "zenoh-config")]
-pub(crate) struct WipedDocument(pub(crate) Json5Value);
+pub struct WipedDocument(pub Json5Value);
 
-#[cfg(feature = "zenoh-config")]
 impl Drop for WipedDocument {
     fn drop(&mut self) {
         self.0.wipe();
     }
 }
 
-#[cfg(feature = "zenoh-config")]
 impl core::ops::Deref for WipedDocument {
     type Target = Json5Value;
 

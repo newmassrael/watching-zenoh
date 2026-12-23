@@ -920,12 +920,9 @@ mod over_memory {
     /// A stream over `end` whose pinned handshake is to be made as `role`, with an identity of
     /// `subject`.
     fn handshaking(end: End, role: Role, subject: &CStr) -> TlsStream<End> {
-        let session = Policy::Pinned(identity(subject))
-            .session(role, None)
+        let channel = Policy::Pinned(identity(subject))
+            .channel(role, None)
             .expect("a session");
-        let channel = MbedChannel {
-            state: SessionCell::new(Sealing { session, again: 0 }),
-        };
         TlsStream::handshaking(end, channel, true)
     }
 

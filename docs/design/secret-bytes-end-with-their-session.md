@@ -60,6 +60,8 @@ step each.
 - zenoh's own Rust `Config` states its secrets in upstream's types (`String`), and so does the
   `serde_json` value written of it. Only the text read back from it is wiped.
 - A pico build with no TLS wipes no `usrpwd` password: such an image grows by nothing.
+- A statement a config has no heap room for, or one below a `zext` value that is no object, is
+  dropped as it was read.
 - Memory swapped or dumped while a session is open holds its material.
 - Roots and certificate chains are public. They stay made once for the program.
 - An image with no heap keeps its identity in an `IdentitySlot`, for as long as it runs: it is the

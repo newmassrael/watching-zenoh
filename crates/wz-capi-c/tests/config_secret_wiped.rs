@@ -43,7 +43,8 @@ fn end(mut config: z_owned_config_t) {
 
 /// The document this library writes of a config to read it itself, at an open and at a validation,
 /// and the file one is read from. Turned red by either text dropped as it is
-/// (`ConfigState::read_nested`, `read_file_text`).
+/// (`ConfigState::read_nested`, `read_file_text`), by the document read of them
+/// (`install_parsed`), or by a statement the config refuses.
 #[test]
 fn a_config_read_whole_leaves_no_secret() {
     let path = std::env::temp_dir().join(format!("wz-config-secret-{}", std::process::id()));
@@ -68,6 +69,16 @@ fn a_config_read_whole_leaves_no_secret() {
             // SAFETY: a string this test owns, dropped once.
             unsafe { z_string_drop((&mut defects as *mut z_owned_string_t).cast()) };
         }
+        // An id no session has is refused, stored nowhere.
+        // SAFETY: a live config, and C strings.
+        let refused = unsafe {
+            zc_config_insert_json5(
+                z_config_loan_mut(&mut config),
+                c"id".as_ptr(),
+                c"'0badc0de-word'".as_ptr(),
+            )
+        };
+        assert_ne!(refused, Z_OK);
         end(config);
     });
     std::fs::remove_file(&path).expect("the file is this test's");
