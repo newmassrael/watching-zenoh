@@ -10,7 +10,7 @@
 //! steps and in nanoseconds, and the allocator's own bytes. Printed as one table; read with
 //! `--nocapture`, the times with `--release`.
 
-use super::tests::{span, Draw};
+use super::tests::{laid, span, Draw};
 use super::*;
 use std::boxed::Box;
 use std::time::Instant;
@@ -206,7 +206,7 @@ impl<const SLI: u32, const SHIFT: u32> TlsfArena<SLI, SHIFT> {
     fn new(bytes: usize) -> Option<Self> {
         let (memory, at) = span(bytes);
         // SAFETY: the span lies in `memory`, which the arena keeps alive as long as itself.
-        let tlsf = unsafe { Tlsf::<SLI, SHIFT>::new(at, bytes) }?;
+        let tlsf = unsafe { laid::<SLI, SHIFT>(at, bytes) }?;
         Some(Self {
             _memory: memory,
             base: at,

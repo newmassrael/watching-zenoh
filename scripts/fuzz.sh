@@ -5,7 +5,7 @@
 # fuzz.sh -- build, replay and run the fuzz targets of `crates/wz-fuzz`: the
 # C ABI doors of `wz-capi-dissect`, `wz-capi-replay` and `wz-capi-c` (the
 # config verdict and the end-to-end sender) a consumer hands outside bytes to,
-# the pico C ABI's own doors (`zext_*`) in the build of its release package,
+# the pico C ABI's own doors (`zext_*`) in the build of its package,
 # and the network ingress, the bytes a peer sends into a session (the
 # transport decoders and record walks, the reassembly, and a session of each
 # profile behind them; `crates/wz-fuzz/README.md`).
@@ -23,7 +23,7 @@
 # workspace, each with all its targets and in the features its build takes,
 # through clippy with every warning denied, on the product workspace's pinned
 # toolchain and without the instrumentation. It compiles what `build` compiles,
-# so a capability the release profile gains that no row of the pico package
+# so a capability the host profile gains that no row of the pico package
 # forwards, or a door that moves out from under a target, is red on the
 # landing that makes it rather than on the night's build.
 #
@@ -108,8 +108,8 @@ fuzz_rustflags=(
 )
 
 # The cargo arguments of the features PACKAGE is built with, in the array
-# `FEATURE_ARGS`: the release profile's for a package whose features are the
-# release build's (`fuzz_seeds.py --resolved-packages`), resolved from the
+# `FEATURE_ARGS`: the host profile's for a package whose features are the
+# package build's (`fuzz_seeds.py --resolved-packages`), resolved from the
 # profile with the pinned Kconfig interpreter (installed on first use), without
 # the package's own default, which names every row so a plain build compiles;
 # none for a package whose manifest states its own.

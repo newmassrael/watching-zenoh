@@ -87,7 +87,7 @@ Beside them: `_z_transport_tx_send_fragment` 433, `__unsafe_z_serialize_zenoh_fr
 ### 2.2 wz, by body
 
 Whole bodies, read by function and line with `size_ledger_gate.py --explain ... --lines` on main
-`d18e3baac2` (2026-12-11), in the client's release image (nostd), the api image (api) and the peer
+`d18e3baac2` (2026-12-11), in the client's package image (nostd), the api image (api) and the peer
 image (peer):
 
 | unit | nostd | api | peer |
@@ -112,7 +112,7 @@ default image (pdef) in the peer image's place.)
 ### 2.3 The put's instructions
 
 pc5, `pico-compare.sh opprofile put,none 8`, the package arm `host-peer-ext-admin`, 2026-12-11:
-a put of 8 B costs zenoh-pico 2,541 Ir, wz as shipped 2,835 (1.12 times). By inclusive cost:
+a put of 8 B costs zenoh-pico 2,541 Ir, wz as packaged 2,835 (1.12 times). By inclusive cost:
 
 | layer | wz | zenoh-pico |
 |---|---:|---:|

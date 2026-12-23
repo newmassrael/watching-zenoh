@@ -8,7 +8,7 @@
 //! ## Why this is here and not in the command line
 //!
 //! Every piece of it was in `wz-analyze` and reachable only by running a
-//! terminal. The C ABI — the surface a product LINKS — had
+//! terminal. The C ABI — the surface a program LINKS — had
 //! [`crate::payload::formats::FormatMap`] in its dependency graph, no decoder
 //! to put in one, and no code that would consult it if it had. That is the
 //! `analysis_surface_parity.py` OPEN DEBT this round pays, and the shape of the
@@ -937,7 +937,7 @@ impl<'a> Declarations<'a> {
     /// ten thousand samples said so ten thousand times, in a listing a reader
     /// bounds with `--max-messages` precisely because it is that long, and
     /// nothing anywhere said "this mapping is wrong" or "this topic's publisher
-    /// is mislabelling". On a product whose whole output is findings, a finding
+    /// is mislabelling". On a tool whose whole output is findings, a finding
     /// that only exists per-row is a finding a reader has to already suspect.
     ///
     /// `unused` answers the rule that bound NOTHING — the pattern missed. This
@@ -1364,7 +1364,7 @@ pub fn write_refusal<W: DocOut>(refusal: &Refusal, out: &mut W) {
 /// ABI's `fields_json` — and they emit it through this function for the reason
 /// [`push_decoding`] exists: the field layer already carries TWO JSON emitters
 /// for its rows (`debt-census-emit-two-renderings`), and a finding whose object
-/// shape differed between the surface a person reads and the surface a product
+/// shape differed between the surface a person reads and the surface a program
 /// links would be a contract that disagrees with itself.
 pub fn push_misbinding(misbinding: &Misbinding, out: &mut String) {
     JsonOut::value_onto(out, |w| write_misbinding(misbinding, w));

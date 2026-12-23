@@ -486,11 +486,10 @@ reading gave the router's side one physical core, so they read the first three r
 cell not read is marked `unmeasured` in the table with why, so the swap does not move before it is. Cells may come from different runs, each on one host with its layout
 recorded; a scaling cell of `N` cores from a host of fewer is skipped, never read short.
 
-The cooperative router reads its faces on the pool of owners (decision 6), whose width is the CPUs
-its affinity holds (`crates/wz-capi-coop/src/engine/owners.rs`, `width`, over
-`sched_getaffinity`), at most 16 and at least the preset's `READ_TEAM`: a scaling cell of `N`
-cores runs `max(N, 2)` owners, so it reads the
-pool and not one engine thread. The fan-out to 16 and the scaling cells are the ones decision 6
+The cooperative router reads its faces on the pool of owners (decision 6), which is two
+owners wide (`READ_TEAM`) unless the program or `ZENOH_RUNTIME` names a width, up to 16
+(`crates/wz-capi-coop/src/engine/owners.rs`, `width`). The bench names none, so a scaling cell of any
+number of cores reads two owners: the pool, and not one engine thread, but not one owner a core. The fan-out to 16 and the scaling cells are the ones decision 6
 names as lost by construction on one engine thread; read on the pool, they decide whether the swap
 is T5's or waits for T8.
 

@@ -105,7 +105,7 @@ Measured on its branch against the main it stands on, flash, RAM unchanged in ea
 | pico-client-coop-nostd | -336 | within |
 | pico-api-coop-nostd | -368 | within |
 | pico-default, no case of the ledger | -320 | within |
-| the release DLL for x64 Windows, no case of the ledger | -536 | 86 B past its top |
+| the all-doors DLL for x64 Windows, no case of the ledger | -536 | 86 B past its top |
 
 The estimate's bodies are right and its net is lower than their sum. In the client image the
 bodies it names give 457 B back, and the session's wrapper of `let_go_of_keyexpr`, which it did

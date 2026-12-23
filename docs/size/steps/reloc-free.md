@@ -1,4 +1,4 @@
-# The shipped C library with no pointer in its constants
+# The packaged C library with no pointer in its constants
 
 Status: design, 2026-12-19, replacement **RL** of the register (`deploy/size-steps/register/RL.toml`)
 and its steps `RL-1` ... `RL-9`, on `13619cd1a8`. Image: the shared C library (the pico C ABI over
@@ -179,7 +179,7 @@ facts per option as integers beside the offsets.
 
 #### 3.4.1 The config document's members (RL-4, step 1)
 
-Read on the Linux build of the shipped library (coordinator's reading, 2026-12-22): the members a
+Read on the Linux build of the packaged library (coordinator's reading, 2026-12-22): the members a
 pico config's document walk knows (`wz-capi-pico/src/config_members.rs`) were seven tables of
 `Member { name: &str, node: Node }`, 40 B a member with two pointers, `Node::Object` a slice of
 the next table: 1,360 B and 768 B of `.data.rel.ro`, the largest two records tables of the image.

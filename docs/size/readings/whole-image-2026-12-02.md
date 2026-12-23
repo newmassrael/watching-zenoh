@@ -196,7 +196,7 @@ took it.
 |---|---|---|---:|---|
 | S1 | the receive and delivery rebuilt in zenoh-pico's shape: one reader a session, a decoded view handed by one switch on its kind to the L3 tables, the callbacks called outside the lock; the read slot, the look, the due word, the debts and the deferred handshake of each face go | sessions, driver, transport | 50-70 KB / 5-10 KB | D1 (`docs/design/receive-one-reader.md`) |
 | S2 | multicast as the session's one transport in the zenoh-pico preset, group or unicast; a group a face on the same dispatch with a row of SN and lease a peer; `GroupStep`, `GroupPlace` and the group turn's engine go; a group beside unicast and several groups a wz switch, off in the preset | sessions, driver, transport, codec | 35-50 KB / 0 | D2 (`docs/design/multicast-one-transport.md`) |
-| S3 | the engine, port and door layers folded: the L4 doors call L3; the port's trait layer gone from the release build; the doors' marshals and copies lent views for the call; the engine's per-face books one L3 table | doors, sessions | 25-45 KB / 8-15 KB | D3 (`docs/design/one-call-path.md`) |
+| S3 | the engine, port and door layers folded: the L4 doors call L3; the port's trait layer gone from the package build; the doors' marshals and copies lent views for the call; the engine's per-face books one L3 table | doors, sessions | 25-45 KB / 8-15 KB | D3 (`docs/design/one-call-path.md`) |
 | S4 | declarations broadcast once and replayed on an Interest (`_z_interest_replay_declare`'s shape), not announced, settled, told and replayed per face | sessions, doors | 10-20 KB / 0-3 KB | D4 (`docs/design/declarations-sent-once.md`) |
 | S5 | the open-time assembly a layout the build writes; the remaining Rust allocations to places in rows | sessions, heap, driver | 8-15 KB / 5-8 KB | D5 (`docs/design/session-laid-out-by-build.md`) |
 | S6 | one session lock, out of line, the host's mutex on POSIX | driver, every area's inlining | 8-15 KB / 0-1 KB | D6 (`docs/design/one-lock.md`) |
@@ -207,7 +207,7 @@ took it.
 | S11 | fewer moves, drops and error conversions: rows plain data with no Drop, a refusal a byte, large values by reference | every area | 10-20 KB (weak) / 2-5 KB | D8 (`docs/design/rust-only-residue.md`) |
 | S12 | build policy, not a design: `opt-level = "s"` on cold crates or an inline limit | every area | at most 47 KB / 9.7 KB | step img-S12: measured first, both sides at the size level (below) |
 
-S12's plan (coordinator, 2026-12-10, option (a) then (b)): first a measurement with nothing shipped
+S12's plan (coordinator, 2026-12-10, option (a) then (b)): first a measurement with nothing packaged
 changed, both sides built at the size level, the twin and the client at `opt-level = "s"` and their
 zenoh-pico references at `-Os`, beside today's `capi-nostd` (`opt-level =
 3`, fat LTO, the cold crates at `"s"`) and `Release` (`-O3`). It is

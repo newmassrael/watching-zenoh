@@ -144,7 +144,7 @@ Per `api-twin-budget.md` 3.0 (L0, and the concurrency rule):
 
 | step | what goes | twin (est.) | client (est.) | receive Ir |
 |---|---|---:|---:|---|
-| D1 the allocator one body | the alignment test and both branches at each of the 210 (63) sites, for a call | -2,900 to -3,700 (about 15 to 18 B of the 23 a site) | -550 to -750 | none: no allocation after the open in the shipped form; the open's few allocations a call each |
+| D1 the allocator one body | the alignment test and both branches at each of the 210 (63) sites, for a call | -2,900 to -3,700 (about 15 to 18 B of the 23 a site) | -550 to -750 | none: no allocation after the open in the package form; the open's few allocations a call each |
 | D2 the read task's host lock one body off the hot path | the take and release copied where only a declaration, a close or a start takes the lock | after a line reading of the 200 bodies by caller; none is taken before it | | none by construction |
 | D3 one turn (behind R2) | `read_quiet`'s step and hand-out (the pass steps a quiet face without a look) | -300 to -600 | 0 | held: the pass is the quiet run's |
 

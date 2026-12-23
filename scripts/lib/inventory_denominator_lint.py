@@ -51,7 +51,7 @@ so a fourth prefix cannot arrive and be absorbed into the atom count by the
 
 ## Anti-vacuity is FIRST, not last
 
-An empty store satisfies every set comparison below. This workspace has shipped
+An empty store satisfies every set comparison below. This workspace has landed
 a gate whose population was zero and which reported green for it, so the counts
 are floored before anything is compared: no kind may be empty, and a store that
 reads as fewer entries than kinds is a FAIL rather than a pass.

@@ -1,4 +1,4 @@
-# The shipped image entity by entity and axis by axis, against zenoh-pico (scripts/lib/entity_image_gate.py).
+# The image `ship` entity by entity and axis by axis, against zenoh-pico (scripts/lib/entity_image_gate.py).
 # Each row is zenoh-pico's figures of a reading with lines (scripts/size-explain.sh '.' <case>), by the
 # gate's classifier; the gate refuses a row lacking and a target that is not the reading's figure, and
 # prints the rows to commit. [[entity]]: zenoh-pico's bytes of the entity (target) by part (parts) and

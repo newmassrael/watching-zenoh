@@ -77,13 +77,13 @@ what a read does once is under 0.02 Ir a message and the gap is in each record:
 | arm | callgrind Ir a message | against zenoh-pico's preset | against the reference (561) |
 |---|---:|---:|---:|
 | zenoh-pico, stock preset (P) | 2,593 | 1.00 | |
-| wz, the library a release ships (W) | 2,084 | 0.80 | 3.7 |
+| wz, the core library (W) | 2,084 | 0.80 | 3.7 |
 | wz, the package of `host-peer-ext-admin` (W) | 2,593 | 1.00 | 4.6 |
 
 `perf stat` counts 2,583 and 2,594 instructions a message for the two package-arm runs. The profile
-adds 509 Ir a message to the shipped core; the core alone is 3.7 times the reference build.
+adds 509 Ir a message to the core library; the core alone is 3.7 times the reference build.
 
-The shipped arm, inclusive Ir a message:
+The core arm, inclusive Ir a message:
 
 | function | Ir | of it |
 |---|---:|---|
@@ -96,7 +96,7 @@ The calls a message on the package arm (`subprofile-calls`): `read_vle` 3, a loo
 table 3, `SpanCols::place` 3 and `SpanCols::next` 2, `memcpy` 3, `pthread_self` 2.1, the raw
 lock taken and let go 1.2, `CoreGuard::drop` 1.2, and once each `KeyFacts::of`, `resolve_rows`,
 the key's `BoundedString` cleared, written and read, the entering and the leaving of a delivery and
-one extension entry (the QoS one). What the package arm pays and the shipped one does not, of their
+one extension entry (the QoS one). What the package arm pays and the core one does not, of their
 own Ir: `hand_lent_push_held` 211 against 92, `SpanCols` 104 against `next_row` 61,
 `CoreGuard` 53 against 29.
 
@@ -127,7 +127,7 @@ PICO_CMP_BATCH=1 PICO_CMP_SUBPROF_BASE=200000 PICO_CMP_SUBPROF_CALLGRIND_RATE=20
   scripts/pico-compare.sh subprofile 8 1200000 200000
 ```
 
-The first reads the package of the profile as arm W, the second the library a release ships; the
+The first reads the package of the profile as arm W, the second the core library; the
 difference of the two is what the profile adds, the second against zenoh-pico what the core costs.
 
 ## 6. Two routes built, measured and closed

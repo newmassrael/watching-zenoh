@@ -7,7 +7,7 @@ data, and the renderer and judge of a manual made from them.
 ## What this tree gives
 
 The facts a manual of the library is made from, never written by hand: the units of every header a
-package ships ('zext.h', each header of 'zext/', 'zext_spi.h'), their declarations and comments, the
+package holds ('zext.h', each header of 'zext/', 'zext_spi.h'), their declarations and comments, the
 codes of the errors header, the capabilities and the revision history of
 'docs/abi/capi-pico/register.toml', the limits and policies of 'deploy/wz-config.toml' and the
 schema of a message catalog. '--export OUT' writes them as one JSON document of the schema
@@ -16,20 +16,20 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
 
 '--check' with no manual is the landing gate, and judges the facts alone:
 
-- every public declaration of a shipped header ('zext_*', 'ZEXT_*', not 'zext_internal_*') has a
+- every public declaration of a package header ('zext_*', 'ZEXT_*', not 'zext_internal_*') has a
   comment: one above its block (the declarations with no blank line between them), one after it
   on its line, or, for the owned, loaned and moved types of a handle and its loan, move and drop
   functions, the comment of its owned type;
-- no comment of a shipped header and no help of a limit or a policy says a word of the core's own
+- no comment of a package header and no help of a limit or a policy says a word of the core's own
   design (shipped_names.DESIGN_WORDS): a rule's id, after 'rule' or bare as a heading of the
   conventions names it (CONVENTIONS), a round or an item of its debt register, 'door' for a
   function, a path of its design documents; and no comment of a header another library of a
-  release ships, every header under the 'include/' of the crate of each bundle of
+  package holds, every header under the 'include/' of the crate of each bundle of
   'deploy/offline-build.json' (BUNDLES), says one either, its rule ids read after 'rule' alone;
 - no comment, string or character literal, or word of an identifier of a text of a library's
   contract says a word of the core's own implementation (shipped_names.IMPLEMENTATION_WORDS): an
   engine's name, the core's word for what runs a session, the language the library is written in,
-  a component of the library. Those texts are the shipped headers, the examples a package ships
+  a component of the library. Those texts are the package headers, the examples a package holds
   (EXAMPLES) and the headers of the zenoh-c ABI's library: another implementation implements the
   same headers, so a behaviour is stated by the capability, the policy or the value that states it;
 - no comment, literal or word of an identifier of those texts says a word of the core's own
@@ -50,7 +50,7 @@ under 'ko/reference/' (a catalog a header, '<page>.toml', whose entries are keye
 and carry the hash of the English they translate), and its assets ('style.css', 'manual.js'). The
 reference pages are made from the facts above, all but the revision history: a manual carries none
 (owner, 2026-12-09), so what a revision says reaches the export alone. The maker renders the manual
-it ships with a renderer of its own, from the export.
+it makes with a renderer of its own, from the export.
 
 '--check --manual DIR' judges the English of that manual: every 'zext_*' and 'ZEXT_*' a page names
 is in the headers, and every 'z_*', 'zp_*' and 'Z_*' in zenoh-pico's headers
@@ -60,7 +60,7 @@ heading of it, every picture is there, every arm passage is closed; and the manu
 threading arm, as one HTML file that opens with no network (a table of contents, a search, a light
 and a dark theme, English and Korean behind one switch).
 
-'--check-translations --manual DIR' is the judgement of a release candidate: every page has its
+'--check-translations --manual DIR' is the judgement of a finished manual: every page has its
 Korean, made from the English as it is now (the hash of the English page its first comment states),
 with the headings of the English and names and links that hold; every comment of the reference has
 its catalog entry made from the comment as it is now, and no entry translates what is gone. A page
@@ -106,8 +106,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
 import capi_abi_baseline_gate  # noqa: E402  (the header rules of a guard and an error name, one each)
-import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
-import shipped_names  # noqa: E402  (the words of the core's design no shipped text says)
+import capi_headers  # noqa: E402  (a header as a package holds it, each note's revision written in)
+import shipped_names  # noqa: E402  (the words of the core's design no package text says)
 
 ROOT = Path(__file__).resolve().parents[2]
 # The export of the reference facts (`--export`): its schema, whose `$id` names its version, and the
@@ -125,11 +125,11 @@ EXT_DIR = "zext"
 SPI_HEADER = "zext_spi.h"
 REGISTER = Path("docs/abi/capi-pico/register.toml")
 PICO_INCLUDE = Path("vendor/zenoh-pico/include")
-# The C examples a package ships: a name of the library's they define (an environment variable an
+# The C examples a package holds: a name of the library's they define (an environment variable an
 # example reads, say) is one a page may name, as the package carries it.
 EXAMPLES = Path("crates/wz-capi-pico/examples/c")
 # The other texts of a library's contract a package carries beside its headers and EXAMPLES: the
-# program-supplied transport and the single-threaded program it ships as examples, the
+# program-supplied transport and the single-threaded program it carries as examples, the
 # configuration documents and the usage and release notes it renders (pico_windows_package.py's
 # TRANSPORT_EXAMPLE, SINGLE_THREAD_EXAMPLE, FIXED_FILES and PACKAGE_DOCS), read for the words of the
 # implementation as the headers are.
@@ -254,7 +254,7 @@ class Header:
     path: Path
     page: str
     units: list[Unit]
-    text: str  # as a package ships it (capi_headers.shipped_text)
+    text: str  # as a package holds it (capi_headers.shipped_text)
 
 
 def is_public(name: str) -> bool:
@@ -556,7 +556,7 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
 
 
 def header_paths(root: Path) -> list[tuple[str, Path, str]]:
-    """(shown path, file, page id) of each header a package ships."""
+    """(shown path, file, page id) of each header a package holds."""
     include = root / INCLUDE
     out = [(EXT_HEADER, include / EXT_HEADER, REF_PREFIX + "zext")]
     for path in sorted((include / EXT_DIR).glob("*.h")):
@@ -597,7 +597,7 @@ def decl_kind(decl: Decl) -> str:
 
 def guard_rule_findings(headers: list[Header]) -> list[str]:
     """The ABI baseline's rule that only a function stands under a ZEXT_FEATURE_* guard
-    (`capi_abi_baseline_gate.guard_findings`), asked of the shipped headers' text with no compiler:
+    (`capi_abi_baseline_gate.guard_findings`), asked of the package headers' text with no compiler:
     the baseline asks it of the declarations one probe compiles, so an arm whose probes leave a
     capability off, or a host no lane builds before the landing, met it only after."""
     decls, code = [], {}
@@ -633,8 +633,8 @@ def defined_constants(texts: list[str]) -> set[str]:
 
 
 def error_rule_findings(root: Path, headers: list[Header]) -> list[str]:
-    """The ABI baseline's rule that an error a comment of the shipped headers names is an integer
-    constant a shipped header defines (`capi_abi_baseline_gate.error_findings`), asked of the
+    """The ABI baseline's rule that an error a comment of the package headers names is an integer
+    constant a package header defines (`capi_abi_baseline_gate.error_findings`), asked of the
     headers' text and zenoh-pico's with no compiler: the baseline asks it only where a lane runs the
     pinned compiler, so a door's text that names a code no program can compare with by that name
     reached a package before the core refused it. Where zenoh-pico's headers are absent (the
@@ -660,7 +660,7 @@ CONVENTIONS = Path("docs/design/zext-conventions.md")
 RULE_HEADING = re.compile(r"^### ([A-Z][0-9]+[a-z]?)\. ", re.M)
 C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 CONFIG_ROWS = (("limits", "limit"), ("policies", "policy"))
-# The bundles a consumer builds and ships beside this package (`offline_build.py`): the C headers
+# The bundles built beside this package (`offline_build.py`): the C headers
 # under the `include/` of a bundle's crate reach the program that links its library as this
 # package's headers do, so their comments are held to the same words (`bundle_vocabulary_findings`).
 BUNDLES = Path("deploy/offline-build.json")
@@ -677,7 +677,7 @@ def rule_ids(root: Path) -> tuple[str, ...]:
 
 def vocabulary_findings(headers: list[Header], config: dict, rel: str, ids: tuple[str, ...] = ()) -> list[str]:
     """Each word of the core's design (`shipped_names.design_words`), and each rule id of `ids` named
-    bare, in a comment of a shipped header or in the help of a limit or a policy of the declaration:
+    bare, in a comment of a package header or in the help of a limit or a policy of the declaration:
     the texts a package's headers and a manual carry to a program's author."""
     out = []
     for header in headers:
@@ -733,8 +733,8 @@ def verification_findings(text: str, shown: str) -> list[str]:
 
 
 def contract_texts(root: Path, headers: list[Header], rel: str) -> list[tuple[str, str]]:
-    """(text, shown path) of every text of a library's contract: the shipped headers (`headers`,
-    under `rel`), every file of the examples a package ships (`EXAMPLES`), the headers of the
+    """(text, shown path) of every text of a library's contract: the package headers (`headers`,
+    under `rel`), every file of the examples a package holds (`EXAMPLES`), the headers of the
     zenoh-c ABI's library (`abi_register.CAPI_C.headers`) and the texts a package carries beside
     them (`CONTRACT_TEXTS`, those of a tree that has them)."""
     out = [(header.text, f"{rel}/{header.shown}") for header in headers]
@@ -757,13 +757,13 @@ def verification_vocabulary_findings(root: Path, headers: list[Header], rel: str
 
 
 def bundle_headers(root: Path) -> tuple[list[Path], list[str]]:
-    """The C headers the bundles of `BUNDLES` ship: every '.h' under the `include/` of the crate
+    """The C headers the bundles of `BUNDLES` hold: every '.h' under the `include/` of the crate
     of `CRATES` whose manifest names a bundle's package; and a finding for a declaration that is
     not there and for a bundle whose package no crate is, whose headers would go unread."""
     try:
         bundles = json.loads((root / BUNDLES).read_text(encoding="utf-8"))["bundles"]
     except (OSError, ValueError, KeyError, TypeError):
-        return [], [f"{BUNDLES.as_posix()}: no list of bundles to read, so no header a bundle ships is read"]
+        return [], [f"{BUNDLES.as_posix()}: no list of bundles to read, so no header a bundle holds is read"]
     crates = {}
     for manifest in sorted((root / CRATES).glob("*/Cargo.toml")):
         found = PACKAGE_NAME.search(manifest.read_text(encoding="utf-8"))
@@ -775,7 +775,7 @@ def bundle_headers(root: Path) -> tuple[list[Path], list[str]]:
         package = bundle.get("package") if isinstance(bundle, dict) else None
         crate = crates.get(package)
         if crate is None:
-            out.append(f"{BUNDLES.as_posix()}: a bundle ships the package {package!r}, which no crate of "
+            out.append(f"{BUNDLES.as_posix()}: a bundle names the package {package!r}, which no crate of "
                        f"{CRATES.as_posix()}/ is, so its headers are not read")
             continue
         headers += sorted(p for p in (crate / "include").rglob("*.h") if p.is_file())
@@ -783,7 +783,7 @@ def bundle_headers(root: Path) -> tuple[list[Path], list[str]]:
 
 
 def bundle_vocabulary_findings(root: Path) -> list[str]:
-    """Each word of the core's design in a comment of a header a bundle ships (`bundle_headers`).
+    """Each word of the core's design in a comment of a header a bundle holds (`bundle_headers`).
     The ids of `CONVENTIONS` are this package's rules and are not read bare there: in another
     library's header the same letters name something else (a link layer, a placeholder)."""
     headers, out = bundle_headers(root)
@@ -1013,7 +1013,7 @@ def read_catalog(path: Path, shown: str) -> tuple[dict, list[str]]:
 
 
 def reference_facts(root: Path) -> tuple[list[Header], dict | None, list[str]]:
-    """The facts of the reference, made from the shipped headers and the register alone: the headers
+    """The facts of the reference, made from the package headers and the register alone: the headers
     read into their units, the register with its corrections applied (None when it does not read),
     and what does not read."""
     findings: list[str] = []
@@ -2007,7 +2007,7 @@ def config_facts(root: Path) -> dict:
 
 def export_document(root: Path) -> tuple[dict, list[str]]:
     """The reference facts a manual is made from, as data of the schema `EXPORT_SCHEMA`: the version of
-    the library they are of, the units of every shipped header with the hash of each text, the codes
+    the library they are of, the units of every package header with the hash of each text, the codes
     of the errors header, the capabilities and the revisions of the register, the limits and policies
     of the declaration and the schema of a message catalog. Every text carries the hash a translation
     of it is keyed by (`short_hash`), so a translation kept elsewhere is judged against this export
@@ -2417,7 +2417,7 @@ FIXTURE_BOOK = Path("book")
 FIXTURE_DECL = ("[[limit]]\nid = \"MAX_A\"\nkconfig = \"WZ_LIMIT_MAX_A\"\nkind = \"bound\"\ndefault = 4\n"
                 "scope = \"session\"\nhelp = '''\nThe most of a.\n'''\n\n[[policy]]\nid = \"b\"\nkind = \"bool\"\n"
                 "kconfig = \"WZ_POLICY_B\"\ndefault = \"off\"\nscope = \"session\"\nhelp = '''\nWhether b.\n'''\n")
-# A bundle's crate and the header it ships: an identifier that spells the word, and a letter and a
+# A bundle's crate and the header it holds: an identifier that spells the word, and a letter and a
 # digit that are a rule's id only in this package's conventions, are no finding there.
 FIXTURE_BUNDLE_CRATE = CRATES / "wz-x"
 FIXTURE_BUNDLE_HEADER = ("/* x.h -- the functions of library x. */\n"
@@ -2607,7 +2607,7 @@ def selftest() -> int:
                    "finding", errors(said) == [], errors(said))
             line = said.split("\n").index(" * ZEXT_ERR_FAR when it is too far, _Z_ERR_GENERIC otherwise. */") + 1
             found = errors(said.replace("ZEXT_ERR_FAR when", "ZEXT_ERR_NEAR when"))
-            expect("RED: an error a comment names that no shipped header defines is a finding at its line",
+            expect("RED: an error a comment names that no package header defines is a finding at its line",
                    has(found, f"error name: a.h:{line}:", "names ZEXT_ERR_NEAR"), found)
             found = errors(said.replace("_Z_ERR_GENERIC otherwise", "Z_ERR_GENERIC otherwise"))
             expect("RED: zenoh-pico's reserved name without its underscore is none it defines",
@@ -2639,7 +2639,7 @@ def selftest() -> int:
             found = findings_with(index, FIXTURE_INDEX + "\n" + bad + "\n")
             expect(f"a page with {bad!r} is a finding ({needle})", has(found, "en/index.md", needle), found)
         found = findings_with(index, FIXTURE_INDEX + "\nSet " + BT + "ZEXT_EXAMPLE_PORT" + BT + ".\n")
-        expect("a name a shipped example defines is one a page may name", found == [], found)
+        expect("a name a package example defines is one a page may name", found == [], found)
         found = findings_with(book / "en" / "extra.md", "# Extra\n")
         expect("a page manual.toml does not list is a finding", has(found, "extra.md", "does not list"), found)
         found = findings_with(book / "manual.toml", FIXTURE_TOML.replace('"use"]', '"use", "gone"]'))
@@ -2675,7 +2675,7 @@ def selftest() -> int:
         expect("a stale catalog entry is shown as its English with the pending mark",
                "A handle, see below." in ko_ref and UI["ko"]["pending"] in ko_ref)
         whole = pending_marks(render_site(load(root, book), "multi"))
-        expect("a stale page and a stale entry each add one mark a release reads, and nothing else "
+        expect("a stale page and a stale entry each add one mark a check reads, and nothing else "
                "of a site counts as one",
                pending_marks(stale_site) == whole + 1 and pending_marks(site) == whole + 1,
                (whole, pending_marks(stale_site), pending_marks(site)))
@@ -2730,7 +2730,7 @@ def selftest() -> int:
         with_book = ["--manual", str(book)]
         try:
             expect("--check of the clean fixture's manual exits 0", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 0)
-            expect("--build is no option: the maker renders the manual it ships, and nothing is written",
+            expect("--build is no option: the maker renders the manual it makes, and nothing is written",
                    run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 2
                    and not out_path.exists())
             put(index, FIXTURE_INDEX + "\n" + BT + "zext_nothing" + BT + "\n")
@@ -2817,12 +2817,12 @@ def selftest() -> int:
                    not any("says" in f for f in reference_check(root, None)[1]), reference_check(root, None)[1])
             put(root / CONVENTIONS, "# Conventions\n\n### L2. Every handle has the full set of forms\n")
             found = reference_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (the L2 forms), opaque."))
-            expect("the ids are the headings of the conventions in the tree, read bare in a shipped comment",
+            expect("the ids are the headings of the conventions in the tree, read bare in a package comment",
                    rule_ids(root) == ("L2",) and has(found, "zext/a.h:", "says 'L2'", "named bare"), found)
             (root / CONVENTIONS).unlink()
             found = reference_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (rule L2), opaque."))
             line = FIXTURE_A.split("\n").index("/* A handle, opaque.") + 1
-            expect("a rule's id in a shipped comment is a finding at its line, and --check exits 1",
+            expect("a rule's id in a package comment is a finding at its line, and --check exits 1",
                    has(found, f"zext/a.h:{line}: says 'rule L2'") and len(found) == 1, found)
             put(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (rule L2), opaque."))
             expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink, base_versions=no_base) == 1)
@@ -2833,7 +2833,7 @@ def selftest() -> int:
             found = reference_with(root / INCLUDE / SPI_HEADER,
                                    FIXTURE_SPI.replace("/* The version of the interface. */",
                                                        "/* The version of the interface (docs/design/x.md). */"))
-            expect("every shipped header is read, zext_spi.h too", has(found, "zext_spi.h:", "docs/design/"), found)
+            expect("every package header is read, zext_spi.h too", has(found, "zext_spi.h:", "docs/design/"), found)
             found = reference_with(a_path, FIXTURE_A.replace("/* How a thing is driven. */",
                                                              "/* How a thing is driven, with switch-doors. */"))
             expect("a capability whose name spells the word is no finding", found == [], found)
@@ -2849,7 +2849,7 @@ def selftest() -> int:
                                                               'name = "b"\n[bin]\nname = "c"\n')] == ["b"]
                    and PACKAGE_NAME.search('[package]\nversion = "1"\n[lib]\nname = "a"\n') is None)
             x_path = root / FIXTURE_BUNDLE_CRATE / "include" / "x.h"
-            expect("the header a bundle ships is read",
+            expect("the header a bundle holds is read",
                    bundle_headers(root) == ([x_path], []), bundle_headers(root))
             found = reference_with(x_path, FIXTURE_BUNDLE_HEADER.replace("the functions of library x",
                                                                           "the doors of library x (R2300)"))
@@ -2868,7 +2868,7 @@ def selftest() -> int:
             driven = FIXTURE_A.split("\n").index("/* How a thing is driven. */") + 1
             found = reference_with(a_path, FIXTURE_A.replace("/* How a thing is driven. */",
                                                              "/* How the tokio engine drives a thing. */"))
-            expect("an engine's name and the core's word for it in a shipped comment are findings at their line",
+            expect("an engine's name and the core's word for it in a package comment are findings at their line",
                    has(found, f"zext/a.h:{driven}: says 'tokio'") and has(found, f"zext/a.h:{driven}: says 'engine'")
                    and len(found) == 2, found)
             put(a_path, FIXTURE_A.replace("/* How a thing is driven. */", "/* How a Rust thing is driven. */"))
@@ -2878,7 +2878,7 @@ def selftest() -> int:
                 "#define ZEXT_DRIVE_TWO ((zext_drive_t)1)",
                 '#define ZEXT_DRIVE_TWO ((zext_drive_t)1)\n#define ZEXT_ENGINE_TWO ((zext_drive_t)2) /* two */\n'
                 '#define ZEXT_DRIVE_MODULE "sce" /* a module */'))
-            expect("a word of an identifier and a string literal of a shipped header are findings",
+            expect("a word of an identifier and a string literal of a package header are findings",
                    has(found, "zext/a.h:", "says 'ENGINE'") and has(found, "zext/a.h:", "says 'sce'")
                    and len(found) == 2, found)
             found = reference_with(a_path, FIXTURE_A.replace(
@@ -2888,7 +2888,7 @@ def selftest() -> int:
             demo = root / EXAMPLES / "demo.c"
             demo_text = demo.read_text(encoding="utf-8")
             found = reference_with(demo, demo_text + "/* Written in Rust. */\n")
-            expect("a comment of an example a package ships is a finding at its line",
+            expect("a comment of an example a package holds is a finding at its line",
                    has(found, f"{EXAMPLES.as_posix()}/{demo.name}:{demo_text.count(chr(10)) + 1}: says 'Rust'")
                    and len(found) == 1, found)
             c_path = root / abi_register.CAPI_C.headers / "c.h"

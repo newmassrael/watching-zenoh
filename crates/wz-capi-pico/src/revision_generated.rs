@@ -8,7 +8,7 @@
 /// The ABI major: what a program compiled against `ZEXT_ABI_MAJOR` runs on.
 pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 
-/// The ABI majors a release has shipped, ascending.
+/// The ABI majors recorded as released, ascending.
 pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];
 
 /// The revision the stamp carries, `ZEXT_ABI_REVISION`.

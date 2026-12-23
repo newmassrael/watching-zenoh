@@ -2,7 +2,7 @@
 
 Every size case of the C libraries as it stood on 2026-11-25 (base `d1f43c118`): the rows of
 `deploy/pico_host_ceiling.json`, the cases of `scripts/lib/capability_cost_gate.py`, the MCU cells
-of `deploy/upstream_parity.json`, and the PDB of the x64 std release package of a hosted Platform
+of `deploy/upstream_parity.json`, and the PDB of the x64 std package of a hosted Platform
 run. Nothing was built for it. It is history: the tokio engine has since left the C libraries
 (`docs/c-abi-engine-and-memory.md`), and the cases the size work grades now are the size ledger's
 (`deploy/size_ledger.json`), whose rows the register holds.
@@ -74,7 +74,7 @@ from the C libraries; shrinking inside it would have been work on code to be del
 The query plane was the largest feature cause; the size ledger's client case held none of it, so
 the area lanes did not see it.
 
-## 6. The query plane by function (x64 std release DLL)
+## 6. The query plane by function (x64 std package DLL)
 
 About 145 KB of query modules; the largest: `get_on_wire` 10,787, `ResponseReplyBuilder::build`
 6,769, `issue_get` 6,490, `ReplyRegistry::dispatch_iteration_event` 6,229,

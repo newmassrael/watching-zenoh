@@ -464,7 +464,7 @@ pub fn largest_message(suite: &Suite, structure: &Structure) -> Result<u64, Stri
 }
 
 /// The name of an import of `stem`: the stem's words, each capitalised.
-fn alias(stem: &str) -> String {
+pub(crate) fn alias(stem: &str) -> String {
     stem.split('_')
         .map(|w| {
             let mut chars = w.chars();
@@ -497,7 +497,8 @@ fn kind_word(def: &Def) -> &'static str {
     }
 }
 
-fn underlying(max: u64) -> &'static str {
+/// The narrowest unsigned type that holds `max`, an enum's largest value.
+pub(crate) fn underlying(max: u64) -> &'static str {
     match max {
         0..=0xff => "uint8",
         0x100..=0xffff => "uint16",
@@ -773,31 +774,6 @@ mod tests {
         );
     }
 
-    /// The words SCE's TTCN-3 export refuses as a name, read from the pinned source so that this
-    /// list is the export's and not a copy of it.
-    fn reserved() -> Vec<String> {
-        let path = wz_codegen_build::data("vendor/sce/sce-build/src/ttcn3_export/names.rs");
-        let text = std::fs::read_to_string(path).unwrap();
-        let start = text
-            .find("pub const RESERVED: &[&str] = &[")
-            .expect("the export states its reserved words");
-        let body = &text[start..];
-        let body = &body[..body.find("\n];").expect("the list ends")];
-        let words: Vec<String> = body
-            .lines()
-            .skip(1)
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .filter_map(|l| {
-                l.trim()
-                    .strip_prefix('"')?
-                    .strip_suffix("\",")
-                    .map(String::from)
-            })
-            .collect();
-        assert!(words.iter().any(|w| w == "timeout"), "{words:?}");
-        words
-    }
-
     fn reserved_written(structure: &Structure, reserved: &[String]) -> Vec<String> {
         let suite = Suite::committed().unwrap();
         written_names(&suite, structure)
@@ -809,7 +785,7 @@ mod tests {
 
     #[test]
     fn no_written_name_is_a_word_the_ttcn3_export_reserves() {
-        let reserved = reserved();
+        let reserved = crate::names::export_reserved_words();
         let (_, structure) = committed();
         assert_eq!(
             reserved_written(&structure, &reserved),

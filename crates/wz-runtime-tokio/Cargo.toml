@@ -1610,7 +1610,7 @@ session-reconnect = ["wz-session-core/session-reconnect"]
 # set with `session-matching` and no `declare-interest` builds a listener that is
 # inert behind a router, because a zenoh router forwards a declaration only to a
 # face whose own `remote_interests` asked for one (`hat/router/pubsub.rs:120-125`).
-# No shipping preset is in that state and no measurement of one exists, so the
+# No preset is in that state and no measurement of one exists, so the
 # edge would buy a footprint cost on every profile for a build nobody makes.
 session-matching = ["wz-session-core/session-matching"]
 # R311cc — pubsub domain wire-up. 9 atomic features (Cargo.toml
