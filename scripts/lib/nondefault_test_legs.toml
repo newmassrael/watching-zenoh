@@ -4897,6 +4897,11 @@
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 session-step" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 time-base" = ""
 
+# The handle word of the doors' owned values (`e2e::handle_word::`), in the build that makes one
+# in its place: the transfer endpoint's.
+"wz-capi-pico:e2e::handle_word:::6b804ccc" = "wz-capi-pico|hook|e2e::handle_word::|"
+"wz-capi-pico:e2e::handle_word:::6b804ccc transfer-endpoint" = ""
+
 # The end-to-end receiver's door (`e2e-receiver`).
 "wz-capi-pico:e2e_receiver::tests:::0a0584b7" = "wz-capi-pico|hook|e2e_receiver::tests::|"
 "wz-capi-pico:e2e_receiver::tests:::0a0584b7 e2e-receiver" = ""
@@ -6132,21 +6137,22 @@
 "wz-capi-pico:transfer_endpoint:::6b804ccc" = "wz-capi-pico|hook|transfer_endpoint::|"
 "wz-capi-pico:transfer_endpoint:::6b804ccc transfer-endpoint" = ""
 
-# A transfer endpoint bound to a session (`transfer_endpoint::binding_tests::`): two endpoints moving
-# a message over sessions of the simulated world reached by its C surface, a transport closed at
-# either end, and every refusal of the binding; the binding is built only with the publication
-# options, the link peer and the link events, and its tests need the world's open and turns.
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding_tests::|"
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 app-transport" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 config-drive" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 config-limits" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 config-policy" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 connectivity" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 link-peer" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 publication-options" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 session-step" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 time-base" = ""
-"wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 transfer-endpoint" = ""
+# A transfer endpoint bound to a session (`transfer_endpoint::binding::` and its doors' tests,
+# `transfer_endpoint::binding_tests::`): two endpoints moving a message over sessions of the
+# simulated world reached by its C surface, a transport closed at either end, and every refusal of
+# the binding; the binding is built only with the publication options, the link peer and the link
+# events, and its tests need the world's open and turns.
+"wz-capi-pico:transfer_endpoint::binding:e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding|"
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 publication-options" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 transfer-endpoint" = ""
 
 # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
 # once with the program's time base, where the silence test runs, and once without, where any
