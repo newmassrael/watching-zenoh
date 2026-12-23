@@ -299,6 +299,19 @@ impl ValuesFold {
 }
 
 impl crate::ordered_fold::OrderedFold for ValuesFold {
+    fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self {
+            plane,
+            held,
+            segments,
+        } = self;
+        plane.relist(moves);
+        for held in held {
+            held.list = moves.list(held.list);
+        }
+        segments.renumber_lists(|list| moves.list(list));
+    }
+
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.plane.moving_facts()
     }
@@ -650,6 +663,10 @@ pub struct ValuesMemory {
     /// the segment rules it joins pieces by. Other text there is another fold.
     keying: String,
     stats: crate::FoldStats,
+    /// The node census the session grouping is read off, kept so that a call
+    /// folds the messages that arrived into it and not every message again. It
+    /// begins again at a front trim, as the fold does.
+    nodes: crate::node::NodeMemory,
 }
 
 impl ValuesMemory {
@@ -661,6 +678,12 @@ impl ValuesMemory {
     /// The messages folded and the times the walk began again.
     pub fn stats(&self) -> crate::FoldStats {
         self.stats
+    }
+
+    /// What the node census inside this memory has done, for a test.
+    #[cfg(test)]
+    pub(crate) fn node_stats(&self) -> crate::node::NodeStats {
+        self.nodes.stats()
     }
 
     /// The payloads held, waiting to be written or passed by a cursor.
@@ -789,7 +812,7 @@ pub fn field_values_since(
     {
         memory.fold = crate::ordered_fold::Resumable::default();
     }
-    let grouping = crate::node::session_grouping(dissection);
+    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(dissection));
     memory
         .fold
         .advance(dissection, &grouping, &mut memory.stats, progress, || {

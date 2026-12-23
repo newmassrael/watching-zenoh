@@ -1447,6 +1447,36 @@ impl InterestFold {
 }
 
 impl crate::ordered_fold::OrderedFold for InterestFold {
+    fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self {
+            census,
+            correlation,
+            spaces,
+        } = self;
+        let InterestCensus {
+            anchors: _,
+            list,
+            interests,
+            requests: _,
+            orphan_withdrawals: _,
+            orphan_answers: _,
+        } = census;
+        *list = moves.list(*list);
+        for interest in interests {
+            interest.space = moves.anchor_space(interest.space);
+        }
+        let InterestCorrelation { open, asked } = correlation;
+        *open = core::mem::take(open)
+            .into_iter()
+            .map(|((list, side, kind, id), at)| ((moves.list(list), side, kind, id), at))
+            .collect();
+        *asked = core::mem::take(asked)
+            .into_iter()
+            .map(|((list, side, id), at)| ((moves.list(list), side, id), at))
+            .collect();
+        spaces.relist(moves);
+    }
+
     /// The interest plane is folded under no selector.
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         crate::filter::MovingFacts::default()

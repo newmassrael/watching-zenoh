@@ -56,6 +56,14 @@ impl<K, V> SortedVecMap<K, V> {
     pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.entries.iter().map(|(key, _)| key)
     }
+
+    /// Rewrite every key in place, in order. The new keys must be in the order of the old ones,
+    /// which is the caller's to hold: it renames a part of the key that keeps its order.
+    pub fn rename_in_order(&mut self, mut rename: impl FnMut(&mut K)) {
+        for (key, _) in &mut self.entries {
+            rename(key);
+        }
+    }
 }
 
 impl<K: Ord, V> SortedVecMap<K, V> {
@@ -299,6 +307,23 @@ mod tests {
         );
         assert!(map.keys().map(String::as_str).eq(["a", "b"]));
         assert_eq!(map.remove("c"), None, "an absent key removes nothing");
+    }
+
+    /// Every key is renamed where it stands and found by its new name, with its value. Red if an
+    /// entry is passed over.
+    #[test]
+    fn renamed_keys_keep_their_order_and_their_values() {
+        let mut map = SortedVecMap::new();
+        for key in 0..8u32 {
+            map.insert(key, key * 10);
+        }
+        map.rename_in_order(|key| *key += u32::from(*key >= 3) * 2);
+        assert!(map.keys().copied().eq([0, 1, 2, 5, 6, 7, 8, 9]));
+        assert_eq!(
+            (map.get(&2), map.get(&3), map.get(&5)),
+            (Some(&20), None, Some(&30))
+        );
+        assert_eq!(map.insert(5, 0), Some(30), "found by the new key");
     }
 
     /// The set holds each value once, in order, whether inserted one by one or extended. Red if a

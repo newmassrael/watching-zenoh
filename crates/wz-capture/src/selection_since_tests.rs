@@ -138,6 +138,12 @@ impl Growing {
         self.packets += 1;
     }
 
+    /// The instant of the next packet, for a step whose packets carry one: the
+    /// first of them is where the capture begins, so every one must.
+    fn clock(&self) -> Option<u64> {
+        Some(self.packets as u64 * 7)
+    }
+
     fn udp_at(&mut self, at: Option<u64>, from_low: bool, sport: u16, record: &[u8]) {
         let wire = frame_carrying(record);
         let packet = if from_low {
@@ -159,7 +165,7 @@ impl Growing {
         } else {
             udp_packet(HIGH, 7447, LOW, 43210, wire)
         };
-        self.raw_at(None, &packet);
+        self.raw_at(self.clock(), &packet);
     }
 
     /// Ask both memories from `after` and require the same bytes; hand back the
@@ -749,7 +755,7 @@ impl Reconnecting {
 
     fn send(&mut self, g: &mut Growing, n: u8, from_low: bool, message: &[u8]) {
         let packet = self.packet(n, from_low, message);
-        g.raw_at(Some(g.packets as u64 * 7), &packet);
+        g.raw_at(g.clock(), &packet);
     }
 }
 
@@ -777,7 +783,7 @@ impl Beside {
         match self {
             Self::Nothing => {}
             Self::Scouting => g.raw_at(
-                None,
+                g.clock(),
                 &udp_packet(LOW, 50_000, SCOUT_GROUP, 7446, &scout_message()),
             ),
             Self::Session => {

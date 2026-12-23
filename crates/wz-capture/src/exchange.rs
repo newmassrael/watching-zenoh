@@ -85,6 +85,7 @@ use wz_session_core::passive::{Carried, Direction, PassiveFrame, NANOS_PER_MILLI
 
 use crate::agg::{KeyexprSpaces, ThroughputGaps};
 use crate::filter::{Filter, OutcomeView, RecordView, Selection, Truth};
+use crate::list_moves::ListMoves;
 
 fn dir_index(d: Direction) -> usize {
     match d {
@@ -422,6 +423,18 @@ impl ExchangeScope {
     fn names_a_session(&self) -> bool {
         matches!(self, ExchangeScope::Session { .. })
     }
+
+    /// This scope, its list named by where it stands now. A session is named by
+    /// its zids, which do not move.
+    fn relisted(self, moves: &ListMoves) -> Self {
+        match self {
+            Self::List { list, asker } => Self::List {
+                list: moves.list(list),
+                asker,
+            },
+            session @ Self::Session { .. } => session,
+        }
+    }
 }
 
 /// Where one end of an exchange was carried, kept past its frame so the row it
@@ -693,6 +706,41 @@ pub struct WithoutSession {
 }
 
 impl ExchangeTable {
+    /// Name every row by where `moves` says its list stands now.
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            rows: _,
+            requests: _,
+            completed: _,
+            replies: _,
+            errs: _,
+            unclosed: _,
+            first_reply: _,
+            completion: _,
+            gaps: _,
+            unread: _,
+            selection: _,
+            row_verdicts,
+            closings,
+            answers,
+            capture_origin_ms: _,
+            without_session: _,
+        } = self;
+        row_verdicts.relist(moves);
+        closings.rewrite_in_order(|(row, _), closing| {
+            *row = row.relisted(moves);
+            if let Some(closing) = closing {
+                closing.request = closing.request.relisted(moves);
+            }
+        });
+        answers.rewrite_in_order(|(row, _), answer| {
+            *row = row.relisted(moves);
+            if let Some(answer) = answer {
+                answer.request = answer.request.relisted(moves);
+            }
+        });
+    }
+
     /// An empty table.
     pub fn new() -> Self {
         Self::default()
@@ -1612,6 +1660,25 @@ impl ExchangeFold {
 }
 
 impl crate::ordered_fold::OrderedFold for ExchangeFold {
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            table,
+            open,
+            spaces,
+            filter: _,
+        } = self;
+        table.relist(moves);
+        *open = core::mem::take(open)
+            .into_iter()
+            .map(|((scope, id), mut exchange)| {
+                exchange.place.list = moves.list(exchange.place.list);
+                exchange.row = exchange.row.relisted(moves);
+                ((scope.relisted(moves), id), exchange)
+            })
+            .collect();
+        spaces.relist(moves);
+    }
+
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.filter.moving_facts()
     }

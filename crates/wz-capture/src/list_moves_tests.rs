@@ -306,6 +306,8 @@ impl Readings {
         out.push(folded("judge", self.judge.stats(), 1));
         out.push(folded("fields, pairing", self.fields.pairing_work(), 1));
         out.push(folded("values", self.values.stats(), 1));
+        let nodes = self.values.node_stats();
+        out.push(("values, nodes", nodes.restarts, nodes.messages_folded));
         out
     }
 }

@@ -38,6 +38,7 @@ use alloc::vec::Vec;
 use wz_session_core::sorted_chunks::SortedChunks;
 
 use crate::filter::Truth;
+use crate::list_moves::ListMoves;
 use crate::payload::{RowKey, RowVerdict};
 
 /// The pattern that has no record; no row has it.
@@ -110,7 +111,7 @@ impl Patterns {
 }
 
 /// The rows of one `(list, direction)`, ascending by coordinate.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Block {
     list: usize,
     direction: usize,
@@ -119,7 +120,7 @@ struct Block {
 }
 
 /// The sorted half: blocks in `(list, direction)` order.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Base {
     blocks: Vec<Block>,
     rows: usize,
@@ -303,6 +304,17 @@ impl VerdictColumn {
         self.delta.retain(|key, _| keep(key));
     }
 
+    /// Name every row by where `moves` says its list stands now. The lists keep
+    /// their order, so the blocks and the recent writes keep theirs; a copy of
+    /// the column that is alive still reads what it was given.
+    pub(crate) fn relist(&mut self, moves: &ListMoves) {
+        for block in &mut Arc::make_mut(&mut self.base).blocks {
+            block.list = moves.list(block.list);
+        }
+        self.delta
+            .rewrite_in_order(|row, _| *row = row.relisted(moves));
+    }
+
     /// Fold `delta` into the sorted rows when it has grown past a fraction of
     /// them and nothing else holds them, which is what keeps a copy that is alive
     /// (a reading in progress) from making the fold copy the rows.
@@ -385,6 +397,34 @@ mod tests {
         assert!(column.get(&key(5, 0, 0)).is_none());
         // The recent writes were folded into the sorted rows along the way.
         assert!(column.base.rows > 0, "no fold happened");
+    }
+
+    /// Rows named by where their lists stand now read as they did, in the sorted
+    /// rows and among the recent writes, a row of a list that came between them
+    /// has none, and a copy taken before reads as it did.
+    #[test]
+    fn a_relisted_column_reads_its_rows_under_their_lists_new_places() {
+        let mut column = VerdictColumn::default();
+        for at in 0..400 {
+            column.record(key(at % 2, 0, at), truth_of(at as u64));
+        }
+        assert!(column.base.rows > 0, "some rows are in the sorted half");
+        assert!(!column.delta.is_empty(), "and some are recent writes");
+        let before = column.clone();
+        column.relist(&ListMoves::of(&[Some(0), None, Some(1)], 2));
+        for at in 0..400 {
+            let (was, now) = (key(at % 2, 0, at), key(at % 2 * 2, 0, at));
+            let want = [truth_of(at as u64)];
+            let read = |column: &VerdictColumn, key: &RowKey| {
+                column.get(key).map(|verdict| verdict.records().to_vec())
+            };
+            assert_eq!(read(&column, &now).as_deref(), Some(&want[..]), "{at}");
+            assert_eq!(read(&before, &was).as_deref(), Some(&want[..]), "{at}");
+            if at % 2 == 1 {
+                assert_eq!(read(&column, &was), None, "{at}");
+            }
+        }
+        assert_eq!(column.len(), 400);
     }
 
     /// `retain` gives up the rows a map's `retain` gives up, in the sorted rows and
