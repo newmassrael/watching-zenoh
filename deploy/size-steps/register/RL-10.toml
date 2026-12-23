@@ -13,7 +13,10 @@ owner = "one-owner"
 # 2,368. Estimate 1,840 B after (1,676 with the policy row packed). RAM: none moves.
 # Step 1 (rl10-1223): the open resolves by places alone (resolve_placed_into): the profile, the
 # document's sets and the caller's, and a profile's limits as (place, value) rows the build
-# writes; a refusal holds its places and is named only when read. Step 2 leaves the names in the
+# writes; a refusal holds its places and is named only when read. Owed: the +0 above is this
+# row's reading of the features, and ST-8d3, comparing its own two tips across RL-10's landing
+# (4b5e47a8740), read nostd +64 and api +40 as RL-10's share. No cause read yet; it is read by
+# symbol and paid back before the row is complete. Step 2 leaves the names in the
 # doors (the readers of a document and of a name) alone, and deletes the Read arms.
 # Steps A to K (7.3.1) are the open call's (session 2: 69,332 Ir at 6a5fb28f9dd against the
 # reference's 40,616). Order, with each step's estimated saving: C 4,500 and E 2,800, F 3,250,
