@@ -2915,9 +2915,11 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            walk.admit
-                .as_mut()
-                .map(|admit| -> &mut dyn crate::lent_ingress::LentIngress { &mut **admit }),
+            // Each arm shortens the namespace's lifetime, as [`LentWalk::rest`] does.
+            match &mut walk.admit {
+                Some(admit) => Some(&mut **admit),
+                None => None,
+            },
         );
         dispatched |= records.dispatched;
         let read = match walked {
@@ -3427,16 +3429,16 @@ impl<'a> LentWalk<'a> {
             has_ext: self.has_ext,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             // Each arm shortens the counter's lifetime to the borrow's, which no map of the
-            // `Option` can.
+            // `Option` can, and so with the namespace below.
             counted: match &mut self.counted {
                 Some(counted) => Some(&mut **counted),
                 None => None,
             },
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            admit: self
-                .admit
-                .as_mut()
-                .map(|admit| -> &mut dyn crate::lent_ingress::LentIngress { &mut **admit }),
+            admit: match &mut self.admit {
+                Some(admit) => Some(&mut **admit),
+                None => None,
+            },
         }
     }
 

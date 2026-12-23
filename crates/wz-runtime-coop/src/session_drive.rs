@@ -2939,6 +2939,9 @@ impl LinksShape {
 /// What a stack that hands no part of a dial's `endpoint` on but its locator refuses of it: a size
 /// of the stream it states (`stream-socket-buffers`), as the stack sizes no stream by one, and a
 /// NIC it names, as the stack binds no socket to one. Nothing of a dial no endpoint names.
+///
+/// Absent under `session-slot`, with [`SessionLinks`], whose dials ask it.
+#[cfg(not(feature = "session-slot"))]
 pub(crate) fn refuse_unread_endpoint(endpoint: &str) -> Result<(), LinkOpenError> {
     #[cfg(feature = "stream-socket-buffers")]
     crate::stream_link::refuse_stated_buffers(endpoint)?;
