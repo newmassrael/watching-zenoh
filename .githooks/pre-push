@@ -752,7 +752,7 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
-# ─── gate 1m — a test on the host waits through one guard ───
+# ─── gate 1n — a test on the host waits through one guard ───
 # grades: worktree
 # A test on the host reads the wall clock, sleeps and bounds a wait through one function
 # (`until` of crates/wz-host-test-support/src/stall.rs), reads no process as ready from its output,
@@ -764,11 +764,11 @@ if [[ $pushes_main -eq 1 ]]; then
     if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
         || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
             -- crates)" ]]; then
-        echo "pre-push: [gate 1m] the checkout is not the commit for main ($main_sha), clean;" >&2
+        echo "pre-push: [gate 1n] the checkout is not the commit for main ($main_sha), clean;" >&2
         echo "          its host tests were NOT counted against main's." >&2
         _prepush_refuse 2
     elif ! _prepush_judged bash scripts/wz-verify.sh host_test_rule_gate --check; then
-        echo "pre-push: [gate 1m] a crate's tests wait on the host in more places than main's, or" >&2
+        echo "pre-push: [gate 1n] a crate's tests wait on the host in more places than main's, or" >&2
         echo "          git has no main to count against (above). Wait through the guard." >&2
         _prepush_refuse
     fi
@@ -852,7 +852,7 @@ if ! _prepush_judged python3 -I scripts/lib/validate_once.py; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1l, 1m and 2 record their refusals (item 742); they are settled here,
+# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1l, 1m, 1n and 2 record their refusals (item 742); they are settled here,
 # before the exit 0 below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."
