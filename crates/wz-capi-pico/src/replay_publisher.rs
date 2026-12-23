@@ -43,6 +43,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::ToString;
 use alloc::sync::Arc;
+use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void};
 use core::mem::{align_of, size_of, ManuallyDrop};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -62,7 +63,9 @@ use crate::e2e::{
     bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, utf8_arg, write_refusal, Mutex,
     ReplayPolicies,
 };
-use crate::ext_interface::{zext_interface_after_answer, zext_interface_declare_history_queryable};
+use crate::ext_interface::{
+    zext_after_answer_t, zext_interface_after_answer, zext_interface_declare_history_queryable,
+};
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{write_defaults, Defaults};
@@ -287,14 +290,18 @@ struct Shared {
     releasing: AtomicUsize,
     /// The program's publisher, as its loan reads.
     publisher: z_loaned_publisher_t,
+    /// What the session runs behind the final of each answer in progress ([`after_final`]), one for
+    /// all of them; each holds a share of the state until it ran. Its `run` and `context` are
+    /// written before the cache serves, and the rest is the session's.
+    after: UnsafeCell<zext_after_answer_t>,
 }
 
 // SAFETY: the publisher's words are the handle of a publisher the program keeps declared while
 // the cache lives, and a put through them is a door pico lets any thread call; everything else is
 // behind a lock.
 unsafe impl Send for Shared {}
-// SAFETY: as for `Send`: the only field read without a lock is the publisher's handle, which no
-// door writes.
+// SAFETY: as for `Send`: the only fields read without a lock are the publisher's handle, which no
+// door writes, and what the session runs after an answer, which it writes under a lock of its own.
 unsafe impl Sync for Shared {}
 
 /// The region of the program's storage past the rings that an answer is copied into: the order of
@@ -590,12 +597,12 @@ impl Shared {
     /// As [`Self::answer`]'s, which makes it its last act.
     unsafe fn end_after_final(self: &Arc<Self>, query: *const z_loaned_query_t) {
         if self.holds_sends {
-            let share = Arc::into_raw(Arc::clone(self)).cast_mut().cast::<c_void>();
-            if zext_interface_after_answer(query, Some(after_final), share) == Z_OK {
+            let share = Arc::into_raw(Arc::clone(self));
+            if zext_interface_after_answer(query, self.after.get()) == Z_OK {
                 return;
             }
             // Refused: the share is this one's again.
-            drop(Arc::from_raw(share.cast_const().cast::<Self>()));
+            drop(Arc::from_raw(share));
         }
         self.end_answer();
     }
@@ -805,7 +812,14 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             releasing: AtomicUsize::new(0),
             // The loan's words, copied as a C program copies the struct its header declares.
             publisher: core::ptr::read(publisher),
+            after: UnsafeCell::new(zext_after_answer_t {
+                run: Some(after_final),
+                context: core::ptr::null_mut(),
+                reserved_next: core::ptr::null_mut(),
+                reserved_waits: 0,
+            }),
         });
+        (*shared.after.get()).context = Arc::as_ptr(&shared).cast_mut().cast();
         let handle = Box::new(Handle {
             shared,
             session: core::ptr::read(session),

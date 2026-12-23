@@ -1109,8 +1109,8 @@
 "wz-capi-coop:clock_moves_tests:::0a17fd74" = "wz-capi-coop|hook|clock_moves_tests::|"
 "wz-capi-coop:clock_moves_tests:::0a17fd74 time-base" = ""
 
-# What the program runs after an answer is over (`replay-cache`): the list a session keeps it
-# in, each node run once in the order it was kept, and none kept once over or closed.
+# What the program runs after an answer is over (`replay-cache`): the table a session keeps it
+# in, looked through while a node waits, and none kept once over or closed.
 "wz-capi-coop:engine::answered:::09c7a5f1" = "wz-capi-coop|hook|engine::answered::|"
 "wz-capi-coop:engine::answered:::09c7a5f1 replay-cache" = ""
 

@@ -3082,7 +3082,7 @@ pub struct Session<
     sample_judge: Option<SessionSampleJudge>,
     /// What the program runs once the answers it waits for are over ([`answered`]).
     #[cfg(feature = "replay-cache")]
-    answered: answered::Answered,
+    answered: answered::Answered<Abi>,
     /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
     /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
     /// against the session's other faces, which it is still sent to, and a session held by a read
@@ -21594,11 +21594,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::after_answer`].
     ///
     /// # Safety
-    /// `node` stands, unmoved, until it has run, and is handed over once.
+    /// The trait's.
     #[cfg(feature = "replay-cache")]
-    pub unsafe fn after_answer(&self, node: NonNull<wz_capi_port::AfterAnswer>) -> bool {
+    pub unsafe fn after_answer(
+        &self,
+        row: wz_capi_port::QueryRow,
+        node: NonNull<wz_capi_port::AfterAnswer>,
+    ) -> Result<(), wz_capi_port::AfterRefused> {
         // SAFETY: the caller's.
-        unsafe { self.answered.keep(node, |row| self.answers(row)) }
+        unsafe { self.answered.keep(node, row, |row| self.answers(row)) }
     }
 
     /// Run what waits for the answer to `query`, where that is over: the answer whose end is told
@@ -26122,9 +26126,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "replay-cache")]
     #[inline(always)]
-    unsafe fn after_answer(&self, node: NonNull<wz_capi_port::AfterAnswer>) -> bool {
+    unsafe fn after_answer(
+        &self,
+        row: wz_capi_port::QueryRow,
+        node: NonNull<wz_capi_port::AfterAnswer>,
+    ) -> Result<(), wz_capi_port::AfterRefused> {
         // SAFETY: the caller's.
-        unsafe { Session::after_answer(self, node) }
+        unsafe { Session::after_answer(self, row, node) }
     }
 
     #[inline(always)]

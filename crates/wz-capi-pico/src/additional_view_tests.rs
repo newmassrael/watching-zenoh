@@ -121,6 +121,7 @@ mod replay_types {
     use super::{view, InCore};
 
     stands_for!(
+        view::ext_interface::zext_after_answer_t => crate::ext_interface::zext_after_answer_t,
         view::zid::z_id_t => crate::zid::z_id_t,
         view::pubsub::z_loaned_publisher_t => crate::pubsub::z_loaned_publisher_t,
         view::pubsub::z_publisher_put_options_t => crate::pubsub::z_publisher_put_options_t,
@@ -397,7 +398,7 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
         _,
         _
     ));
-    same_fn!(ext_interface::zext_interface_after_answer(_, _, _));
+    same_fn!(ext_interface::zext_interface_after_answer(_, _));
     same_fn!(ext_interface::zext_interface_tell_subscriber_first(_));
     same_fn!(get::z_closure_reply(_, _, _, _));
     same_fn!(get::z_closure_reply_move(_));
@@ -737,6 +738,15 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         crate::pubsub::z_loaned_subscriber_t
     );
     same_fields!(view::zid::z_id_t, crate::zid::z_id_t; id);
+    same_size!(
+        view::ext_interface::zext_after_answer_t,
+        crate::ext_interface::zext_after_answer_t
+    );
+    same_fields!(
+        view::ext_interface::zext_after_answer_t,
+        crate::ext_interface::zext_after_answer_t;
+        run, context, reserved_next, reserved_waits
+    );
     same_size!(
         view::pubsub::z_owned_closure_sample_t,
         crate::pubsub::z_owned_closure_sample_t

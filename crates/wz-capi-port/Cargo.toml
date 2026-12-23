@@ -134,7 +134,7 @@ link-history-gate = []
 # declaration told a new link before the link's publisher is asked
 # (`SessionApi::tell_entity_ahead`). The cooperative engine's `replay-cache` carries it out, and an engine without it answers that it does not. A
 # build without it holds none of it in the session's table of operations.
-replay-cache = []
+replay-cache = ["wz-session-core/replay-cache"]
 
 [dependencies]
 # The lock, the mutex, the condition variable and the threads the port's state is held under and

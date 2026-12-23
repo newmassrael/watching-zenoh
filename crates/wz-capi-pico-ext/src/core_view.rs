@@ -252,6 +252,16 @@ pub mod ext_interface {
         pub catalog_replay_depth_max: usize,
     }
 
+    /// What runs once an answer is over (`zext_after_answer_t`).
+    #[cfg(feature = "replay-cache")]
+    #[repr(C)]
+    pub struct zext_after_answer_t {
+        pub run: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+        pub context: *mut core::ffi::c_void,
+        pub reserved_next: *mut core::ffi::c_void,
+        pub reserved_waits: u32,
+    }
+
     core_imports! {
         extern "C" {
             pub fn zext_interface_version(out: *mut zext_interface_version_t)
@@ -308,8 +318,7 @@ pub mod ext_interface {
             #[cfg(feature = "replay-cache")]
             pub fn zext_interface_after_answer(
                 query: *const super::query::z_loaned_query_t,
-                run: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
-                context: *mut core::ffi::c_void,
+                after: *mut zext_after_answer_t,
             ) -> crate::result::ZResult;
             #[cfg(feature = "replay-cache")]
             pub fn zext_interface_tell_subscriber_first(

@@ -573,36 +573,114 @@ pub(super) fn after<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     ran: &RanAfter,
 ) -> bool {
     struct After<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-        node: Option<wz_capi_port::AfterAnswer>,
         engine: crate::EngineHandle<Session<L, C>>,
         ran: RanAfter,
     }
-    unsafe fn run<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    unsafe extern "C" fn run<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         at: *mut core::ffi::c_void,
     ) {
         // SAFETY: the box leaked below, run once.
-        let after = unsafe { Box::from_raw(at.cast::<After<L, C>>()) };
+        let (_node, after) = *unsafe { Box::from_raw(at.cast::<Waiting<L, C>>()) };
         let settled = after
             .engine
             .upgrade()
             .is_some_and(|engine| engine.is_settled());
         after.ran.lock().unwrap().push(settled);
     }
-    let at = Box::into_raw(Box::new(After {
-        node: None,
-        engine: EngineHold::downgrade(engine),
-        ran: ran.clone(),
-    }));
+    type Waiting<L, C> = (Option<wz_capi_port::AfterAnswer>, After<L, C>);
+    let at: *mut Waiting<L, C> = Box::into_raw(Box::new((
+        None,
+        After {
+            engine: EngineHold::downgrade(engine),
+            ran: ran.clone(),
+        },
+    )));
     // SAFETY: the box stands until `run` takes it, or is taken back here where none will.
     unsafe {
-        let node = wz_capi_port::AfterAnswer::new(run::<L, C>, at.cast(), row);
-        let node = core::ptr::NonNull::from((*at).node.insert(node));
-        let kept = engine.after_answer(node);
+        let node = wz_capi_port::AfterAnswer::new(run::<L, C>, at.cast());
+        let node = core::ptr::NonNull::from((*at).0.insert(node));
+        let kept = engine.after_answer(row, node).is_ok();
         if !kept {
             drop(Box::from_raw(at));
         }
         kept
     }
+}
+
+/// One node a program lends waits for the answers of two queries at once and runs once for each,
+/// refused where it waits already, and neither the wait nor the run allocates. The CONTROLS are the
+/// release of a query nothing waits for, which allocates as much, and the count, which sees an
+/// allocation. Turned red by an engine that makes a node of its own for each answer, or lets one
+/// go with the first answer it ran after.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn one_lent_node_waits_for_two_answers_and_nothing_is_allocated() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
+        // SAFETY: the counter of the test, which outlives its session.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+    each_seed(|seed| {
+        let ran = AtomicUsize::new(0);
+        let node =
+            wz_capi_port::AfterAnswer::new(count, core::ptr::from_ref(&ran).cast_mut().cast());
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/lent/**", move |engine, _query, row| {
+            let held = engine.keep_query(row).expect("room to keep the query");
+            slot.lock()
+                .unwrap()
+                .push(held.expect("a query being answered"));
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        for (rid, key) in [(7, "demo/lent/a"), (8, "demo/lent/b"), (9, "demo/lent/c")] {
+            router.send(Command::Query(rid, key));
+        }
+        sim.steps_until(&engine, 0, "the callback to keep the queries", || {
+            kept.lock().unwrap().len() == 3
+        });
+        sim.rest(&engine);
+        let rows = core::mem::take(&mut *kept.lock().unwrap());
+        let wait = |row| {
+            let mut kept = None;
+            let allocated = super::redial_heap::counted(|| {
+                // SAFETY: the node outlives the session, which runs it for each answer below.
+                kept = Some(unsafe { engine.after_answer(row, core::ptr::NonNull::from(&node)) });
+            });
+            (kept.expect("answered"), allocated)
+        };
+        let release = |row| super::redial_heap::counted(|| engine.release_query(row));
+        assert_eq!(wait(rows[0]), (Ok(()), 0));
+        assert_eq!(wait(rows[1]), (Ok(()), 0));
+        assert_eq!(
+            wait(rows[1]),
+            (Err(wz_capi_port::AfterRefused::Waits), 0),
+            "waits already"
+        );
+        let plain = release(rows[2]);
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            0,
+            "CONTROL: no answer of its own"
+        );
+        assert_eq!(release(rows[1]), plain, "as many as with nothing waiting");
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        assert_eq!(release(rows[0]), plain);
+        assert_eq!(ran.load(Ordering::SeqCst), 2, "once for each");
+        assert_eq!(
+            super::redial_heap::counted(|| drop(std::hint::black_box(Box::new(0_u64)))),
+            1,
+            "CONTROL: the count sees an allocation"
+        );
+        sim.rest(&engine);
+        assert_eq!(ran.load(Ordering::SeqCst), 2);
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// What the program runs after an answer runs once its Final left, and not while the query is kept
