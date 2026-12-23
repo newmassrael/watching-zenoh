@@ -419,6 +419,10 @@ each function takes at its entry with its return address, and tell what a step m
 |---|---:|---:|---:|---:|---:|
 | main `4b5e47a8740` | 608 | 592 | 592 | 1,168 | 1,184 |
 | with DRX-2b and DRX-5 | 480 | 480 | 480 | 1,152 | 1,168 |
+| with DRX-6 too (M, `57ad526f25a`) | 480 | 480 | 480 | 896 | 912 |
+
+DRX-6 against main `399f0a003b8`, bytes of the images (M): nostd 0, pdef -128, api +96, RAM 0 in each. All of
+it is the one body `DirectSink::declare`; no other frame of the chain moved.
 
 - **What stood twice in `lend_view` was the view**, returned by the codec's read and copied to be handed.
   DRX-5 leaves one, of 168 B.
