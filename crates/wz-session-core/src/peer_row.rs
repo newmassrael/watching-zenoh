@@ -863,9 +863,9 @@ mod tests {
     fn a_rows_locked_part_lies_in_its_cell_and_its_drop_is_the_engines() {
         let mut row = PeerRow::<Counted> {
             locked: UnsafeCell::new(MaybeUninit::uninit()),
-            slot: (),
+            slot: ManuallyDrop::new(()),
             words: 9,
-            site: (),
+            site: ManuallyDrop::new(()),
             session: (),
             body: (),
             group: (),
@@ -985,8 +985,8 @@ mod tests {
         >;
         let link_row = |words| PeerRow::<Linked> {
             locked: UnsafeCell::new(MaybeUninit::uninit()),
-            slot: (),
-            site: (),
+            slot: ManuallyDrop::new(()),
+            site: ManuallyDrop::new(()),
             session: (),
             body: (),
             group: (),
@@ -996,8 +996,8 @@ mod tests {
         let mut links = [link_row(1), link_row(2)];
         let mut groups = [PeerRow::<Grouped> {
             locked: UnsafeCell::new(MaybeUninit::uninit()),
-            slot: (),
-            site: (),
+            slot: ManuallyDrop::new(()),
+            site: ManuallyDrop::new(()),
             session: (),
             body: (),
             group: 30,
