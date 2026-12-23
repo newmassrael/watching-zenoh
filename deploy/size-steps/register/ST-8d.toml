@@ -13,7 +13,8 @@ owner = "stack-paths-1221"
 # kernel place is zeroed and lent to the making (kernel_params, SessionCore::params_place), the
 # parameters are written there once (link_params, JoinParams::write), the statements over them
 # in place, and the kernel is made around them (KernelParams). Frames: the link branch -1,088,
-# s2's open chain -1,072; code -150 to -300 (the moves' copies).
+# s2's open chain -1,072; code -150 to -300 (the moves' copies). The estimate is read off the
+# frames of ST-8e1 and is not a measure of this step; its measured deltas follow when taken.
 estimate = [-1100, -900]
 deletes = [
     "link_params' value in place_link_session's frame and its Result",
