@@ -2902,7 +2902,7 @@ mod stalled_link {
     /// declaration it had no room for walks the faces, but where the request is written after the
     /// take, each face written what it alone is owed before it. Turned red by a send that walks the
     /// faces where none is owed anything (`Session::tell_faces_owed`), and there by a get decided
-    /// under the faces' send lock (`Session::ask_legs`).
+    /// under the faces' send lock (`Session::issue_order`).
     #[cfg(all(feature = "query", not(wz_plans), not(wz_told_at_once)))]
     #[test]
     fn a_get_sent_while_no_face_is_owed_walks_no_face() {
@@ -2949,7 +2949,7 @@ mod stalled_link {
     /// A get takes no slot of the session's plans, where its request is written after the take that
     /// decided it under each face's own place: no slot another operation holds holds it up, and it
     /// copies no entry. CONTROL: the peer reads the query, and a declaration takes a slot. Turned red
-    /// by a get decided through a plan (`Session::ask_legs`).
+    /// by a get decided through a plan (`Session::issue_order`).
     #[cfg(all(wz_request_after_take, wz_plans))]
     #[test]
     fn a_get_takes_no_slot_of_the_plans() {
