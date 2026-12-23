@@ -281,10 +281,13 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
     assert_eq!(written(), 0, "the first row lies with the other tables'");
     #[cfg(not(all(feature = "host-pages", not(wz_on_use))))]
     assert!(written() > 0, "the declaration's row lies there");
-    for key in ["demo/b", "demo/c", "demo/d", "demo/e"] {
-        declare(key);
-    }
-    assert!(written() > 0, "the later rows lie there");
+    // The run holds the first rows of every kind the subscribers' table keeps, so how many of one
+    // kind fill it is the build's.
+    let past_the_run = (1..wz_session_core::caps::MAX_SUBSCRIPTIONS).any(|n| {
+        declare(&alloc::format!("demo/{n}"));
+        written() > 0
+    });
+    assert!(past_the_run, "the later rows lie there");
 }
 
 /// The rows a session reports of its memory are the parts of the block its open took: they add up to
