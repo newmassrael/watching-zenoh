@@ -4478,6 +4478,17 @@ impl Sim {
         beside_the_next_withheld_room(beside);
     }
 
+    /// Run `f` with this thread's world held still: a wait `f` makes turns no session and no
+    /// stand-in, and one for withheld room still spends its bound. For a search whose other
+    /// sessions step on threads of their own.
+    #[cfg(all(feature = "router", feature = "threads", feature = "model"))]
+    pub(super) fn held_still<R>(&self, f: impl FnOnce() -> R) -> R {
+        let was_turning = WORLD.with(|world| world.turning.replace(true));
+        let made = f();
+        WORLD.with(|world| world.turning.set(was_turning));
+        made
+    }
+
     /// This world's network, for a thread a test starts beside a wait to reach it
     /// (`WorldOnThread`).
     #[cfg(all(

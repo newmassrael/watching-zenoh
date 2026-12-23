@@ -5887,83 +5887,126 @@ mod steps_inside_a_call {
 /// threads within the search's bound.
 #[cfg(all(feature = "threads", feature = "model"))]
 mod searches {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
-    use wz_host_sync::model::scope;
+    use wz_host_sync::spawn_fn;
     use wz_session_core::locality::Locality;
 
-    use super::super::sim::{every_schedule, IpEngine};
+    use super::super::sim::{every_schedule, Sim};
     use super::{client, hearing, host, hub, put_blocking, KEY, KEY_BACK};
 
+    /// The hub's close beside a step of B and a read of the hub, each on a thread of its own.
+    ///
+    /// The search opens where the close first waits: its link to C has no room, and the close
+    /// drains it under the hub's lock. All before that has one order, since the two other threads
+    /// start inside that wait (`Sim::beside_withheld_room`), and the world is held still, so no
+    /// session is stepped on the close's own thread. B's step hears a put whose callback sends on
+    /// the hub's face to C, taking that face's send place, and counts in `sent` the sends made
+    /// before the close returned; the hub's read has a put of B's to route to C.
+    ///
+    /// With `crossed`, a wait each way is planted: the close waits for C's send place under the
+    /// hub's lock, its marks set aside so that no rank check ends the run first, and B's callback
+    /// waits for the hub's lock under that place.
+    fn close_beside_a_step_and_a_read(sim: &Sim, sent: &'static AtomicUsize, crossed: bool) {
+        static CLOSING: AtomicUsize = AtomicUsize::new(0);
+        CLOSING.store(0, Ordering::Relaxed);
+        let (hub, hub_at) = hub(sim);
+        let b = client(sim, 3, 0xb2, &hub_at);
+        let c = client(sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let _at_c = hearing(&c, KEY_BACK);
+        let c_zid = wz_capi_port::SessionApi::zid(&*c);
+        let into = hub.holder().clone();
+        b.declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_| {
+                    let tried = into.router_try_send_to_peer(&c_zid[..], KEY, b"leg", true);
+                    if tried.is_some() {
+                        sent.fetch_add(CLOSING.load(Ordering::Relaxed), Ordering::Relaxed);
+                    }
+                    #[cfg(debug_assertions)]
+                    if crossed {
+                        let _ = into.with_place_of_peer(&c_zid[..], || into.under_the_lock(|| ()));
+                    }
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        let hub_addr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        sim.withhold_room(
+            sim.dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub"),
+        );
+        put_blocking(&hub, KEY, b"to-b");
+        put_blocking(&b, KEY_BACK, b"to-c");
+        let started = Rc::new(RefCell::new(Vec::new()));
+        let threads = Rc::clone(&started);
+        let (stepped, read) = (b.holder().clone(), hub.holder().clone());
+        #[cfg(debug_assertions)]
+        let closed = hub.holder().clone();
+        sim.beside_withheld_room(move || {
+            CLOSING.store(1, Ordering::Relaxed);
+            for session in [stepped, read] {
+                let step = spawn_fn(move || {
+                    let _ = SessionDrive::step_once(&*session, 0);
+                });
+                threads
+                    .borrow_mut()
+                    .push(step.expect("the run starts a thread"));
+            }
+            #[cfg(debug_assertions)]
+            if crossed {
+                wz_runtime_coop::sync::RankHeld::on_another_thread(|| {
+                    let _ = closed.with_place_of_peer(&c_zid[..], || ());
+                });
+            }
+        });
+        sim.held_still(|| SessionDrive::close(&*hub));
+        CLOSING.store(0, Ordering::Relaxed);
+        let started = started.take();
+        assert_eq!(started.len(), 2, "CONTROL: the close waited for C's room");
+        for thread in started {
+            thread.join();
+        }
+        assert_eq!(hub.links_held(), 0, "the links went with the close");
+    }
+
     /// The hub's close ends whatever a step of another session and a read of the hub do beside it,
-    /// each on a thread of its own: the close holds the hub's lock while it waits for its link to
-    /// C, which has no room, to drain; B's step hears a put whose callback sends on the hub's face
-    /// to C, waiting for that face's send place, and answers the hub's Close on its own link; and
-    /// the hub's read routes a put of B's to C. No schedule has the three wait on each other, and
-    /// the close leaves no link held. That B's callback sent on the hub's face in some schedule is
-    /// the control. Turned red by a drain that waits, under the hub's lock, for a send place
-    /// another thread holds (`FaceLinks::drain_closes`), or by a send that waits for the hub's lock
-    /// under a place the close waits for.
+    /// from its first wait on: no schedule has the three wait on each other, and the close leaves
+    /// no link held. That B's callback sent on the hub's face before the close returned, in some
+    /// schedule, is the control. Turned red by a drain that waits for a send place another thread
+    /// holds (`FaceLinks::drain_closes`) where that thread waits for the hub's lock, as
+    /// `a_wait_each_way_between_the_close_and_a_step_is_found` plants it.
     #[test]
     fn a_hubs_close_ends_beside_its_own_read_and_a_step_that_sends_on_its_face() {
         static SENT: AtomicUsize = AtomicUsize::new(0);
         SENT.store(0, Ordering::Relaxed);
-        every_schedule(|sim| {
-            let (hub, hub_at) = hub(sim);
-            let b = client(sim, 3, 0xb2, &hub_at);
-            let c = client(sim, 4, 0xc3, &hub_at);
-            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
-            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
-            let _at_c = hearing(&c, KEY_BACK);
-            let c_zid = wz_capi_port::SessionApi::zid(&*c);
-            let into = hub.holder().clone();
-            b.declare_entity_on_wire(
-                KEY,
-                WireKey::literal(),
-                None,
-                ListenerAsk::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |_| {
-                        if into
-                            .router_try_send_to_peer(&c_zid[..], KEY, b"leg", true)
-                            .is_some()
-                        {
-                            SENT.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }),
-                ),
-            )
-            .expect("the session declares the subscriber");
-            sim.turns_to_rest();
-            let hub_addr = hub_at
-                .trim_start_matches("tcp/")
-                .parse()
-                .expect("the hub's endpoint names its address");
-            sim.withhold_room(
-                sim.dialled_from(host(4), hub_addr)
-                    .expect("CONTROL: C dialled the hub"),
-            );
-            put_blocking(&hub, KEY, b"to-b");
-            put_blocking(&b, KEY_BACK, b"to-c");
-            let (at_hub, at_b): (&IpEngine, &IpEngine) = (&hub, &b);
-            scope(|threads| {
-                let closing = threads.spawn(|| SessionDrive::close(at_hub));
-                let stepping = threads.spawn(|| {
-                    let _ = SessionDrive::step_once(at_b, 0);
-                });
-                let reading = threads.spawn(|| {
-                    let _ = SessionDrive::step_once(at_hub, 0);
-                });
-                closing.join();
-                stepping.join();
-                reading.join();
-            });
-            assert_eq!(at_hub.links_held(), 0, "the links went with the close");
-        });
+        every_schedule(|sim| close_beside_a_step_and_a_read(sim, &SENT, false));
         assert!(
             SENT.load(Ordering::Relaxed) > 0,
-            "CONTROL: B's step sent on the hub's face to C"
+            "CONTROL: B's step sent on the hub's face to C before the close returned"
         );
+    }
+
+    /// The same three threads with a wait planted each way between the close and B's step are found
+    /// to deadlock, so the search above reaches the schedules a cycle would show in.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "deadlock: every thread of the run sleeps")]
+    fn a_wait_each_way_between_the_close_and_a_step_is_found() {
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        every_schedule(|sim| close_beside_a_step_and_a_read(sim, &SENT, true));
     }
 }
