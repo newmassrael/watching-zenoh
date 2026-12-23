@@ -18,12 +18,12 @@
 # them.
 #
 # Carried by key and not computed by the gates: `linked`, `images` and `folds`, written by the
-# census analysis. `linked` is the function bytes each shipped image links of the item's places,
+# census analysis. `linked` is the function bytes each measured image links of the item's places,
 # read from the size ledger of main 2075c50226, cases pico-api-coop-nostd (api),
 # pico-client-coop-nostd (client) and pico-peer-coop (peer): the bodies whose symbol is an impl of
 # a place's type (its crate and name), whole, and the bytes the ledger attributes to lines inside
 # a place's definition. `images` are the images whose wz sources include a file of a place; an
-# item with none is outside the shipped images (the tokio engine, the preset crates, tools).
+# item with none is outside the measured images (the tokio engine, the preset crates, tools).
 # `folds` are the entities whose fold notes name a place's type as a holder: the fold of that
 # entity is complete when no such item is left. Rows are ordered by linked bytes, most first.
 #

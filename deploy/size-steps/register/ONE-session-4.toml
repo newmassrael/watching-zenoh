@@ -13,7 +13,7 @@ owner = "one-owner-1218"
 # time where the limits are the build's and at the open where a session states them, and those
 # tables lie first, so a constant says where each is. Two changes carry it, this one and
 # I19f46b7a40fc88e27508dd0c1c86abe6ad5699e8 before it. Measured at ef28bc42c3 against 0d886102a7,
-# less the move of steps 1 to 3. The release DLL grows: its profile of that day states its limits at
+# less the move of steps 1 to 3. The all-doors DLL grows: its profile of that day states its limits at
 # run time (`config-limits`), so each reader works the counts out there.
 deletes = ["GetTables", "EntityRows::NONE", "ArenaRegion::tables", "OpenRegion::tables", "ArenaPlan::tables", "SessionRows::kind_rows", "ShapeRegion::runtime_bytes", "OpenFrom::runtime_bytes"]
 measured = ["nostd=-272", "pdef=-1696", "api=-1424", "ship=+508"]

@@ -102,7 +102,7 @@ const SLOT_BYTES: usize = Slots::slot_bytes();
 /// knows has no other way out of a build for another architecture, and a symbol's size
 /// is a value every `nm` prints. `scripts/lib/session_slot_bytes.py` builds it, reads it
 /// and holds the committed `deploy/session_slot_bytes.json` equal to it. Off by default:
-/// the array is the slot's size again in RAM, which a shipped image must not spend.
+/// the array is the slot's size again in RAM, which an image without the probe must not spend.
 #[cfg(feature = "slot-bytes-probe")]
 #[unsafe(no_mangle)]
 #[used]
