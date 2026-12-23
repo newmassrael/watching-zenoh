@@ -1,18 +1,30 @@
-title = "a pico entity's facts and defaults as plain values, a pool's drop by its row type"
+title = "a pico entity's facts as plain values, a pool's drop handed beside its shape"
 design = "docs/size/steps/reloc-free.md"
 section = "3.5"
-status = "not-started"
+status = "branch"
+branch = "rl5-1223"
+change = "I3727e5019c93c5b172978962502036b7aba251b7"
 families = ["payload", "rest"]
 cases = ["*"]
-owner = "za-reds"
-# Step of RL. Read on the MT twin x86_64 library of 65db704116 by symbol: wz_capi_pico's 24
-# *_DEFAULTS (40 B each, 960) and 22 entity descriptors (24 B each, 528), each a record that
-# holds an address; row_pool's drop_value and drop_as held by address (48). Each record becomes
-# an index into one table of plain values, the order function a match, and a pool generic over
-# its row drops it by its type.
-estimate = [1400, 1600]
+owner = "rl8-3-1223"
+# Read on the shared library of main f296cfbac0f: 18 door records of 24 B and 6 row shapes of
+# 32 B, 624 B of .data.rel.ro.
+# Against the count of 65db704116 (24 *_DEFAULTS 960, 22 descriptors 528, drop_value and drop_as
+# 48, 1,536 in all):
+# - gone, the descriptors: the 18 records that library still held, 432 B of the 528;
+# - gone, the drops: the whole of the 6 shapes that held them, 192 B where 48 counts the functions;
+# - left, the *_DEFAULTS: they stay statics of the source, and are in no table of the library read,
+#   whose one writer takes a row's fields by value there, so nothing of the 960 is claimed here.
+# Measured at 2d92d52f247 against the merge base 36bbdf6af4, RAM +0 in every image, with RL-8b and
+# RL-9b, which lie under it: the three steps together, not this one alone.
+# Instructions, read at 2420b5cb13e with every step of the branch: eight declarations -124 and
+# -104, one publisher or subscriber declared +23. An open declares through the door's row too:
+# subscriber_on +38, declare_row +42 and memcpy +89 of it are owed before the replacement ends.
+measured = ["nostd=-338", "pdef=-190", "api=-1054", "ship=-1152"]
+estimate = [0, 624]
 deletes = [
-    "every *_DEFAULTS and *_FACTS record of wz_capi_pico that holds an address",
-    "row_pool::drop_value and drop_as held by address",
+    "door::AskOf, the functions a door's facts held",
+    "the reference of Declare::Entity and the function of Declare::Written",
+    "row_pool::RowShape's drop and drop_item",
 ]
 after = ["RL-1"]

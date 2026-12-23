@@ -1,17 +1,17 @@
-title = "a match in one body and a key's bytes by a mask: the jump tables"
+title = "a door's twin entered by its inner function"
 design = "docs/size/steps/reloc-free.md"
-section = "7.11"
-status = "not-started"
+section = "3.6.3"
+status = "branch"
+branch = "rl8c-1224"
+change = "I53f63c5dfcef7de8e1d3da090a557c88cbf55ee4"
 families = ["rest"]
 cases = ["*"]
-owner = "one-owner"
-# Read on the package library at 28cedd4587: the copies of a match's table past the first, about
-# 1,000 B, and the four tables of a key's bytes, 464 B. RAM: none moves.
-estimate = [1300, 1464]
+owner = "rl8-3-1223"
+# Read on the shared library at 12b609b2c825: seven cells of .got, no byte of .data.rel.ro.
+# Measured at 2420b5cb13e: .got -56 B.
+estimate = [0, 56]
 deletes = [
-    "the copies of SendWireError's match to PublishError and of leg_outcome's past the first",
-    "leg_outcome's second reading of the wire error, through PublishError",
-    "the copies of TlsError::of, ChainAdmission::named, SendDeclareError::from and slots_of",
-    "the tables of judge, Pass::byte and validate_keyexpr over a key's bytes",
+    "the call of zext_declare_keyexpr, zext_declare_subscriber, zext_declare_queryable, zext_declare_querier, zext_liveliness_declare_token and zext_liveliness_declare_subscriber by their upstream twins",
+    "the call of z_publisher_declare_matching_listener by its background door",
 ]
-after = ["RL-10"]
+after = ["RL-5"]

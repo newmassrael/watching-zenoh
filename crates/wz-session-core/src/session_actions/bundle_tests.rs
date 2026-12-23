@@ -6087,11 +6087,6 @@ mod chain_cut_without_a_stop_fragment {
                 walked
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -9359,10 +9354,6 @@ mod link_stamps {
                 true
             }
 
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -9412,10 +9403,6 @@ mod link_stamps {
                     step.call();
                 }
                 !self.held
-            }
-
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -11009,27 +10996,15 @@ mod keep_alive_pace {
         (actions, link, interval)
     }
 
-    /// A clock that reads one instant, for a send the test stamps at it.
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    struct SentAt(u64);
-
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    impl crate::transport_tx::SendClock for SentAt {
-        fn now_ms(&self) -> u64 {
-            self.0
-        }
-    }
-
     /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
     #[cfg(feature = "carries-keep-alive-after-send")]
     fn send_at(
         actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
         at: u64,
     ) {
-        let clock = SentAt(at);
         let mut route = actions.route();
         if route.clock.is_some() {
-            route.clock = Some(&clock);
+            route.clock = Some(crate::transport_tx::SendClock::over(&at, |at| *at));
         }
         super::hand_frame(
             &route,
@@ -12303,11 +12278,6 @@ mod unicast_transport {
                 false
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12403,11 +12373,6 @@ mod unicast_transport {
                 !self.closed
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12500,11 +12465,6 @@ mod unicast_transport {
 
             fn leaves_request(&mut self) -> bool {
                 self.leaves
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -12629,11 +12589,6 @@ mod unicast_transport {
 
             fn hands_requests_apart(&self) -> bool {
                 self.apart
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -12811,11 +12766,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 !self.closed
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

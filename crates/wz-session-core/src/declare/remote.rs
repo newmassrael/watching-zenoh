@@ -1498,7 +1498,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let Some(resolved) = peer.resolved(
             keys,
             kind,
-            resolve_wireexpr_into(wire, peer_keyexpr_table, &mut composed),
+            resolve_wireexpr_into(wire, peer_keyexpr_table, (&mut composed).into()),
         ) else {
             self.missed(kind, peer, keys, local_matching);
             return;
@@ -1551,7 +1551,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let Some(resolved) = peer.resolved(
             keys,
             kind,
-            resolve_wireexpr_viewed(wire, peer_keyexpr_table, &mut composed),
+            resolve_wireexpr_viewed(wire, peer_keyexpr_table, (&mut composed).into()),
         ) else {
             return Told::of(self.missed(kind, peer, keys, reads.local));
         };

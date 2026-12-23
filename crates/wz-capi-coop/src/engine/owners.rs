@@ -765,6 +765,16 @@ impl Slot {
     }
 }
 
+wz_session_core::thin_fn! {
+    /// A hold of the session for the pool, `None` where the session is going.
+    pub(crate) struct HoldSession: Fn() -> Option<Reach>;
+}
+
+wz_session_core::thin_fn! {
+    /// The set of an owner made for the session, `None` where none could be made.
+    pub(crate) struct MakeSet: Fn() -> Option<Box<dyn ReadySet>>;
+}
+
 /// A session as the pool reaches it: the word it names itself by (`session`), its record of
 /// owners, which holds its seat in the pool (`owners`), what holds it for the pool while it is in
 /// the pool's list (`reach`), and what makes the set of an owner made for it (`made`).
@@ -772,8 +782,8 @@ impl Slot {
 pub(crate) struct SessionReach<'a> {
     pub(crate) session: usize,
     pub(crate) owners: &'a Owners,
-    pub(crate) reach: &'a dyn Fn() -> Option<Reach>,
-    pub(crate) made: &'a dyn Fn() -> Option<Box<dyn ReadySet>>,
+    pub(crate) reach: HoldSession<'a>,
+    pub(crate) made: MakeSet<'a>,
 }
 
 /// What the pool's lock holds, made with the pool by its first start ([`OwnerPool::lay`]).
@@ -1299,7 +1309,7 @@ impl OwnerPool {
     }
 
     /// How many owners' threads run.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn owners_now(&self) -> usize {
         self.places()
             .iter()
@@ -1309,7 +1319,13 @@ impl OwnerPool {
 
     /// How many owners hold a face of `session`.
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(test, feature = "listen", feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
     pub(crate) fn holding(&'static self, session: usize) -> usize {
         let Some(state) = self.lock() else {
             return 0;
@@ -1319,7 +1335,7 @@ impl OwnerPool {
     }
 
     /// Refuse the pool's threads from here on, or give them again.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn refuse_threads(&self, refused: bool) {
         self.refuse_threads.store(refused, Ordering::Relaxed);
     }
@@ -1433,7 +1449,7 @@ impl OwnerPool {
         }
         if !owners.seat(&state).owed {
             if !owners.seat(&state).linked {
-                let Some(reach) = reach() else {
+                let Some(reach) = reach.call() else {
                     return false;
                 };
                 link(&mut state, reach, session);
@@ -1633,11 +1649,7 @@ impl OwnerPool {
     /// (`Self::drive_owners`) the owner is marked made and handed to the driver once the caller
     /// let go of the pool's lock (`Self::start_made`): a driver may drop it at once, which gives
     /// its faces back under that lock.
-    fn spawn(
-        &'static self,
-        state: &mut State,
-        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
-    ) -> Option<usize> {
+    fn spawn(&'static self, state: &mut State, made: MakeSet<'_>) -> Option<usize> {
         #[cfg(test)]
         if self.refuse_threads.load(Ordering::Relaxed) {
             return None;
@@ -1650,7 +1662,7 @@ impl OwnerPool {
                     .is_some_and(|slot| slot.thread.is_none())
         })?;
         if self.set(member).is_none() {
-            let set = made()?;
+            let set = made.call()?;
             self.place(member)
                 .map(|place| &place.set)?
                 .store(Box::into_raw(Box::new(set)), Ordering::Release);
@@ -2283,7 +2295,7 @@ fn seat_run(
     state: &mut State,
     session: usize,
     run: usize,
-    reach: &dyn Fn() -> Option<Reach>,
+    reach: HoldSession<'_>,
     owners: &Owners,
 ) -> bool {
     let seat = owners.seat(state);
@@ -2302,7 +2314,7 @@ fn seat_run(
         return false;
     };
     if !seat.linked {
-        let Some(reach) = reach() else {
+        let Some(reach) = reach.call() else {
             return false;
         };
         link(state, reach, session);
@@ -2407,8 +2419,9 @@ mod tests {
     use wz_runtime_coop::kept::Shared;
 
     use super::{
-        Entry, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place, PooledSession, Reach,
-        RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_US,
+        Entry, HoldSession, LentSet, MakeSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place,
+        PooledSession, Reach, RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS,
+        STUCK_US,
     };
     use crate::arena::MAX_FACE_SETS;
 
@@ -2711,8 +2724,8 @@ mod tests {
             pool.open_owners(SessionReach {
                 session: self.at(),
                 owners: &self.owners,
-                reach: &|| Some(Reach::of(self.clone())),
-                made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
+                reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
+                made: MakeSet::new(&|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>)),
             })
         }
 
@@ -2721,8 +2734,8 @@ mod tests {
                 && pool.owe(SessionReach {
                     session: self.at(),
                     owners: &self.owners,
-                    reach: &|| Some(Reach::of(self.clone())),
-                    made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
+                    reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
+                    made: MakeSet::new(&|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>)),
                 })
         }
 
@@ -2736,8 +2749,10 @@ mod tests {
                     SessionReach {
                         session: self.at(),
                         owners: &self.owners,
-                        reach: &|| Some(Reach::of(self.clone())),
-                        made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
+                        reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
+                        made: MakeSet::new(&|| {
+                            Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>)
+                        }),
                     },
                     run,
                     at,
@@ -2962,8 +2977,8 @@ mod tests {
             !pool.owe(SessionReach {
                 session: seat.at(),
                 owners: &seat.owners,
-                reach: &|| Some(Reach::of(seat.clone())),
-                made: &|| None,
+                reach: HoldSession::new(&|| Some(Reach::of(seat.clone()))),
+                made: MakeSet::new(&|| None),
             }),
             "no owner, no owe"
         );
@@ -3370,7 +3385,7 @@ mod tests {
             &mut pool.lay().lock(),
             other.at(),
             RUN,
-            &reach,
+            HoldSession::new(&reach),
             &other.owners
         ));
         other.owners.give(0, 0, RUN);
@@ -3489,7 +3504,7 @@ mod tests {
             &mut pool.lay().lock(),
             other.at(),
             RUN,
-            &reach,
+            HoldSession::new(&reach),
             &other.owners
         ));
         other.owners.give(0, 0, RUN);
@@ -3935,7 +3950,7 @@ mod tests {
                 &mut state,
                 session.at(),
                 later,
-                &reach,
+                HoldSession::new(&reach),
                 &session.owners
             ));
             let place = seated(&state).next().map(|(_, seat)| seat.place(0));
@@ -3994,7 +4009,13 @@ mod tests {
         let mut state = pool.lay().lock();
         for fake in [&first, &second, &third] {
             let reach = || Some(Reach::of(fake.clone()));
-            assert!(seat_run(&mut state, fake.at(), RUN, &reach, &fake.owners));
+            assert!(seat_run(
+                &mut state,
+                fake.at(),
+                RUN,
+                HoldSession::new(&reach),
+                &fake.owners
+            ));
         }
         let numbers = |state: &super::State| -> Vec<(usize, usize)> {
             seated(state)
@@ -4017,11 +4038,17 @@ mod tests {
             &mut state,
             first.at(),
             RUN + 1,
-            &reach,
+            HoldSession::new(&reach),
             &first.owners
         ));
         assert!(
-            !seat_run(&mut state, first.at(), RUN + 2, &reach, &first.owners),
+            !seat_run(
+                &mut state,
+                first.at(),
+                RUN + 2,
+                HoldSession::new(&reach),
+                &first.owners
+            ),
             "no third run"
         );
         assert_eq!(placed(&state).count(), 4);
@@ -4045,7 +4072,7 @@ mod tests {
             &mut state,
             fourth.at(),
             RUN,
-            &reach,
+            HoldSession::new(&reach),
             &fourth.owners
         ));
         assert_eq!(
@@ -4312,8 +4339,10 @@ mod tests {
                 super::super::SessionReach {
                     session: session.at(),
                     owners: &session.owners,
-                    reach: &|| Some(super::super::Reach::of(session.clone())),
-                    made: &|| None,
+                    reach: super::super::HoldSession::new(&|| {
+                        Some(super::super::Reach::of(session.clone()))
+                    }),
+                    made: super::super::MakeSet::new(&|| None),
                 },
                 RUN,
                 at,

@@ -772,14 +772,14 @@ type LookupSockets = wz_capi_coop::scout::LookMembers<crate::coop_host::Multicas
 type LookupSockets = wz_capi_coop::scout_datagram::LookSocket<crate::coop_host::Datagram>;
 
 /// The calls of the sockets a session's lookup asks by ([`LookupSockets`]).
-pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
+pub(crate) const LOOKUP: wz_capi_coop::look_up::LookupPort =
     wz_capi_coop::look_up::LookupPort::of::<LookupSockets>();
 
 /// The place a session's lookup holds its sockets and its record in, which a region of the build
 /// has room for (`crate::session_places::engine_places`).
 #[cfg(any(wz_preset_regions, test))]
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
-    wz_capi_coop::look_up::lookup_place(&wz_capi_coop::look_up::LookupPort::of::<LookupSockets>());
+    wz_capi_coop::look_up::lookup_place_of::<LookupSockets>();
 
 /// The address and the interface a scout's `locator` names, read by the one reader of a `udp/`
 /// endpoint under the build's `endpoint-pair-rule`, as the session's links and groups are read
@@ -821,7 +821,7 @@ pub(crate) fn look_ask(
     let read = ScoutConfig::read(Some(cfg))?;
     let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     Ok(wz_capi_coop::look_up::LookAsk {
-        port: &LOOKUP,
+        port: LOOKUP,
         scout: ScoutAsk::under(
             scouted_address(&locator),
             read.what,

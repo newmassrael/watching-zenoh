@@ -388,6 +388,7 @@ impl Deliveries {
     /// not counted again.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         feature = "ticker",
         feature = "listen",

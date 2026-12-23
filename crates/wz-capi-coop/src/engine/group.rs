@@ -80,7 +80,9 @@ use {
     crate::atomic::{AtomicBool, Ordering},
     wz_runtime_coop::CoopTime,
     wz_session_core::due_word::DueLend,
-    wz_session_core::group_step::{GroupChains, GroupHost, OwnSends, StepClock, StepParts},
+    wz_session_core::group_step::{
+        ClockAsk, GroupChains, GroupHost, OwnSends, StepClock, StepParts,
+    },
     wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
     wz_session_core::multicast_stats::MulticastStatsRecorder,
@@ -229,12 +231,12 @@ pub(super) struct GroupSlot<
     /// The send place of the group's row in the face table, which the open names as it makes the
     /// group's face (`Session::make_groups`): what a step's own sends are tried through
     /// (`RowSends`), and a member's answer is written under, the place waited for
-    /// (`GroupNotes::hold_row`). `None` before the open made that face. Held as
-    /// the trait's object: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
+    /// (`GroupNotes::hold_row`). `None` before the open made that face. Held as a thin
+    /// callback: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
     /// and a row of groups is of the stack's sink, clock and group transport alone (`K`, `C`,
     /// `G`), from which `L` is not found (`K` and `G` are its associated types), so the
     /// row's type cannot be named here without every type of this module taking `L`.
-    row_place: Cell<Option<RowPlaceRef<K, C>>>,
+    row_place: Cell<Option<GroupRowPlace<'static, K, C>>>,
     /// The group as the open was handed it, its endpoint read once into what each join is opened
     /// from ([`JoinsToRead::read_into`]): the session's one copy of the group, its endpoint's text as written
     /// in the plan, which a member's row is reported by too (`GroupEndpoints`), or why the
@@ -336,9 +338,6 @@ pub(super) const fn group_row(at: usize) -> Option<usize> {
     at.checked_sub(FIRST_GROUP_PLACE)
 }
 
-/// A handle on the send place of a group's row in the face table (`GroupSlot::row_place`).
-type RowPlaceRef<K, C> = core::ptr::NonNull<dyn GroupRowPlace<K, C>>;
-
 /// A handle on a group's row of the session's table of groups ([`GroupSlot`]), which the row's
 /// joins, the read slot that steps the group and the group's session task hold: the row lies where
 /// the open made it until the session's state goes, after every holder of a handle.
@@ -414,21 +413,15 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
     }
 
     /// The send place of the group's row in the face table, once the open named it.
-    fn row_place(&self) -> Option<&dyn GroupRowPlace<K, C>> {
-        let place = self.slot().row_place.get()?;
-        // SAFETY: the place lies in its row of the face table, which stays where it lies until the
-        // engine's drop (`DirectFace::init_at`); a send is made through it only while the engine
-        // stands, and none once its drop lets the rows go.
-        Some(unsafe { place.as_ref() })
+    fn row_place(&self) -> Option<GroupRowPlace<'_, K, C>> {
+        self.slot().row_place.get()
     }
 
     /// Name the send place of the group's row in the face table, `row`, which the group's sends
     /// are written through: once, as the open makes the group's face, under the session's lock
-    /// (`Session::make_groups`). The row stands until the engine's drop.
-    pub(super) fn seat_row(&self, row: &(dyn GroupRowPlace<K, C> + 'static)) {
-        self.slot()
-            .row_place
-            .set(Some(core::ptr::NonNull::from(row)));
+    /// (`Session::make_groups`).
+    pub(super) fn seat_row(&self, row: GroupRowPlace<'static, K, C>) {
+        self.slot().row_place.set(Some(row));
     }
 
     /// The send part of the group's row (`GroupTx`) for the join whose link's actions are
@@ -2114,7 +2107,8 @@ impl<
             return;
         };
         let mut tell = Some(tell);
-        row.try_tx(
+        row.call(
+            PlaceTake::Try,
             key,
             LendTx::new(&mut |group| {
                 if let Some(tell) = tell.take() {
@@ -3720,7 +3714,8 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains,
         };
-        let mut read = FaceRead::over(step.reads(run.params, &mut parts, stats, Some(&clock)));
+        let mut read =
+            FaceRead::over(step.reads(run.params, &mut parts, stats, Some(clock.step_clock())));
         read.walk(ReadInput::Due, now_ms, hand);
         Some(read.taken())
     }
@@ -3888,7 +3883,9 @@ impl<
     /// Lend `f` the group's send part, waiting for whatever holds its row's send place now:
     /// whether it was lent, which it is not before the group's first join was seated.
     pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
-        self.slot.row_place().is_some_and(|row| row.hold_tx(key, f))
+        self.slot
+            .row_place()
+            .is_some_and(|row| row.call(PlaceTake::Hold, key, f))
     }
 
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
@@ -4075,13 +4072,23 @@ impl<C: ClockSource + 'static> Clone for GroupClock<'_, C> {
 
 impl<C: ClockSource + 'static> Copy for GroupClock<'_, C> {}
 
-impl<C: ClockSource + 'static> StepClock for GroupClock<'_, C> {
-    fn now_us(&self) -> u64 {
+impl<C: ClockSource + 'static> GroupClock<'_, C> {
+    /// A reading of the source, in microseconds.
+    pub(super) fn now_us(&self) -> u64 {
         self.source.now_us()
     }
 
+    /// The reading `now_us` in the milliseconds of the session's epoch.
     fn ms_at(&self, now_us: u64) -> u64 {
         self.epoch.ms_at(now_us)
+    }
+
+    /// The clock as the step's reads ask it.
+    fn step_clock(&self) -> StepClock<'_> {
+        StepClock::over(self, |clock, ask| match ask {
+            ClockAsk::NowUs => clock.now_us(),
+            ClockAsk::MsAt(now_us) => clock.ms_at(now_us),
+        })
     }
 }
 
@@ -4645,17 +4652,26 @@ wz_session_core::thin_fn_mut! {
     where [K: ?Sized + DynSink, C: ClockSource];
 }
 
-/// The send place of a group's row in the face table, as the group's step and a member's answer
-/// reach it where the read steps each group's session itself: the group's send part lent by a
-/// try of the place (`RowSends`), or with the place waited for (`GroupNotes::hold_row`).
-pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource> {
-    /// Lend `f` the group's send part by a try of the row's place: whether it was lent, which it
-    /// is not while another holder has the place or the place holds no group's.
-    fn try_tx(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool;
+/// How the send place of a group's row is taken ([`GroupRowPlace`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlaceTake {
+    /// By a try of it (`RowSends`): nothing is lent while another holder has it.
+    Try,
+    /// Waiting for whatever holds it now (`GroupNotes::hold_row`).
+    Hold,
+}
 
-    /// Lend `f` the group's send part, waiting for whatever holds the row's place now: whether it
-    /// was lent, which it is not while the place holds no group's.
-    fn hold_tx(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool;
+wz_session_core::thin_fn! {
+    /// The send place of a group's row in the face table, as the group's step and a member's
+    /// answer reach it where the read steps each group's session itself (`direct::group_send_place`):
+    /// `f` lent the group's send part, and whether it was, which it is not while the place holds no
+    /// group's.
+    pub(super) struct GroupRowPlace<K, C>: Fn(
+        take: PlaceTake,
+        key: PlaceKey<'_>,
+        f: LendTx<'_, K, C>,
+    ) -> bool
+    where [K: ?Sized + DynSink, C: ClockSource];
 }
 
 /// A group as a member's Interest is answered on it (`replay::answer_member`): its row of the
@@ -5330,11 +5346,6 @@ mod place_tests {
     impl EventSink for Quiet {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -5365,10 +5376,6 @@ mod place_tests {
 
         fn takes_another(&mut self) -> bool {
             self.0.takes_another()
-        }
-
-        fn runs_on(&mut self) -> bool {
-            self.0.runs_on()
         }
 
         fn takes_units(&mut self, begun: bool) {
@@ -5613,11 +5620,6 @@ mod place_tests {
             }
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -5712,11 +5714,6 @@ mod place_tests {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
             fn takes_another(&mut self) -> bool {
-                false
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
                 false
             }
 
@@ -5832,11 +5829,6 @@ mod place_tests {
                 if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
                     self.0.borrow_mut().push("arrived");
                 }
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

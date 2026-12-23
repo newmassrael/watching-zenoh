@@ -1375,7 +1375,7 @@ fn absorb_declare_view_into(
                 &d.keyexpr.body,
                 MappingSpaces::peer_only(&aliases),
                 None::<&OwnSpace<'_, crate::bounded::Heap>>,
-                &mut composed,
+                (&mut composed).into(),
             ) {
                 Ok(Some(literal)) => alloc::string::String::from(literal),
                 Ok(None) | Err(_) => return,
@@ -1394,7 +1394,7 @@ fn absorb_declare_view_into(
                 match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &d.keyexpr.body,
                     MappingSpaces::peer_only(&aliases),
-                    &mut composed,
+                    (&mut composed).into(),
                 ) {
                     Ok(Some(literal)) => alloc::string::String::from(literal),
                     Ok(None) | Err(_) => return,
@@ -1572,10 +1572,6 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
 
     fn end_records(&mut self) {
         self.sink.end_records()
-    }
-
-    fn runs_on(&mut self) -> bool {
-        self.sink.runs_on()
     }
 
     fn takes_units(&mut self, begun: bool) {
@@ -6731,11 +6727,6 @@ mod tests {
                 if let Some(chain) = self.open.take() {
                     self.payloads.push(chain);
                 }
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

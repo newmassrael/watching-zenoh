@@ -5545,6 +5545,7 @@ pub unsafe extern "C" fn z_declare_publisher(
 ) -> ZResult {
     crate::door::declare(
         &PUBLISHER,
+        PUBLISHER_MOVES,
         zs,
         publisher.cast(),
         keyexpr,
@@ -5557,7 +5558,7 @@ pub unsafe extern "C" fn z_declare_publisher(
 pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
-    declare: crate::door::Declare::Entity(&PUBLISHER_FACTS),
+    declare: crate::door::Declare::Entity(PUBLISHER_FACTS),
     background: false,
 };
 
@@ -5565,16 +5566,18 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &publisher->_key, keyexpr),`),
 /// whose Interest ends by its id alone.
-pub(crate) static PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Publisher,
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: crate::refusal::Door::WriteFilter,
-    ask: crate::door::AskOf::Filter {
-        ask: publisher_asks,
-        encoding: field_at!(z_publisher_options_t, encoding: *mut c_void),
-    },
+    encoding_at: crate::door::encoding_place(
+        field_at!(z_publisher_options_t, encoding: *mut c_void),
+    ),
 };
+
+/// A publisher's ask, handed by its doors beside their row.
+pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filter(publisher_asks);
 
 /// What a publisher's options ask of its session: the levels it sends every write with, remote
 /// alone for one addressed to `node` (`Z_EINVAL` where its destination admits no peer), its
@@ -5583,7 +5586,7 @@ pub(crate) static PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::Entit
 ///
 /// # Safety
 /// `options` is null or valid publisher options.
-unsafe fn publisher_asks<'k>(
+pub(crate) unsafe fn publisher_asks<'k>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
     handle: &crate::session::PicoSessionHandle,
@@ -5655,6 +5658,7 @@ pub(crate) unsafe fn declare_publisher_part(
     unsafe {
         crate::door::declare_read(
             &PUBLISHER_FACTS,
+            PUBLISHER_MOVES,
             session.handle,
             keyexpr,
             None,
@@ -5767,7 +5771,7 @@ pub unsafe extern "C" fn z_declare_subscriber(
     {
         // SAFETY: the caller's; null options state no set.
         unsafe {
-            crate::link_sets::zext_declare_subscriber(
+            crate::link_sets::subscriber_on(
                 zs,
                 subscriber,
                 keyexpr,
@@ -5781,6 +5785,7 @@ pub unsafe extern "C" fn z_declare_subscriber(
     {
         crate::door::declare(
             &SUBSCRIBER,
+            SUBSCRIBER_MOVES,
             zs,
             subscriber.cast(),
             keyexpr,
@@ -5813,6 +5818,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_SUBSCRIBER,
+        SUBSCRIBER_MOVES,
         zs,
         core::ptr::null_mut(),
         keyexpr,
@@ -5825,7 +5831,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),
+    declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
     background: false,
 };
 
@@ -5833,7 +5839,7 @@ pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow 
 pub(crate) static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),
+    declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
     background: true,
 };
 
@@ -5856,7 +5862,7 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or a subscriber's options.
-unsafe fn subscriber_order(
+pub(crate) unsafe fn subscriber_order(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &crate::session::EngineHold,
@@ -5882,13 +5888,17 @@ unsafe fn subscriber_order(
 /// and not the caller's key, which the record holds as long as it can retract.
 /// Under upstream's `entity-key-declaration` it is announced on that declaration, on a session
 /// that opened at that value ([`crate::door::EntityFacts::key_rule`]).
-pub(crate) static SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Subscriber,
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
-    ask: crate::door::AskOf::Listener(subscriber_order),
+    encoding_at: None,
 };
+
+/// A subscriber's order, handed by its doors beside their rows.
+pub(crate) const SUBSCRIBER_MOVES: crate::door::Moves =
+    crate::door::Moves::Listener(subscriber_order);
 
 // A build without the queryable and the liveliness planes orders a subscriber alone: the engine
 // names no callback of another kind, so this library links neither the refusal of another kind nor

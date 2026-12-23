@@ -115,7 +115,7 @@ pub struct PublishOptions<'a> {
     /// ([`crate::link_report`]): `None` (the default, and upstream's behaviour) reports nothing.
     /// Lent for the call: options kept past it hold none.
     #[cfg(feature = "link-report")]
-    pub link_report: Option<&'a dyn crate::link_report::LinkReport>,
+    pub link_report: Option<crate::link_report::ReportRef<'a>>,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -540,8 +540,8 @@ impl<'a> PublishOptions<'a> {
 
     /// Have the engine note in `report` what became of each send of the publish, link by link.
     #[cfg(feature = "link-report")]
-    pub fn with_link_report(mut self, report: &'a dyn crate::link_report::LinkReport) -> Self {
-        self.link_report = Some(report);
+    pub fn with_link_report(mut self, report: &'a impl crate::link_report::LinkReport) -> Self {
+        self.link_report = Some(crate::link_report::ReportRef::of(report));
         self
     }
 

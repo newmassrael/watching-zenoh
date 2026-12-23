@@ -240,7 +240,7 @@ pub(super) enum HostAs {
 #[cfg(feature = "liveliness")]
 fn heard_before<Abi: EngineCallbacks>(
     app: &registry::App<Abi>,
-    faces: &dyn registry::FaceSets,
+    faces: &impl registry::FaceSets,
     id: u64,
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();

@@ -350,15 +350,15 @@ fn survey() -> ScoutWindow {
 /// end of the room, and hand what was read to `window`: whether the table kept it.
 fn read_in_place(table: &mut HelloTable<'_>, window: &mut ScoutWindow, wire: &[u8]) -> bool {
     let held = table.len();
-    let (record, bytes) = table.reading();
+    let (mut record, bytes) = table.reading();
     let room = bytes.get_mut(record.read_from()..).unwrap_or_default();
     if let Some(head) = room.get_mut(..wire.len()) {
         head.copy_from_slice(wire);
-        window.datagram(record, head);
+        window.datagram(&mut record, head);
     } else {
         let cut = room.len();
         room.copy_from_slice(&wire[..cut]);
-        window.cut(record, room);
+        window.cut(&mut record, room);
     }
     table.len() > held
 }
@@ -445,7 +445,7 @@ fn read_first(record: &mut FirstHello, arriving: &[&[u8]]) -> usize {
     window.sent(0, true);
     let mut read = 0;
     let mut table = record.table();
-    let (mark, bytes) = table.reading();
+    let (mut mark, bytes) = table.reading();
     let room = bytes.get_mut(mark.read_from()..).unwrap_or_default();
     for datagram in arriving {
         let Some(head) = room.get_mut(..datagram.len()) else {
@@ -453,7 +453,7 @@ fn read_first(record: &mut FirstHello, arriving: &[&[u8]]) -> usize {
         };
         read += 1;
         head.copy_from_slice(datagram);
-        window.datagram(mark, head);
+        window.datagram(&mut mark, head);
         if window.resolved() {
             break;
         }

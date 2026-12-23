@@ -268,7 +268,7 @@ impl QueryPeer {
             value,
             attachment,
         } = room;
-        let keyexpr = match resolve_wireexpr_into(&request.keyexpr.body, spaces, composed) {
+        let keyexpr = match resolve_wireexpr_into(&request.keyexpr.body, spaces, composed.into()) {
             Ok(keyexpr) => keyexpr,
             // Past the bounded buffer the key is still routed, composed as a string of its own.
             Err(KeyexprPastBound) => {

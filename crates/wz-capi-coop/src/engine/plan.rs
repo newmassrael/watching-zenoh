@@ -561,11 +561,11 @@ impl PlanRoom {
     }
 }
 
-/// Where the face table keeps each face's legs ([`FaceLegs`]), by its place.
-pub(super) trait LegsOf {
-    /// The legs of the face at place `at` and the generation of its link as its gate holds it
-    /// now, the bits a leg keeps ([`Leg::is_on`]), while the table has a row there.
-    fn legs_at(&self, at: usize) -> Option<(&FaceLegs, u16)>;
+wz_session_core::thin_fn! {
+    /// Where the face table keeps each face's legs ([`FaceLegs`]), by its place: the legs of the
+    /// face at place `at` and the generation of its link as its gate holds it now, the bits a leg
+    /// keeps ([`Leg::is_on`]), while the table has a row there.
+    pub(super) struct LegsOf<'a>: Fn(at: usize) -> Option<(&'a FaceLegs, u16)>;
 }
 
 /// What an operation's decision writes its legs into ([`super::replay`]'s tells): the plan of the
@@ -574,12 +574,12 @@ pub(super) struct Draft<'a> {
     plan: &'a mut Plan,
     slot: usize,
     /// The legs of each face, by its place in the face table.
-    faces: &'a dyn LegsOf,
+    faces: LegsOf<'a, 'a>,
 }
 
 impl<'a> Draft<'a> {
     /// A decision into `slot`'s plan, the faces' legs found by `faces`.
-    pub(super) fn new(slot: &'a mut PlanSlot<'_>, faces: &'a dyn LegsOf) -> Self {
+    pub(super) fn new(slot: &'a mut PlanSlot<'_>, faces: LegsOf<'a, 'a>) -> Self {
         let at = slot.at();
         Self {
             plan: slot.plan_mut(),
@@ -612,7 +612,7 @@ impl<'a> Draft<'a> {
     /// Tell the face at place `at` of the face table the entry `entry`. A place with no row tells
     /// nothing.
     pub(super) fn leg(&mut self, at: usize, entry: usize) {
-        if let Some((legs, link)) = self.faces.legs_at(at) {
+        if let Some((legs, link)) = self.faces.call(at) {
             legs.mark(self.slot, entry, link);
         }
     }
@@ -743,12 +743,6 @@ mod tests {
     /// refusal note does (`PlanRoom::take`).
     #[test]
     fn a_plans_declaration_that_fails_whole_is_its_own_decisions() {
-        struct NoFaces;
-        impl LegsOf for NoFaces {
-            fn legs_at(&self, _: usize) -> Option<(&FaceLegs, u16)> {
-                None
-            }
-        }
         let row = DeclaredRow {
             table: wz_session_core::session_tables::DeclaredTable::Subscribers,
             row: core::num::NonZeroU32::MIN,
@@ -758,7 +752,7 @@ mod tests {
             .take(OnFull::Block(Some(0)), || 0)
             .expect("CONTROL: a free slot");
         assert_eq!(slot.plan().whole(), None, "a fresh plan marks nothing");
-        Draft::new(&mut slot, &NoFaces).fails_whole(row);
+        Draft::new(&mut slot, LegsOf::over(&(), |_, _| None)).fails_whole(row);
         slot.note_refused_whole();
         assert_eq!(
             slot.plan().whole(),

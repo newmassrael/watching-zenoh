@@ -1224,7 +1224,7 @@ impl_handle_ownership7!(
 ///
 /// # Safety
 /// `callback` is a valid moved query closure; `options` null or a queryable's options.
-unsafe fn queryable_order(
+pub(crate) unsafe fn queryable_order(
     callback: *mut c_void,
     options: *const c_void,
     engine: &crate::session::EngineHold,
@@ -1274,13 +1274,17 @@ unsafe fn queryable_asks(
 /// unlike the subscriber, which announces on the caller's key. Measured: `DeclKexpr =
 /// demo/kd/qbl` then `DeclQueryable on K + "/*/x"`. A peer or router-hat session retracts the
 /// queryable naming its key (`_z_undeclare_queryable`), the announced one.
-pub(crate) static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Queryable,
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
-    ask: crate::door::AskOf::Listener(queryable_order),
+    encoding_at: None,
 };
+
+/// A queryable's order, handed by its doors beside their rows.
+pub(crate) const QUERYABLE_MOVES: crate::door::Moves =
+    crate::door::Moves::Listener(queryable_order);
 
 /// A pico queryable with no C handle around it, for a composite that answers with something other
 /// than a C closure (an advanced publisher's cache, the admin space). The session's record of the
@@ -1398,7 +1402,7 @@ pub unsafe extern "C" fn z_declare_queryable(
     {
         // SAFETY: the caller's; null options state no set.
         unsafe {
-            crate::link_sets::zext_declare_queryable(
+            crate::link_sets::queryable_on(
                 zs,
                 queryable,
                 keyexpr,
@@ -1412,6 +1416,7 @@ pub unsafe extern "C" fn z_declare_queryable(
     {
         crate::door::declare(
             &QUERYABLE,
+            QUERYABLE_MOVES,
             zs,
             queryable.cast(),
             keyexpr,
@@ -1440,6 +1445,7 @@ pub unsafe extern "C" fn z_declare_background_queryable(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_QUERYABLE,
+        QUERYABLE_MOVES,
         zs,
         core::ptr::null_mut(),
         keyexpr,
@@ -1452,7 +1458,7 @@ pub unsafe extern "C" fn z_declare_background_queryable(
 pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
-    declare: crate::door::Declare::Entity(&QUERYABLE_FACTS),
+    declare: crate::door::Declare::Entity(QUERYABLE_FACTS),
     background: false,
 };
 
@@ -1460,20 +1466,25 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 /// door's facts, its order marked a cache's, so it takes a row the session's open kept for caches
 /// while the session's share of them has one (`MAX_HISTORY_QUERYABLES`).
 #[cfg(feature = "replay-cache")]
-pub(crate) static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Queryable,
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
-    ask: crate::door::AskOf::Listener(history_queryable_order),
+    encoding_at: None,
 };
+
+/// A history cache's queryable's order, handed by its door beside its row.
+#[cfg(feature = "replay-cache")]
+pub(crate) const HISTORY_QUERYABLE_MOVES: crate::door::Moves =
+    crate::door::Moves::Listener(history_queryable_order);
 
 /// [`queryable_order`] of a history cache's queryable.
 ///
 /// # Safety
 /// [`queryable_order`]'s.
 #[cfg(feature = "replay-cache")]
-unsafe fn history_queryable_order(
+pub(crate) unsafe fn history_queryable_order(
     callback: *mut c_void,
     options: *const c_void,
     engine: &crate::session::EngineHold,
@@ -1489,7 +1500,7 @@ unsafe fn history_queryable_order(
 pub(crate) static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
-    declare: crate::door::Declare::Entity(&HISTORY_QUERYABLE_FACTS),
+    declare: crate::door::Declare::Entity(HISTORY_QUERYABLE_FACTS),
     background: false,
 };
 
@@ -1511,6 +1522,7 @@ pub(crate) unsafe fn declare_history_queryable(
 ) -> ZResult {
     crate::door::declare(
         &HISTORY_QUERYABLE,
+        HISTORY_QUERYABLE_MOVES,
         zs,
         queryable.cast(),
         keyexpr,
@@ -1524,7 +1536,7 @@ pub(crate) static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::D
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     // No handle will undeclare it: the row keeps the closure until the session's close lets it go.
-    declare: crate::door::Declare::Entity(&QUERYABLE_FACTS),
+    declare: crate::door::Declare::Entity(QUERYABLE_FACTS),
     background: true,
 };
 

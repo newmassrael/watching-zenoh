@@ -40,7 +40,7 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 | `[&str]` arrays (30) | 960 | 60 | one text and offsets (3.4) | 0 | RL-4 |
 | `switch.table` (made of a `match` that answers a `&str`) | 656 | 82 | one text and offsets (3.4) | 0 | RL-4 |
 | scout port's call table | 96 | 7 | the port's calls by name (3.3) | 0 | RL-3 |
-| pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | an index into one table of plain values; the order function a match (3.5) | 0 | RL-5 |
+| pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | a row of plain values; the order function a match (3.5) | 0 | RL-5 |
 | codec `*_EXTENSIONS_ADMIT` (10 x 64 B, generated) | 640 | 20 | asked of the code generator (3.7) | 0 | RL-7 |
 | small fn-pointer structs, slice tables | 400 | ~30 | read with the step that owns each | 0 | RL-2, RL-5 |
 | panic `Location`s | 72 | 3 | kept: the compiler's | 72 | - |
@@ -168,6 +168,24 @@ the signature points to, `-` where the image has none.
   `end_answer`'s, `meet`'s and `vacant_slot`'s, `LocalMatch`'s every `&dyn Fn(&Criterion) -> bool`,
   `CloseDrain::sleep_us`'s), and `ffi::CallbackBody`, a second type of `thin_call::Step`'s signature.
 
+#### 3.2.3 The closures left (RL-9b, RL-9c)
+
+Read on the shared library of main `8a91d32cad`: 7 closure tables, 296 B of `.data.rel.ro`. Each
+becomes a thin callback by the rule of 3.2.2, its signature moved in every crate at once.
+
+| closure | B | thin type | step |
+|---|---:|---|---|
+| `Peers::declares_at` | 40 | `OnFace` | RL-9b |
+| `Dispatch::lend_push` | 40 | `OnFace`, `OnRetracting` | RL-9b |
+| `Dispatch::step_link_answer` | 40 | `OnLinkInterest`, `OnOwedInterest` | RL-9b |
+| `Session::reached` (2) | 48 + 48 | `HoldSession`, `MakeSet` | RL-9c |
+| `direct::refuse_with_reason` | 40 | `OnUnit` | RL-9c |
+| `StreamFlow::receive_lent` | 40 | `OnDatagram` | RL-9c |
+
+`receive_lent` is on the path of a message received over a socket that lends (lwIP's, a `dtls/`
+link's): the call stays one call by address, which was read out of the closure's table and is now
+handed. The other three are passed at a session's start, at its owners' and at a refused link.
+
 ### 3.3 The socket a place holds, matched (RL-3)
 
 `erased_socket`'s table is made only where a place holds two or more types of one flow
@@ -217,8 +235,18 @@ match hands, never laid. The scout port's call table is step 2.
 
 #### 3.3.2 The scout port, by its type (RL-3, step 2)
 
-The scout port's call table (96 B on the shared library), one implementor per build, called by its
-type as 3.3 states.
+The scout port's call table held seven call addresses and two layouts (96 B on the shared library).
+The ABI names the sockets' type, and the engine holds the look, so a call by the type would put a
+parameter on every session. A port is instead the one function of its type (`LookupPort`), handed by
+value, an address the code makes. The call it is asked (`PortCall`) is matched inside it, each arm the
+type's own method. The layout of a look's place is one of the calls,
+and a constant for a build's regions (`lookup_place_of`).
+
+What a look keeps lies first in its place and the sockets after it, at an offset that is the same for
+every type: a session with a look reads its deadline each turn, and asks the sockets nothing for it.
+No message passes through the port; a scout and an open's lookup do.
+
+Deleted: `LookupPort`'s table and its forwards, `PortPlace::beside`, the port as a `static`.
 
 #### 3.3.3 A place that states its types (RL-3, step 3)
 
@@ -261,12 +289,37 @@ written one, member by member.
 Deleted: the walk's `&'static [Member]` and `&'static Member`, and every `Member` and `&str` the
 image held for it.
 
+#### 3.4.2 The names left (RL-4b)
+
+Read on the shared library of main `8a91d32cad`, 272 B of `.data.rel.ro` in four places.
+
+- **The runtime roles** (120 B). The table of the names `ZENOH_RUNTIME` takes is a match on the word.
+- **The locator keys** (72 B). A `NumberKey` handed whole to its one reader is passed by the address
+  of a constant. The reader takes the row's fields. A `WordKey` is read the same way, and its words
+  are one text.
+- **The path tasks** (48 B). Each kind's name is handed where the tasks of that kind are made.
+- **Two lent texts** (32 B). A `&str` constant lent to a log line is a constant holding an address:
+  one is formatted, the other copied to a local first.
+- **Deleted.** `Role::ALL`, the table `KINDS`, the readers that took a key's row by its address,
+  `WordKey::words` as a table.
+
 ### 3.5 Entity descriptors by index (RL-5)
 
-The pico doors' descriptors (`SUBSCRIBER`, `QUERYABLE`, `TOKEN`, the listeners, their `*_FACTS` and
-the option defaults) hold the address of a facts record and of an order function. The facts become
-one table of plain values indexed by the entity's kind, the order function a match on that kind,
-and the defaults' text an offset into one text (3.4).
+Read on the shared library of main `f296cfbac0f`: 18 records of the pico doors (24 B each, 432 B of
+`.data.rel.ro`) and 6 row shapes of the pools (32 B each, 192 B).
+
+- **The doors.** A door's row (`SUBSCRIBER`, `QUERYABLE`, `TOKEN`, the listeners) held the address of
+  its kind's `*_FACTS`, which held the address of the kind's order function. The row holds the facts
+  themselves, plain values, and the door hands its kind's function beside the row (`Moves`): an
+  address the code makes, in no table. A match over the kinds in the one body every door shares
+  would name every kind's function there, and a program linked with the static library, which
+  declares one kind, would keep them all.
+- **The pools.** A kind's `RowShape` held the address of its drop. The drop is `RowKind::DROP`,
+  handed by the typed table to the three operations that drop rows; the shape is plain values, and
+  still says in its layout word whether the item is dropped.
+- **The option defaults** (`*_DEFAULTS`) are in no table of that library: their one writer takes a
+  row's fields by value there. They are left as they are.
+- **Deleted.** `AskOf` with its two function fields, the reference in `Declare::Entity`, the function in `Declare::Written`, `RowShape::drop` and `row_pool::drop_item`.
 
 ### 3.6 Many-method traits (RL-8)
 
@@ -313,8 +366,9 @@ Taken, each trait deleted with its places:
 - `FaceRows`: named by a type parameter of the admin space's walk; its tests' rows are a slice, as
   no engine of theirs holds faces. As a thin callback it split the walk in two and grew the DLL.
 
-Not taken, by the rule of 3.6 (a step whose text grows past the table it removes is not taken),
-or because the table is the structure:
+Not taken by RL-8, by the rule of 3.6 (a step whose text grows past the table it removes is not
+taken), or because the table is the structure. The form of 3.6.2 needs neither a copy of the caller
+nor the implementor's type, so each is read again there:
 
 - `SendTo`: seven implementors and every closure of a link's send in one build; named by a type
   parameter, the plan's walk would be copied for each.
@@ -324,6 +378,67 @@ or because the table is the structure:
 - `StepClock`: a step that reads with no clock would be a second instance of the read's walk.
 - `GroupRowPlace`: a group's slot keeps a pointer to its row of the face table without the
   links' type, which only the erased pointer can name there.
+
+#### 3.6.2 Every trait table left (RL-8b, RL-8c)
+
+Read on the shared library of main `8a91d32cad`: 26 tables of wz's own traits, 1,408 B of
+`.data.rel.ro`; `PooledSession`'s 80 B is RL-3's, so 1,328 B are here. Two forms, neither copying
+the caller once per implementor:
+
+- where the implementors are a closed set the callee can name, an enum of them, matched;
+- else a thin callee (`thin_fn!`, `thin_fn_mut!`) made over the value (`over`): the value's address
+  and one function, which matches an enum of what is asked. It is two words, as the `&dyn` it
+  replaces is, so no field grows.
+
+| trait | implementors here | B | form | step |
+|---|---|---:|---|---|
+| `InterestAnswer` | `LinkAnswer`, `MemberAnswer` | 144 | thin callee; the reach an enum | RL-8b |
+| `KeyexprOut` | `ComposeHold`, `BoundedString` | 120 | enum | RL-8b |
+| `LinkReport` | `ReportOut` | 64 | thin callee (`ReportRef`) | RL-8b |
+| `ClockSources` | `ClockRegistry` | 48 | thin callee; the standing by its own address | RL-8b |
+| `StepClock` | `GroupClock` | 40 | thin callee | RL-8b |
+| `GroupRowPlace` | `PeerRow` | 40 | thin callee | RL-8b |
+| `LegsOf` | `PumpRows` | 32 | thin callee | RL-8b |
+| `SendClock` | `CoopTime` | 32 | thin callee | RL-8b |
+| `SendTo` | `OnLease`, `Answer` (2) | 192 | thin callee | RL-8d |
+| `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
+| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8d |
+| `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
+| `ReadySet` | `EpollSet` | 72 | the receive lane's step | RL-8d |
+| `HelloRecord` | `Marks` | 56 | `Marks` named | RL-8c |
+| `Transport` (TLS) | `Below` | 40 | read in the step | RL-8d |
+| `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8d |
+| `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8d |
+| `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
+| `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
+
+RL-8b deletes the traits of its rows with their `dyn` places, `LinkReport` apart: it stays the
+interface a caller's report implements, and only its `&dyn` goes.
+
+RL-8c, what each is on the way of:
+
+- `FaceSets` is read by every Declare a peer sends and every get's leg. A build has one table of
+  faces, so naming its type (`ControlParts`, `Peers`) makes the call direct where it went through
+  the table, and copies no walk. `FaceNodes::names` is handed as a function by the one reader
+  that has nodes (`Peers::naming`).
+- `OtherSets` is asked where a matching verdict counts the other faces, of a declaration.
+- `LinkAdmission` is asked by a link's handshake and its end; `HelloRecord` by a scout and an open's
+  lookup. No message of an open session passes either.
+- Two tables beside the traits go with them: a thread's boxed body (`BoxedBody`, 64 B, at a
+  thread's start) and the `Display` of a dropped answer's log line (`Arguments`, 32 B).
+
+Deleted: every `&dyn FaceSets`, `&dyn FaceNodes`, `trait OtherSets` with `BesideSets` and
+`NoOtherSets`, `others_of`, the placed `&dyn LinkAdmission` with `as_link_admission`, every
+`&mut dyn HelloRecord`, `Box<dyn FnOnce() + Send>` of a thread's start.
+
+#### 3.6.3 A door's twin, by its inner function (RL-14)
+
+Read on the shared library at `12b609b2c825` (coordinator's reading): seven exported names are
+called from inside the library, each through its own cell of `.got` (56 B), since a call of an
+exported C name is one the linker does not turn into a direct call. Six are the declares that state a
+set of links, which their upstream twins ask for stating none; the seventh is the publisher's
+matching listener, which its background door asks for. Each body is an inner function that both
+doors enter.
 
 ### 3.7 Generated tables (RL-7)
 
