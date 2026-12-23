@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of the locks, the turn, the write-once cell and the threads of wz-host-sync no longer race the host's threads. Where the order of the threads is the subject, a test runs its scenario under the crate's own model checker, which goes through the orders and judges on the model's clock, so a test ends the same way each time. What only the host can show, that the system wakes a thread asleep on a word and that its sleeps and clocks keep their lower bounds, stays in two modules named as system tests, whose deadlines are a guard against a hang. The seven rows of the crate leave the list of tests that wait for this move. The test locks of the session core's planes are the checker's own in a build with the checker, since a search stood still on the host's mutex. No product code changes.
+'''
+changes = '''
+- wz-host-sync lib.rs, in_place.rs, once.rs, raw.rs, turn.rs: the tests of an order of threads run under model::check, in modules named models
+- wz-host-sync lib.rs host_tests and unix.rs pairs: what the host itself does, as system rows with the reason
+- wz-host-sync turn.rs: the two hand-overs whose fault is a frame that has gone stay for the interpreter alone
+- docs/deterministic-tests: the crate's seven pending rows are gone, two system rows stand, and its wall-clock lines go from 43 to 8 beside the Windows module's 2
+- scripts/lib verify_plan.py, nondefault_test_legs.toml and wz-verify's verify_plan.rs: the filters follow the tests' modules
+- wz-session-core plane_lock.rs: StdLocks holds the checker's mutex in a build with the checker, and a search that switches threads with one held is a test
+'''
+verification = '''
+- wz-host-sync on 5bbf9b2b8bd: with the checker, the filter models:: ran 20, 24, 31 and 6 tests in its four targets; the filter tests:: ran 73 in the default form and 65 in the form of one thread; 0 failed
+- wz-session-core on 257ec4e7a2f, the filter plane: 38 passed with the checker and 37 in the default form, 0 failed
+- clippy with warnings denied: wz-host-sync in its default form, with the checker and with all features on 5bbf9b2b8bd; wz-session-core in its default form and with the checker on 257ec4e7a2f; exit 0 each
+- red without the rule, each on a commit thrown away since: a let-go that does not look at its list again; a cell that lets two makers run; a last reader that wakes nobody; a release that frees a lock with a sleeper counted; a timed take that leaves its count; a wake that wakes nobody; a notification that moves no count; a thread said to have ended that has not; each failed the tests that name it
+- red without the rule, by the end of the process: a record given back by both ends of its thread, and a posted record dropped without a wait for its run
+- red without the change: with the host's mutex in the planes' test locks, the search failed as a thread that waits on what the model does not see
+- the static gates and the ported gates on 257ec4e7a2f: exit 0; verify_plan.py --selftest: exit 0
+- the inventory of the interpreter's tests was not checked here, and no image was measured, since no product code changed
+'''
+carry = '''
+The two modules left as system tests run on the host's threads, and their guard against a hang is a bound of the host's time. The wz-platform and wz-runtime-posix rows of the same list, 5 and 15, are still to move. The whole test suites of the two crates were not run on this tip, and neither was the interpreter's lane, which compiles the two hand-overs kept for it.
+'''
