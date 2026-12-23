@@ -2025,6 +2025,8 @@ mod tests {
     /// takes the engine's Router whatever it names, or a document's on that does not reach the
     /// session.
     #[test]
+    #[ignore = "judges the library in a graph of its own features, which a workspace build joins \
+                with its neighbours'; run by run-ci Layer C1ch"]
     fn a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named() {
         use wz_session_core::policy::ReassemblyRouter;
         use wz_session_core::policy_binding::PolicyValue;
@@ -2079,6 +2081,8 @@ mod tests {
     /// with nothing sent, and zenoh-c's session is zenoh's. Turned red by an engine taken with
     /// features that carry the Close whatever the library names (its defaults do).
     #[test]
+    #[ignore = "judges the library in a graph of its own features, which a workspace build joins \
+                with its neighbours'; run by run-ci Layer C1ch"]
     fn lease_expiry_closes_exactly_where_the_library_names_it() {
         assert_eq!(
             wz_session_core::close_reason::LEASE_EXPIRY_CLOSES,
