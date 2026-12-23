@@ -1,0 +1,17 @@
+title = "the C of the library calls an import as its Rust does"
+design = "docs/size/steps/reloc-free.md"
+section = "3.9"
+status = "branch"
+branch = "rl15-1224"
+change = "I49aeb4a4c8298a1678103e5cda31dd3e1dd60aa3"
+families = ["rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Coordinator's reading at 12b609b2c825: .got.plt -64, code +1,792. A choice of the package form.
+# Not measured yet: the load time under -z now, the code of the four static programs, whose archive
+# holds the same C, and the zenoh-pico reference in the same form.
+estimate = [0, 64]
+deletes = [
+    "the stub and the second address of an import the C calls",
+]
+after = ["RL-15"]

@@ -440,6 +440,24 @@ set of links, which their upstream twins ask for stating none; the seventh is th
 matching listener, which its background door asks for. Each body is an inner function that both
 doors enter.
 
+#### 3.6.4 The formatter's builders and the no-op waker (RL-15)
+
+Read on a disassembly of the shared library at `5ebc` and its `.data.rel.ro` at `12b609b2c825`.
+
+- **The builders** (48 B, `PadAdapter`). One body names them, the `Debug` of an optional slice,
+  and two log lines reach it: the Close a session sends and the one it receives, which name the
+  peer by `{:02x?}` of its id's bytes. The lines name it as zenoh prints an id (`diag::PeerId`),
+  through the one writer of hexadecimal digits, so the records of the two ends name a peer alike.
+- **The no-op waker** (32 B). The let-go of a session gave its watch of the time base a waker that
+  does nothing in place of its own. The watch is stopped (`TimeBaseWatch::stop`), which its drop is.
+- **Not taken.** The four wakers left (128 B): a `RawWakerVTable` is a static by its type. Two of
+  them, of one record (`READER_VTABLE`, `INPUT_VTABLE`), can be one with a mark in the pointer; that
+  is a branch at each wake, counted in instructions before it is taken. `NO_CELLS` (24 B) and
+  `DrawsEntropy` (32 B) cost RAM to remove.
+- **zenoh-pico.** A Close it receives is logged by its error code alone
+  (`src/transport/unicast/rx.c:312`).
+- **Deleted.** The `{:02x?}` of both lines, `Waker::noop` in the engine.
+
 ### 3.7 Generated tables (RL-7)
 
 `ChainAdmit` holds a slice of the identities a chain knows and a reference to its rules; the code
@@ -648,6 +666,19 @@ process: the width's threads (two by default) stand from the first open of a poo
 close of the last, idle where no face is given, where they were made at the first face and ended a
 second after the last; each step's register row records the RSS of the listening host's test
 beside the images.
+
+### 3.9 The imports of the C in the library (RL-16)
+
+- **Read** (coordinator's reading at `12b609b2c825`): Mbed TLS and the channel's C call the host's
+  functions through stubs, each with a word of `.got.plt` beside the word of `.got` the Rust side
+  calls the same function through. Compiled with `-fno-plt` the library loses 64 B of the first and
+  gains 1,792 B of code.
+- **Form.** `crates/.cargo/capi-bind-now.toml` binds the shared library at load (`-z now`), and the C
+  follows that argument (`wz_cdylib_build::target_c_no_plt`), as it follows Control Flow Guard's. It
+  is a part of the package form (`RELEASE_FORM`), so the zenoh-pico reference is built with both.
+  x86-64 Linux alone: another linker leaves a call to the library's own function reading the table.
+- **The static library** the same command writes holds the same C, which any linker takes. A build
+  that does not name the file, an MCU image's among them, is as it was.
 
 ## 4. What does not change
 

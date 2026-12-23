@@ -1,0 +1,17 @@
+title = "the formatter's builders and the no-op waker out of the library"
+design = "docs/size/steps/reloc-free.md"
+section = "3.6.4"
+status = "branch"
+branch = "rl15-1224"
+change = "I0e768b4dbe01996a8ffe9c9eaaedbe9c6e6c6e7b"
+families = ["rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library at 12b609b2c825: PadAdapter 48 B and the no-op waker 32 B of
+# .data.rel.ro. Neither is on the way of a message: a link's Close and a session's let-go.
+estimate = [0, 80]
+deletes = [
+    "the {:02x?} of the two Close log lines",
+    "the no-op waker given to the time base's watch at a session's let-go",
+]
+after = ["RL-8c"]
