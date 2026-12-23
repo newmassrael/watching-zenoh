@@ -3687,8 +3687,8 @@ pub(crate) struct Takes {
     /// (`Session::way_of`).
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
-    /// The takes of input by the pump of the one link the read steps itself that read a unit
-    /// (`direct`).
+    /// The units of input the pumps of the links the read steps itself took (`direct`), however
+    /// many a take brought.
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
     /// The received samples a walk handed to its subscribers one row at a time (`pinned`), each
     /// counted once however many rows it reached.

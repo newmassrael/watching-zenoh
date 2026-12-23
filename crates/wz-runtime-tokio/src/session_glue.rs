@@ -1507,8 +1507,8 @@ struct PushedRx<'a, Router> {
 }
 
 impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
-        false
+    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, _sink: &mut F) -> usize {
+        0
     }
 
     fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {

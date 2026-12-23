@@ -3705,10 +3705,10 @@ impl<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceRx
     for RowRx<'_, L, C, Abi>
 {
-    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
         let peer = self.peer;
         self.rx
-            .stepped(|pump| pump.take_input_now(peer, now_ms, sink))
+            .stepped(|pump| pump.take_input_now(peer, now_ms, most, sink))
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {

@@ -1328,8 +1328,9 @@ where
         }
     }
 
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
-        self.take_run(sink)
+    // A datagram a take, bounded by the step's own reads (`Self::takes_on`).
+    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
+        usize::from(self.take_run(sink))
     }
 
     // The members are judged once a step, where its time came, and nothing is served between two
