@@ -740,6 +740,42 @@ fn a_session_closed_before_its_router_is_made_makes_none() {
     });
 }
 
+/// A node at rest is turned once for each of its router's ticks and no more: the tick finds nothing
+/// due, so it wakes the session for nothing, and the session's next wait is the next tick's. A
+/// client is up and declared a subscriber, so the node holds what a tick looks at. The CONTROL is
+/// that every period turned the session. Turned red by a tick that writes the router's tables with
+/// nothing due (`RouterInbound::tick`), which has the session look at them again at once.
+#[test]
+fn a_node_at_rest_is_turned_once_a_tick() {
+    const PERIODS: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let client = client(&sim, 3, 0xb2, &hub_at);
+        let _heard = hearing(&client, KEY);
+        sim.turns_until("the hub to hold the client's subscriber", || {
+            hub.router_holds_remote_subscriber(KEY) == Some(true)
+        });
+        let period_ms = hub.router_period_ms().expect("a node has a router");
+        // The trees the client's face made due are the next tick's.
+        sim.advance_ms(period_ms);
+        sim.turns_to_rest();
+        let turns = || {
+            hub.takes
+                .session_turns
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let mut told = Vec::new();
+        for _ in 0..PERIODS {
+            let before = turns();
+            sim.advance_ms(period_ms);
+            sim.turns_to_rest();
+            told.push(turns() - before);
+        }
+        assert_eq!(told, [1; PERIODS], "seed {seed:#x}");
+    });
+}
+
 /// A routing session refuses a get that asks for a report of its sends link by link, by name, and
 /// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
 /// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
