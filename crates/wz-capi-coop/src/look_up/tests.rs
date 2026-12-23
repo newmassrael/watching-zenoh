@@ -254,6 +254,48 @@ fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
     }
 }
 
+/// Each window of a look that asks again runs its whole period, wherever in a millisecond the step
+/// that opened it came: the Scout after the second leaves no earlier than two periods past it. The
+/// CONTROL is the read a millisecond later, which sends it. Turned red by a window begun at the
+/// clock's reading cut to its millisecond (`Scouting::asks_again`).
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_later_window_runs_its_whole_period_wherever_in_a_millisecond_it_opened() {
+    for place_us in [1, 500, 999] {
+        reset();
+        let ask = ask(7000, true);
+        let mut place = Place::FREE;
+        let mut lookup = lookup(&mut place);
+        assert!(lookup.begin(&ask, None, 0));
+        let opened_us = 1_000_000 + place_us;
+        assert_eq!(lookup.step(opened_us), LookStep::Waiting);
+        assert_eq!(sent(), 2, "the second window's Scout");
+        let ends_us = opened_us + 2_000_000;
+        assert_eq!(lookup.step(ends_us - 1), LookStep::Waiting);
+        assert_eq!(sent(), 2, "opened {place_us} us in: a microsecond short");
+        assert_eq!(lookup.step(ends_us + 1_000), LookStep::Waiting);
+        assert_eq!(sent(), 3, "CONTROL");
+    }
+}
+
+/// In the last millisecond of its budget a look sends no Scout, which would have no time to be
+/// answered in, and ends at the budget. The CONTROL is the Scouts sent before. Turned red by a
+/// window of no length opened there.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn the_last_millisecond_of_a_budget_opens_no_window() {
+    reset();
+    let ask = ask(1001, true);
+    let mut place = Place::FREE;
+    let mut lookup = lookup(&mut place);
+    assert!(lookup.begin(&ask, None, 0));
+    assert_eq!(sent(), 1, "CONTROL");
+    assert_eq!(lookup.step(1_000_500), LookStep::Waiting);
+    assert_eq!(sent(), 1, "half a millisecond is left");
+    assert_eq!(lookup.step(1_001_000), LookStep::NoneFound);
+    assert_eq!((live(), sent()), (0, 1));
+}
+
 /// What arrives in a window whose Scout could not be sent is no answer to the Scout of the next
 /// one, however many datagrams it is: a Hello names no Scout it answers, so each is read and let go
 /// before the next window opens. The CONTROL is the Hello that arrives after that Scout, which the
