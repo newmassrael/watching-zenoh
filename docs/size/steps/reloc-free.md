@@ -704,11 +704,11 @@ still move its value.
 |---|---|---:|---|
 | `Session::assemble` | `OpenInput`, its config 672 | 672 | no: that open calls `assemble_at`, which takes the input's place |
 | `Session::engine_of` | `EngineParts` | 216 (the table of `open-in-place.md`) | yes |
-| `assemble_at`, `assemble_unpublished` | `OpenKeyIds`, `OpenStorage` | 32 each (the same note) | yes, both frames |
-| `open_listener_on`, answered; `keep_listener`, taken | the stack's listener, into `PortRow` | 327, row 336 | yes, a listening session: five copies in `listen_row`'s body |
+| `assemble_at`, `assemble_unpublished` | `OpenKeyIds`, `OpenStorage` | 32 each (the same note) | yes, one frame: `assemble_at` is inlined |
+| `open_listener_on`, answered; `keep_listener`, taken | the stack's listener, into `PortRow` | 327, row 336 | yes, a listening session: five copies in `listen_row`'s body, three run |
 | the program's link row, made and put in its table (`open_row`) | the row | 344 | yes, a link of the program's transport |
 | `LinkStatements::of_node`, answered | `LinkSettings` | 176 | yes: 10 copies, 120 instructions |
-| `lend_session`, answered | `Lent` with `OpenPlaces` and `LentBeside` | not read | yes, in registers |
+| `lend_session`, answered | `Lent` with `OpenPlaces` and `LentBeside` | not read | yes; no copy of 128 B or more in its caller but the config's |
 
 So past the config, no door takes a value of its size. The largest left are the listener and the
 program's link row, each made on the stack and moved into a row that is already there, and
