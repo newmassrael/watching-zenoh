@@ -28,6 +28,15 @@ use wz_session_core::session_fsm_unicast::{
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_wire_fixtures::{craft_initsyn_wire, craft_opensyn_wire};
 
+/// An acceptor past the InitSyn: the driver that recorded what it sent, the session, its engine and
+/// the cookie its InitAck carried.
+type Accepting = (
+    Arc<LifecycleRecordingDriver>,
+    Arc<SessionLinkActions>,
+    TestEngine,
+    Vec<u8>,
+);
+
 /// An acceptor under `value` whose configured cookie is `cookie`, past the InitSyn (its InitAck
 /// sent), with the cookie that InitAck carried; `None` when the build leaves the value out.
 fn accepting_under(
@@ -44,12 +53,7 @@ fn accepting(
     value: HandshakeCookie,
     cookie: &[u8],
     stray: Option<HandshakeStrayMessage>,
-) -> Option<(
-    Arc<LifecycleRecordingDriver>,
-    Arc<SessionLinkActions>,
-    TestEngine,
-    Vec<u8>,
-)> {
+) -> Option<Accepting> {
     accepting_of(fixture_session_init_params(), value, cookie, stray)
 }
 
@@ -59,12 +63,7 @@ fn accepting_of(
     value: HandshakeCookie,
     cookie: &[u8],
     stray: Option<HandshakeStrayMessage>,
-) -> Option<(
-    Arc<LifecycleRecordingDriver>,
-    Arc<SessionLinkActions>,
-    TestEngine,
-    Vec<u8>,
-)> {
+) -> Option<Accepting> {
     params.policy.select_handshake_cookie(value).ok()?;
     if let Some(stray) = stray {
         params.policy.select_handshake_stray_message(stray).ok()?;
