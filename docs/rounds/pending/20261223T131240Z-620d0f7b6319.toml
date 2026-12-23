@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The body that reads the faces a take reaches had grown by 723 to 751 bytes in the images that hold it when the session core began to keep the set of the faces up: it walked the placed faces in three compiled loops. One walk is left. A take that reaches every face still reads the kept set and fills it by that walk once a link has changed; a take that states a set, a filter, a node or a gate judges the placed faces by the same walk, as it did before the set was kept, and gives up the kept set. This is step S4c of the replacement GET, which is not finished and is judged when it is.
+'''
+changes = '''
+- wz-capi-coop engine.rs and engine/direct.rs: faces_reached walks the placed faces by one walk, which fills the kept set or judges a reach that states something
+- wz-session-core handed.rs: the kept set of the faces up is read and kept by two calls, and no longer runs its reader itself
+- deleted: FacesUp::at, FaceWires::faces_up, FaceWires::reaches_face and the second compiled copy of the judging walk
+- wz-capi-coop engine/direct.rs: the test walk of a publish's legs is gated on face writes, so a build that listens with a send place for each face and sends no put, query or group compiles its tests; tell_input_held is built only with push, as the test that calls it is
+- docs/size/steps/dec.md: the decode of a get's answer read part by part against zenoh-pico; the row of the receive decode moves to the get lane
+- docs/size/steps/dec.md 8.2 and get.md 10.8: the steps of the cells a get loses, their instructions and their owners
+- docs/size/steps/get.md section 10.2.3 and the row of GET-S4c; the rows PC-4 and l3-W2 name the executor cell's target
+'''
+verification = '''
+- whole library tests of wz-capi-coop with all features at 101af0bce23, run by the coordinating session: 2,293 passed, 8 failed, 31 ignored; the 8 are the known heap tests (listener_heap 2, promised_put_heap 2, relisten_heap 4) and no failure is new
+- named tests: wz-session-core handed 17 passed at 59646a79142; wz-capi-coop in its wide form with the entity link rules 203 passed on the step before main was merged
+- clippy with warnings denied: exit 0 for wz-capi-coop in its default form at 59646a79142, and for wz-session-core and the wide form on the step before main was merged
+- clippy with warnings denied at 620d0f7b631: exit 0 for wz-capi-coop in the form with query alone, and in the form that listens with a send place for each face and no push
+- static gates at 620d0f7b631: exit 0, but for the listing of the entities' holders, which exits 1; this branch adds and removes no type declaration, and the listing was not compared with main's
+- size of the nostd image before main was merged: +0 against its merge base; pdef, api and ship are not measured
+- instructions of a get (8 B, tcp) at 101af0bce23 against f296cfbac0f, both with an uncommitted measuring change of the probe: asking 11,297.9 to 11,106.9, answering 9,492.9 to 9,488.8, a put unchanged; the base holds none of S4a, S4b and S2, so this is the four steps together and not this one alone
+'''
+carry = '''
+A take that states a set, a filter, a node or a gate no longer reads the kept set of the faces up and judges every placed face again. A get's largest loss against zenoh-pico is still the decode of its answer, 2,235 instructions against 1,434; most of it lies in the generated read of the extension chains, for which a request went to the code generator, and its steps are laid down: the straight read's saving was measured on a spike, the others are targets. On the answering side about 363 instructions of the decode have no step yet.
+'''
