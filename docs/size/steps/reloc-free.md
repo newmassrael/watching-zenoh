@@ -158,19 +158,19 @@ the signature points to, `-` where the image has none.
   `end_answer`'s, `meet`'s and `vacant_slot`'s, `LocalMatch`'s every `&dyn Fn(&Criterion) -> bool`,
   `CloseDrain::sleep_us`'s), and `ffi::CallbackBody`, a second type of `thin_call::Step`'s signature.
 
-#### 3.2.3 The closures left (RL-9b)
+#### 3.2.3 The closures left (RL-9b, RL-9c)
 
 Read on the shared library of main `8a91d32cad`: 7 closure tables, 296 B of `.data.rel.ro`. Each
 becomes a thin callback by the rule of 3.2.2, its signature moved in every crate at once.
 
-| closure | B |
-|---|---:|
-| `Session::reached` (2) | 48 + 48 |
-| `Peers::declares_at` | 40 |
-| `Dispatch::step_link_answer` | 40 |
-| `direct::refuse_with_reason` | 40 |
-| `Dispatch::lend_push` | 40 |
-| `StreamFlow::receive_lent` | 40 |
+| closure | B | thin type | step |
+|---|---:|---|---|
+| `Peers::declares_at` | 40 | `OnFace` | RL-9b |
+| `Dispatch::lend_push` | 40 | `OnFace`, `OnRetracting` | RL-9b |
+| `Dispatch::step_link_answer` | 40 | `OnLinkInterest`, `OnOwedInterest` | RL-9b |
+| `Session::reached` (2) | 48 + 48 | - | RL-9c |
+| `direct::refuse_with_reason` | 40 | - | RL-9c |
+| `StreamFlow::receive_lent` | 40 | - | RL-9c |
 
 ### 3.3 The socket a place holds, matched (RL-3)
 
