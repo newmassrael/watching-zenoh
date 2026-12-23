@@ -501,8 +501,8 @@ stack of a build that lays its plan out at the open.
 | ST-8d3 | the run-time bit count of a kept set | 78 B of nostd, pdef and api, 76 of ship **M** |
 | ST-8e2 | `KIND_PLACES`' look-up where nothing listens, its rows of 16 B elsewhere; `OpenBeside::NONE`'s template | `.rodata` 144 (nostd), 80 (pdef) and the code that read them **E** |
 | ST-8d4 | the assembly's copy of `OpenEndpoints` | 64 B of nostd's assembly frame, 448 to 384 **M** |
-| ST-8e3 | `link_params`' value of the parameters on the frame, and its copy in a group's join | 144 B of nostd **M**; 48 B of `place_link_session`'s frame there, 480 to 432 **M** |
-| ST-8e4 | `place_record_with_router` and the two values it took, `WireBuilt`, the second value of `LinkSettings` | not measured |
+| ST-8e3 | `link_params`' value of the parameters on the frame, and its copy in a group's join | 144 B of nostd **M** |
+| ST-8e4 | `place_record_with_router` and the two values it took, `WireBuilt`, the pump's config handed to `LinkSession::init_in`, the second value of `LinkSettings` | 290 B of nostd and, with ST-8e3, 560 of pdef **M**; `place_link_session`'s frame 480 to 176 B in nostd and 720 to 592 in pdef, with ST-8e3 **M** |
 | ST-8b6 | `OpenReading` handed from one stage to the next: one stage reads and writes the input | 300 B of nostd at most |
 | ST-8b7 | `OpenEndpoints::judge`, `JudgedTexts` and `admit`'s weighing of it: a text is judged once | 180 B of nostd at most |
 | ST-8c | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables`, `EngineParts`, `LinkParts` | next to nothing of nostd: what the count of moves took for these, 154 B, are values computed there, none copied; 1,244 of pdef and 855 of api were counted the same way and not read again |
@@ -514,10 +514,10 @@ stack of a build that lays its plan out at the open.
 
 The ceilings of ST-8c and ST-8e are the bytes of code that store a value in the frame and load it back,
 read off the machine code of 82ac9e00375 over straight runs of instructions, registers saved across a
-call among them. nostd owed 901 B before ST-8e2, 693 after it, 549 with ST-8d4 and the two
-refusals of an endpoint under it, and 405 after ST-8e3 **M**, each off the image against main then.
-Left are 480 B at most in ST-8b6 and ST-8b7 and 140 **E** in ST-8e4: 620 in all, 310 at half, which
-leaves 95 unpaid. ST-8c and the rest of ST-8e hold nothing for nostd. So nostd is read again once
+call among them. nostd owed 901 B before ST-8e2, 693 after it, 709 with ST-8d4 and the two
+refusals of an endpoint under it, 565 after ST-8e3 and 275 after ST-8e4 **M**, each step off the
+image against main under it. Left are 480 B at most in ST-8b6 and ST-8b7, 240 at half, which leaves
+35 unpaid. ST-8c and the rest of ST-8e hold nothing for nostd. So nostd is read again once
 ST-8b6 and ST-8b7 are measured, each ceiling left taken at half.
 
 ST-8b6 lands only where it is measured, in each of the four images, that the stage's own deepest chain

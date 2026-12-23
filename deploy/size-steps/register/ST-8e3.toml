@@ -14,5 +14,6 @@ owner = "stack-paths-1221"
 # against 17e7b8f5748: -144, place_link_session's frame 480 to 432 B. A group's join, which
 # inlined a body of its own, calls the one body.
 estimate = [-170, 0]
+measured = ["nostd=-144"]
 deletes = ["link_params' value of SessionInitParams on the frame"]
 after = ["ST-8d4"]

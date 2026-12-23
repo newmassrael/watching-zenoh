@@ -12,9 +12,13 @@ owner = "stack-paths-1221"
 # copied them into the row. The record is written from where its parts are made, the deadlines read
 # off the config then and not kept across the making, and one function makes the link's session. A
 # link's statement (LinkSettings, 176 B in the compared form) takes its endpoint's config in place:
-# there were two of it. Read in nostd's machine code after ST-8e3, whose two values these are the
-# last of the 316 B counted for the rest of ST-8e.
+# there were two of it. The session is made of its own parts, not of a pump's config, which was kept
+# whole on the frame for the one word of it the making reads. The other images were measured with
+# ST-8e3 under it, against main 23e56125455: pdef -560, api -512, ship -572; nostd -434 of which
+# ST-8e3 is 144. place_link_session's frame is 480 to 176 B in nostd, 720 to 592 in pdef, 720 to 576
+# in api, the two steps together.
 estimate = [-140, 0]
+measured = ["nostd=-290"]
 deletes = [
     "place_record_with_router",
     "WireBuilt and build_wire's hand-over of it",
