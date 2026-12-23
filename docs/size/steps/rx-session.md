@@ -679,6 +679,7 @@ free and is raised to 200.
 | wait | after a short read |
 |---|---|
 | `poll` (POSIX, and Zephyr's `zsock_poll`) | reads the level: answers again while anything is unread |
+| `WSAPoll` (Windows) | reads the level; a read posted ahead holds its bytes until the link takes them (`PostedRead::Done`) |
 | `epoll`, `kqueue` (an owner's set, `wz-runtime-posix/src/net/ready.rs`) | registered with no edge flag, so the level |
 | lwIP (`wz-link-lwip`) | no wait names the link: each pass steps it, and each step's read asks the stack |
 | the program's own transport | the table's mark is set by each hand-in and the ring is asked (`holds_unread`), so nothing hangs on one notice |
@@ -686,6 +687,79 @@ free and is raised to 200.
 
 No link of wz's runs over FreeRTOS+TCP. One that did, or an edge-triggered wait, would have to read until a
 read comes back empty, and says so where it makes its wait.
+
+### 2.12 The sum: what the steps leave of the cell, and what they do not reach
+
+The cell receive in the simulator, instructions a message. **Measured** is d9's count. **Estimate** is counted
+from listings or by hand, and no line of it is a result.
+
+| | 8 B | 64 B | 1,024 B | |
+|---|---:|---:|---:|---|
+| `b097d356a51`, `6d9d655b2f2` | 4,271 | 4,293 | 4,556 | measured |
+| rxs-Q, a short step (2.9) | -336 | -336 | -336 | estimate |
+| the two doors as one: a frame a step, four steps | -64 | -64 | -64 | estimate |
+| a row that rests (2.11) | 0 | 0 | 0 | one row, none rests |
+| a row's facts read once (2.11) | -60 | -60 | -60 | estimate, 0.29 of its excess |
+| what is held inside (2.11) | -48 | -48 | -48 | estimate |
+| the rows the wait found, turned alone | -40 | -40 | -40 | estimate, not written |
+| rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | estimate, another lane's |
+| rxs-R (2.10) | -29 | -29 | -132 | estimate, on top of rxs-L1 |
+| **sum, every estimate whole** | **3,504** | **3,526** | **3,686** | |
+| target | 3,669 | 3,669 | 3,678 | |
+| over (+) or under (-) | -165 | -143 | +8 | |
+| at the last measured yield, 0.36 | 3,995 | 4,017 | 4,243 | over by 326, 348, 565 |
+
+rxs-R's 80 and 180 of 2.10 counted `take_into` whole; rxs-L1 takes 53 of it first, so what is left to rxs-R is
+less. **The steps do not reach the cell**: 1,024 B is over with every estimate whole, and all three at
+the yield last measured. What follows is therefore the structure, not one more cut.
+
+**The boundaries.** Over sockets (`74400f2533e`, one receive, 3,289): 346 instructions save and restore
+registers and frames, 52 are calls and 396 move values to and from the stack, 794 together. In the
+simulator a message enters wz's bodies 91 times (64 B).
+
+| | now | after the steps above |
+|---|---:|---:|
+| bodies entered a message, simulator | 91 | about 78 |
+| of them the four steps' (door, report, seat, wait, look) | 33 | about 21 |
+| frames one inside the other, from the door to the sample's callback | 9 | 8 |
+
+The nine: `zext_session_step`, `step_reported`, `read_direct`, `pump`, `row_turn`, `walk_read`, `receive`, the unit's
+closure, `walk_lent`. Of these the door and the report become one.
+
+**Beside zenoh-pico**, the same simulator, 8 B, 3,659 (its arm's own count, `6a881c21dad`). wz's column is
+the 64 B list of `b097d356a51` grouped by hand:
+
+| what is done | wz now | after | zenoh-pico | |
+|---|---:|---:|---:|---|
+| the step: who may read, what is owed, how long nothing is due | 1,489 | 1,049 | 84, its read task's loop, once a message | **the lump** |
+| the bytes in: the program's call, the ring, the framing | about 950 | about 690 | 149 | the call and the ring are the program's transport's |
+| the row's turn: facts, dues, the hand | 537 | 443 | 108, `_z_unicast_handle_frame` | |
+| decode and delivery | about 920 | 920 | 2,346: decode 459, key 373, the rest its copies, allocations and locks | wz is under |
+
+wz loses the first three rows and wins the last. The first is the largest, and its cause is not in a body's
+lines: the program steps four times a message, three find nothing, and each short step still costs
+about 205: the door and the report 92, the seat 32, who delivers and the clock 20, and the look. zenoh-pico's
+task is entered once.
+
+**The question asked again.** A step that finds nothing needs four things: the call's guard, the links' marks
+against those kept, the flag, and the clock against the kept due. It moves nothing, so it needs no seat. Asked
+at the door, a short step is, by hand:
+
+| | instructions |
+|---|---:|
+| the guard, its frame, the report's size, the handle | 40 |
+| whether this thread may step, and is not inside a delivery | 20 |
+| the marks, the flag, the closed flag, the session's due | 20 |
+| each row's due, owed and end words | 15 |
+| the clock | 14 |
+| the report | 15 |
+| **sum** | **about 125**, of 205 |
+
+Three of them give about 240 more: 3,264, 3,286 and 3,446 with every estimate whole, under the target by 405,
+383 and 232. At a yield of 0.36 the cell is still over, so nothing is counted won before d9's count
+of rxs-Q says what the yield is. What must hold first: the kept look is read by a step that is not seated, so it
+lies in words of its own, whole or not at all, and whoever sits clears it before it moves anything. That is
+the next note (2.13), with its orders, before any code.
 
 ## 3. Axis 1: the read of the link
 
