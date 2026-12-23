@@ -109,7 +109,7 @@ excluded="wz"
 # declares: every target, or the selectors its `clippy-targets` names, read through
 # `doc_feature_sets.py --clippy` exactly as Layer C1bf reads them. A set narrowed to its library
 # (its tests name a heap or a dev-dependency form the set gives up) is clippied as a library, so the
-# library a fixed-memory profile ships is judged here and not only on hosted CI.
+# library a fixed-memory profile builds is judged here and not only on hosted CI.
 # A crate that refuses a combination of its own features and is in no tier above: `wz-capi-pico`
 # has one engine per library, so its tokio set gives up the cooperative forms and its cooperative
 # set the tokio engine; `wz-tls-mbedtls`'s two task-pool forms (`alloc`, `session-slot`) are
