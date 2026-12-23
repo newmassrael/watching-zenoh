@@ -1564,12 +1564,6 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.leaves_request()
     }
 
-    // A Request handed apart is lent through this sink too (`multicast_rx::lend_member_records`),
-    // so the gate is asked of it as of any record.
-    fn hands_requests_apart(&self) -> bool {
-        self.sink.hands_requests_apart()
-    }
-
     fn end_records(&mut self) {
         self.sink.end_records()
     }
@@ -3944,10 +3938,7 @@ mod tests {
             peer_idx,
             &batch,
             (true, 0, crate::qos::Priority::DEFAULT),
-            crate::multicast_rx::MemberLend::Records {
-                may_stop: false,
-                apart: false,
-            },
+            false,
             crate::group_hold::Held::of(&mut |event: IterationEvent<'_, '_>| {
                 let IterationEvent::InPlace(record) = event else {
                     return;

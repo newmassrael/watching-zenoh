@@ -6,7 +6,9 @@
 //! on the link, by the destination it is made with and the origin each queryable admits, and ends
 //! once the link's peer and every queryable of the session have answered; and a querier's write
 //! filter or matching listener that counts the session's own entities counts them. With the policy
-//! off, as upstream's, the session asks none of them and counts none of them.
+//! off, as upstream's, the session asks none of them and counts none of them. The tests that listen
+//! on a key are a build's with `key-matching-listener`: one without it refuses such a listener
+//! (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,9 +16,10 @@ use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
-use wz_capi_port::{
-    EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, WireKey,
-};
+use wz_capi_port::{EntityRow, QueryRow, QueryableSink, Refusal, ReplyCallback, WireKey};
+#[cfg(feature = "key-matching-listener")]
+use wz_capi_port::{FilterPlane, MatchingSink};
+#[cfg(feature = "key-matching-listener")]
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
@@ -189,6 +192,7 @@ fn with_the_policy_off_a_get_asks_no_queryable_of_the_session() {
 /// build under the policy on counts them
 /// (`a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked`). Turned red by a
 /// count read off the build rather than the session's policy.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own_queryables() {
     each_seed(|seed| {
@@ -504,6 +508,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
 /// opens no filter, which counts where the session's own get goes, and matches the listener, which
 /// counts the session's own whatever their origin, as zenoh's matching status does
 /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`).
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
     each_seed(|seed| {

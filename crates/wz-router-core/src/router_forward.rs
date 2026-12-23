@@ -17828,12 +17828,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.leaves_request()
     }
 
-    // A Request the engine hands apart is lent to this hand once the walk has returned, and
-    // routed then as the walk would have routed it.
-    fn hands_requests_apart(&self) -> bool {
-        self.host.hands_requests_apart()
-    }
-
     fn reads_on(&self) -> bool {
         self.host.reads_on()
     }
