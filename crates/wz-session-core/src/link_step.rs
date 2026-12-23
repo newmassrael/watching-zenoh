@@ -150,7 +150,8 @@ pub enum Verdict {
     Drop,
     /// The message repeats the step this side's last answer answered (an InitSyn after the
     /// acceptor's InitAck, an InitAck after the initiator's OpenSyn) and that answer is sent again,
-    /// as it went out (`ignore-and-replay`).
+    /// as it went out (`ignore-and-replay`), where the message is the one it answers, byte for
+    /// byte; the drive, which holds both, drops any other.
     Replay,
 }
 
