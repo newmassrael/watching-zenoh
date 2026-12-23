@@ -187,3 +187,12 @@ fn an_owned_format_reads_its_string_wherever_it_is_moved() {
     );
     assert!("a/${x:*".parse::<OwnedKeFormat>().is_err());
 }
+
+/// The public type has no `Drop` of its own, as upstream's has none: its field moves out of it,
+/// which the compiler refuses of a type that has one (E0509).
+#[test]
+fn an_owned_format_has_no_drop_of_its_own() {
+    let owned: OwnedKeFormat = "a/${x:*}".parse().unwrap();
+    let OwnedKeFormat { held } = owned;
+    assert_eq!(held.owner(), "a/${x:*}");
+}
