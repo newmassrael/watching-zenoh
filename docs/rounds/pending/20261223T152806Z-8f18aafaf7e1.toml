@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The time base's model tests run in a leg of their own. No leg built wz-node-time with model, threads and time-base at once, the one form in which the checker moves a time base between threads, so a merge that dropped the type's Send left them uncompilable on main and no lane saw it. 36197d46ed5 gave the Send back; this row makes the form one a lane builds.
+'''
+changes = '''
+- scripts/lib/nondefault_test_legs.toml: the leg wz-node-time:time_base::tests::interleavings:::4154410d, scope hook, tokens model, threads and time-base
+'''
+verification = '''
+- The leg's own command, wz-node-time with model,threads,time-base --lib time_base::tests::interleavings::, ran 5 passed, 0 failed, 45 filtered out, exit 0 on pc6. It ran on the commit before the leg's name was corrected; the row's tokens and filter and the crate's sources are the same.
+- nondefault_feature_legs_gate and row_table exit 0 on 8f18aafaf7e.
+- Not run: the leg through nondefault-tests-gate.sh, which is a lane.
+'''
+carry = '''
+- None.
+'''
