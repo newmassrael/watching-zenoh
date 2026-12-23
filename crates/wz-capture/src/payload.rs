@@ -1051,6 +1051,14 @@ impl RowKey {
         }
     }
 
+    /// The key of the same row, its list where `moves` says it stands now.
+    pub(crate) fn relisted(self, moves: &crate::list_moves::ListMoves) -> Self {
+        Self {
+            list: moves.list(self.list),
+            ..self
+        }
+    }
+
     /// The key of `row`, a row of the list at `list`.
     ///
     /// ⚠ IT TAKES THE LIST INDEX AND NOT A [`crate::node::ListContext`], even
@@ -2158,6 +2166,35 @@ impl PayloadFold {
 
 #[cfg(feature = "network-codecs")]
 impl crate::ordered_fold::OrderedFold for PayloadFold {
+    fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self {
+            census,
+            spaces,
+            filter: _,
+            e2e,
+            // The judge's own, handed in for the call that relists and naming
+            // the lists as they stand in it already.
+            judged: _,
+            judge_only: _,
+        } = self;
+        let PayloadCensus {
+            row_verdicts,
+            rows: _,
+            contradictions: _,
+            payloads: _,
+            unknown_ids: _,
+            descriptors: _,
+            gaps: _,
+            selection: _,
+            capture_origin_ms: _,
+        } = census;
+        row_verdicts.relist(moves);
+        spaces.relist(moves);
+        if let Some(judging) = e2e {
+            judging.relist(moves);
+        }
+    }
+
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.filter.moving_facts()
     }

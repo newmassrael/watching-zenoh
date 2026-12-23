@@ -98,6 +98,7 @@ use wz::runtime_tokio::session_open::{
     DialConfig, DialedLink, OpenError, OpenedSession, OpenedSessionParts, SessionOffer,
     DEFAULT_OPEN_TICK_MS,
 };
+use wz::runtime_tokio::ShownEndpoint;
 
 // R2099 (open-debt item 512) — the multi-bind helper's own two names, on the
 // same gate the helper carries: a build with neither binding run-mode compiles
@@ -439,11 +440,12 @@ async fn bind_all_endpoints(
         describe_phase("LISTEN", phase, schedule)
     );
     let mut bound = Vec::with_capacity(listen.len());
-    let mut skipped: Vec<&str> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     for (index, endpoint) in listen.iter().enumerate() {
+        let shown = ShownEndpoint(endpoint);
         let listener = match drive_phase(phase, schedule, |attempt| async move {
             if attempt > 1 {
-                log::info!("wz-ap-demo {run_mode}: re-binding {endpoint} (attempt {attempt})");
+                log::info!("wz-ap-demo {run_mode}: re-binding {shown} (attempt {attempt})");
             }
             bind_endpoint_with_config(endpoint, accept_cfg).await
         })
@@ -458,17 +460,17 @@ async fn bind_all_endpoints(
                 if failed.ends_startup {
                     return Err(startup_phase_gave_up(
                         "listen",
-                        format!("{endpoint}: {failed}"),
+                        format!("{shown}: {failed}"),
                     ));
                 }
                 log::warn!(
-                    "wz-ap-demo {run_mode}: LISTEN ENDPOINT {}/{} {endpoint} did not bind \
+                    "wz-ap-demo {run_mode}: LISTEN ENDPOINT {}/{} {shown} did not bind \
                      ({failed}); listen/exit_on_failure is false, so this node comes up \
                      without it",
                     index + 1,
                     listen.len(),
                 );
-                skipped.push(endpoint);
+                skipped.push(shown.to_string());
                 continue;
             }
         };
@@ -483,7 +485,7 @@ async fn bind_all_endpoints(
         // (`zenoh/src/net/runtime/orchestrator.rs:581-587`) logs
         // "Zenoh can be reached at: {locator}" once per bound locator.
         log::info!(
-            "wz-ap-demo {run_mode}: BOUND LISTEN ENDPOINT {}/{} {} (from {endpoint})",
+            "wz-ap-demo {run_mode}: BOUND LISTEN ENDPOINT {}/{} {} (from {shown})",
             index + 1,
             listen.len(),
             listener.local_addr_display()?,
@@ -495,7 +497,7 @@ async fn bind_all_endpoints(
         // other transport, so the node says so rather than refusing.
         if !listener.supports_mesh_multi_peer() {
             log::info!(
-                "wz-ap-demo {run_mode}: {endpoint} is a {} listener, which carries ONE peer \
+                "wz-ap-demo {run_mode}: {shown} is a {} listener, which carries ONE peer \
                  at a time — this node holds a single face off it and accepts the next once \
                  that peer has gone (every other transport holds N concurrently)",
                 listener.transport_name()
@@ -1467,15 +1469,16 @@ async fn dial_candidate(
     dial_cfg: &DialConfig,
     offer: SessionOffer,
 ) -> io::Result<(DialedLink, SessionOffer)> {
+    let shown = ShownEndpoint(endpoint);
     // R2944 — this candidate's own QoS metadata, read before its dial: an
     // unreadable value refuses the candidate, as upstream's establishment
     // refuses it.
     let endpoint_offer = offer_for_connect(offer, endpoint).map_err(|e| {
         let e = io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("wz-ap-demo: {endpoint}: {e:?}"),
+            format!("wz-ap-demo: {shown}: {e:?}"),
         );
-        log::warn!("wz-ap-demo: unable to connect to {endpoint}: {e}");
+        log::warn!("wz-ap-demo: unable to connect to {shown}: {e}");
         e
     })?;
     match dial_endpoint(endpoint, dial_cfg).await {
@@ -1484,13 +1487,13 @@ async fn dial_candidate(
             // name). This is the WS legs' witness that a `ws/...` --connect
             // really opened a WebSocket link, not a silent TCP fallback.
             log::info!(
-                "wz-ap-demo: connected to {endpoint} over {} transport",
+                "wz-ap-demo: connected to {shown} over {} transport",
                 dialed.transport_name()
             );
             Ok((dialed, endpoint_offer))
         }
         Err(e) => {
-            log::warn!("wz-ap-demo: unable to connect to {endpoint}: {e}");
+            log::warn!("wz-ap-demo: unable to connect to {shown}: {e}");
             Err(e)
         }
     }
@@ -2786,7 +2789,10 @@ async fn open_initiator_in_connect_phase(
         let made_in = made_in.clone();
         async move {
             if attempt > 1 {
-                log::info!("wz-ap-demo: connect attempt {attempt} to {endpoint}");
+                log::info!(
+                    "wz-ap-demo: connect attempt {attempt} to {}",
+                    ShownEndpoint(endpoint)
+                );
             }
             // The dial and the handshake are one open, held to
             // `transport/unicast/open_timeout` as upstream's `open_transport_unicast` is.
@@ -3260,7 +3266,10 @@ pub(crate) async fn run_demo(
                     let params = params.clone();
                     async move {
                         if attempt > 1 {
-                            log::info!("wz-ap-demo: connect attempt {attempt} to {endpoint}");
+                            log::info!(
+                                "wz-ap-demo: connect attempt {attempt} to {}",
+                                ShownEndpoint(endpoint)
+                            );
                         }
                         let dial_config = build_dial_config(
                             &None,

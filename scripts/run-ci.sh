@@ -13655,8 +13655,9 @@ layer_c1ch_capi_c_config_surface() {
     # as in zenoh-c's own build. So are the doors of the program's own drive (`app-transport`,
     # `config-drive`, `session-step`) and the router's lent reassembly (`reassembly-router`). So is
     # the door an advanced publisher states its link gate through
-    # (`wz_capi_c_declare_advanced_publisher_ext`), which is `advanced`'s, off by default.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router,advanced"
+    # (`wz_capi_c_declare_advanced_publisher_ext`), which is `advanced`'s, off by default. So are
+    # the doors of a transfer protocol's endpoint (`transfer-endpoint`), off by default too.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router,advanced,transfer-endpoint"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.
@@ -13732,6 +13733,16 @@ layer_c1ch_capi_c_config_surface() {
         python3 scripts/lib/capi_c_abi_pin.py \
         "$WZ_ARTIFACTS/target/debug/libwz_capi_c.so" \
         "$WZ_ARTIFACTS/target/release/libwz_capi_c.so"
+    # What the engine under the library carries is what the library names, which only a graph of the
+    # library's own features says: Layer C1's workspace build turns the engine's features on for its
+    # other members, so these two are ignored there and run here, in the crate's default. A leg
+    # each: a leg fails when its name selects no test, and one leg of both would pass on either.
+    _runci_leg engine-carries-the-router-the-library-names -- _runci_guarded_test "C1ch the Router the library names" \
+        cargo test -p wz-capi-c --lib -- --ignored --exact \
+        session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
+    _runci_leg engine-closes-as-the-library-names -- _runci_guarded_test "C1ch the lease's Close the library names" \
+        cargo test -p wz-capi-c --lib -- --ignored --exact \
+        session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
     local drop_in_forms form_name form_args
     drop_in_forms="$(python3 scripts/lib/wz_config.py --drop-in-forms c)" || drop_in_forms=""
     if [[ -z "$drop_in_forms" ]]; then
@@ -23859,6 +23870,11 @@ PY
     # subscriber alone, beside a control of one group on that port. Serial, for the group space.
     _runci_leg cooperative-groups-on-the-host-s-sockets -- _runci_guarded_test "M cooperative groups on the host's sockets" \
         cargo test -p wz-capi-coop --features group-host,group-shared-port --lib host_group:: \
+        -- --ignored --test-threads=1
+    # The same groups where a link's records are its pipeline's, as the zenoh-c preset builds the
+    # engine: a group's frames are then of the heap, of the length the session states.
+    _runci_leg cooperative-groups-on-the-host-s-sockets-pipeline -- _runci_guarded_test "M cooperative groups on the host's sockets, a link's records its pipeline's" \
+        cargo test -p wz-capi-coop --features group-host,link-pipeline --lib host_group:: \
         -- --ignored --test-threads=1
     # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
     # `group-destinations`): two links on one port each read their own group's datagram, and a
