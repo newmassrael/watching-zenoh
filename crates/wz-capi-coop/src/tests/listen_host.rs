@@ -2286,7 +2286,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     }
     let opts = remote().with_congestion_control(CongestionControl::Block);
     let expected = usize::try_from(puts).expect("a count") * 2;
-    listener.takes.live_sites.lock().unwrap().clear();
+    listener.takes.live_sites.lock().clear();
     listener.takes.track_sites.store(true, Ordering::SeqCst);
     let before = Flood::sites(&listener);
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst);
@@ -2319,7 +2319,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     let face_turns = listener.takes.face_turns.load(Ordering::SeqCst) - face_turns;
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst) - pushes;
     listener.takes.track_sites.store(false, Ordering::SeqCst);
-    let live = std::mem::take(&mut *listener.takes.live_sites.lock().unwrap())
+    let live = std::mem::take(&mut *listener.takes.live_sites.lock())
         .into_iter()
         .collect();
     let lock = listener.lock_sites();

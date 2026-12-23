@@ -895,12 +895,15 @@ impl InterfaceNames {
 
 /// Which of the row facts that MOVE after a row was judged a selector reads:
 /// the flow's word for whether its bytes are zenoh, which moves when the flow's
-/// first Init arrives. A fold kept between calls begins again when a fact it
-/// reads moved (`crate::node::SessionGrouping`'s `continues_as`).
+/// first Init arrives, and the place of its list, which moves when a flow
+/// appears in front of it. A fold kept between calls begins again when a fact
+/// it reads moved (`crate::node::SessionGrouping`'s `continues_as`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MovingFacts {
     /// A `zenoh` term.
     pub(crate) word: bool,
+    /// A `flow` term no document's numbers were read for.
+    pub(crate) place: bool,
 }
 
 /// What a record's payload is, as the `value` term reads it.
@@ -1658,6 +1661,9 @@ enum CensusFact {
     Zids,
     /// The flow's word for whether its bytes are zenoh.
     Word,
+    /// The place of a row's list among the lists, which is what a `flow` term
+    /// compares where no document's numbers were read for it.
+    Place,
 }
 
 impl Term {
@@ -1672,6 +1678,7 @@ impl Term {
         match self {
             Self::Zid { .. } | Self::Zids { .. } | Self::Session { .. } => CensusFact::Zids,
             Self::Zenoh { .. } => CensusFact::Word,
+            Self::Flow { .. } => CensusFact::Place,
             // The record's own bytes, its key through its session's
             // declarations, and its exchange: read off network messages, and a
             // list that carried one is never given a session without the fold
@@ -1707,12 +1714,15 @@ impl Term {
             // The interface a packet was read off, named before the packet.
             | Self::Iface { .. }
             | Self::IfaceIn { .. }
-            // Read against the documents' numbering, which makes another
-            // selector of it when it moves.
-            | Self::Flow { .. }
+            // Read against the documents' numbering, which makes another selector
+            // of it when what it picks moved. A reading that is the same picks
+            // the same lists though others moved: the lists it named keep their
+            // order and are among the ones it names now, so as many of them at
+            // the same places are the same ones, each where it stood.
             | Self::FlowIn(_)
-            | Self::Row { .. }
             | Self::RowIn { .. }
+            // Undecided of every row until it is read.
+            | Self::Row { .. }
             // Bound to a `zid` term before a selector judges anything.
             | Self::Node { .. } => CensusFact::Settled,
         }
@@ -2599,6 +2609,9 @@ impl Filter {
     pub(crate) fn moving_facts(&self) -> MovingFacts {
         MovingFacts {
             word: self.reads_flow_word(),
+            place: self
+                .root
+                .any_term(&|term| term.reads_of_the_census() == CensusFact::Place),
         }
     }
 

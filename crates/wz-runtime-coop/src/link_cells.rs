@@ -479,7 +479,8 @@ impl<N: CountKind> CountKind for OnLent<N> {
     }
 }
 
-/// Counted, celled and given its ports and groups as `M` is, every link's buffers its pipeline's
+/// Counted, celled and given its ports and its groups' receive buffers as `M` is, every link's
+/// buffers its pipeline's, a group's among them
 /// ([`PipelineBuffers`](crate::link_storage::PipelineBuffers)): the kind of a session whose links'
 /// batches are blocks of the heap in the shape of upstream's transmission pipeline and its receive
 /// pool, whatever `M` says of where its tables lie (`docs/design/link-buffer-supply.md` section 3).
@@ -495,7 +496,7 @@ impl<M: CountKind> CountKind for Piped<M> {
     type Buffers = crate::link_storage::PipelineBuffers<M::Flag>;
     #[cfg(feature = "udp-listen")]
     type Ports = M::Ports;
-    type Groups = M::Groups;
+    type Groups = <M::Groups as crate::group_transport::GroupSource<M::Flag>>::Piped;
 
     #[inline]
     fn read(word: &CountWord) -> usize {

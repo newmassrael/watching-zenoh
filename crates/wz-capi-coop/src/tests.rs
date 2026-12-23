@@ -197,7 +197,7 @@ pub(crate) fn tls_material_ending(
     wz_platform::tls_material::CapiTlsConfig {
         root_ca_pem: Some(ca.pem().into_bytes()),
         listen_cert_pem: Some(cert.pem().into_bytes()),
-        listen_key_pem: Some(key.serialize_pem().into_bytes()),
+        listen_key_pem: Some(key.serialize_pem().into_bytes().into()),
         verify_name_on_connect: true,
         ..wz_platform::tls_material::CapiTlsConfig::default()
     }

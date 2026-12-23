@@ -150,9 +150,19 @@ pub(crate) fn boxed_at<T>(init: impl FnOnce(NonNull<T>)) -> alloc::boxed::Box<T>
     unsafe { place.assume_init() }
 }
 
+/// The mutex of the test families: the host's, or, in a build with the model checker, the
+/// checker's own. A thread of a search that waits on a lock the checker does not see, whose holder
+/// was stopped at a switch, keeps the turn the holder needs to let the lock go: the search stands
+/// still until it is failed for the host's time it took.
+#[cfg(all(test, feature = "alloc", not(feature = "model")))]
+use std::sync::Mutex as TestMutex;
+#[cfg(all(test, feature = "alloc", feature = "model"))]
+use wz_host_sync::Mutex as TestMutex;
+
 /// The host's mutex as a family of locks, for the tests of the planes that keep their state under
-/// one. A take of a lock by the thread that holds it panics at once: the host's mutex may hang
-/// there or panic, as it likes, and a plane that takes its lock again is a deadlock a test names.
+/// one ([`TestMutex`]). A take of a lock by the thread that holds it panics at once: the host's
+/// mutex may hang there or panic, as it likes, and a plane that takes its lock again is a deadlock
+/// a test names.
 #[cfg(all(test, feature = "alloc"))]
 pub(crate) enum StdLocks {}
 
@@ -191,23 +201,23 @@ impl Drop for Held {
 
 #[cfg(all(test, feature = "alloc"))]
 impl LockFamily for StdLocks {
-    type Lock<T> = std::sync::Mutex<T>;
+    type Lock<T> = TestMutex<T>;
 
     unsafe fn init_at<T>(
-        place: NonNull<std::sync::Mutex<T>>,
+        place: NonNull<TestMutex<T>>,
         make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
     ) {
         // SAFETY: `place` is valid for writes of the lock (the caller's contract).
-        unsafe {
-            place
-                .as_ptr()
-                .write(std::sync::Mutex::new(made_value(make)))
-        }
+        unsafe { place.as_ptr().write(TestMutex::new(made_value(make))) }
     }
 
-    fn with<T, R>(lock: &std::sync::Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+    fn with<T, R>(lock: &TestMutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
         let _held = Held::take(core::ptr::from_ref(lock) as usize);
-        f(&mut lock.lock().unwrap())
+        #[cfg(not(feature = "model"))]
+        let mut value = lock.lock().unwrap();
+        #[cfg(feature = "model")]
+        let mut value = lock.lock();
+        f(&mut value)
     }
 }
 
@@ -242,6 +252,31 @@ mod tests {
             1,
             "let go of, taken again"
         );
+    }
+
+    /// A lock of the family is one a search knows: a holder stopped at a switch with the lock held
+    /// keeps the other thread asleep, and each adds its one. Turned red by the host's own mutex,
+    /// which the model does not see its thread wait on.
+    #[cfg(feature = "model")]
+    #[test]
+    fn a_search_switches_threads_with_a_lock_of_the_family_held() {
+        use wz_host_sync::model::{check, scope, switch_point};
+        check(|| {
+            // SAFETY: the box's place is valid for writes of the lock, which stays there.
+            let lock = boxed_at(|at| unsafe { StdLocks::init_at(at, |value| value.write(0u8)) });
+            let add = || {
+                StdLocks::with(&lock, |value| {
+                    let read = *value;
+                    switch_point();
+                    *value = read + 1;
+                });
+            };
+            scope(|threads| {
+                threads.spawn(add);
+                add();
+            });
+            assert_eq!(StdLocks::with(&lock, |value| *value), 2);
+        });
     }
 
     /// The word follows the queue as each holder leaves it: set by what is queued, cleared once the

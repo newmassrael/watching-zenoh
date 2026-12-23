@@ -62,6 +62,7 @@ const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "advanced",
         doors: &[
+            "wz_capi_c_declare_advanced_publisher_ext",
             "ze_advanced_publisher_cache_options_default",
             "ze_advanced_publisher_declare_background_matching_listener",
             "ze_advanced_publisher_declare_matching_listener",
@@ -333,6 +334,38 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_time_base_loan",
             "wz_capi_c_time_base_move",
             "wz_capi_c_time_base_new",
+        ],
+    },
+    Capability {
+        name: "transfer-endpoint",
+        doors: &[
+            "wz_capi_c_internal_transfer_endpoint_check",
+            "wz_capi_c_internal_transfer_endpoint_null",
+            "wz_capi_c_transfer_binding_options_default",
+            "wz_capi_c_transfer_endpoint_admit",
+            "wz_capi_c_transfer_endpoint_bind",
+            "wz_capi_c_transfer_endpoint_cancel",
+            "wz_capi_c_transfer_endpoint_cancel_received",
+            "wz_capi_c_transfer_endpoint_drive",
+            "wz_capi_c_transfer_endpoint_drop",
+            "wz_capi_c_transfer_endpoint_find_channel",
+            "wz_capi_c_transfer_endpoint_get_next_due",
+            "wz_capi_c_transfer_endpoint_give_back",
+            "wz_capi_c_transfer_endpoint_judge",
+            "wz_capi_c_transfer_endpoint_loan",
+            "wz_capi_c_transfer_endpoint_move",
+            "wz_capi_c_transfer_endpoint_new_in",
+            "wz_capi_c_transfer_endpoint_next_event",
+            "wz_capi_c_transfer_endpoint_next_put",
+            "wz_capi_c_transfer_endpoint_node_gone",
+            "wz_capi_c_transfer_endpoint_options_default",
+            "wz_capi_c_transfer_endpoint_poll",
+            "wz_capi_c_transfer_endpoint_receive",
+            "wz_capi_c_transfer_endpoint_reject",
+            "wz_capi_c_transfer_endpoint_send",
+            "wz_capi_c_transfer_endpoint_send_keyed",
+            "wz_capi_c_transfer_endpoint_settle",
+            "wz_capi_c_transfer_endpoint_storage_size",
         ],
     },
 ];
@@ -943,6 +976,12 @@ fn a_wz_capi_c_library_without_switch_doors_exports_none_of_its_doors() {
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_time_base_exports_none_of_its_doors() {
     the_default_library_exports_none_of("time-base");
+}
+
+#[test]
+#[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
+fn a_wz_capi_c_library_without_transfer_endpoint_exports_none_of_its_doors() {
+    the_default_library_exports_none_of("transfer-endpoint");
 }
 
 /// THE ON FORM, and the control of the reading above: the lane's library,

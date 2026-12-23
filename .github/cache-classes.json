@@ -126,7 +126,7 @@
       "id": "wz-verify",
       "kind": "actions-cache",
       "prefixes": ["wz-verify-"],
-      "owners": ["ci.yml:ci", "ci.yml:gate-provenance", "ci.yml:feature-gates-peel-2", "ci.yml:defaults-off"],
+      "owners": ["ci.yml:ci", "ci.yml:gate-provenance", "ci.yml:feature-gates-peel-2", "ci.yml:defaults-off", "nightly.yml:lane-digests"],
       "budget_mb": 15,
       "measured_mb": 9.3,
       "measured_on": "2026-12-09",

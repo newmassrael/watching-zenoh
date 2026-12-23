@@ -241,13 +241,19 @@
 # The crate's whole test run with the doors and behaviours zenoh-c's own default build has off and
 # a build of this library names (the advanced plane and its periodic gets at declaration, the
 # config verdict, the end-to-end sender and the group): the default build runs zenoh-c's own form,
-# and this leg the form with all of them.
+# and this leg the form with all of them. With the program's transport, clock, drive and step the
+# simulated world is built on its own time (`sim_world`), and the tests of a session's own
+# subscribers with it (`advanced_plane`, `publisher::engine_tests`).
 "wz-capi-c:*:262a6fb0" = "wz-capi-c|hook||"
 "wz-capi-c:*:262a6fb0 advanced" = ""
 "wz-capi-c:*:262a6fb0 advanced-periodic-at-declare" = ""
+"wz-capi-c:*:262a6fb0 app-transport" = ""
+"wz-capi-c:*:262a6fb0 config-drive" = ""
 "wz-capi-c:*:262a6fb0 config-verdict" = ""
 "wz-capi-c:*:262a6fb0 e2e-sender" = ""
 "wz-capi-c:*:262a6fb0 group" = ""
+"wz-capi-c:*:262a6fb0 session-step" = ""
+"wz-capi-c:*:262a6fb0 time-base" = ""
 
 # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
 # a build made as the reference is compiles none of.
@@ -1403,6 +1409,12 @@
 "wz-capi-coop:host_group:::14795f1d group-host" = ""
 "wz-capi-coop:host_group:::14795f1d std" = ""
 
+# The same module where a link's records are its pipeline's (`link-pipeline`), as the zenoh-c
+# preset builds the engine: a group's link frames in lanes of the heap, sized by the session.
+"wz-capi-coop:host_group:::23eb779a" = "wz-capi-coop|hook|host_group::|"
+"wz-capi-coop:host_group:::23eb779a group-host" = ""
+"wz-capi-coop:host_group:::23eb779a link-pipeline" = ""
+
 # The same module with the `reth/` groups beside them (`raweth`, which re-exports the
 # joiner the pico ABI wraps the host's groups in): a `reth/` group is opened on a raw packet
 # socket and a `udp/` group still on the host's UDP sockets. The interface named is one no
@@ -1798,6 +1810,12 @@
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 multicast-declarations" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 query" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 queryable" = ""
+
+# What such a session is lent where its groups' rings are the pipelines' of their links: the plan
+# lays none and states their frames' length.
+"wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a" = "wz-capi-coop|hook|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each|"
+"wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a group-host" = ""
+"wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a link-pipeline" = ""
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508" = "wz-capi-coop|hook|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each|"
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 app-transport" = ""
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 group" = ""
@@ -4935,6 +4953,11 @@
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 session-step" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 time-base" = ""
 
+# The handle word of the doors' owned values (`e2e::handle_word::`), in the build that makes one
+# in its place: the transfer endpoint's.
+"wz-capi-pico:e2e::handle_word:::6b804ccc" = "wz-capi-pico|hook|e2e::handle_word::|"
+"wz-capi-pico:e2e::handle_word:::6b804ccc transfer-endpoint" = ""
+
 # The end-to-end receiver's door (`e2e-receiver`).
 "wz-capi-pico:e2e_receiver::tests:::0a0584b7" = "wz-capi-pico|hook|e2e_receiver::tests::|"
 "wz-capi-pico:e2e_receiver::tests:::0a0584b7 e2e-receiver" = ""
@@ -6170,35 +6193,22 @@
 "wz-capi-pico:transfer_endpoint:::6b804ccc" = "wz-capi-pico|hook|transfer_endpoint::|"
 "wz-capi-pico:transfer_endpoint:::6b804ccc transfer-endpoint" = ""
 
-# A transfer endpoint bound to a session (`transfer_endpoint::binding::`): two endpoints moving a
-# message over sessions of the simulated world reached by its C surface, a transport closed at
-# either end, and every refusal of the binding; the binding is built only with the publication
-# options, the link peer and the link events, and its tests need the world's open and turns.
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding::|"
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 app-transport" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-drive" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-limits" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-policy" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 connectivity" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 link-peer" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 publication-options" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 session-step" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 time-base" = ""
-"wz-capi-pico:transfer_endpoint::binding:::e7e87092 transfer-endpoint" = ""
-
-# Bound transfer endpoints over sessions of the simulated world (`transfer-endpoint` with the
-# publication options, the link's peer and connectivity its binding needs).
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding::tests::|"
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 app-transport" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 config-drive" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 config-limits" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 config-policy" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 connectivity" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 link-peer" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 publication-options" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 session-step" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 time-base" = ""
-"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 transfer-endpoint" = ""
+# A transfer endpoint bound to a session (`transfer_endpoint::binding::` and its doors' tests,
+# `transfer_endpoint::binding_tests::`): two endpoints moving a message over sessions of the
+# simulated world reached by its C surface, a transport closed at either end, and every refusal of
+# the binding; the binding is built only with the publication options, the link peer and the link
+# events, and its tests need the world's open and turns.
+"wz-capi-pico:transfer_endpoint::binding:e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding|"
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 publication-options" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding:e7e87092 transfer-endpoint" = ""
 
 # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
 # once with the program's time base, where the silence test runs, and once without, where any
@@ -6418,7 +6428,7 @@
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
 # gives way among them
 # (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
-# `std-thread`), its guard that fails a run whose thread waits outside the model
+# `std-thread`), each module's own of what its words read (`src/**::models`), its guard that fails a run whose thread waits outside the model
 # (`tests/model_outside.rs`), and its memory-order model of the crate's atomics, held by the litmus
 # tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
@@ -6527,6 +6537,14 @@
 "wz-node-time:time_base:::05b7a956" = "wz-node-time|hook|time_base::|"
 "wz-node-time:time_base:::05b7a956 threads" = ""
 "wz-node-time:time_base:::05b7a956 time-base" = ""
+
+# The time base's readings beside a retirement and a drop beside a wake
+# (`time_base::tests::interleavings`), under the model checker's every schedule
+# (`wz-host-sync`'s `model`): the form in which the checker moves a time base between threads.
+"wz-node-time:time_base::tests::interleavings:::4154410d" = "wz-node-time|hook|time_base::tests::interleavings::|"
+"wz-node-time:time_base::tests::interleavings:::4154410d model" = ""
+"wz-node-time:time_base::tests::interleavings:::4154410d threads" = ""
+"wz-node-time:time_base::tests::interleavings:::4154410d time-base" = ""
 
 # The configuration reader's crate at every feature it has: the reader's tests that a capability
 # gates (the access-control compile, the interceptor and QoS sections, the link keys, the
