@@ -100,10 +100,10 @@ fn the_peers_of_a_region_reach_each_other_and_none_of_another() {
     }
 }
 
-/// A client that keeps a south apart hands on a publication of the router it dials to the peer it
-/// placed in that south, whose subscriber the peer told it unasked: a gateway asks the nodes south
-/// of it for nothing. The peer is the session alone and no node, its listener being one that may be
-/// bound later. Turned red by a peer that tells every client only what it asked for
+/// A client that keeps a south apart hands on a publication of the router it dials to the peer that
+/// dials it from that south, whose subscriber the peer told it unasked: a gateway asks the nodes
+/// south of it for nothing. The peer listens nowhere, so it is the session alone and no node. The
+/// CONTROL is the gateway's two links, without which no publication crosses it. Turned red by a peer that tells every client only what it asked for
 /// (`SessionLinkActions::holds_client_south` reading the role alone).
 #[test]
 fn a_peer_south_of_a_client_gateway_tells_it_its_subscriber_unasked() {
@@ -116,23 +116,28 @@ fn a_peer_south_of_a_client_gateway_tells_it_its_subscriber_unasked() {
         ),
         "the router",
     );
+    let gateway = world.opened(
+        &format!(
+            r#"{{ mode: "client", listen: {{ endpoints: [{}] }}, connect: {{ endpoints: [{}] }},
+                 gateway: {{ south: [{{ filters: [{{ modes: ["peer"] }}] }}] }} }}"#,
+            at(1),
+            at(0)
+        ),
+        "the gateway",
+    );
     let peer = world.opened(
         &format!(
-            r#"{{ mode: "peer", listen: {{ endpoints: [{}], exit_on_failure: false }} }}"#,
+            r#"{{ mode: "peer", listen: {{ endpoints: [] }}, connect: {{ endpoints: [{}] }} }}"#,
             at(1)
         ),
         "the peer",
     );
-    let _gateway = world.opened(
-        &format!(
-            r#"{{ mode: "client", connect: {{ endpoints: [{}, {}] }},
-                 gateway: {{ south: [{{ filters: [{{ modes: ["peer"] }}] }}] }} }}"#,
-            at(0),
-            at(1)
-        ),
-        "the gateway",
-    );
     world.turns_to_rest();
+    assert_eq!(
+        reached_by(&gateway),
+        zids_of([&router, &peer]),
+        "CONTROL: the gateway holds the router north and the peer south"
+    );
     let (told, data) = heard();
     let _subscriber = peer
         .declare_subscriber("gateway/data")
