@@ -1,9 +1,9 @@
 # One session, several unicast listeners (pico C ABI)
 
-Status: design, 2026-12-19, before any code. Base: origin/main b1847f3be0; every wz line number
-below is of that commit. Kind: a release feature (parity with the zenoh and zenoh-c presets, an
-extension past the zenoh-pico preset): judged on correctness with its bytes minimized, and every
-image that leaves it off stays at 0.
+Status: built, behind the capability `listen-set` of section 2.1. Written 2026-12-19, before any
+code, on origin/main b1847f3be0; every wz line number below is of that commit. Kind: an extension past the zenoh-pico preset (parity with the zenoh and
+zenoh-c presets) that no profile wz ships turns on (section 5): judged on correctness with its
+bytes minimized, and every image that leaves it off stays at 0.
 
 ## 1. What is asked, and where the limit is
 
@@ -84,13 +84,11 @@ tree).
   sees nothing new and no policy is needed. It implies `config-document` because the document is
   its one door (section 2.2). The engine crates carry a feature of the same name for the budget of
   section 2.4; the zenoh-c ABI does not turn it on, and keeps the one budget zenoh's manager has.
-- A limit `MAX_LISTENS` (Kconfig `WZ_LIMIT_MAX_LISTENS`, `kind = "bound"`, `scope = "session"`,
-  `binding_fixed = "build"`, default 1): the most local addresses a session listens on, counted
-  over every entry of section 2.2, so an entry of three addresses takes three. Its `[limit.pico]`
-  is `bound = 1` (the refusal of section 1), its `[limit.upstream]` `zenoh = "none"`. A build
-  asserts `MAX_LISTENS <= MAX_ADMIN_LOCATORS`: every address is a port row of the engine's table
-  (`ENDPOINT_TEXT_ROWS`) and a locator of the admin space. Without `listen-set` the open refuses
-  more than one listen address whatever the limit says, as today.
+- No limit of its own. The most local addresses a session listens on, counted over every entry of
+  section 2.2, so an entry of three addresses takes three, is `caps::MAX_LISTENS`:
+  `MAX_ADMIN_LOCATORS` with `listen-set`, since every address is a port row of the engine's table
+  (`ENDPOINT_TEXT_ROWS`) and a locator of the admin space, and 1 without it, the refusal of
+  section 1. A second number a build states would only be refused where it passes the first.
 
 The engine's table is the existing one: the arena lends one port row and one endpoint-text row for
 each address the config states (`lay_port_rows`), so a session pays for the addresses it states and
@@ -157,9 +155,8 @@ listen list it refuses today (`config_members.rs:489`, `:531-533`), the config l
 | `zext/listen-entries` at all | without `listen-set`, as any name the reader does not hold |
 | two unicast locators in `listen/endpoints` | without `listen-set`, as today |
 
-At the open, a config whose listen values outnumber the session's `MAX_LISTENS` (a limit stated
-below the build's) is refused with `OpenRefused::Listens`, `Z_ERR_CONFIG_LOCATOR_INVALID`, as
-today.
+At the open, a config whose listen values outnumber the build's `MAX_LISTENS` is refused with
+`OpenRefused::Listens`, `Z_ERR_CONFIG_LOCATOR_INVALID`, as today.
 
 Q3, a C door for an image without `config-document`: none until a program asks for one; the
 document is the one form that states an entry whole, and a key-by-key door would be a second
@@ -229,7 +226,7 @@ transport, `transports/0`, which has no list: it names the first listen row. A z
 ### 2.7 zext header
 
 `config.h:117-124` and `:167-171` change in the reading's commit: `listen/endpoints` names up to
-MAX_LISTENS unicast locators and `zext/listen-entries` gathers them, in a build with the
+MAX_ADMIN_LOCATORS unicast locators and `zext/listen-entries` gathers them, in a build with the
 listen-set capability, with the ABI revision that brings it.
 
 ## 3. Bytes
@@ -240,7 +237,7 @@ construction. All three are client builds (`configs/zenoh-pico_defconfig`:
 of the pico ABI and the engine is behind `#[cfg(feature = "listen-set")]`, and the build without it
 keeps today's bodies (`values(LISTEN).first()`, the `listens > 1` refusal, the one hold flag).
 
-On images (the release library, `MAX_LISTENS = 4`), expected, measured by the coordinator:
+On images (a package that turns it on), expected before any code:
 
 | Part | Flash | RAM |
 |---|---|---|
@@ -266,7 +263,7 @@ Unit, wz-capi-pico (document and open reading):
 4. `listen-entries`: binds are written after their endpoint; each row's entry and budget are kept.
 5. Refused, each with `Z_ERR_CONFIG_INVALID_VALUE` and the config as it was: a bind of another
    scheme, one address twice, an endpoint not in the list, an `accept-pending` of 0.
-6. `read_open`: two listen values open with `listen-set`; a session limit of 1 refuses them with
+6. `read_open`: two listen values open with `listen-set`; more than `MAX_LISTENS` are refused with
    `Listens`; `judged_endpoints` passes over a refused address under `exit_on_failure = false` and
    refuses the open under `true`.
 
@@ -293,24 +290,22 @@ The zenoh-c ABI keeps `crates/wz-capi-c/tests/it/files/listen_set.rs` as its own
 
 ## 5. Profiles
 
-- The core's default, the zenoh-pico preset and the three off images: off, `MAX_LISTENS = 1`.
-- The release library (`configs/profiles/host-peer-ext-admin.conf` and its twins): on, with
-  `MAX_LISTENS = 4`, a release-required feature; its bytes are a row of
-  `deploy/ship_capabilities.toml` in the commit that turns it on.
+Off in every one: the core's default, the zenoh-pico preset, the three off images and the profiles
+the wz DLL ships from (`configs/profiles/host-peer*.conf`). The DLL carries zenoh-pico's functions,
+and zenoh-pico refuses a second listen locator; a package that wants several addresses turns
+`CONFIG_WZ_CAP_LISTEN_SET` on in its own profile.
 
 ## 6. Steps
 
-1. `listen-set` and `MAX_LISTENS` rows, the generated files, the features and the build assertion;
-   nothing reads them.
+1. The `listen-set` row, the generated files and the features; nothing reads them.
 2. The engine's pools and per-port hold (section 2.4), tests 7 to 10.
 3. The config store and the document reader (sections 2.2, 2.3), tests 1 to 5.
 4. The open's reading over a list (section 2.5), the header text, tests 6 and 11 to 13.
-5. The release profiles and the `ship_capabilities.toml` row.
 
 ## 7. Decisions taken
 
-- Q1: a limit of its own, `MAX_LISTENS`, asserted at most `MAX_ADMIN_LOCATORS`.
-- Q2: the release library turns it on, `MAX_LISTENS = 4`, a release-required feature.
+- Q1: no limit of its own; the bound is `MAX_ADMIN_LOCATORS` (section 2.1).
+- Q2: no profile wz ships turns it on; it is a package's choice (section 5).
 - Q3: no C door without `config-document` (section 2.2).
 - Q4: one `exit_on_failure` and timeout, applied to each address on its own (section 2.5).
 - Q5: every address listed where zenoh lists its locators; pico's one transport end names the
