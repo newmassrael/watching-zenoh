@@ -615,6 +615,44 @@ fn a_kernel_made_around_its_written_parameters_holds_them_as_a_value() {
     );
 }
 
+/// A kernel made of its parameters as a value keeps what the value owned: the cookie's bytes, on
+/// the heap in a build without `session-fixed-storage`, and the key its cookies are signed with,
+/// which wipes itself as it goes. Turned red by `KernelParams::lay` of a value letting go of the
+/// parameters it wrote, which frees the one and wipes the other under the kernel.
+#[test]
+fn a_kernel_made_of_a_parameter_value_keeps_what_the_value_owned() {
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+    let stated = SessionInitParams {
+        cookie: cookie_bytes([0x5A; 32]),
+        ..params()
+    };
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::build(sink, stated, StillClock)
+        .expect("the heap has room");
+    // Blocks of the cookie's size, which a cookie freed under the kernel would be handed out as.
+    let others = [(); 8].map(|()| vec![0xEE_u8; 32]);
+    assert_eq!(
+        actions.core.params.cookie[..],
+        [0x5A; 32],
+        "the cookie is the kernel's"
+    );
+    assert!(
+        others.iter().all(|other| other[..] == [0xEE; 32]),
+        "CONTROL: no block is the kernel's and the test's"
+    );
+    #[cfg(all(feature = "session-unicast-accept", feature = "accept-cookie"))]
+    assert_eq!(
+        crate::signing_key::cookie_payload_tag(
+            actions.core.params.cookie_signing_key.signing_key(),
+            b"payload"
+        ),
+        crate::signing_key::cookie_payload_tag(
+            &crate::signing_key::SigningKey::new(vec![0xAB; 32]).expect("32-byte test key"),
+            b"payload"
+        ),
+        "the key signs as the one stated"
+    );
+}
+
 /// [`bundle`] of a session made in the namespace `myns`, its ingress hashing under fixed keys.
 #[cfg(all(
     feature = "routing-namespace",
