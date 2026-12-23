@@ -310,6 +310,19 @@ pub enum FaceEntry {
     },
 }
 
+/// What a walk that puts the faces' entries reads of a row ([`super::read_row`]).
+#[cfg(any(feature = "listen", feature = "group"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowRead {
+    /// The row's place in the face table.
+    pub at: usize,
+    /// How often the row had told what its link waits on before its entry was read, where that alone
+    /// is its entry (`RowLook::told`).
+    pub told: Option<u32>,
+    /// What the row gives the wait.
+    pub entry: Option<FaceEntry>,
+}
+
 impl FaceEntry {
     /// The time left on a timer the link's stack keeps of its own, in microseconds: what bounds
     /// a wait on the entry beside its input. `None` for an entry that names none, and in a build
@@ -449,31 +462,35 @@ impl FacesNamed {
 }
 
 /// The faces' entries of a read's wait in `rows`, beside the session's where they are kept from the
-/// wait before (`beside_kept`), and what [`put_face_entries`] answers of them. `named` is what the
-/// walk that begins the wait read of the rows, and `kept` what the entries in `rows` were read
-/// after: where the two are the same, `rows` holds the wait as it is, and no entry is read.
-/// Elsewhere `faces` reads them. `named` is read before any entry, so a link told anew between the
-/// two leaves a count the next walk does not find.
+/// wait before (`look`), and what [`put_face_entries`] answers of them. `look` is what a look at the
+/// rows read of them, `None` where the session's entries are put anew too, and `kept` what the
+/// entries in `rows` were read after: where the two are the same, `rows` holds the wait as it is, and
+/// no entry is read. Elsewhere one walk of `faces` reads them, each with the count it was read after
+/// ([`super::read_row`]), so a link told anew meanwhile leaves a count the next look does not find.
 #[cfg(any(feature = "listen", feature = "group"))]
 #[inline(always)]
-pub fn gather_faces<I: IntoIterator<Item = FaceEntry>>(
+pub fn gather_faces<I: IntoIterator<Item = RowRead>>(
     rows: &mut WaitRows,
     kept: &mut FacesNamed,
-    named: FacesNamed,
-    beside_kept: bool,
+    look: Option<FacesNamed>,
     faces: impl FnOnce() -> I,
 ) -> Option<(bool, u64)> {
     const PLAIN: (bool, u64) = (false, u64::MAX);
-    if beside_kept && named.is_told() && named == *kept {
+    if look.is_some_and(|named| named.is_told() && named == *kept) {
         return Some(PLAIN);
     }
     *kept = FacesNamed::UNTOLD;
-    if beside_kept {
+    if look.is_some() {
         rows.keep_beside_faces();
     } else {
         rows.clear();
     }
-    let put = put_face_entries(rows, faces());
+    let mut named = FacesNamed::NO_ROW;
+    let entries = faces().into_iter().filter_map(|row| {
+        named = named.and(row.at, row.told);
+        row.entry
+    });
+    let put = put_face_entries(rows, entries);
     if put == Some(PLAIN) {
         *kept = named;
     }
@@ -839,38 +856,50 @@ mod tests {
         let mut kept = FacesNamed::UNTOLD;
         let mut rows = WaitRows::reserved(4).expect("the test's heap");
         let reads = core::cell::Cell::new(0);
-        let mut gather = |rows: &mut WaitRows, named, beside_kept, faces: &[FaceEntry]| {
-            gather_faces(rows, &mut kept, named, beside_kept, || {
+        let row = |at, told, entry| RowRead {
+            at,
+            told,
+            entry: Some(entry),
+        };
+        let mut gather = |rows: &mut WaitRows, look, faces: &[RowRead]| {
+            gather_faces(rows, &mut kept, look, || {
                 reads.set(reads.get() + 1);
                 faces.to_vec()
             })
         };
         let plain = Some((false, u64::MAX));
-        assert_eq!(gather(&mut rows, two, false, &[entry(0), entry(1)]), plain);
+        let (first, second) = (row(0, Some(2), entry(0)), row(1, Some(4), entry(1)));
+        assert_eq!(gather(&mut rows, None, &[first, second]), plain);
         assert_eq!(reads.get(), 1, "CONTROL: the first wait reads them");
         assert!(rows.put(wake));
         rows.swap(0, 1);
-        assert_eq!(gather(&mut rows, two, true, &[]), plain);
+        assert_eq!(gather(&mut rows, Some(two), &[]), plain);
         assert_eq!(reads.get(), 1, "the same counts: none read");
         assert_eq!(rows, [face(1), face(0), wake], "as the wait left them");
         let reached_one = FacesNamed::NO_ROW.and(0, Some(6));
-        assert_eq!(gather(&mut rows, reached_one, true, &[entry(0)]), plain);
+        let alone = [row(0, Some(6), entry(0))];
+        assert_eq!(gather(&mut rows, Some(reached_one), &alone), plain);
         assert_eq!(reads.get(), 2, "the same sum over fewer rows");
         assert_eq!(rows, [wake, face(0)]);
-        assert_eq!(gather(&mut rows, reached_one, false, &[entry(0)]), plain);
+        assert_eq!(gather(&mut rows, None, &alone), plain);
         assert_eq!(reads.get(), 3, "the session's entries not kept");
         assert_eq!(rows, [face(0)]);
         let looked = Some((true, u64::MAX));
         let more = FacesNamed::NO_ROW.and(0, Some(8));
         for _ in 0..2 {
-            let put = gather(&mut rows, more, true, &[FaceEntry::OwnLoop]);
+            let put = gather(
+                &mut rows,
+                Some(more),
+                &[row(0, Some(8), FaceEntry::OwnLoop)],
+            );
             assert_eq!(put, looked);
         }
         assert_eq!(reads.get(), 5, "a wait bounded at a look is read each time");
         let untold = more.and(1, None);
         assert!(!untold.is_told() && !untold.and(2, Some(2)).is_told());
         for _ in 0..2 {
-            assert_eq!(gather(&mut rows, untold, true, &[entry(0)]), plain);
+            let faces = [row(0, Some(8), entry(0)), row(1, None, entry(1))];
+            assert_eq!(gather(&mut rows, Some(untold), &faces), plain);
         }
         assert_eq!(reads.get(), 7, "and so is one the counts do not tell");
     }

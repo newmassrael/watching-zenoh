@@ -79,7 +79,7 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
 #[cfg(any(feature = "listen", feature = "group"))]
-pub use wait::{gather_faces, FacesNamed};
+pub use wait::{gather_faces, FacesNamed, RowRead};
 pub use wait::{
     put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
     WaitedFaces,
@@ -1811,6 +1811,28 @@ impl SiteFacts {
         }
     }
 
+    /// The row's entry as `entry` reads it, at `at` in the face table, with the count the row had
+    /// told before: the same count told later says the same entry, as `Self::look_row` reads it. The
+    /// count is read first, so a link told anew while the entry is read leaves another count.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn read_counted(&self, at: usize, entry: impl FnOnce() -> Option<FaceEntry>) -> RowRead {
+        let told = self.wait_seq.load(Ordering::Acquire);
+        let entry = entry();
+        let plain = match &entry {
+            None => true,
+            Some(FaceEntry::Wait { on, .. }) => on.input && !on.room,
+            Some(_) => false,
+        };
+        // A stack's own timer moves with no tell.
+        let plain = plain && !cfg!(wz_link_steps);
+        RowRead {
+            at,
+            told: plain.then_some(told),
+            entry,
+        }
+    }
+
     /// Tell what a wait on the input of the link placed now names, by the holder of the face's
     /// read as it places the link: `None` for a link that waits in its own loop, as is a handle
     /// the word has no room for, which a read looks at again rather than waits on.
@@ -2586,6 +2608,14 @@ pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
         #[cfg(wz_link_steps)]
         left_ms,
     ))
+}
+
+/// What a walk that puts the faces' entries reads of the row `row`, at `at` in the face table: its
+/// entry ([`row_wait`]), and the count it was read after.
+#[cfg(any(feature = "listen", feature = "group"))]
+#[inline(always)]
+pub fn read_row<R: SiteRow>(row: &R, at: usize) -> RowRead {
+    row.site().facts().read_counted(at, || row_wait(row, at))
 }
 
 /// A send reaches the session by a try of the place, which waits for nothing: inside a hold of
@@ -15636,14 +15666,16 @@ mod tests {
                 let named = reached().fold(FacesNamed::NO_ROW, |named, (row, facts)| {
                     named.and(at(row), facts.look_row().told)
                 });
-                let put = gather_faces(&mut self.rows, &mut self.kept, named, true, || {
-                    reached().filter_map(|(row, facts)| {
-                        let on = match facts.placed_wait() {
-                            PlacedWait::None => return None,
-                            PlacedWait::OwnLoop => None,
-                            PlacedWait::On(on) => Some(on),
-                        };
-                        Some(FaceEntry::of(row, look_of(facts), on))
+                let put = gather_faces(&mut self.rows, &mut self.kept, Some(named), || {
+                    reached().map(|(row, facts)| {
+                        facts.read_counted(at(row), || {
+                            let on = match facts.placed_wait() {
+                                PlacedWait::None => return None,
+                                PlacedWait::OwnLoop => None,
+                                PlacedWait::On(on) => Some(on),
+                            };
+                            Some(FaceEntry::of(row, look_of(facts), on))
+                        })
                     })
                 });
                 assert!(put.is_some(), "no face holds input");

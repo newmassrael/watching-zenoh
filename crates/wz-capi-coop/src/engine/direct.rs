@@ -12191,18 +12191,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let mut owes = !self.dial_opened.load(Ordering::Relaxed);
         #[cfg(any(feature = "listen", feature = "group"))]
-        let put = match self.look_rows(lent, &mut faces_due_us, &mut owes) {
-            Some(named) => {
-                let owes = &mut owes;
-                wz_runtime_coop::faces::gather_faces(
+        let put = {
+            let (due_us, owes) = (&mut faces_due_us, &mut owes);
+            // The rows are looked at first only where the reader may have the wait already:
+            // elsewhere the one walk that puts the entries reads what the look does.
+            let look = beside_kept.then(|| self.look_rows(lent, due_us, owes));
+            match look {
+                Some(None) => None,
+                look => wz_runtime_coop::faces::gather_faces(
                     &mut own.room,
                     &mut own.faces,
-                    named,
-                    beside_kept,
-                    move || self.face_entries(lent, owes),
-                )
+                    look.flatten(),
+                    move || self.face_entries(lent, due_us, owes),
+                ),
             }
-            None => None,
         };
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let put = {
@@ -13813,20 +13815,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The faces' entries of a wait, each read off its row with nothing of the session held
-    /// (`row_wait`), a face whose row is `lent` passed over: read where the rows told other entries
-    /// than the reader has (`Self::look_rows`). It sets `owes` where the next pass may owe a face a
+    /// (`read_row`), a face whose row is `lent` passed over: read where the rows told other entries
+    /// than the reader has (`Self::look_rows`), or its session's entries are put anew too. The same
+    /// walk reads the rows' dues into `due_us`, as the look does. It sets `owes` where the next pass may owe a face a
     /// turn whatever the wait finds: its link waits for another's buffer, or for its own room, as
-    /// it owes its stack a write. A row that holds no link is owed none before its life's time,
-    /// which its due holds, or its dial's answer, which the wait names: a turn made earlier reads
+    /// it owes its stack a write, or a look is owed it (`Self::look_unwaited`). A row that holds no
+    /// link is owed none before its life's time, which its due holds, or its dial's answer, which the wait names: a turn made earlier reads
     /// nothing (`Self::row_turn`).
     #[cfg(all(not(wz_one_face_read), any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn face_entries<'s>(
         &'s self,
         lent: impl RowsLent + 's,
+        due_us: &'s mut u64,
         owes: &'s mut bool,
-    ) -> impl Iterator<Item = wz_runtime_coop::faces::FaceEntry> + 's {
-        use wz_runtime_coop::faces::{row_wait, FaceEntry};
+    ) -> impl Iterator<Item = wz_runtime_coop::faces::RowRead> + 's {
+        use wz_runtime_coop::faces::{read_row, FaceEntry};
         #[cfg(test)]
         self.takes
             .faces_entries_read
@@ -13834,14 +13838,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.direct
             .walked()
             .filter(move |face| !lent.holds(face.at()))
-            .filter_map(move |face| {
-                let entry = row_wait(face, face.at());
-                *owes |= match &entry {
-                    Some(FaceEntry::Wait { on, .. }) => on.room,
-                    Some(FaceEntry::Unnamed) => true,
-                    _ => false,
-                };
-                entry
+            .map(move |face| {
+                let established = face.site.facts().read().established;
+                *due_us = (*due_us).min(self.row_waits_until(face, established));
+                let mut row = read_row(face, face.at());
+                *owes |= Self::look_unwaited(face)
+                    || match &row.entry {
+                        Some(FaceEntry::Wait { on, .. }) => on.room,
+                        Some(FaceEntry::Unnamed) => true,
+                        _ => false,
+                    };
+                // A walk that passed a row over does not tell the entries of the next.
+                if !lent.none() {
+                    row.told = None;
+                }
+                row
             })
     }
 
