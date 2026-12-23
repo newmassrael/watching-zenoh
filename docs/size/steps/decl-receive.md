@@ -191,6 +191,10 @@ Its bytes, `213a87102fc` against the same base (M; the commits after it change n
 pdef +112, api +48 and ship +80 of flash, RAM +0 in all four. DRX-2, which takes the arm out again, has
 the 112 to pay back.
 
+DRX-1 and DRX-2 together, `f23facc4d5d` against `28cedd45878` (M): nostd +16, pdef +64, api +32 and
+ship +80, RAM +0 in all four. So DRX-2 is 0, -48, -16 and 0 (D). What is left is in
+`dispatch_declare_record` alone.
+
 **Stage E is gone from all five cases, not from three.** decl/sub and undecl/sub fell as much as
 decl/qbl, where no filter is met. So the subscriber's record of those cases meets no filter
 either: the key's record alone had the filters judged again (5.2).
@@ -275,6 +279,31 @@ moved: the call finds its inputs as they were and returns. One call would do. Th
 due its own memo. A test of the inputs before the call would be the memo's second comparison, which
 LG-1 deletes, so it is not a step here.
 
+### 5.3 What closes the replacement: each item, on one base
+
+The replacement is finished when each of these five items costs no more than the reference, not when
+their sum does. Read again by the measuring lane at main `8a91d32cad9` (M), which has DRX-1. That main
+frees a value in the open's path that it must keep, so the figures are to be read again on a main
+that has the repair.
+
+| | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
+|---|---:|---:|---:|---:|---:|
+| wz (M) | 9,625 | 9,326 | 8,919 | 6,149 | 5,642 |
+| reference (M) | 8,409 | 9,184 | 7,778 | 4,757 | 3,658 |
+| margin now | -1,216 | -142 | -1,141 | -1,392 | -1,984 |
+| margin with every target of A to D (E) | -588.5 | 432 | -471 | -1,035 | -1,704 |
+| and with the -1,912 of line 2 (E) | 1,323.5 | 2,344 | 1,441 | 877 | 208 |
+
+- An item here is all the session's thread does in it, where sections 1 and 5 take the difference of
+  two run lengths. wz reads 35 to 63 more this way and the reference 117 to 198 more, so a figure of
+  one is not set against one of the other. The last two rows take what sections 4 and 5 save from the
+  figures of this one.
+- undecl/pub's reference is 9,154 the first time and 3,658 each time after. The target is 3,658.
+- The sixth received item, undecl/qbl, is won: 8,920.5 against 14,529.2.
+- **The declaring side loses no item.** The session that declares a subscriber or a queryable is the
+  one that receives a publisher, and the other way round, so the losing decl/sub, decl/qbl and
+  undecl/sub are received ones. The six declaring items cost 0.38 to 0.76 of the reference.
+
 ## 6. Steps
 
 Each deletes the path it replaces, adds no field, and lands on its own.
@@ -299,6 +328,17 @@ this side.
 
 **DRX-4. The Declare read straight.** `declare` joins `HOT_DECODE_CODECS`. It waits for SCE's
 straight read (`dec.md` 8.0), without which the read stands beside the walker and grows the images.
+SCE's answer (2026-12-23), not on its main yet:
+
+- a read names its admission as a type, `cursor.read_frame_by(ByDocument, &mut hook, ..)`, and moving
+  the pin alone changes nothing;
+- a codec that is not named hot shares one body out of line, so `declare` need not join the hot ones;
+- one read left by the set keeps both walkers in the image. So every read of an image moves at once, and
+  the size is taken in that form.
+
+The GET lane owns the move. This note's part of it is one site, `DeclareView`'s `LentView::lend`
+(`network_message/pull.rs`), which every lent Declare is read by. A heap host also decodes the owned
+form (`network_message.rs` @ `wz_codecs::declare::DeclareIn::<LentHeap<'_>>::decode(cursor)?`).
 
 **rxs-T1 is withdrawn.** Stage E, which it was to cut, is gone from the five cells (5.2). The walk
 stays for a session whose filter a peer's declaration does meet, which no case measures. If a case
