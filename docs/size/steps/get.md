@@ -822,18 +822,26 @@ Deleted: the walk of every placed face and its four judgements at each get and e
 Step S4a, the faces up. The links' generation (`LinkSupervisor::generation`) already counts every
 change that can move a face's up state: a link put in, brought up or ended, and a face placed or
 let go. The put's verdicts and prepared puts stand on the same count. The session core keeps the set
-of faces whose link is up, marked with the generation it was read at (`handed::FacesUp`, read by
-`FaceWires::faces_up`), in the layer that owns which faces a publish goes to. A take
+of faces whose link is up, marked with the generation it was read at (`handed::FacesUp`), in the
+layer that owns which faces a publish goes to. A take
 under the same generation reads the set and walks no face. The first take after a change reads the
 faces once and keeps the set again, so the walk runs once per route change, not once per get. A
 test build checks the kept set against a fresh read at every take whose generation stands.
 `faces_reached` copies the set, stamped with the take's number (`FaceSlots::stamped`). For a
 reach that takes every face up (`Reach::takes_every_face`: no set, no filter, no node, no gate),
-that copy is the answer. A reach that states one of them judges only the faces in the set, with the
-one judgement every walk of the faces up shares (`FaceWires::reaches_face`). Deleted in S4a: the
-walk of every placed face and its up judgement at each get and each put. The link-slot, filter and
-node judgements stay per up face for a reach that states them, until the steps after S4a keep
-their sets as the table above says. The measured get states none of them.
+that copy is the answer. Deleted in S4a: the walk of every placed face and its up judgement at each
+get and each put that states none of them. The link-slot, filter and node judgements stay per face
+for a reach that states them, until the steps after S4a keep their sets as the table above says. The
+measured get states none of them.
+
+Step S4c, S4a's image paid back. S4a left three walks in `faces_reached`: the refill of the kept set
+(`FacesUp::at`), and the walk that judged a reach over it, which the compiler made twice, once for
+each answer of its every-face test. The body was out of line and called, not copied to its callers.
+Now one walk of the placed faces (`up_wires_on`) serves both: a reach of every face whose generation
+has moved fills the set by it and keeps it, and a reach that states a set, a filter, a node or a gate
+judges the placed faces by it, as before S4a. That reach gives up the kept set, which saved it only
+the up judgement of the faces placed and not up. Deleted: `FacesUp::at`, `FaceWires::faces_up`,
+`FaceWires::reaches_face`.
 
 S4 is complete when a get's op side costs no more than zenoh-pico's in the same run, and when no
 judged image is larger than at its base. S1 measured the op side at 11,255 Ir against 10,553
