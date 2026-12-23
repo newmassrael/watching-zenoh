@@ -438,7 +438,7 @@ mod tests {
             }
         }
         assert_eq!(After::MEET > 0, ROWS_BESIDE, "the tables have a part");
-        assert!(After::MEET < After::PAGE, "and the keys have the rest");
+        const { assert!(After::MEET < After::PAGE, "and the keys have the rest") };
     }
 
     /// The tables' rows and the session's keys, one against the other in the block, are filled to
