@@ -4,7 +4,7 @@ section = "3.5"
 status = "not-started"
 families = ["payload", "rest"]
 cases = ["*"]
-owner = "one-owner"
+owner = "za-reds"
 # Step of RL. Read on the MT twin x86_64 library of 65db704116 by symbol: wz_capi_pico's 24
 # *_DEFAULTS (40 B each, 960) and 22 entity descriptors (24 B each, 528), each a record that
 # holds an address; row_pool's drop_value and drop_as held by address (48). Each record becomes

@@ -1,0 +1,17 @@
+title = "a match in one body and a key's bytes by a mask: the jump tables"
+design = "docs/size/steps/reloc-free.md"
+section = "7.11"
+status = "not-started"
+families = ["rest"]
+cases = ["*"]
+owner = "one-owner"
+# Read on the package library at 28cedd4587: the copies of a match's table past the first, about
+# 1,000 B, and the four tables of a key's bytes, 464 B. RAM: none moves.
+estimate = [1300, 1464]
+deletes = [
+    "the copies of SendWireError's match to PublishError and of leg_outcome's past the first",
+    "leg_outcome's second reading of the wire error, through PublishError",
+    "the copies of TlsError::of, ChainAdmission::named, SendDeclareError::from and slots_of",
+    "the tables of judge, Pass::byte and validate_keyexpr over a key's bytes",
+]
+after = ["RL-10"]
