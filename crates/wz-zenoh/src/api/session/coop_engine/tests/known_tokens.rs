@@ -9,10 +9,10 @@ use zenoh_core::Wait;
 use super::heard;
 use crate::api::sim_world::{Node, World};
 
-/// A peer that dials a router and another peer, both of which know a token of one key, hears its
-/// end only once neither holds it: a subscriber without history is told nothing of the tokens it
-/// finds, and still counts them. Turned red by a peer that keeps the token of one of its faces
-/// alone, and tells the end of that one.
+/// A peer that comes to two peers which each hold a token of one key, dialling one and told by the
+/// router of the other, hears the key's end only once neither holds it: a subscriber without
+/// history is told nothing of the tokens it finds, and still counts them. Turned red by a peer
+/// that tells its subscriber the end of one face's token while another face holds the key.
 #[test]
 fn a_token_two_faces_know_ends_with_the_last_of_them() {
     let world = World::new();
@@ -41,7 +41,7 @@ fn a_token_two_faces_know_ends_with_the_last_of_them() {
         .map(|token| (token, near))
         .expect("the near token stands");
     world.turns_to_rest();
-    let far = opened("the far peer", "peer", None, &[0]);
+    let far = opened("the far peer", "peer", Some(2), &[0]);
     let far_token = far
         .liveliness()
         .declare_token("two/faces")
