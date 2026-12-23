@@ -513,136 +513,6 @@ where
     }
 }
 
-/// The JOIN arm of [`group_control`]: the beacon read, judged and met, its member's arrival or loss
-/// told.
-// Out of line: what a JOIN is read into and judged by lies in this frame, apart from the one a
-// member's records are handed under.
-#[inline(never)]
-fn member_join<F, R, E, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
-    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    params: &MulticastParams,
-    datagram: GroupDatagram<&[u8]>,
-    on_event: &mut Held<'_, F>,
-    on_evict: &mut E,
-    stats: &R,
-) -> MessageRead
-where
-    F: EventSink + ?Sized,
-    E: FnMut(usize, &mut W::Chains),
-    R: MulticastStatsRecorder + ?Sized,
-{
-    let GroupDatagram { bytes, src, now_ms } = datagram;
-    // A JOIN announces its zid; validate (§3.2 rejection rules), then
-    // admit / refresh the peer at this address. Filter our own zid: a
-    // node is not its own peer. The beacon is read once: its body, and its
-    // QoS SNs and patch level off the extension chain of the same view, and
-    // the walk steps past it by how far that read reached.
-    let joined = read_join(bytes);
-    let done = MessageRead {
-        next: MulticastRxNext::Done,
-        read: Some(
-            joined
-                .as_ref()
-                .and_then(|(_, consumed)| followed(bytes, *consumed)),
-        ),
-    };
-    let read = joined.and_then(|(view, _)| {
-        let named = named_body(&view)?;
-        Some((view, named))
-    });
-    if let Some((view, (join, zid))) = read {
-        #[cfg(not(any(feature = "transport-qos", feature = "reassembly")))]
-        let _ = &view;
-        // R2848 — counted before the own-zid filter, as upstream counts
-        // what its link hands over. Every group link of wz's stacks (host
-        // sockets, Zephyr, lwIP, tokio) drops what its own sender sent
-        // before it gets here, as upstream's link does, so a JOIN of this
-        // node's zid is another node's that took the same zid, or one a
-        // sender whose source no address names (a wildcard bind, a
-        // program's own transport) sent, and that link received it.
-        stats.transport_message_received();
-        if zid != params.zid {
-            // R311y227 — the JOIN `ext_qos` (`None` = a non-qos peer), whose
-            // per-priority next-SNs seed each of the peer's conduits. A build
-            // without `transport-qos` reads no offer.
-            #[cfg(feature = "transport-qos")]
-            let qos_next_sns = join_qos(&view);
-            #[cfg(not(feature = "transport-qos"))]
-            let qos_next_sns = None;
-            let judged = judge_join(&join, params, qos_next_sns.is_some());
-            let pico = params.join_rule() == GroupJoinRule::Pico;
-            // The role the judge admitted it by, which its arrival names.
-            let whatami = judged.as_ref().ok().map(|baseline| baseline.whatami);
-            let batch_shared = join_batch_shared(&join, params);
-            let terms = match judged {
-                Ok(baseline) if batch_shared => JoinTerms::Agreed {
-                    baseline,
-                    qos_next_sns,
-                },
-                Ok(_) if pico => JoinTerms::Refused { lets_go: true },
-                Ok(baseline) => JoinTerms::OfMember {
-                    baseline,
-                    qos_next_sns,
-                },
-                // Which terms an ALREADY-ADMITTED address can no longer be read by is
-                // the rule's (`GroupJoinRule`); what then becomes of it is the group's
-                // `known-peer-mismatch`. zenoh-pico reads a member's resolutions and
-                // batch size and ignores a Join of another version
-                // (`src/transport/multicast/rx.c` @
-                // `if (msg->_version != Z_PROTO_VERSION) {` returns before the member
-                // is looked at); zenoh reads every term it admitted the member by
-                // (`io/zenoh-transport/src/multicast/rx.rs` @
-                // `|| join.resolution != peer.resolution`).
-                Err(mismatch) => JoinTerms::Refused {
-                    lets_go: !pico || mismatch == JoinMismatch::Resolution,
-                },
-            };
-            let heard = HeardJoin {
-                zid,
-                src,
-                terms,
-                judges_rejoin: !pico,
-                // R2417 — the member's protocol PATCH level, off the SAME beacon: the
-                // level is the sole gate on reading its fragment chains under the
-                // `0x2 First` / `0x3 Drop` rules, and both references read it from
-                // the JOIN that admits the member
-                // (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
-                // `entry->common._patch = msg->_patch < _Z_CURRENT_PATCH ? msg->_patch : _Z_CURRENT_PATCH;`,
-                // `io/zenoh-transport/src/multicast/transport.rs` @
-                // `patch: min(PatchType::CURRENT, join.ext_patch),`).
-                #[cfg(feature = "reassembly")]
-                patch: crate::multicast_join::join_patch(&view),
-                now_ms,
-            };
-            let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
-                heard,
-                &mut *on_evict,
-                || on_event.room_for_member(),
-            );
-            if let Some(lost) = met.left {
-                on_event.event(IterationEvent::MulticastPeerLost(lost));
-            }
-            // R2728 — announce the ARRIVAL: fired only for a JOIN that took a
-            // row, the same call site both references announce from
-            // (`zenoh/src/net/routing/gateway.rs` @
-            // `pub fn new_peer_multicast`, which is where zenoh mints
-            // that peer's FACE, and
-            // `vendor/zenoh-pico/src/transport/multicast/rx.c` @
-            // `_z_connectivity_peer_connected(`). A `Refreshed` beacon must
-            // NOT re-announce: a consumer that builds per-peer state on arrival
-            // would rebuild it every join interval.
-            if let (JoinOutcome::Admitted, Some(whatami)) = (met.outcome, whatami) {
-                on_event.event(IterationEvent::MulticastPeerArrived(PeerFacts {
-                    zid,
-                    addr: src,
-                    whatami,
-                }));
-            }
-        }
-    }
-    done
-}
-
 /// The arm of [`dispatch_multicast_message`] for a message that carries no data: a JOIN, a
 /// KeepAlive, a Close, and every id the group does not read. The walk of a kept datagram reads a
 /// member's `Frame` and `Fragment` itself and hands this arm the rest, so what it instantiates
@@ -671,7 +541,115 @@ where
     let GroupDatagram { bytes, src, now_ms } = datagram;
     match bytes.first().map(|h| h & 0x1f) {
         Some(wire_const::T_MID_JOIN) => {
-            member_join(dispatcher, params, datagram, on_event, on_evict, stats)
+            // A JOIN announces its zid; validate (§3.2 rejection rules), then
+            // admit / refresh the peer at this address. Filter our own zid: a
+            // node is not its own peer. The beacon is read once: its body, and its
+            // QoS SNs and patch level off the extension chain of the same view, and
+            // the walk steps past it by how far that read reached.
+            let joined = read_join(bytes);
+            let done = MessageRead {
+                next: MulticastRxNext::Done,
+                read: Some(
+                    joined
+                        .as_ref()
+                        .and_then(|(_, consumed)| followed(bytes, *consumed)),
+                ),
+            };
+            let read = joined.and_then(|(view, _)| {
+                let named = named_body(&view)?;
+                Some((view, named))
+            });
+            if let Some((view, (join, zid))) = read {
+                #[cfg(not(any(feature = "transport-qos", feature = "reassembly")))]
+                let _ = &view;
+                // R2848 — counted before the own-zid filter, as upstream counts
+                // what its link hands over. Every group link of wz's stacks (host
+                // sockets, Zephyr, lwIP, tokio) drops what its own sender sent
+                // before it gets here, as upstream's link does, so a JOIN of this
+                // node's zid is another node's that took the same zid, or one a
+                // sender whose source no address names (a wildcard bind, a
+                // program's own transport) sent, and that link received it.
+                stats.transport_message_received();
+                if zid != params.zid {
+                    // R311y227 — the JOIN `ext_qos` (`None` = a non-qos peer), whose
+                    // per-priority next-SNs seed each of the peer's conduits. A build
+                    // without `transport-qos` reads no offer.
+                    #[cfg(feature = "transport-qos")]
+                    let qos_next_sns = join_qos(&view);
+                    #[cfg(not(feature = "transport-qos"))]
+                    let qos_next_sns = None;
+                    let judged = judge_join(&join, params, qos_next_sns.is_some());
+                    let pico = params.join_rule() == GroupJoinRule::Pico;
+                    // The role the judge admitted it by, which its arrival names.
+                    let whatami = judged.as_ref().ok().map(|baseline| baseline.whatami);
+                    let batch_shared = join_batch_shared(&join, params);
+                    let terms = match judged {
+                        Ok(baseline) if batch_shared => JoinTerms::Agreed {
+                            baseline,
+                            qos_next_sns,
+                        },
+                        Ok(_) if pico => JoinTerms::Refused { lets_go: true },
+                        Ok(baseline) => JoinTerms::OfMember {
+                            baseline,
+                            qos_next_sns,
+                        },
+                        // Which terms an ALREADY-ADMITTED address can no longer be read by is
+                        // the rule's (`GroupJoinRule`); what then becomes of it is the group's
+                        // `known-peer-mismatch`. zenoh-pico reads a member's resolutions and
+                        // batch size and ignores a Join of another version
+                        // (`src/transport/multicast/rx.c` @
+                        // `if (msg->_version != Z_PROTO_VERSION) {` returns before the member
+                        // is looked at); zenoh reads every term it admitted the member by
+                        // (`io/zenoh-transport/src/multicast/rx.rs` @
+                        // `|| join.resolution != peer.resolution`).
+                        Err(mismatch) => JoinTerms::Refused {
+                            lets_go: !pico || mismatch == JoinMismatch::Resolution,
+                        },
+                    };
+                    let heard = HeardJoin {
+                        zid,
+                        src,
+                        terms,
+                        judges_rejoin: !pico,
+                        // R2417 — the member's protocol PATCH level, off the SAME beacon: the
+                        // level is the sole gate on reading its fragment chains under the
+                        // `0x2 First` / `0x3 Drop` rules, and both references read it from
+                        // the JOIN that admits the member
+                        // (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+                        // `entry->common._patch = msg->_patch < _Z_CURRENT_PATCH ? msg->_patch : _Z_CURRENT_PATCH;`,
+                        // `io/zenoh-transport/src/multicast/transport.rs` @
+                        // `patch: min(PatchType::CURRENT, join.ext_patch),`).
+                        #[cfg(feature = "reassembly")]
+                        patch: crate::multicast_join::join_patch(&view),
+                        now_ms,
+                    };
+                    let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
+                        heard,
+                        &mut *on_evict,
+                        || on_event.room_for_member(),
+                    );
+                    if let Some(lost) = met.left {
+                        on_event.event(IterationEvent::MulticastPeerLost(lost));
+                    }
+                    // R2728 — announce the ARRIVAL: fired only for a JOIN that took a
+                    // row, the same call site both references announce from
+                    // (`zenoh/src/net/routing/gateway.rs` @
+                    // `pub fn new_peer_multicast`, which is where zenoh mints
+                    // that peer's FACE, and
+                    // `vendor/zenoh-pico/src/transport/multicast/rx.c` @
+                    // `_z_connectivity_peer_connected(`). A `Refreshed` beacon must
+                    // NOT re-announce: a consumer that builds per-peer state on arrival
+                    // would rebuild it every join interval.
+                    if let (JoinOutcome::Admitted, Some(whatami)) = (met.outcome, whatami) {
+                        on_event.event(IterationEvent::MulticastPeerArrived(PeerFacts {
+                            zid,
+                            addr: src,
+                            whatami,
+                        }));
+                    }
+                }
+            }
+            done
         }
         Some(wire_const::T_MID_KEEP_ALIVE) => {
             stats.transport_message_received();
