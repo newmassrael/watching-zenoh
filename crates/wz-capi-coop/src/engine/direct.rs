@@ -7633,11 +7633,9 @@ fn a_rows_making_writes_its_front_alone() {
         offset_of!(Row, body) >= Row::MADE_BYTES,
         "both rooms end the row"
     );
-    assert!(
-        Row::MADE_BYTES <= 4096,
-        "a row's front of {} bytes is under a page",
-        Row::MADE_BYTES
-    );
+    const {
+        assert!(Row::MADE_BYTES <= 4096, "a row's front is under a page");
+    }
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it

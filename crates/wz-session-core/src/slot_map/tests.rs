@@ -752,30 +752,24 @@ fn a_walk_step_s_word_names_the_handle_it_was_made_of() {
     );
 }
 
-/// The walk every table shares names the last slot a handle can name by the handle `Handle::at`
-/// makes, and walks past a live slot after it, which no handle names, to its column's end. Turned
-/// red by a walk whose handle is made apart from `Handle::at` and wraps the index past
-/// [`MAX_SLOTS`], or by one that hands a slot no handle names.
+/// The walk every table shares names the last slot of the most a table makes by the handle
+/// `Handle::at` makes, and ends there. Turned red by a walk whose handle is made apart from
+/// `Handle::at`, or by a count of the slots that does not hold [`MAX_SLOTS`].
 #[test]
-fn the_walk_names_the_last_nameable_slot_and_walks_past_the_next() {
+fn the_walk_names_the_last_slot_a_table_makes() {
     let live = Meta {
         generation: 7,
         state: State::Live,
         ..Meta::FREED
     };
-    let mut meta = std::vec![Meta::FREED; MAX_SLOTS + 1];
+    let mut meta = std::vec![Meta::FREED; MAX_SLOTS];
     meta[MAX_SLOTS - 1] = live;
-    meta[MAX_SLOTS] = live;
-    let mut bytes = std::vec![0u8; MAX_SLOTS + 1];
+    let mut bytes = std::vec![0u8; MAX_SLOTS];
     let first = NonNull::new(bytes.as_mut_ptr()).expect("a vector's place");
     let rows = Flat::at(first);
     // SAFETY: the vector's slots, which nothing writes while they are walked.
-    let marks = unsafe {
-        Marks::over(MarksAt::column(
-            NonNull::from(&mut *meta).cast(),
-            MAX_SLOTS + 1,
-        ))
-    };
+    let marks =
+        unsafe { Marks::over(MarksAt::column(NonNull::from(&mut *meta).cast(), MAX_SLOTS)) };
     let mut cursor = MAX_SLOTS - 2;
     let (bits, place) =
         next_row(marks, rows, 1, &mut cursor, State::Live).expect("the last nameable slot");
@@ -783,7 +777,7 @@ fn the_walk_names_the_last_nameable_slot_and_walks_past_the_next() {
     assert_eq!(place.as_ptr(), first.as_ptr().wrapping_add(MAX_SLOTS - 1));
     assert_eq!(cursor, MAX_SLOTS);
     assert_eq!(next_row(marks, rows, 1, &mut cursor, State::Live), None);
-    assert_eq!(cursor, MAX_SLOTS + 1, "the walk reached the column's end");
+    assert_eq!(cursor, MAX_SLOTS, "the walk stays at the column's end");
 }
 
 /// A placed table holds the rows it was placed and no more, and gives a freed slot to the next

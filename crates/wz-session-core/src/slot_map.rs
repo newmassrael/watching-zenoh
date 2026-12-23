@@ -1385,8 +1385,7 @@ fn next_row<L: RowLayout>(
     next_in_slots(marks, rows, stride, cursor, state)
 }
 
-/// The work of [`next_row`]. A slot no handle can name
-/// (past [`MAX_SLOTS`]) is walked past.
+/// The work of [`next_row`]. A table makes [`MAX_SLOTS`] slots at most, so each has its handle.
 #[inline(always)]
 fn next_in_slots<L: RowLayout>(
     marks: Marks<'_>,
