@@ -1,0 +1,48 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A flaky test is to be impossible by structure, so what a test on the host may do is held by gates and not by review. The four rules came as four items and land as one, because a tree with the older gate runner reads a binary kept for other sources, and each of the four was refused for it.
+
+A host test's verdict may no longer be a time. A list of refused deadlines is evaded by the next shape, so the rule is the other way round: one function, until of wz-host-test-support's stall module, is where test code reads the wall clock, sleeps or bounds a wait. It returns what came or fails the run as a stall that names the event. Every other clock read, sleep, bounded wait, log line read as readiness, written port, port handed back and thread order read as an answer is a site. host_test_rule_gate counts the sites on the syntax tree of two trees, this one and the commit it left main at, and refuses a crate that has more of a rule than before. No table holds the count.
+
+The model checker of wz-host-sync gives another thread the turn only at the points it knows, and a take of a std::sync lock is none. So a searched test that takes such a lock says less than it seems to, and a new one is refused.
+
+The layer gate read Instant::now of a paused async runtime as the wall clock, and read no other call of that runtime's clock at all. It now reads that clock by the tests: paused in the test itself it is no reach, and running it is the wall clock.
+
+A leg whose test filter names no test passes nothing, and the gate that says so judged main only after a landing. It now judges the legs a change can have moved, and the landing's preflight asks it of the item.
+
+The gate has no types: a clock handed in as an argument passes, and so does a lock in another file that a searched test calls into. The design note says both.
+'''
+changes = '''
+- wz-host-test-support stall.rs: STALL and until, the one wait of a host test; the cooperative engine's tests take it, and their own host_guard.rs is deleted
+- tools/wz-verify host_test_rule_gate.rs: nine rules counted in two trees, with --check, --selftest, --rows and --census; a file both trees hold alike is parsed once
+- deterministic_test_layer_gate.rs: the guard is a clock source of the module that names it, and no harness module but the simulated world is left out of the ratchet
+- Layer C0 runs the gate and its selftest; pre-push gate 1n and the land preflight refuse a landing it refuses
+- docs/design/flake-zero.md 5.4 and the notes that name the guard
+- crates/wz-capi-c/tests/it/files/connect_retry_open.rs: a peer's open over an unanswered connect is read by its return; the 300 ms and the 450 ms to 3 s bounds on a real host are gone
+- hook_default_region_gate.rs: its test counts the hook's checks from the lines printed
+- tools/wz-verify unmodeled_locks.rs: Mutex, Condvar, Barrier, RwLock and mpsc of std::sync by the name each scope binds, leaving out what cfg(not(feature = "model")) holds
+- host_test_rule_gate.rs: the rule unmodeled, and a clock or a sleep named as a value is a site
+- docs/design/flake-zero.md 5.4 and the pre-push gate's row state the rule and the time of the two trees
+- tools/wz-verify deterministic_test_layer_gate.rs: a module's own text is read with the pause of each test
+- docs/deterministic-tests/system-layer.tsv: nine modules that were not seen get rows, one paused module leaves, and rows whose tests wait on the running clock say so
+- docs/deterministic-tests.md section 4 states the rule
+- scripts/lib/leg_filter_gate.py: --range BASE..TIP, and features are read only for a filter whose every test asks for one
+- scripts/lib/land_preflight.py: gate legs, waited for as 1j and model are
+- scripts/lib/nondefault-tests-gate.sh: the census names every test no leg runs, where it named ten
+'''
+verification = '''
+- cargo test on the merged tip: wz-verify, deterministic_test_layer, host_test_rule, hook_default_region and unmodeled with the ignored holds over this repository, 38 passed
+- cargo clippy of wz-verify on the merged tip, every target, -D warnings: exit 0
+- leg_filter_gate.py --selftest and --check, land_preflight.py --selftest and 14 more python gates on the merged tip: exit 0
+- cargo test before the merge: wz-host-test-support stall, 3 passed; wz-capi-coop --lib with nine filters, 35 passed and 1 ignored; wz-capi-c a_peer_opens_while_its_endpoint_answers_no_connect, 1 passed
+- Mutation: a sleep added to wz-host-sync tests/model_locks.rs turned the host test gate red, 24 from 23, and a module whose test loses start_paused turns the layer gate red
+- leg_filter_gate.py --range, before its git reading was split from its judgment, refused the landing that left two stale legs and passed three others
+- Not run: --range as it is now over a real item, the Layer C0 legs and pre-push gate 1n themselves, a mutation of the lock rule on the tree, any whole suite
+'''
+carry = '''
+- The pending rows go from 382 to 390: nine modules that waited on the host's clock were in no row, one paused module leaves; none of the waits is new
+- The sites the host test gate counts fall as each crate's modules move; --census prints them by crate
+- The older table of the wall clock's lines is dropped by a commit of its own, once the queued changes that edit it have landed
+- The system layer is still a table of rows; a place in the tree is to take its part
+- The landing's preflight has not yet run over an item with the leg gate; the first submission is the first such run
+'''
