@@ -696,6 +696,22 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_judge(
     body::judge(word(this_), place, reason, now_ms)
 }
 
+/// Reject, at `now_ms`, the message received whole in `place` for a `reason` of the protocol's own.
+///
+/// The pico ABI's `zext_transfer_endpoint_reject`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_reject(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    place: u32,
+    reason: u64,
+    now_ms: u64,
+) -> ZResult {
+    body::reject(word(this_), place, reason, now_ms)
+}
+
 /// Give back, at `now_ms`, the message received whole in `place`.
 ///
 /// The pico ABI's `zext_transfer_endpoint_give_back`; its cases and codes are in `wz_capi_c.h`.
@@ -1119,6 +1135,64 @@ mod tests {
         }
     }
 
+    /// A message the program judges is rejected through this library's door for a value of the
+    /// protocol's own, which its sender hears; one the abort's reason does not hold is turned away
+    /// and the message still judged. Turned red by a door that hands the body another reason.
+    #[test]
+    fn a_message_is_rejected_for_a_value_of_the_protocol_s_own() {
+        // SAFETY: every pointer is a live local; each endpoint is dropped once, at the end.
+        unsafe {
+            let mut room = vec![0u8; PLACE_BYTES];
+            let judges = wz_capi_c_transfer_endpoint_options_t {
+                judges: 1,
+                ..options(2)
+            };
+            let mut low =
+                made(&mut [], &shape(1, 0), PROTOCOL, &options(1)).expect("the sender is made");
+            let mut high =
+                made(&mut room, &shape(0, 1), PROTOCOL, &judges).expect("the receiver is made");
+            let sender = wz_capi_c_transfer_endpoint_loan(&low);
+            let receiver = wz_capi_c_transfer_endpoint_loan(&high);
+            let whole = [7u8; 30];
+            let to = wz_capi_c_transfer_recipient_t {
+                number: 2,
+                node: zid(2),
+            };
+            let sent = wz_capi_c_transfer_endpoint_send(
+                sender,
+                whole.as_ptr(),
+                whole.len(),
+                TARGET,
+                &to,
+                1,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            );
+            assert_eq!(sent, Z_OK);
+            while carry(sender, 1, receiver, 0) + carry(receiver, 2, sender, 0) > 0 {}
+            let asked = events(receiver);
+            assert_eq!(asked.len(), 1);
+            assert_eq!(
+                (asked[0].kind, asked[0].asks),
+                (ZEXT_TRANSFER_EVENT_RECEIVED, 1)
+            );
+            let place = asked[0].place;
+            let reject = |reason| wz_capi_c_transfer_endpoint_reject(receiver, place, reason, 0);
+            assert_eq!(reject(256), Z_EINVAL);
+            assert_eq!(reject(42), Z_OK);
+            assert_eq!(reject(42), WZ_CAPI_C_E_NOT_FOUND, "it has said");
+            while carry(sender, 1, receiver, 0) + carry(receiver, 2, sender, 0) > 0 {}
+            let ended: Vec<_> = events(sender)
+                .iter()
+                .filter(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+                .map(|event| (event.end, event.result))
+                .collect();
+            assert_eq!(ended, [(ZEXT_TRANSFER_END_ABORTED, 42)]);
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut high));
+        }
+    }
+
     /// Each door refuses in this library's codes: null arguments and the gravestone with
     /// `Z_ENULL`, a protocol no endpoint is made of with `Z_EPARSE` and its reason, a reserved
     /// byte set with `WZ_CAPI_C_E_UNSUPPORTED`, a name or an event not there with
@@ -1188,10 +1262,15 @@ mod tests {
                 wz_capi_c_transfer_endpoint_give_back(this_, 0, 0),
                 WZ_CAPI_C_E_NOT_FOUND
             );
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_reject(this_, 0, 7, 0),
+                WZ_CAPI_C_E_NOT_FOUND
+            );
             wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut owned));
 
             let gone = wz_capi_c_transfer_endpoint_loan(&owned);
             assert_eq!(wz_capi_c_transfer_endpoint_poll(gone, 0), Z_ENULL);
+            assert_eq!(wz_capi_c_transfer_endpoint_reject(gone, 0, 7, 0), Z_ENULL);
             assert_eq!(
                 wz_capi_c_transfer_endpoint_poll(core::ptr::null(), 0),
                 Z_ENULL

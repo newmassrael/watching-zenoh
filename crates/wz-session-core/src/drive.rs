@@ -2083,6 +2083,10 @@ where
         );
     });
     if rejoined.rejoin == Rejoin::NoBuffer {
+        crate::diag_debug!(
+            target: crate::diag::LINK_TARGET,
+            "a first fragment found no chain buffer: the session closes"
+        );
         step_session(
             engine,
             crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
@@ -2838,6 +2842,11 @@ where
         if may_stop {
             return (DatagramPath::FragmentHeld, 0, true);
         }
+        crate::diag_debug!(
+            target: crate::diag::LINK_TARGET,
+            "a reliable first fragment found no chain buffer on a link that keeps no input: the \
+             session closes"
+        );
         step_session(
             engine,
             crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
@@ -3902,8 +3911,17 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
             let before = engine.get_current_state();
             engine.process_event(event);
             let actions = engine.policy().actions();
-            if engine.get_current_state() != before {
+            let after = engine.get_current_state();
+            if after != before {
                 actions.rearm_due();
+                // The Close a session sends names a reason only; which event closed it is told here.
+                if after == crate::session_fsm_unicast::SessionFsmUnicastState::Closing {
+                    crate::diag_debug!(
+                        target: crate::diag::LINK_TARGET,
+                        "closing on {event:?} from {before:?}: {}",
+                        actions.actions_handle().end_cause()
+                    );
+                }
             }
             actions.carry_link_intents();
         }),

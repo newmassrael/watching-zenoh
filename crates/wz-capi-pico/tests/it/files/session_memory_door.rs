@@ -200,14 +200,19 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             (reassembly.door.count, reassembly.door.entry_bytes),
             (chains, message)
         );
-        // The cooperative engine's pool is the session's `REASSEMBLY_CHAINS`, named as the row's
-        // basis, up to what its links claim at once: a buffer no link can take is not laid out.
-        let stated = limits
-            .reassembly_chains()
-            .most()
-            .expect("the build bounds its chains");
-        assert!(chains <= stated, "{chains} chains past the stated {stated}");
-        assert_eq!(reassembly.basis.as_str(), "REASSEMBLY_CHAINS");
+        // The cooperative engine's table is every chain its links claim at once, a pair for each
+        // link, so the row's basis is what counts the links.
+        assert!(
+            chains >= 2,
+            "{chains} chains: a pair for the dial role's link"
+        );
+        assert!(
+            reassembly
+                .basis
+                .starts_with("MAX_FACES + MAX_ACCEPT_PENDING"),
+            "{}",
+            reassembly.basis
+        );
         let buffer = row(&dialled, "link receive buffers");
         assert_eq!(
             (buffer.door.count, buffer.door.entry_bytes),
@@ -216,11 +221,13 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
 
         let (_, listened) = unsafe { report(listener) };
         let reassembly = row(&listened, "reassembly buffers");
-        // The listener dials nothing: its links are its faces, and the one pool they share
-        // is the session's, which grows with the faces that claim it up to the stated count.
+        // The listener dials nothing: its links are its faces and the links in their handshake,
+        // and the one table they claim of is the session's, which holds every link's pair.
         let faces = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's faces");
+        let handshakes =
+            wz_capi_coop::arena::admitted_handshakes(&limits).expect("the build's handshakes");
         let shared = wz_capi_coop::arena::link_buffers(
-            faces,
+            faces + handshakes,
             u16::try_from(batch).expect("a batch is a u16"),
             true,
             &limits,
@@ -228,13 +235,13 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         .expect("the build's batch and pools")
         .chains;
         assert!(
-            chains <= shared && shared <= stated,
-            "one pool, {shared} chains, between the dialler's {chains} and the stated {stated}"
+            chains * faces <= shared,
+            "one table, {shared} chains, a pair for each of the {faces} faces and more"
         );
         assert_eq!(
             (reassembly.door.bounded, reassembly.door.count),
             (true, shared),
-            "a listener's links share the session's one pool"
+            "a listener's links claim of the session's one table"
         );
         // The listener's links read and encode into buffers of the advertised batch; where
         // they share a receive pool, the pool's and not one for each of its faces.

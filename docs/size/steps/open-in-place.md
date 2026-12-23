@@ -325,6 +325,46 @@ records' 1,672 stay in `place_link_session`. Its code and what pays it back:
 | `with_endpoint_config`'s walk in place of the reading's call | +412 | ST-8e1, ST-8d | the records' three moves of 1,672 B and the parameters' copy in the same frame |
 | `read_open` +180, `walk_pairs` +139, the readers of a text +245 | +564 | ST-8e1, ST-8d | as above |
 
+Measured at ST-8e1 (15a25effb5c) **M**: `place_link_session` 3,792 to 2,672, `SessionState::look`
+3,056 to 3,408 (the records' place inlined into it), s1 6,536 (the assemble branch's; the link
+branch 5,584), 88 under the compared library's 6,624. MT .text +1,340 against ST-8b4, all of it
+the reading of ST-8d1: `rows_of` 895 and `read_link_config_in` 994 to 478 (+379 together),
+`with_endpoint_config` 2,046 to 2,458 (+412), `read_open` +180, `walk_pairs` +139, the readers of
+a text and `tls_config::source` +234. ST-8e1 moved no code (-16): the rows above that named it
+are paid by the two steps below.
+
+#### ST-8d's completion proof
+
+The parameters (`SessionInitParams`, 1,088 B on the MT twin) go down as a value five times on the
+link branch, and once more on a group's join (`place_group_link`, the s2 dial's 1,072 B at
+`group.rs:1822`). ST-8d lends the kernel's place (`RowSession::kernel`, its `params` field) to
+the making, zeroed there first, so the parameters are made where they lie and the statements are
+written over them in place.
+
+| stage | today | after ST-8d | B deleted (frame) |
+|---|---|---|---|
+| `link_params` (`engine.rs`) | a value in `place_link_session`'s frame | written at the kernel's `params` | 1,088 |
+| `place_wire` | moved by value (inlined) | the place's token | 0 (a move) |
+| `build_wire`'s statements | `let mut params = params`, fields written over it | written over the place | 0 (a move) |
+| `place_actions` / `write_actions` | by value; `place_actions` is out of line where `group` is built | the place's token | 1,088 in its frame where out of line |
+| `HalvesMaking` / `init_core` | moved again, `write_bytes` of the kernel, then `params: params` | the kernel zeroed before the parameters are made; `init_core` writes the rest | the copy's memcpy |
+| a group's join (`place_group_link`, `group.rs:1822`) | a value in the dial's frame | written at its kernel's place | 1,072 on s2 |
+
+What ST-8d deletes: `link_params`'s value and its `Result`; `SessionInitParams` as a field of
+`HalvesMaking` and an argument of `place_wire`, `build_wire`, `place_actions`, `write_actions` and
+`init_core`; `init_core`'s `write_bytes` of the parameters it then overwrites; the group dial's
+value. Its code: each move is a `memcpy` call and the stores of a value that the place now takes
+once, about -150 to -300 B **E**; the frames: the link branch -1,088, s2's open chain -1,072.
+
+The reading's code is not ST-8d's to pay: +379 (`rows_of` beside `read_link_config_in`) and +412
+(`with_endpoint_config`) are the glue of two readings that each make an array of words and its
+rows, one of every key (`LinkConfigRead`) and one of the endpoint's (`PickedWords`). ST-8d2 makes
+`read_link_config_in` the one maker of both (`LinkConfigRead` holding a `PickedWords` of the
+build's keys, `with_endpoint_config` reading through the same out-of-line body with its set), so
+the glue is one body: about -500 B **E**, read by objdump of the two before the step. If ST-8d
+and ST-8d2 leave .text above ST-8b4's, what is left is split again by nm and paired before the
+next step.
+
 
 The input read twice deletes the input and `Stated` from `place_session` (to about 820) but
 measures in a read's frame above the assembly that holds them again with the measure's own values
