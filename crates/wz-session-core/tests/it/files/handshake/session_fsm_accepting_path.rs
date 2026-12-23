@@ -659,7 +659,7 @@ fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     // assertion passed on that. `Engine::new` is what starts at
     // `P::initial_state()`.
     actions.reset_for_reopen(actions.kernel_peer());
-    let mut engine = new_session_engine(&actions);
+    let mut engine = new_session_engine_drawing(&actions, Counting(100));
     engine.initialize().unwrap_or_else(|never| match never {});
     assert_eq!(
         engine.get_current_state(),
