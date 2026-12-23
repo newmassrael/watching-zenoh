@@ -35,6 +35,7 @@
 use zenoh::qos::CongestionControl;
 use zenoh::{Config, Session, Wait};
 
+use wz_session_core::endpoint::ShownEndpoint;
 use wz_session_core::locator::parse_any_locator;
 
 use crate::{play, Plan, Sink};
@@ -108,8 +109,12 @@ impl core::fmt::Display for LiveError {
 /// caller prints; a short one beside a longer plan is the signal that the peer
 /// refused something, and [`LiveError::Emission`] says where.
 pub fn run(connect: &str, plan: Plan) -> Result<usize, LiveError> {
-    parse_any_locator(connect)
-        .map_err(|e| LiveError::Locator(format!("`{connect}` is not a locator: {e:?}")))?;
+    parse_any_locator(connect).map_err(|e| {
+        LiveError::Locator(format!(
+            "`{}` is not a locator: {e:?}",
+            ShownEndpoint(connect)
+        ))
+    })?;
     let session = zenoh::open(replay_config(connect)?)
         .wait()
         .map_err(|e| LiveError::Open(e.to_string()))?;

@@ -510,6 +510,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tls/dtls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/mbedtls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/rustls.rs` | S7 | |
+| `crates/wz-capi-coop/src/tls/shared.rs` | S7 | |
 | `crates/wz-capi-core/src/codec.rs` | S7 | |
 | `crates/wz-capi-core/src/column.rs` | S7 | |
 | `crates/wz-capi-core/src/deliveries.rs` | S7 | |
@@ -842,6 +843,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
+| `crates/wz-host-sync/src/wipe.rs` | S9 | |
 | `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
@@ -926,10 +928,12 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-packet-socket/src/raweth_socket.rs` | S9 | |
 | `crates/wz-platform/src/caller_span.rs` | S7 | |
 | `crates/wz-platform/src/file.rs` | S7 | |
+| `crates/wz-platform/src/host_load.rs` | S7 | |
 | `crates/wz-platform/src/image_stand_in.rs` | excluded: test | The functions an MCU image links for the platform's `os`, made of the test process's own `std` so the kernel arm's callers link as an image would; reached only by `mod image_stand_in` under `all(any(test, feature = "image-stand-in"), not(feature = "std"), not(feature = "os-sys"))` (`lib.rs:49`), the feature named by a dev-dependency alone. |
 | `crates/wz-platform/src/lib.rs` | S7 | |
 | `crates/wz-platform/src/os.rs` | S7 | |
 | `crates/wz-platform/src/os/thread_set.rs` | S7 | |
+| `crates/wz-platform/src/secret_bytes.rs` | S7 | |
 | `crates/wz-platform/src/sync.rs` | S7 | |
 | `crates/wz-platform/src/tls_material.rs` | S7 | |
 | `crates/wz-plugin-abi/src/lib.rs` | S10 | |

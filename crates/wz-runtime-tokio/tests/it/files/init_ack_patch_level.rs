@@ -159,7 +159,7 @@ async fn acceptor_answers(init_syn_wire: Vec<u8>) -> (Option<u8>, u8) {
 /// A downgraded InitAck (one that carries no patch entry because the peer announced none)
 /// still sets Z exactly when another extension follows, whatever else the acceptor answers
 /// with; the control answers CURRENT, carries the entry and so sets Z.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_downgraded_init_ack_sets_z_only_when_an_extension_follows() {
     for (init_syn, downgraded) in [
         (craft_initsyn_wire(), true),
@@ -213,7 +213,7 @@ async fn a_downgraded_init_ack_sets_z_only_when_an_extension_follows() {
 /// what pico's cap leaves in `iam`. Before R311y838 wz answered 1 here while
 /// its own `negotiated_patch()` already said 0 — the two halves of the same
 /// negotiation disagreeing, one of them on the wire.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_peer_announcing_patch_zero_is_answered_zero() {
     let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(0)).await;
     assert_eq!(
@@ -236,7 +236,7 @@ async fn a_peer_announcing_patch_zero_is_answered_zero() {
 /// This arm is not a duplicate of the one above: `peer_patch` distinguishes
 /// "no `0x7` entry" from "a `0x7` entry carrying 0" at the READ, and only this
 /// arm proves the acceptor's answer collapses them the way upstream does.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_peer_that_sends_no_patch_ext_at_all_is_answered_zero() {
     let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire()).await;
     assert_eq!(negotiated, 0, "an absent ext reads as NO_PATCH");
@@ -250,7 +250,7 @@ async fn a_peer_that_sends_no_patch_ext_at_all_is_answered_zero() {
 /// THE CONTROL that keeps the two above from being satisfied by an acceptor
 /// that answers 0 unconditionally: a peer announcing CURRENT still gets
 /// CURRENT, and the markers are still armed on a wz<->wz link.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_peer_announcing_current_is_still_answered_current() {
     let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(1)).await;
     assert_eq!(negotiated, 1, "min(1, 1) = 1");
@@ -269,7 +269,7 @@ async fn a_peer_announcing_current_is_still_answered_current() {
 /// Without this arm, "derive the InitAck level from the peer" would pass while
 /// meaning "answer whatever the peer said", which would put a level wz cannot
 /// speak on the wire.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_peer_announcing_a_future_level_is_answered_wz_own_current() {
     let (on_wire, negotiated) = acceptor_answers(craft_initsyn_wire_with_patch(9)).await;
     assert_eq!(negotiated, 1, "min(1, 9) = 1 — capped, not refused");

@@ -335,7 +335,7 @@ fn a_dial_told_to_close_at_expiry_ends_its_tls_link_when_the_listeners_chain_doe
 fn psk_material(key: &[u8]) -> CapiTlsConfig {
     CapiTlsConfig {
         psk: wz_platform::tls_material::PskMaterial::of(wz_platform::tls_material::TlsPsk {
-            key: key.to_vec(),
+            key: key.to_vec().into(),
             identity: b"wz-node".to_vec(),
         }),
         ..CapiTlsConfig::default()
