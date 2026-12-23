@@ -6,3 +6,16 @@ commit = "cb3ca7f1c10252497b8af8aca24f90841493a110"
 base = "36bbdf6af4a8cf0914be6fbfedd00edae83a975f"
 machine = "mf977c53d872e"
 at = 1798038852
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@4b5e47a87400 before any candidate held it: form:wz-session-mcu.eb7424e6 failed (exit 1)"
+report = "m4ebcafa55b94:0000003481-10395103a6a7/alone-4b5e47a87400.log"
+at = 1798057882
+spared = 8
+
+[[return.actions]]
+name = "form:wz-session-mcu.eb7424e6"
+state = "fail"
+exit = 1
+tail = ["| ^^^^^^^", "|", "= note: `MemberLend` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis", "= note: `-D dead-code` implied by `-D warnings`", "= help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`", "error: could not compile `wz-session-core` (lib) due to 1 previous error"]
