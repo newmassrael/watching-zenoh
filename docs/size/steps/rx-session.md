@@ -302,8 +302,9 @@ unserved until it catches up, with or without this step. `ClockSource` promises 
 
 **What goes, and when.** IDLE-1 takes the wait out of a step whose links tell, and the second walk of
 the dues out of every step whose look found nothing. The bodies a session over sockets still takes
-stay until one-read 5 writes the turn in one loop: `Session::rung_alone`, `Session::rows_due_us`,
-`ReaderOwn::kept_ms`, and `Session::step_asks` as a body apart from `Session::seat_wait`.
+stay until one-read 5 writes the turn in one loop: `Session::rows_due_us`, and `Session::step_asks`
+as a body apart from `Session::seat_wait`. `Session::rung_alone` stood here too and went with rxs-K
+(2.7).
 
 **Measured on the program's transport**, session 2, the first form of the step against rxs-W3:
 
@@ -391,6 +392,168 @@ These estimates stand in place of one-read 5's in 2.2 and 2.4, which were made b
 
 A receive over sockets is not this path. Its stack has no word of the input, so its step gathers a
 wait, and the 101 and 192 it owes lie in that wait and in the read after it.
+
+### 2.7 A read keeps its wait while its rows tell the same (rxs-K)
+
+Every wait of a read put the entries of its rows anew and moved the ones found to the front, though
+between two messages no link had moved. Now the entries stay in the reader's rows
+(`ReaderOwn::room`), and a step reads the rows' words alone (`Session::look_rows`).
+
+**What says the entries stand.** Each row counts every tell of what its link waits on
+(`SiteFacts`); the count only rises. The key is the sum of the counts with how far the walk
+reached (`FacesNamed`). Within one reach a row's rise cannot be made up by another's fall, since
+no count falls; the reach is in the key because a row past it takes its count along. The premise is
+held by `a_rows_count_only_rises_over_the_links_it_is_given`, and the key by a search over the
+orders of a gather against a placing, with the sum alone as its control.
+
+**A ring between the look and the wait is not lost.** The key is read before any entry. A link
+placed after that rings the wake the wait names, and its count is not the key's, so the next look
+reads the entries again. A row lent to another read, or one whose entry is more than its count
+tells (input held, a buffer or room waited for, writes owed), leaves no key.
+
+**Where nothing is kept.** A build with QUIC or DTLS gathers each wait: the stack's own timer moves
+an entry with no tell (`wz_link_steps`). The next step for those is that the stack tells its
+entry's due as it tells its input; then one way of making the wait remains, for every link.
+
+**What went**: `Session::rung_alone`, the second reading of the moved entries, and the port, scout
+and dial flags kept apart (`SessionWaits` holds them). `mark_found` answers what `rung_alone` asked.
+
+**What stands twice.** `Session::seat_wait` holds the kept way and the way that puts the entries
+anew, 493 bytes more. The step after rxs-K owes them, with the turn's second reading of the words the look read
+(`step_due`, `step_owed`) and `rows_due_us`. Not repaid by the end of one-read, it counts against
+the replacement.
+
+Measured over sockets, `bd583812519` to `74400f2533e`, instructions a step with the report's:
+
+| case | from | to |
+|---|---:|---:|
+| receive of 8 B and of 64 B, 1 face | 3,468 | 3,289 |
+| receive of 1,024 B, 1 face | 3,525 | 3,346 |
+| receive of 8 B, 8 faces | 6,810 | 5,886 |
+| idle step, a listener, 1 face | 1,181 | 1,000 |
+| idle step, a listener, 8 faces | 2,924 | 1,987 |
+| idle step, a session that dialled | 1,024 | 875 |
+
+The estimate was 503 for one face and the step took 179. A row was counted at 35 and costs about
+95, and an entry's `pollfd` is still written at each poll.
+
+### 2.8 One message, whole: what each body costs and what it needs
+
+A receive of 8 B on a listener of one face, 3,289 instructions a step, of them 2,972 in the read.
+A read in its own thread is taken as 2,903 (derived from the thread's 3,082 on `12b9af43127`, less 179). The floor is an estimate, counted from the words
+the body must read, write and compare with no frame of its own beyond one call. Marks: **M** needed
+by each message, **O** settled at the open or when a link moves, **B** once for a batch.
+
+| body | now | floor | what is not the message's |
+|---|---:|---:|---|
+| `seat_wait` | 338 | 120 | the dial's row walked though it rests, about 95 (O); a loop over places made for lent rows (B) |
+| `poll_on` | 179 | 45 | three entries turned into `pollfd`s that did not change (O) |
+| `wait_ready`, `wait_rows` | 94 | 40 | the entries found swapped to the front, then read back to mark the rows (B) |
+| clock, `poll`, `recv`, thread's name | 70 | 70 | |
+| `pump` | 315 | 110 | the rows walked a second time, the wait's answer laid out on the stack four times (B) |
+| `row_turn` | 326 | 120 | due and facts read again before the walk (B); the facts told again word by word though none changed (O) |
+| `input_held`, `waits_for_buffer`, `send_answers_owed`, `reads_stop_for_room`, `holds_input` | 106 | 10 | asked of a socket that holds nothing inside (O) |
+| `read_direct`, `sit` | 65 | 40 | |
+| `walk_read`, `take_held` | 180 | 65 | the hand and the lend made of six references (B) |
+| `receive`, `stream_try_read`, `datagram_times_out` | 267 | 180 | |
+| the closure of a unit | 230 | 90 | the frame's fields laid out as a walk, 17 words (B) |
+| `read_vle_inner`, `memcmp`, `in_use` | 74 | 39 | the pool's use asked at each record (B) |
+| `walk_lent` | 420 | 150 | the walk copied in, 14 addresses of the known records made before one is compared (B); the sample written, then written again for the callback (M, once) |
+| handing the sample: `begin_repeat`, `enter`, `leave`, `claim`, `viewing`, `write_cell`, `memcpy`, `answer_put_off`, `entity_call_ended`, `walked`, `insert_bit` | 268 | 110 | the subscriber claimed and let go by each batch, the sample's 128 bytes copied (B) |
+| `delivers_here`, `turn_sorted`, the rest | 40 | 15 | |
+| **the read** | **2,972** | **1,204** | |
+| the step's door and report | 317 | 110 | not in a read's thread; of it `rows_due_us` 121, a third walk of the rows |
+
+Of all 3,289, 794 are frames and values put aside on the stack and 908 are compares and jumps.
+
+**Verdict.** The floors sum to about 1,200, and the last estimate came out at 0.36 of itself: at that
+yield the read lands near 2,340. Over sockets the figures are a line not to lose; the cell the steps
+are judged on is the next table's.
+
+**The same on the program's transport.** The cell receive/8 is counted there, with no socket, no
+`poll` and no wait gathered: `step_asks` stands in the place of all three. A receive is two steps, one that
+finds nothing. IDLE-1 in its first form (`3477be82033`), 4,330 for a receive against the
+cell's 3,669:
+
+| body | now | floor | also over sockets |
+|---|---:|---:|---|
+| `step_asks`, two steps | 568 | 220 | no: `seat_wait` there |
+| `row_turn` | 326 | 120 | yes |
+| `pump` | 253 | 60 | in part |
+| the step's door and report | 383 | 280 | in part |
+| `rows_due_us` | 78 | 0 | yes |
+| `read_direct`, `sit` | 130 | 70 | yes |
+| what the link holds inside, asked | 118 | 15 | yes |
+| `walk_read`, `take_held` | 180 | 65 | yes |
+| `receive`, `stream_try_read` | 353 | 230 | yes |
+| the link of the program's (`received_meta`, `push`, `take_into`, `admit`, `wake`, its door) | 411 | 290 | no: rxs-L1, rxs-L3 |
+| the closure of a unit | 231 | 90 | yes |
+| `read_vle_inner`, `memcmp`, `in_use` | 68 | 39 | yes |
+| `walk_lent` | 402 | 150 | yes |
+| handing the sample, with its copies | 338 | 160 | yes |
+| clock, thread's name | 92 | 92 | |
+| the simulator and the program | 347 | 347 | |
+| `delivers_here`, `turn_sorted` | 52 | 20 | yes |
+| **sum** | **4,330** | **2,248** | |
+
+The floors are estimates. They sum under 3,669, and at a yield of 0.36 the cell comes to 3,580, a margin
+too thin to count as won; each step writes its own yield. The link of the program's is another
+lane's and is counted by what that lane measures. rxs-K takes nothing here, and neither does the row that rests in a session of one row. What takes the most here: `step_asks` 348,
+`walk_lent` 252, `row_turn` 206, `pump` 193.
+
+**The row that rests.** A listener's first row is the dial's. It holds no link and rests, and
+`walk_rows` passes it over by its mark, yet `look_rows` and `rows_due_us` read its due, its facts
+and its marks. A row that rests has no life to look at and no link, so the look needs its count
+alone, which must stay in the key: a face that comes to rest would take its count from the sum. No
+list of the rows in use is needed; the mark is in the word the walk already loads.
+
+### 2.9 The walk that asks turns the row (one-read 5a), before any code
+
+A step on the program's transport walks the rows three times: `step_asks` asks, `pump`'s
+`walk_rows` turns, `rows_due_us` reads the dues again for the report. In a receive of the cell they
+are 568 for two steps, 253 with the pass around it, and 78. One walk is to answer all of it.
+
+**What one walk must answer**, a row at a time and in this order:
+
+| question | read from | asked now by |
+|---|---|---|
+| does a read turn this row | its marks, one word | `walk_rows` |
+| is it lent to another read | the reader's own set, once a walk and not a row | `step_asks` |
+| does its link hold something | the transport's mark (`LinkWaits::holds`) | `step_asks`, then the link's read under the table's lock |
+| does it owe a turn no input brings | life's end, placing left, new, input held, buffer or room waited for | `step_asks`, `row_turn` twice |
+| did its time come | life, pump, the link's due word | `step_asks`, `step_due`, `row_turn`, `rows_due_us` |
+| what is its earliest due after the turn, or with none made | the same three, as the turn left them | `rows_due_us` |
+
+And once, at the walk's end: did the session's own time come, does a port ask, how long is nothing
+due.
+
+A row that answers no to all of it gives its due and is left. One that answers yes is turned there,
+with its reading handed to the turn, and gives the due the turn left.
+
+**What goes, by name**: `Session::step_asks` and `StepFinds`; `Session::rows_due_us` on the step's
+path; on that path `ReadyRows` with `walk_rows`' visit of the rows not marked, and `pump`'s
+`Waited` and `PassReading` laid out for it; `Session::step_due` and `Session::step_owed` as
+readings of their own. A read that sleeps keeps its wait (2.7), whose look turns a row found ready
+the same way. If the two looks do not come to one body, the second is a debt and is named so.
+
+**What may come between a question and its answer.** The step is made with no lock, so each order
+below is held by a search of the model checker before the code lands:
+
+| what comes | when | why nothing is lost | the test's name |
+|---|---|---|---|
+| input for a row asked already | before the walk ends | the mark stands until a read of that link lowers it, so the next step finds it | `input_that_comes_behind_the_walk_is_the_next_steps` |
+| input while the row is turned | after the link's read found nothing | lowered only in the hold whose read left nothing, so it is raised again | `input_that_comes_as_a_turn_ends_stands` |
+| a due brought forward on a row passed | a later row's callback, or another thread | the walk's due would be too late: the ring is counted, and a walk rung since it began reports a due of now | `a_due_moved_behind_the_walk_is_reported_at_once` |
+| a link placed or let go on a row passed | the same | it rings as a due does, and the reader's entries are its own no more (`waits_moved`) | `a_link_placed_behind_the_walk_is_asked_by_the_next` |
+| input sorted behind the walk (`udp/` port) | a later row's read of a shared socket | the table's sort tell, taken at the walk's end as now (`turn_sorted`) | the tests of `turn_sorted` |
+| the session closed | in a callback | read after each turn, as now | the tests of the pass's end |
+
+The third row is the new one. `rows_due_us` hides it today by reading every row after the walk. To
+be read first: every writer of a row's due from outside its turn, and whether each rings.
+A control goes with each search: the same scenario with the rule taken out must fail.
+
+**Estimate**, not measured: `step_asks` 568 to 220, `pump` 253 to 60, `rows_due_us` 78 to 0; 619 in
+all if each floor is met, 223 at the yield rxs-K had. No claim is made on the cell from it.
 
 ## 3. Axis 1: the read of the link
 
@@ -563,6 +726,7 @@ where it is made, and a received key is made by the peer.
 | rxs-W3 | turn | `rxs-W3` | yes | a step that finds nothing, 1,459 and 3,169 to 1,224 and 1,050 |
 | rxs-L2 | link | `rxs-L2` | yes | the wait of the program's transport |
 | IDLE-1 | turn | `IDLE-1`, after rxs-W3 | yes | a step that finds nothing; no wait in the step that reads |
+| rxs-K | turn, over sockets | `rxs-K`, after IDLE-1 | yes | a receive and an idle step over sockets, 2.7 |
 | rxs-T1 | tables | `rxs-T1`, after `LG-2` | yes | tables, decl/sub, decl/qbl, undecl/sub |
 | rxs-T3 | tables | `rxs-T3` | withdrawn (4.3) | |
 | rxs-T2 | tables | none until read | | `from_utf8` a declaration |
