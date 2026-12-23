@@ -34,6 +34,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 use core::hash::{BuildHasher, Hasher};
 use core::ops::Deref;
 
@@ -113,6 +114,11 @@ impl KeyNode {
     fn chunk(&self) -> &str {
         &self.key[self.chunk as usize..]
     }
+
+    /// What the node's path adds to its parent's: its chunk, and the `/` before it.
+    fn step(&self) -> &str {
+        &self.key[(self.chunk as usize).saturating_sub(1)..]
+    }
 }
 
 impl Chained for KeyNode {
@@ -150,6 +156,45 @@ impl PathHash {
 
     fn hash(&self) -> u32 {
         self.0.finish() as u32
+    }
+}
+
+/// The path a walk has come down to a node, whose hash is read when a child is looked for by it and
+/// then kept: each chunk of a branch is read once, however many children are looked for below it,
+/// and none where none is.
+struct Path<'p> {
+    /// The path to the node above, `None` at the root.
+    above: Option<&'p Path<'p>>,
+    node: Option<Place>,
+    hash: OnceCell<PathHash>,
+}
+
+impl Path<'_> {
+    fn root() -> Self {
+        Self {
+            above: None,
+            node: None,
+            hash: OnceCell::new(),
+        }
+    }
+
+    fn to(&self, child: Place) -> Path<'_> {
+        Path {
+            above: Some(self),
+            node: Some(child),
+            hash: OnceCell::new(),
+        }
+    }
+
+    fn hash(&self, tree: &KeyTree) -> &PathHash {
+        self.hash.get_or_init(|| match (self.above, self.node) {
+            (Some(above), Some(node)) => {
+                let mut hash = above.hash(tree).clone();
+                hash.read(tree.nodes[node].step());
+                hash
+            }
+            _ => tree.path(""),
+        })
     }
 }
 
@@ -196,6 +241,7 @@ impl KeyTree {
             .map(|(place, _)| place)
     }
 
+    /// Found by its text alone, with no walk.
     fn node_of(&self, keyexpr: &str) -> Option<(Place, &KeyNode)> {
         let hash = self.path(keyexpr).hash();
         self.by_path
@@ -328,13 +374,14 @@ impl KeyTree {
     pub(crate) fn walk<'q>(&self, keyexpr: &'q str, most: usize) -> Walk<'_, 'q> {
         let mut walk = Walk {
             tree: self,
-            chunks: keyexpr.split('/').collect(),
+            keyexpr,
+            chunks: chunks(keyexpr).collect(),
             seen: LocalKeySet::default(),
             found: Vec::new(),
             heads: 0,
             most,
         };
-        walk.visit(None, 0, None);
+        walk.visit(&Path::root(), 0);
         walk
     }
 
@@ -368,7 +415,9 @@ fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> (HeldKey, u32) {
 /// once, since it is taken only where the query is consumed.
 pub(crate) struct Walk<'t, 'q> {
     tree: &'t KeyTree,
-    chunks: Vec<&'q str>,
+    keyexpr: &'q str,
+    /// Where each chunk of `keyexpr` starts and ends.
+    chunks: Vec<(usize, usize)>,
     pub(crate) seen: LocalKeySet<(Option<Place>, usize)>,
     pub(crate) found: Vec<Place>,
     /// What the nodes found head together.
@@ -377,8 +426,8 @@ pub(crate) struct Walk<'t, 'q> {
 }
 
 impl Walk<'_, '_> {
-    /// `path` is the hash of the path to `node` where the walk has read it.
-    fn visit(&mut self, node: Option<Place>, at: usize, path: Option<&PathHash>) {
+    fn visit(&mut self, path: &Path<'_>, at: usize) {
+        let node = path.node;
         if self.heads > self.most || !self.seen.insert((node, at)) {
             return;
         }
@@ -387,51 +436,56 @@ impl Walk<'_, '_> {
         // A stored `**` stands for none or any number of the query's remaining chunks.
         for child in tree.siblings(children.wild) {
             if tree.nodes[child].chunk() == ANY_CHUNKS {
+                let below = path.to(child);
                 for next in at..=self.chunks.len() {
-                    self.visit(Some(child), next, None);
+                    self.visit(&below, next);
                 }
             }
         }
-        let Some(&head) = self.chunks.get(at) else {
+        let Some(&(start, end)) = self.chunks.get(at) else {
             if let Some(node) = node.filter(|node| tree.first(*node).is_some()) {
                 self.heads += tree.count(node) as usize;
                 self.found.push(node);
             }
             return;
         };
+        let head = &self.keyexpr[start..end];
         if head == ANY_CHUNKS {
             // The query's `**` stands for none of what follows, or for the next stored chunk and
             // possibly more.
-            self.visit(node, at + 1, path);
+            self.visit(path, at + 1);
             for child in tree
                 .siblings(children.literal)
                 .chain(tree.siblings(children.wild))
             {
-                self.visit(Some(child), at, None);
+                self.visit(&path.to(child), at);
             }
             return;
         }
         if is_wild(head) {
             // A wild chunk may meet any one stored chunk.
             for child in tree.siblings(children.literal) {
-                self.visit(Some(child), at + 1, None);
+                self.visit(&path.to(child), at + 1);
             }
         } else if children.literal.is_some() {
             // A chunk with no `*` meets the same chunk and the wild ones.
-            let mut path = match (path, node) {
-                (Some(path), _) => path.clone(),
-                (None, node) => tree.path(node.map_or("", |node| tree.key(node))),
-            };
-            if node.is_some() {
-                path.read("/");
+            let mut hash = path.hash(tree).clone();
+            if node.is_none() || start > 0 {
+                // The query's own text has the `/` before the chunk, unless a stored `**` stood for
+                // none of it.
+                hash.read(&self.keyexpr[start - usize::from(node.is_some())..end]);
+            } else {
+                hash.read("/");
+                hash.read(head);
             }
-            path.read(head);
-            if let Some(child) = tree.child(node, path.hash(), head) {
-                self.visit(Some(child), at + 1, Some(&path));
+            if let Some(child) = tree.child(node, hash.hash(), head) {
+                let below = path.to(child);
+                let _ = below.hash.set(hash);
+                self.visit(&below, at + 1);
             }
         }
         for child in tree.siblings(children.wild) {
-            self.visit(Some(child), at + 1, None);
+            self.visit(&path.to(child), at + 1);
         }
     }
 }
@@ -525,7 +579,8 @@ mod tests {
     }
 
     /// A walk that left the query's own text, by a stored wildcard, still follows the literal
-    /// child below. Turned red by a walk that carries the hash of the query's text there.
+    /// child below. Turned red by a walk that carries the hash of the query's text there, and by a
+    /// path that leaves out a `/` where a stored `**` stood for none of the query.
     #[test]
     fn a_literal_chunk_is_followed_below_a_wild_one() {
         let mut tree = KeyTree::new(keys());
