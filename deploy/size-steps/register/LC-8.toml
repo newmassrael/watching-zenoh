@@ -1,7 +1,9 @@
 title = "a kept put with no lock around its copy and no sender named for every put"
 design = "docs/design/put-link-choice.md"
 section = "12.6"
-status = "not-started"
+status = "branch"
+branch = "lc8-1223"
+change = "Iaae01d9d59e46ea53e0e9f0e6508dc374912175f"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "link-pick-1221"
@@ -43,5 +45,12 @@ owner = "link-pick-1221"
 #   The sum leaves 188 to 195 stores of 201 at 8 B; without M, N and R about 245, which loses. The
 #      margin is 6 to 13, so each tip writes here its stores, locked operations and cycles on pc5.
 # LC-7 left the api image 152 B larger (SessionState::look): 7c-8's delta says whether it pays that.
+# Built, 7c-8 with M (fe00ec9b790): HeldPuts reads a kept put under one word on both sides of its
+#   write, with no lock; KeptPut is made once and lent by address; send_push_message is the one body
+#   below a kept put and a take's put. Deleted: prepared_lock, KeptLeg, put_written. Images, stores
+#   and cycles: not measured. Its two locked operations are counted in the code.
+# Not built here: 7c-7, W and D. N and R were built by their own lane. Read with them on pc5
+#   (3dd82bc46a8, without LC-7's 7c-6 and 7c-8): 1,350 instructions, 282.5 stores, 9.1 locked
+#   operations a message at 8 B, against 1,335, 198.2 and 6.1. put-locks.md 8.1 has what is left.
 deletes = ["Session::prepared_lock", "send_kept", "a kept put's PushWire and OutboundMessage made again below its copy"]
 after = ["LC-7"]
