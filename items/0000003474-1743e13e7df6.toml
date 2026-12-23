@@ -6,3 +6,16 @@ commit = "5e319747bd6723081a0e45afab109eb16ee54b11"
 base = "36bbdf6af4a8cf0914be6fbfedd00edae83a975f"
 machine = "mf977c53d872e"
 at = 1798035768
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@4b5e47a87400 before any candidate held it: form:wz-capi-coop.e40e8fc6 failed (exit 1)"
+report = "m4ebcafa55b94:0000003474-1743e13e7df6/alone-4b5e47a87400.log"
+at = 1798051157
+spared = 7
+
+[[return.actions]]
+name = "form:wz-capi-coop.e40e8fc6"
+state = "fail"
+exit = 1
+tail = ["help: consider changing the fields to be of unit type to suppress this warning while preserving the field numbering, or remove the fields", "|", "1847 - Keyexpr(ExprId, &'a str),", "1847 + Keyexpr((), ()),", "|", "error: could not compile `wz-capi-coop` (lib) due to 1 previous error"]
