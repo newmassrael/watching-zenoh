@@ -12,6 +12,7 @@
 //! side what the other sent. The clock is the simulated world's and stands still.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::{SubscriberSink, WireKey};
@@ -611,4 +612,41 @@ fn a_face_waiting_for_a_chain_buffer_is_not_due_at_once_for_what_its_queue_holds
             "holder {holder}: a report not due at once left {expected:?} of the waiting face unread"
         );
     }
+}
+
+/// A session whose links are up and quiet turns no row at a step, whatever its links carried last:
+/// after the open, after a put it sent, and after one it was sent. The CONTROLs are the link up
+/// and the sample handed. Turned red by a wait that finds nothing and still has the rows turned
+/// (`Session::face_entries`, `Session::pump_wait`).
+#[test]
+fn a_step_of_a_quiet_session_turns_no_row_whatever_its_links_carried_last() {
+    const STEPS: usize = 20;
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    let mut turned = Vec::new();
+    let mut quiet = |what: &'static str| {
+        for (who, session) in [
+            ("the subject", &world.subject),
+            ("its peer", &world.peers[0]),
+        ] {
+            let passes = &session.engine.takes.face_passes;
+            let before = passes.load(Ordering::SeqCst);
+            for _ in 0..STEPS {
+                let _ = session.step();
+            }
+            let passes = passes.load(Ordering::SeqCst) - before;
+            if passes != 0 {
+                turned.push((who, what, passes));
+            }
+        }
+    };
+    assert_eq!(world.subject.engine.faces_up(), 1, "CONTROL");
+    quiet("after the open");
+    world.peers[0].put(b"one");
+    world.settles("the sample", |_| heard.lock().unwrap().len() == 1);
+    quiet("after a put of the peer's");
+    assert!(
+        turned.is_empty(),
+        "rows turned in {STEPS} steps: {turned:#?}"
+    );
 }
