@@ -180,13 +180,6 @@ pub(crate) struct ReadEndpoints<'cfg> {
     listen_rows: ListenRows,
     /// The code of the first address to listen on the reading refuses.
     listen_refused: Option<ZResult>,
-    /// The scheme of the listen locator, a refused one's too: its TLS material is read whatever the
-    /// open does with it (`crate::tls_config::resolve_session_tls`).
-    #[cfg(all(
-        any(feature = "transport-link-tls", feature = "tls-mbedtls"),
-        not(feature = "listen-set")
-    ))]
-    pub(crate) listen_scheme: Option<wz_session_core::endpoint::Scheme>,
     /// The connect locators the reading takes, as many as the region holds a row for
     /// (`REGION_DIALS`), in the order they are dialled.
     pub(crate) dials: DialViews<'cfg>,
@@ -214,11 +207,6 @@ impl<'cfg> ReadEndpoints<'cfg> {
             #[cfg(feature = "listen-set")]
             listen_rows: ListenRows::new_static(),
             listen_refused: None,
-            #[cfg(all(
-                any(feature = "transport-link-tls", feature = "tls-mbedtls"),
-                not(feature = "listen-set")
-            ))]
-            listen_scheme: None,
             dials: DialViews::new_static(),
             dialled: Default::default(),
             refused: None,
@@ -229,13 +217,6 @@ impl<'cfg> ReadEndpoints<'cfg> {
         let listens = open.listen.into_iter();
         for (at, endpoint) in listens.enumerate() {
             let view = read_endpoint(endpoint);
-            #[cfg(all(
-                any(feature = "transport-link-tls", feature = "tls-mbedtls"),
-                not(feature = "listen-set")
-            ))]
-            {
-                read.listen_scheme = Some(view.scheme);
-            }
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
                 continue;

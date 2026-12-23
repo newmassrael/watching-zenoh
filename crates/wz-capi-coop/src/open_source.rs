@@ -15,7 +15,7 @@
 use wz_capi_port::group::GroupJoin;
 use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
 use wz_session_core::caps::MAX_LOCATOR_LEN;
-use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
+use wz_session_core::endpoint::{read_endpoint, EndpointView};
 use wz_session_core::limit_binding::UnlentRows;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locator_directory::LocatorText;
@@ -51,32 +51,23 @@ pub fn binds_datagram_port(endpoint: &str) -> bool {
 /// of the rows and the write of its row, cuts nothing again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowText<'a> {
+    // The text and nothing beside it: an open keeps a view of each endpoint in its frame.
     text: &'a str,
-    /// Whether the row's text is made of `text`, which is then the endpoint as it is written: a
-    /// `tls/` or a `dtls/` endpoint that states a config, whose material is no part of its row.
-    made: bool,
-    /// The scheme of the endpoint.
-    scheme: Scheme,
 }
 
 impl<'a> RowText<'a> {
-    /// The scheme of the endpoint, as its one reading told it.
-    pub fn scheme(&self) -> Scheme {
-        self.scheme
-    }
-
     /// The row's text of `endpoint`, of which `view` is the reading: as far as the driver's one
     /// reading of it reads (`wz_runtime_coop::locator_text::endpoint_extent`); `None` where that
     /// reading refuses its form.
     pub fn read(endpoint: &'a str, view: &EndpointView<'a>) -> Option<Self> {
         let read = wz_runtime_coop::locator_text::endpoint_extent(endpoint, view)?;
-        Some(Self::kept(endpoint, view, read))
+        Some(Self::kept(endpoint, read))
     }
 
     /// The row's text of `endpoint`, of which `view` is the reading, as far as its reading reads it
     /// and whole where that refuses its form, for the dial or the listen to refuse by name.
     pub fn whole(endpoint: &'a str, view: &EndpointView<'a>) -> Self {
-        Self::read(endpoint, view).unwrap_or(Self::kept(endpoint, view, endpoint))
+        Self::read(endpoint, view).unwrap_or(Self { text: endpoint })
     }
 
     /// [`Self::whole`] of `endpoint`, read here.
@@ -84,19 +75,29 @@ impl<'a> RowText<'a> {
         Self::whole(endpoint, &read_endpoint(endpoint))
     }
 
-    /// The row's text of `endpoint` whose reading, `view`, read `read` of it.
-    fn kept(endpoint: &'a str, view: &EndpointView<'a>, read: &'a str) -> Self {
-        #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
-        let made = view.scheme == Scheme::Tls && !view.config.is_empty();
-        #[cfg(not(any(feature = "tls-mbedtls", feature = "tls-rustls")))]
-        let made = false;
-        #[cfg(feature = "link-dtls")]
-        let made = made || (view.scheme == Scheme::Dtls && !view.config.is_empty());
-        Self {
-            text: if made { endpoint } else { read },
-            made,
-            scheme: view.scheme,
+    /// The row's text of `endpoint` whose reading read `read` of it.
+    fn kept(endpoint: &'a str, read: &'a str) -> Self {
+        const { assert!(size_of::<Self>() == size_of::<&str>()) };
+        let whole = Self { text: endpoint };
+        if whole.made() {
+            whole
+        } else {
+            Self { text: read }
         }
+    }
+
+    /// Whether the row's text is made of `text`, which is then the endpoint as it is written: a
+    /// `tls/` or a `dtls/` endpoint that states a config, whose material is no part of its row.
+    /// Told by the text itself: one whose row's text is a part of it was cut before its config or
+    /// states none.
+    fn made(&self) -> bool {
+        #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+        let sealed = self.text.starts_with("tls/");
+        #[cfg(not(any(feature = "tls-mbedtls", feature = "tls-rustls")))]
+        let sealed = false;
+        #[cfg(feature = "link-dtls")]
+        let sealed = sealed || self.text.starts_with("dtls/");
+        sealed && !wz_session_core::locator_grammar::endpoint_config(self.text).is_empty()
     }
 
     /// The endpoint as far as its reading reads it: its row's text, or, for one whose row's text
@@ -107,7 +108,7 @@ impl<'a> RowText<'a> {
 
     /// Whether the row's text is `most` bytes at most, and so one a row holds.
     pub fn fits(&self, most: usize) -> bool {
-        if self.made {
+        if self.made() {
             let mut row = LocatorText::new();
             make_text(self.text, &mut row) && row.len() <= most
         } else {
@@ -118,7 +119,7 @@ impl<'a> RowText<'a> {
     /// Write the row's text into `row`, handed empty: what its link is kept by and its material
     /// found by with its row (`wz_platform::tls_material`); `false` for a text past a row's room.
     pub fn write(&self, row: &mut LocatorText) -> bool {
-        if self.made {
+        if self.made() {
             make_text(self.text, row)
         } else {
             wz_session_core::bounded::push_text(row, self.text).is_ok()
@@ -270,7 +271,7 @@ impl OpenEndpoints<'_> {
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
         for endpoint in self.listen {
             // A text past a row's room has no row: the open refuses it when it admits the texts.
-            if !endpoint.made {
+            if !endpoint.made() {
                 if endpoint.fits(MAX_LOCATOR_LEN) {
                     read(endpoint.text);
                 }
@@ -304,9 +305,10 @@ fn text_refusal(
     // A text that is a part of the endpoint is judged where the ABI keeps it, and a made one where
     // it is made.
     let mut row = LocatorText::new();
-    let kept = if !endpoint.made && endpoint.fits(MAX_LOCATOR_LEN) {
+    let made = endpoint.made();
+    let kept = if !made && endpoint.fits(MAX_LOCATOR_LEN) {
         endpoint.text
-    } else if endpoint.made && endpoint.write(&mut row) {
+    } else if made && endpoint.write(&mut row) {
         row.as_str()
     } else {
         return Some(TextRefusal::TooLong);
@@ -420,6 +422,7 @@ pub fn row_text_into(endpoint: &str, row: &mut LocatorText) -> bool {
 #[inline(never)]
 fn make_text(endpoint: &str, row: &mut LocatorText) -> bool {
     use wz_session_core::bounded::push_text;
+    use wz_session_core::endpoint::Scheme;
 
     let view = read_endpoint(endpoint);
     #[cfg(feature = "link-dtls")]
@@ -438,7 +441,7 @@ fn make_text(endpoint: &str, row: &mut LocatorText) -> bool {
     }
 }
 
-/// No text is made in a build that has no link of material ([`RowText::kept`]).
+/// No text is made in a build that has no link of material ([`RowText::made`]).
 #[cfg(not(any(feature = "tls-mbedtls", feature = "tls-rustls")))]
 fn make_text(_: &str, _: &mut LocatorText) -> bool {
     false

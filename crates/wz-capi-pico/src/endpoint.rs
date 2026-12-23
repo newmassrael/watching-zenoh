@@ -127,7 +127,7 @@ pub(crate) fn checked_view<'a>(
     // The transport a `tls/` link of a pre-shared key runs on names the link the endpoint is
     // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
     #[cfg(feature = "link-tls-psk")]
-    if crate::tls_config::reads_tls_keys(view.scheme) {
+    if crate::tls_config::reads_tls_keys(endpoint) {
         crate::tls_config::LocatorTls::read_in(
             endpoint,
             view,
