@@ -834,14 +834,17 @@ def rustc(*args: str) -> str:
 
 def board_images(tip, host: str) -> dict[str, str]:
     """The packages that are only an image of another target than the host, by directory: each a
-    `staticlib` alone, so it has the program's panic handler, which no test of the host links."""
+    `staticlib` alone, or a program with no library at all, so it has the program's panic handler
+    and entry, which no build of the host links."""
     out: dict[str, str] = {}
     for row in lane_graph.read_toml(tip.text(LAYERS) or "").get("form") or ():
         manifest, target = row.get("manifest"), row.get("target")
         if manifest and target and target != host:
-            lib = lane_graph.read_toml(tip.text(manifest) or "").get("lib") or {}
-            if lib.get("crate-type") == ["staticlib"]:
-                out[posixpath.dirname(manifest)] = target
+            home = posixpath.dirname(manifest)
+            lib = lane_graph.read_toml(tip.text(manifest) or "").get("lib")
+            program = lib is None and tip.text(f"{home}/src/lib.rs") is None
+            if program or (lib or {}).get("crate-type") == ["staticlib"]:
+                out[home] = target
     return out
 
 
@@ -1276,6 +1279,14 @@ def selftest() -> None:
         report = forms(MemoryTree({**FIXTURE, **crate, **other}), before, line, legs)
         assert (taken(report) == []) == board and bool(report.boards) == board and not report.unplaced, report.lines()
         assert any(x.startswith("# BOARD deploy/f/rust: ") for x in report.lines()) == board, report.lines()
+    # A program of a board with no library is its image alone too.
+    program = {k: v for k, v in crate.items() if k != image}
+    program["deploy/f/rust/src/main.rs"] = "fn main() {}\n"
+    program["deploy/f/rust/Cargo.toml"] = ('[package]\nname = "f"\nversion = "0.1.0"\n\n[[bin]]\n'
+                                           'name = "f"\npath = "src/main.rs"\n\n[workspace]\n')
+    report = forms(MemoryTree({**FIXTURE, **program}), before,
+                   {"deploy/f/rust/src/main.rs": Change(frozenset(), frozenset({1}))}, legs)
+    assert taken(report) == [] and report.boards and not report.unplaced, report.lines()
 
     # The same of commits: the range starts where the tip left the base, so what the base gained
     # since is no change of the tip's; and a file's own lines, with no use of its items.
