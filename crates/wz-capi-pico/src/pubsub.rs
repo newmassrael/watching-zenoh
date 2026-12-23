@@ -5771,7 +5771,7 @@ pub unsafe extern "C" fn z_declare_subscriber(
     {
         // SAFETY: the caller's; null options state no set.
         unsafe {
-            crate::link_sets::zext_declare_subscriber(
+            crate::link_sets::subscriber_on(
                 zs,
                 subscriber,
                 keyexpr,

@@ -1402,7 +1402,7 @@ pub unsafe extern "C" fn z_declare_queryable(
     {
         // SAFETY: the caller's; null options state no set.
         unsafe {
-            crate::link_sets::zext_declare_queryable(
+            crate::link_sets::queryable_on(
                 zs,
                 queryable,
                 keyexpr,

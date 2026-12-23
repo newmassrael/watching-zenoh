@@ -365,9 +365,7 @@ pub unsafe extern "C" fn z_declare_querier(
     #[cfg(feature = "switch-doors")]
     {
         // SAFETY: the caller's; null options state no set.
-        unsafe {
-            crate::link_sets::zext_declare_querier(zs, querier, keyexpr, options, core::ptr::null())
-        }
+        unsafe { crate::link_sets::querier_on(zs, querier, keyexpr, options, core::ptr::null()) }
     }
     #[cfg(not(feature = "switch-doors"))]
     {

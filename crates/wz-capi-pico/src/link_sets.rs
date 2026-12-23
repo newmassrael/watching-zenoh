@@ -593,11 +593,27 @@ pub unsafe extern "C" fn zext_keyexpr_options_default(options: *mut zext_keyexpr
 ///
 /// # Safety
 /// As `z_declare_keyexpr`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
 #[cfg(feature = "keyexpr-on-links")]
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_keyexpr(
+    zs: *const z_loaned_session_t,
+    declared: *mut z_owned_keyexpr_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    ext: *const zext_keyexpr_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { keyexpr_on(zs, declared, keyexpr, ext) }
+}
+
+/// [`zext_declare_keyexpr`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_declare_keyexpr`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[cfg(feature = "keyexpr-on-links")]
+#[inline(never)]
+pub(crate) unsafe fn keyexpr_on(
     zs: *const z_loaned_session_t,
     declared: *mut z_owned_keyexpr_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -623,10 +639,27 @@ pub unsafe extern "C" fn zext_declare_keyexpr(
 ///
 /// # Safety
 /// As `z_declare_subscriber`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_subscriber(
+    zs: *const z_loaned_session_t,
+    subscriber: *mut z_owned_subscriber_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_sample_t,
+    options: *const z_subscriber_options_t,
+    ext: *const zext_subscriber_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { subscriber_on(zs, subscriber, keyexpr, callback, options, ext) }
+}
+
+/// [`zext_declare_subscriber`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_declare_subscriber`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn subscriber_on(
     zs: *const z_loaned_session_t,
     subscriber: *mut z_owned_subscriber_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -655,10 +688,27 @@ pub unsafe extern "C" fn zext_declare_subscriber(
 ///
 /// # Safety
 /// As `z_declare_queryable`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_queryable(
+    zs: *const z_loaned_session_t,
+    queryable: *mut z_owned_queryable_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_query_t,
+    options: *const z_queryable_options_t,
+    ext: *const zext_queryable_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { queryable_on(zs, queryable, keyexpr, callback, options, ext) }
+}
+
+/// [`zext_declare_queryable`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_declare_queryable`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn queryable_on(
     zs: *const z_loaned_session_t,
     queryable: *mut z_owned_queryable_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -687,10 +737,26 @@ pub unsafe extern "C" fn zext_declare_queryable(
 ///
 /// # Safety
 /// As `z_liveliness_declare_token`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_declare_token(
+    zs: *const z_loaned_session_t,
+    token: *mut z_owned_liveliness_token_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    _options: *const z_liveliness_token_options_t,
+    ext: *const zext_liveliness_token_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { token_on(zs, token, keyexpr, _options, ext) }
+}
+
+/// [`zext_liveliness_declare_token`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_liveliness_declare_token`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn token_on(
     zs: *const z_loaned_session_t,
     token: *mut z_owned_liveliness_token_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -719,10 +785,27 @@ pub unsafe extern "C" fn zext_liveliness_declare_token(
 ///
 /// # Safety
 /// As `z_liveliness_declare_subscriber`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
+    zs: *const z_loaned_session_t,
+    subscriber: *mut z_owned_subscriber_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_sample_t,
+    options: *mut z_liveliness_subscriber_options_t,
+    ext: *const zext_liveliness_subscriber_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { liveliness_subscriber_on(zs, subscriber, keyexpr, callback, options, ext) }
+}
+
+/// [`zext_liveliness_declare_subscriber`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_liveliness_declare_subscriber`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn liveliness_subscriber_on(
     zs: *const z_loaned_session_t,
     subscriber: *mut z_owned_subscriber_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -751,10 +834,26 @@ pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
 ///
 /// # Safety
 /// As `z_declare_querier`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_querier(
+    zs: *const z_loaned_session_t,
+    querier: *mut z_owned_querier_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *mut z_querier_options_t,
+    ext: *const zext_querier_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { querier_on(zs, querier, keyexpr, options, ext) }
+}
+
+/// [`zext_declare_querier`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_declare_querier`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn querier_on(
     zs: *const z_loaned_session_t,
     querier: *mut z_owned_querier_t,
     keyexpr: *const z_loaned_keyexpr_t,

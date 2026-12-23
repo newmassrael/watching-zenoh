@@ -196,15 +196,7 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
     #[cfg(feature = "switch-doors")]
     {
         // SAFETY: the caller's; null options state no set.
-        unsafe {
-            crate::link_sets::zext_liveliness_declare_token(
-                zs,
-                token,
-                keyexpr,
-                _options,
-                core::ptr::null(),
-            )
-        }
+        unsafe { crate::link_sets::token_on(zs, token, keyexpr, _options, core::ptr::null()) }
     }
     #[cfg(not(feature = "switch-doors"))]
     {
@@ -325,7 +317,7 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     {
         // SAFETY: the caller's; null options state no set.
         unsafe {
-            crate::link_sets::zext_liveliness_declare_subscriber(
+            crate::link_sets::liveliness_subscriber_on(
                 zs,
                 sub,
                 keyexpr,
