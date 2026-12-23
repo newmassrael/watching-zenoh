@@ -226,3 +226,30 @@ impl Div<&nonwild_keyexpr> for &OwnedNonWildKeyExpr {
         s.try_into().unwrap() // Joining 2 non wild key expressions should always result in a non wild string.
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What an unchecked constructor holds reads as the key expression the checked one makes.
+    #[test]
+    fn an_unchecked_text_reads_as_the_key_expression_it_is() {
+        // SAFETY: `a/*/**` is a canon key expression.
+        let owned = unsafe { OwnedKeyExpr::from_string_unchecked(String::from("a/*/**")) };
+        let checked = OwnedKeyExpr::try_from("a/*/**").unwrap();
+        assert_eq!(owned, checked);
+        let borrowed: &keyexpr = &owned;
+        assert_eq!(borrowed.as_str(), "a/*/**");
+        assert_eq!((&owned / borrowed).as_str(), "a/*/**/a/*/**");
+    }
+
+    #[test]
+    fn a_nonwild_text_reads_back_and_a_wild_one_is_refused() {
+        let owned = OwnedNonWildKeyExpr::try_from(String::from("a/b")).unwrap();
+        let borrowed: &nonwild_keyexpr = &owned;
+        assert_eq!(borrowed.as_str(), "a/b");
+        assert_eq!((&owned / borrowed).as_str(), "a/b/a/b");
+        assert!(OwnedNonWildKeyExpr::try_from(String::from("a/*")).is_err());
+        assert!(OwnedNonWildKeyExpr::try_from(String::from("a//b")).is_err());
+    }
+}

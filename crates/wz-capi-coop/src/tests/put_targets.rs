@@ -533,12 +533,7 @@ fn a_put_to_a_set_keeps_the_room_it_was_promised_from_a_sender_that_comes_betwee
         let other = EngineHold::clone(world.listener.holder());
         let tried = Arc::new(AtomicUsize::new(0));
         let tries = Arc::clone(&tried);
-        *world
-            .listener
-            .takes
-            .judged_whole
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+        world.listener.takes.judged_whole.set(Box::new(move || {
             let before = other.takes.place_tries.load(Ordering::SeqCst);
             between(&other);
             let after = other.takes.place_tries.load(Ordering::SeqCst);

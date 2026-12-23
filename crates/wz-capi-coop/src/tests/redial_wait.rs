@@ -12,6 +12,9 @@
 //! session's clock (`DialPlan::HeldThenRefused`), longer than the redial wait, as such a host's
 //! would; nothing else moves the clock.
 
+#[cfg(any(feature = "listen", feature = "group"))]
+use std::sync::atomic::Ordering;
+
 use wz_capi_port::{PeerLists, SessionDrive};
 
 use super::sim::{each_seed, DialPlan, Dials, Sim};
@@ -123,5 +126,70 @@ fn a_read_while_a_lost_link_waits_to_be_dialled_again_waits_no_longer_than_that(
             !waits.is_empty() && waits.iter().all(|&us| us <= WAIT_MS * 1_000),
             "a read waits no longer than the time left to the next dial: {waits:?}"
         );
+    });
+}
+
+/// While a lost link waits to be dialled again, a step bounded at nothing turns no row, looks at
+/// no face's life and does not hold the session, however far the clock ran below the wait's end:
+/// the row's next look is its life's time, which its due holds alone. The CONTROLs are the session
+/// left down, and the dial the first steps past the wait's end make. Turned red by a row owed a
+/// turn for holding no link (`Session::face_entries`), by the end of the lost link left standing
+/// once a look read it (`Session::look`), and by a wait that puts the session's entries anew though
+/// no dial is under way (`Session::seat_wait`).
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_step_before_the_time_to_dial_again_turns_no_row_and_holds_nothing() {
+    const STEPS: u64 = 50;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let dials = Dials::new();
+        let engine = sim.open_dialling(
+            sim.config().with(|config| CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
+                ..config
+            }),
+            &dials,
+        );
+        dials.plan(DialPlan::HeldThenRefused(0));
+        router.send(Command::Close);
+        drop(router);
+        sim.steps_until(&engine, 0, "the lost link to be dialled again", || {
+            dials.count() >= 1
+        });
+        sim.rest(&engine);
+        let takes = &engine.takes;
+        let counts = || {
+            (
+                takes.face_passes.load(Ordering::SeqCst),
+                engine.link_polls(),
+                takes.session_turns.load(Ordering::SeqCst),
+                takes.core.load(Ordering::SeqCst),
+            )
+        };
+        let dialled = dials.count();
+        let before = counts();
+        for _ in 0..STEPS {
+            sim.advance_ms(1);
+            SessionDrive::step_once(&*engine, 0).expect("a session its program steps");
+        }
+        let after = counts();
+        assert_eq!(
+            (
+                after.0 - before.0,
+                after.1 - before.1,
+                after.2 - before.2,
+                after.3 - before.3
+            ),
+            (0, 0, 0, 0),
+            "the rows walked, looks at a life, turns of the session and holds of it in {STEPS} \
+             steps before the time to dial"
+        );
+        assert_eq!(engine.faces_up(), 0, "CONTROL: the link is down");
+        assert_eq!(dials.count(), dialled, "a dial before its time");
+        sim.advance_ms(REDIAL_MS);
+        sim.steps_until(&engine, 0, "a dial once its time came", || {
+            dials.count() > dialled
+        });
     });
 }

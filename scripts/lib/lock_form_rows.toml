@@ -110,6 +110,7 @@
 "class listen" = "lock"
 "class listen-host-names" = "none"
 "class listen-in-background" = "none"
+"class listen-set" = "none"
 "class liveliness" = "none"
 "class liveliness-get" = "none"
 "class liveliness-to-self" = "none"

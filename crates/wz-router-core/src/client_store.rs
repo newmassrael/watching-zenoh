@@ -12,39 +12,41 @@
 //! route, and both are cached against it. Three things come with it that a plain
 //! `Versioned<HashMap<..>>` did not give:
 //!
-//! - AN INDEX BY KEY. Every key some client declares is held in a trie of its chunks
-//!   ([`KeyexprIndex`]), so the keys a route or an interest's answer needs are found by walking the
+//! - AN INDEX BY KEY. Every key some client declares is held in the tree of its chunks
+//!   ([`KeyTree`]), so the keys a route or an interest's answer needs are found by walking the
 //!   branches the asked keyexpr can meet, wildcards on either side included, instead of a scan of
 //!   every declaration. What is declared on one exact key, by which faces, under which ids and with
-//!   which values, is one lookup: the question every propagation asks of a key it moved.
+//!   which values, is the list the key's node heads: the question every propagation asks of a key it
+//!   moved.
 //! - A CHANGE LOG. Every change records the key it declared or withdrew under the version it produced,
 //!   so a cache that was fresh at an earlier version can ask which keys moved since and retire only the
 //!   routes those keys intersect ([`changed_since`](ClientStore::changed_since)).
-//! - NO UNRECORDED CHANGE. The per-face map is readable through `Deref` and not writable: there is no
-//!   `DerefMut`, so a change that did not go through a method here, and so did not record its key, does
-//!   not compile. That is the property that let the cache read its freshness from the table instead of
+//! - NO UNRECORDED CHANGE. The declarations are not writable but through a method here, which records
+//!   the key it moves. That is the property that let the cache read its freshness from the table instead of
 //!   being told (`route_cache`), kept while the invalidation became incremental.
 //!
 //! The log is bounded. A reader that fell further behind than it reaches is told so
 //! (`changed_since` answers `false`) and drops everything, which is the answer the unindexed store gave
 //! to every change.
 //!
-//! Every part of it is a [`PersistentMap`], so that the router's tables, which hold it, can be
-//! copied as a version and the copy written: a change copies the path to what it moves and not the
-//! store (`docs/router-table-snapshots.md`, phase 6). A store held in `HashMap`s was copied whole by
-//! the first change in each version, which made a declaration cost as much as the store is large.
+//! A declaration is a row ([`crate::rows`]) in two lists, its key's and its face's, and is found by
+//! its face and id through a hash table over the rows: it takes no block of its own, and names its
+//! key by the key's node, whose text every declaration on the key shares. So the router's tables,
+//! which hold the store, can be copied as a version and the copy written: a change copies the
+//! leaves of the rows it writes and not the store (`docs/router-table-snapshots.md`, phase 6).
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::ops::Deref;
+use core::hash::BuildHasher;
 
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::queryable_info::QueryableInfo;
 
 use crate::face::FaceId;
-use crate::hash::{RemoteKeyHasher, RemoteKeySet};
-use crate::keyexpr_index::KeyexprIndex;
-use crate::persistent_map::{AssignedKeyMap, PersistentMap};
+use crate::hash::{LocalKeySet, RemoteKeyHasher};
+use crate::key_tree::{HeldKey, KeyTree};
+use crate::persistent_map::AssignedKeyMap;
+use crate::rows::{Chained, Chains, Place, Rows};
 
 /// How many changed keys the log keeps. A cache consulted by every message is never this far behind;
 /// one that is drops its routes instead.
@@ -58,7 +60,7 @@ const LOG_CHUNK: usize = 64;
 const _: () = assert!(LOG_CAPACITY.is_power_of_two() && LOG_CAPACITY.is_multiple_of(LOG_CHUNK));
 
 /// One logged change: the version it produced and the key it moved.
-type LogEntry = (u64, Arc<str>);
+type LogEntry = (u64, HeldKey);
 
 /// The keys changed, each under the version its change produced, by the order they were logged in:
 /// the entries numbered from `first` up to before `next`, at most [`LOG_CAPACITY`] of them. A
@@ -98,7 +100,7 @@ impl ChangeLog {
     }
 
     /// Log `keyexpr` under `version`, in the slot of the oldest entry once the log is full.
-    fn push(&mut self, version: u64, keyexpr: Arc<str>) {
+    fn push(&mut self, version: u64, keyexpr: HeldKey) {
         if self.next.wrapping_sub(self.first) == LOG_CAPACITY as u64 {
             self.floor = self.entry(self.first).0;
             self.first = self.first.wrapping_add(1);
@@ -144,30 +146,103 @@ impl Held for QueryableInfo {
     }
 }
 
-/// The declarations on one key: per face, the ids declaring it and the value each carries. The
-/// faces are the node's own numbers and the ids the remote's, so only the inner map is keyed.
-pub type Holders<V> = AssignedKeyMap<FaceId, PersistentMap<u64, V>>;
+/// One declaration: `id` of `face` on the key of `node`.
+#[derive(Debug, Clone)]
+struct Declaration<V> {
+    face: FaceId,
+    id: u64,
+    value: V,
+    /// The hash of the face and the id, the id being the remote's to choose.
+    hash: u32,
+    next_in_chain: Option<Place>,
+    node: Place,
+    /// Its neighbours on its key, where one face's declarations lie side by side.
+    on_key: Beside,
+    /// Its neighbours among its face's.
+    of_face: Beside,
+}
+
+/// The neighbours of a row in a list.
+#[derive(Debug, Clone, Copy, Default)]
+struct Beside {
+    before: Option<Place>,
+    after: Option<Place>,
+}
+
+impl<V> Chained for Declaration<V> {
+    fn hash(&self) -> u32 {
+        self.hash
+    }
+    fn next(&self) -> Option<Place> {
+        self.next_in_chain
+    }
+    fn set_next(&mut self, next: Option<Place>) {
+        self.next_in_chain = next;
+    }
+}
 
 /// The client faces' declarations on one plane: per face, by declaration id; and by key.
-///
-/// A key is held once, as one `Arc<str>` that the face's ids, the index by key and the log all
-/// point at: a declaration of a key some client already declares allocates no text.
 #[derive(Debug, Clone)]
 pub struct ClientStore<V> {
-    /// Per face, the declaration ids and the key each names.
-    by_face: AssignedKeyMap<FaceId, PersistentMap<u64, Arc<str>>>,
-    /// Per key some client declares, the faces declaring it, each with its ids on it and their values.
-    by_key: PersistentMap<Arc<str>, Holders<V>>,
-    /// The keys in `by_key`, each held under itself: the keys an asked keyexpr may intersect, found
-    /// without trying every key.
-    keys: KeyexprIndex<Arc<str>>,
+    declarations: Rows<Declaration<V>>,
+    /// The declarations by face and id.
+    by_id: Chains,
+    /// The first declaration of each face that holds one.
+    by_face: AssignedKeyMap<FaceId, Place>,
+    /// The keys some client declares, each heading its declarations and counting the faces they
+    /// are of.
+    keys: KeyTree,
     /// How many changes the store has seen; wraps.
     version: u64,
     /// The keys the changes moved ([`ChangeLog`]).
     log: ChangeLog,
-    /// How many ids every face holds together, moved by each method that adds or drops one, so that
-    /// [`declarations`](ClientStore::declarations) reads it instead of walking every face.
-    declarations: usize,
+}
+
+/// The declarations on one key some client declares.
+pub struct Holders<'s, V> {
+    store: &'s ClientStore<V>,
+    node: Place,
+}
+
+impl<V> Clone for Holders<'_, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for Holders<'_, V> {}
+
+impl<'s, V> Holders<'s, V> {
+    fn rows(self) -> impl Iterator<Item = &'s Declaration<V>> {
+        let rows = &self.store.declarations;
+        core::iter::successors(self.store.keys.first(self.node), |at| {
+            rows[*at].on_key.after
+        })
+        .map(|at| &rows[at])
+    }
+
+    /// Every declaration on the key: its face and its value, a face's declarations side by side.
+    pub fn declarations(self) -> impl Iterator<Item = (FaceId, &'s V)> {
+        self.rows().map(|held| (held.face, &held.value))
+    }
+
+    /// The faces declaring the key, each once.
+    pub fn faces(self) -> impl Iterator<Item = FaceId> + 's {
+        let mut last = None;
+        self.rows()
+            .map(|held| held.face)
+            .filter(move |face| last.replace(*face) != Some(*face))
+    }
+}
+
+impl<V: Held> Holders<'_, V> {
+    /// The value every face but `except` holds on the key together, `None` when none does.
+    pub fn value(self, except: Option<FaceId>) -> Option<V> {
+        self.declarations()
+            .filter(|(face, _)| Some(*face) != except)
+            .map(|(_, value)| value.clone())
+            .reduce(Held::merge)
+    }
 }
 
 /// The client faces' subscribers.
@@ -180,31 +255,94 @@ pub type ClientQablStore = ClientStore<QueryableInfo>;
 /// `UndeclareToken` carries no keyexpr on the wire), which the store resolves through the face's ids.
 pub type ClientTokenStore = ClientStore<()>;
 
-impl<V> Deref for ClientStore<V> {
-    type Target = AssignedKeyMap<FaceId, PersistentMap<u64, Arc<str>>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.by_face
-    }
-}
-
 impl<V> ClientStore<V> {
     /// An empty store at version 0 of the router whose keys are `hasher`: the keys and the ids
-    /// are the clients' to choose, so every map of the store hashes under them.
+    /// are the clients' to choose, so both are hashed under them.
     pub fn new(hasher: RemoteKeyHasher) -> Self {
         Self {
+            declarations: Rows::new(),
+            by_id: Chains::new(),
             by_face: AssignedKeyMap::default(),
-            by_key: PersistentMap::with_hasher(hasher),
-            keys: KeyexprIndex::new(hasher),
+            keys: KeyTree::new(hasher),
             version: 0,
             log: ChangeLog::default(),
-            declarations: 0,
         }
     }
 
-    /// The keys of the router the store belongs to, which every map it makes hashes under.
-    fn remote_hasher(&self) -> RemoteKeyHasher {
-        *self.by_key.hasher()
+    /// Whether no face declares anything.
+    pub fn is_empty(&self) -> bool {
+        self.declarations.is_empty()
+    }
+
+    /// The faces that declare something, in no stated order.
+    pub fn faces(&self) -> impl Iterator<Item = FaceId> + '_ {
+        self.by_face.keys().copied()
+    }
+
+    fn rows_of(&self, face: FaceId) -> impl Iterator<Item = Place> + '_ {
+        core::iter::successors(self.by_face.get(&face).copied(), |at| {
+            self.declarations[*at].of_face.after
+        })
+    }
+
+    /// The key of each declaration of `face`, a key it declares under two ids twice.
+    pub fn keys_of(&self, face: FaceId) -> impl Iterator<Item = &HeldKey> + '_ {
+        self.rows_of(face)
+            .map(|at| self.keys.key(self.declarations[at].node))
+    }
+
+    fn hash_of(&self, face: FaceId, id: u64) -> u32 {
+        self.keys.hasher().hash_one((face, id)) as u32
+    }
+
+    fn place_of(&self, face: FaceId, id: u64) -> Option<Place> {
+        self.by_id
+            .find(&self.declarations, self.hash_of(face, id), |held| {
+                held.face == face && held.id == id
+            })
+            .map(|(place, _)| place)
+    }
+
+    /// Whether `face` holds `id`.
+    pub fn holds(&self, face: FaceId, id: u64) -> bool {
+        self.place_of(face, id).is_some()
+    }
+
+    /// The key `id` of `face` names.
+    pub fn key_of(&self, face: FaceId, id: u64) -> Option<&HeldKey> {
+        let at = self.place_of(face, id)?;
+        Some(self.keys.key(self.declarations[at].node))
+    }
+
+    /// A declaration of `face` on the key of `node`, the first of them on the key. Looked for on
+    /// the key and among the face's at once, so that neither a key of many faces nor a face of many
+    /// keys is walked past the end of the other.
+    fn first_on(&self, face: FaceId, node: Place) -> Option<Place> {
+        let mut on_key = self.keys.first(node);
+        let mut of_face = self.by_face.get(&face).copied();
+        while let (Some(here), Some(there)) = (on_key, of_face) {
+            if self.declarations[here].face == face {
+                return Some(here);
+            }
+            if self.declarations[there].node == node {
+                return Some(self.first_beside(there));
+            }
+            on_key = self.declarations[here].on_key.after;
+            of_face = self.declarations[there].of_face.after;
+        }
+        None
+    }
+
+    /// The first of the declarations that lie beside `at` on its key and are its face's.
+    fn first_beside(&self, mut at: Place) -> Place {
+        let face = self.declarations[at].face;
+        while let Some(before) = self.declarations[at].on_key.before {
+            if self.declarations[before].face != face {
+                break;
+            }
+            at = before;
+        }
+        at
     }
 }
 
@@ -217,96 +355,180 @@ impl<V: Held> ClientStore<V> {
 
     /// How many declarations the store holds, counting each id of each face.
     pub fn declarations(&self) -> usize {
-        self.declarations
+        self.declarations.len()
     }
 
     /// Whether any client declares exactly `keyexpr`: the resource question every route cache asks
     /// on a miss.
     pub fn names_key(&self, keyexpr: &str) -> bool {
-        self.by_key.contains_key(keyexpr)
+        self.holders(keyexpr).is_some()
     }
 
-    /// The faces declaring exactly `keyexpr`, each with its ids on it and their values; `None` when
-    /// no client declares it.
-    pub fn holders(&self, keyexpr: &str) -> Option<&Holders<V>> {
-        self.by_key.get(keyexpr)
+    /// The declarations on exactly `keyexpr`; `None` when no client declares it.
+    pub fn holders(&self, keyexpr: &str) -> Option<Holders<'_, V>> {
+        let node = self.keys.heading(keyexpr)?;
+        Some(Holders { store: self, node })
     }
 
-    /// How many faces declare exactly `keyexpr`, however many ids each holds on it: one lookup,
-    /// where counting the faces whose ids name it is a scan of every face.
+    /// How many faces declare exactly `keyexpr`, however many ids each holds on it: a count the
+    /// key keeps, where counting the faces whose ids name it is a scan of every face.
     pub fn faces_naming(&self, keyexpr: &str) -> usize {
-        self.holders(keyexpr).map_or(0, PersistentMap::len)
+        self.holders(keyexpr)
+            .map_or(0, |holders| self.keys.count(holders.node) as usize)
     }
 
     /// How many declarations name exactly `keyexpr`, counting each id of each face.
     pub fn ids_naming(&self, keyexpr: &str) -> usize {
         self.holders(keyexpr)
-            .map_or(0, |holders| holders.values().map(PersistentMap::len).sum())
+            .map_or(0, |holders| holders.rows().count())
     }
 
     /// Whether `face` declares exactly `keyexpr` under any id.
     pub fn face_names(&self, face: FaceId, keyexpr: &str) -> bool {
-        self.holders(keyexpr)
-            .is_some_and(|holders| holders.contains_key(&face))
+        self.keys
+            .find(keyexpr)
+            .is_some_and(|node| self.first_on(face, node).is_some())
     }
 
     /// The value `face` holds on exactly `keyexpr`: the merge of its ids on it, `None` when it holds
     /// none.
     pub fn face_value(&self, face: FaceId, keyexpr: &str) -> Option<V> {
-        merged(self.holders(keyexpr)?.get(&face)?)
+        let node = self.keys.find(keyexpr)?;
+        core::iter::successors(self.first_on(face, node), |at| {
+            self.declarations[*at].on_key.after
+        })
+        .map(|at| &self.declarations[at])
+        .take_while(|held| held.face == face)
+        .map(|held| held.value.clone())
+        .reduce(Held::merge)
     }
 
     /// The value every face together holds on exactly `keyexpr`, `None` when none holds it.
     pub fn key_value(&self, keyexpr: &str) -> Option<V> {
-        key_value(self.holders(keyexpr)?, None)
+        self.holders(keyexpr)?.value(None)
     }
 
     /// Declare `id` of `face` on `keyexpr` with `value`, returning the key `id` named before, if it
     /// named one (the same key when the id is declared again).
-    pub fn insert(&mut self, face: FaceId, id: u64, keyexpr: &str, value: V) -> Option<Arc<str>> {
-        let keyexpr = self.key_of(keyexpr);
-        let hasher = self.remote_hasher();
-        let displaced = self
-            .by_face
-            .get_mut_or_insert_with(face, || PersistentMap::with_hasher(hasher))
-            .insert(id, Arc::clone(&keyexpr));
-        // The id leaves the key it named before it is entered under the one it names now, so an id
-        // declared again on its own key is held once.
-        if let Some(old) = &displaced {
-            self.index_remove(face, id, old);
-            if **old != *keyexpr {
-                self.record(Arc::clone(old));
+    pub fn insert(&mut self, face: FaceId, id: u64, keyexpr: &str, value: V) -> Option<HeldKey> {
+        let node = self.keys.make(keyexpr);
+        let key = self.keys.key(node).clone();
+        let Some(at) = self.place_of(face, id) else {
+            self.record(key);
+            self.add(face, id, node, value);
+            return None;
+        };
+        self.declarations.at_mut(at).value = value;
+        let old = self.declarations[at].node;
+        if old == node {
+            self.record(key.clone());
+            return Some(key);
+        }
+        let displaced = self.keys.key(old).clone();
+        self.record(displaced.clone());
+        self.record(key);
+        // The old key goes once the declaration stands on the new one, which may lie on its path.
+        self.unlink_key(at);
+        self.enter_key(at, node);
+        self.keys.release(old);
+        Some(displaced)
+    }
+
+    /// A new declaration, in its face's list and its key's.
+    fn add(&mut self, face: FaceId, id: u64, node: Place, value: V) {
+        let after = self.by_face.get(&face).copied();
+        let at = self.declarations.insert(Declaration {
+            face,
+            id,
+            value,
+            hash: self.hash_of(face, id),
+            next_in_chain: None,
+            node,
+            on_key: Beside::default(),
+            of_face: Beside {
+                before: None,
+                after,
+            },
+        });
+        self.by_id.enter(&mut self.declarations, at);
+        self.enter_key(at, node);
+        if let Some(after) = after {
+            self.declarations.at_mut(after).of_face.before = Some(at);
+        }
+        self.by_face.insert(face, at);
+    }
+
+    /// Put the declaration at `at`, which is on no key's list, on the list of the key of `node`:
+    /// after its face's first there, or in front, one face more on the key. Its face's list does
+    /// not say yet that it names that key.
+    fn enter_key(&mut self, at: Place, node: Place) {
+        let face = self.declarations[at].face;
+        let first = self.keys.first(node);
+        let (before, after) = match self.first_on(face, node) {
+            Some(beside) => (Some(beside), self.declarations[beside].on_key.after),
+            None => {
+                self.keys.head(node, Some(at), self.keys.count(node) + 1);
+                (None, first)
             }
-        } else {
-            self.declarations += 1;
+        };
+        let held = self.declarations.at_mut(at);
+        held.node = node;
+        held.on_key = Beside { before, after };
+        if let Some(before) = before {
+            self.declarations.at_mut(before).on_key.after = Some(at);
         }
-        self.record(Arc::clone(&keyexpr));
-        self.index_add(face, id, &keyexpr, value);
-        displaced
+        if let Some(after) = after {
+            self.declarations.at_mut(after).on_key.before = Some(at);
+        }
     }
 
-    /// `keyexpr` as the store holds it: the one copy the store shares when some client declares
-    /// it already, else a new one.
-    fn key_of(&self, keyexpr: &str) -> Arc<str> {
-        self.by_key
-            .get_key_value(keyexpr)
-            .map_or_else(|| Arc::from(keyexpr), |(held, _)| Arc::clone(held))
+    /// Take the declaration at `at` off its key's list, for the caller to
+    /// [`release`](KeyTree::release) the key's node.
+    fn unlink_key(&mut self, at: Place) {
+        let Declaration {
+            face, node, on_key, ..
+        } = self.declarations[at];
+        let beside = |of: Option<Place>| of.is_some_and(|of| self.declarations[of].face == face);
+        let faces =
+            self.keys.count(node) - u32::from(!beside(on_key.before) && !beside(on_key.after));
+        let first = match on_key.before {
+            Some(before) => {
+                self.declarations.at_mut(before).on_key.after = on_key.after;
+                self.keys.first(node)
+            }
+            None => on_key.after,
+        };
+        if let Some(after) = on_key.after {
+            self.declarations.at_mut(after).on_key.before = on_key.before;
+        }
+        self.keys.head(node, first, faces);
     }
 
-    /// Withdraw `id` of `face`, returning the key it named. A face left with nothing is dropped.
-    pub fn remove_id(&mut self, face: FaceId, id: u64) -> Option<Arc<str>> {
-        // Looked up before it is written, so that an id the face does not hold copies nothing.
-        let by_id = self
-            .by_face
-            .get_mut_if(&face, |by_id| by_id.contains_key(&id))?;
-        let removed = by_id.remove(&id)?;
-        if by_id.is_empty() {
-            self.by_face.remove(&face);
+    /// Withdraw `id` of `face`, returning the key it named.
+    pub fn remove_id(&mut self, face: FaceId, id: u64) -> Option<HeldKey> {
+        // Looked up before anything is written, so that an id the face does not hold copies
+        // nothing.
+        let at = self.place_of(face, id)?;
+        let key = self.keys.key(self.declarations[at].node).clone();
+        self.record(key.clone());
+        self.unlink_key(at);
+        self.keys.release(self.declarations[at].node);
+        let Beside { before, after } = self.declarations[at].of_face;
+        if let Some(after) = after {
+            self.declarations.at_mut(after).of_face.before = before;
         }
-        self.declarations -= 1;
-        self.record(Arc::clone(&removed));
-        self.index_remove(face, id, &removed);
-        Some(removed)
+        match (before, after) {
+            (Some(before), _) => self.declarations.at_mut(before).of_face.after = after,
+            (None, Some(after)) => {
+                self.by_face.insert(face, after);
+            }
+            (None, None) => {
+                self.by_face.remove(&face);
+            }
+        }
+        self.by_id.leave(&mut self.declarations, at);
+        self.declarations.remove(at);
+        Some(key)
     }
 
     /// Withdraw `id` of `face` and say whether `face` no longer declares the key `id` named, that is
@@ -320,23 +542,28 @@ impl<V: Held> ClientStore<V> {
         !self.face_names(face, &removed)
     }
 
-    /// Withdraw every declaration of `face`, returning what it held by id.
-    pub fn remove_face(&mut self, face: FaceId) -> Option<PersistentMap<u64, Arc<str>>> {
-        let removed = self.by_face.remove(&face)?;
-        self.declarations -= removed.len();
+    /// Withdraw every declaration of `face`, saying whether it held any.
+    pub fn remove_face(&mut self, face: FaceId) -> bool {
+        let Some(first) = self.by_face.remove(&face) else {
+            return false;
+        };
         // One change for the whole face: the version moves once, and each distinct key it held is
         // logged under it.
         self.version = self.version.wrapping_add(1);
-        {
-            let mut seen: RemoteKeySet<&str> = RemoteKeySet::with_hasher(self.remote_hasher());
-            for (id, keyexpr) in &removed {
-                if seen.insert(keyexpr) {
-                    self.log.push(self.version, Arc::clone(keyexpr));
-                }
-                self.index_remove(face, *id, keyexpr);
+        let mut seen: LocalKeySet<Place> = LocalKeySet::default();
+        let mut at = Some(first);
+        while let Some(place) = at {
+            let Declaration { node, of_face, .. } = self.declarations[place];
+            at = of_face.after;
+            if seen.insert(node) {
+                self.log.push(self.version, self.keys.key(node).clone());
             }
+            self.unlink_key(place);
+            self.keys.release(node);
+            self.by_id.leave(&mut self.declarations, place);
+            self.declarations.remove(place);
         }
-        Some(removed)
+        true
     }
 
     /// The faces with a declaration that intersects `keyexpr`, in face order.
@@ -344,7 +571,7 @@ impl<V: Held> ClientStore<V> {
         let mut faces: Vec<FaceId> = self
             .keys_intersecting(keyexpr)
             .into_iter()
-            .flat_map(|(_, holders)| holders.keys().copied())
+            .flat_map(|(_, holders)| holders.faces())
             .collect();
         faces.sort_unstable();
         faces.dedup();
@@ -355,24 +582,25 @@ impl<V: Held> ClientStore<V> {
     ///
     /// The index finds the keys that may intersect and the intersection test the scan always used
     /// decides each, so the answer is the set a scan of every key gives.
-    pub fn keys_intersecting(&self, keyexpr: &str) -> Vec<(&str, &Holders<V>)> {
-        self.keys
-            .intersecting(keyexpr)
-            .into_iter()
-            .filter(|key| keyexpr_intersects(key, keyexpr))
-            .map(|key| {
-                let holders = self.by_key.get(&**key).expect("an indexed key has holders");
-                (&**key, holders)
-            })
+    pub fn keys_intersecting(&self, keyexpr: &str) -> Vec<(&str, Holders<'_, V>)> {
+        self.every_meeting(keyexpr)
+            .filter(|(key, _)| keyexpr_intersects(key, keyexpr))
             .collect()
+    }
+
+    /// Every key the tree finds may intersect `keyexpr`, with its holders.
+    fn every_meeting(&self, keyexpr: &str) -> impl Iterator<Item = (&str, Holders<'_, V>)> + '_ {
+        self.keys
+            .meeting(keyexpr, usize::MAX)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|node| (&**self.keys.key(node), Holders { store: self, node }))
     }
 
     /// Whether some client declares a key that intersects `keyexpr`.
     fn any_intersecting(&self, keyexpr: &str) -> bool {
-        self.keys
-            .intersecting(keyexpr)
-            .into_iter()
-            .any(|key| keyexpr_intersects(key, keyexpr))
+        self.every_meeting(keyexpr)
+            .any(|(key, _)| keyexpr_intersects(key, keyexpr))
     }
 
     /// Whether some client declaration backs a reply for `keyexpr`: one that intersects it when the
@@ -387,23 +615,20 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// The keys that back a reply for `keyexpr` ([`backs`](Self::backs)), with their holders.
-    pub fn keys_backing(&self, keyexpr: &str, aggregate: bool) -> Vec<(&str, &Holders<V>)> {
+    pub fn keys_backing(&self, keyexpr: &str, aggregate: bool) -> Vec<(&str, Holders<'_, V>)> {
         if aggregate {
             return self.keys_intersecting(keyexpr);
         }
-        self.by_key
-            .get_key_value(keyexpr)
-            .map(|(key, holders)| (&**key, holders))
+        self.holders(keyexpr)
+            .map(|holders| (&**self.keys.key(holders.node), holders))
             .into_iter()
             .collect()
     }
 
     /// Every key some client declares, with its holders: the answer to an unrestricted interest.
-    pub fn every_key(&self) -> Vec<(&str, &Holders<V>)> {
-        self.by_key
-            .iter()
-            .map(|(key, holders)| (&**key, holders))
-            .collect()
+    pub fn every_key(&self) -> Vec<(&str, Holders<'_, V>)> {
+        // Every key meets `**` on the tree, which is all the walk asks.
+        self.every_meeting("**").collect()
     }
 
     /// Feed `visit` every key changed after `version`, and say whether that was all of them. `false`
@@ -428,60 +653,10 @@ impl<V: Held> ClientStore<V> {
     }
 
     /// One change that moved `keyexpr`.
-    fn record(&mut self, keyexpr: Arc<str>) {
+    fn record(&mut self, keyexpr: HeldKey) {
         self.version = self.version.wrapping_add(1);
         self.log.push(self.version, keyexpr);
     }
-
-    /// Enter `id` of `face` under `keyexpr` in the index by key: one lookup of the key, by its
-    /// text, and the key indexed when it is new.
-    fn index_add(&mut self, face: FaceId, id: u64, keyexpr: &Arc<str>, value: V) {
-        let mut new_key = false;
-        let hasher = self.remote_hasher();
-        self.by_key
-            .get_mut_or_insert_by(
-                &**keyexpr,
-                || Arc::clone(keyexpr),
-                || {
-                    new_key = true;
-                    Holders::default()
-                },
-            )
-            .get_mut_or_insert_with(face, || PersistentMap::with_hasher(hasher))
-            .insert(id, value);
-        if new_key {
-            self.keys.insert(keyexpr, Arc::clone(keyexpr));
-        }
-    }
-
-    /// Take `id` of `face` out from under `keyexpr` in the index by key: one lookup of the key for
-    /// the write and, when it leaves the key with no holder, its removal.
-    fn index_remove(&mut self, face: FaceId, id: u64, keyexpr: &Arc<str>) {
-        let kept = self.by_key.edit_or_remove(&**keyexpr, |holders| {
-            holders.edit_or_remove(&face, |ids| {
-                ids.remove(&id);
-                !ids.is_empty()
-            });
-            !holders.is_empty()
-        });
-        if kept == Some(false) {
-            self.keys.remove(keyexpr, keyexpr);
-        }
-    }
-}
-
-/// The value of one face's ids on a key, `None` for no id.
-pub fn merged<V: Held>(ids: &PersistentMap<u64, V>) -> Option<V> {
-    ids.values().cloned().reduce(Held::merge)
-}
-
-/// The value every face of `holders` but `except` holds on their key together, `None` when none does.
-pub fn key_value<V: Held>(holders: &Holders<V>, except: Option<FaceId>) -> Option<V> {
-    holders
-        .iter()
-        .filter(|(face, _)| Some(**face) != except)
-        .filter_map(|(_, ids)| merged(ids))
-        .reduce(Held::merge)
 }
 
 #[cfg(test)]
@@ -501,32 +676,25 @@ mod tests {
         RemoteKeyHasher::new(0xc11e_0001, 0xc11e_0002)
     }
 
-    /// The maps the store makes for a face's ids, both the one by face and the one under the key,
-    /// hash under the keys of the router that built the store: the ids are the client's to choose.
+    /// A declaration hashes under the keys of the router that built the store: the ids are the
+    /// client's to choose.
     #[test]
-    fn the_maps_made_for_a_face_hash_under_the_routers_keys() {
-        use core::hash::BuildHasher;
-        let mut store = ClientSubStore::new(keys());
-        store.insert(face(1), 7, "demo/a", ());
-        store.insert(face(1), 8, "demo/b", ());
-        let probe = 0xfeed_u64;
-        let by_face = store.get(&face(1)).expect("the face holds ids");
-        assert_eq!(by_face.hasher().hash_one(probe), keys().hash_one(probe));
-        let under_key = store
-            .holders("demo/a")
-            .and_then(|holders| holders.get(&face(1)))
-            .expect("the face holds the key");
-        assert_eq!(under_key.hasher().hash_one(probe), keys().hash_one(probe));
-        let other = RemoteKeyHasher::new(0xc11e_0001, 0xc11e_0003);
-        assert_ne!(by_face.hasher().hash_one(probe), other.hash_one(probe));
+    fn a_declaration_hashes_under_the_routers_keys() {
+        let store = ClientSubStore::new(keys());
+        let other = ClientSubStore::new(RemoteKeyHasher::new(0xc11e_0001, 0xc11e_0003));
+        assert_ne!(store.hash_of(face(1), 7), other.hash_of(face(1), 7));
+        assert_ne!(store.hash_of(face(1), 7), store.hash_of(face(2), 7));
     }
 
     /// The scan the store replaces, as the reference its index must agree with.
     fn scanned<V: Held>(store: &ClientStore<V>, keyexpr: &str) -> Vec<FaceId> {
         let mut faces: Vec<FaceId> = store
-            .iter()
-            .filter(|(_, ids)| ids.values().any(|sub| keyexpr_intersects(sub, keyexpr)))
-            .map(|(f, _)| *f)
+            .faces()
+            .filter(|f| {
+                store
+                    .keys_of(*f)
+                    .any(|sub| keyexpr_intersects(sub, keyexpr))
+            })
             .collect();
         faces.sort_unstable();
         faces
@@ -535,8 +703,8 @@ mod tests {
     /// The keys a scan of every declaration finds intersecting `keyexpr`, in order.
     fn scanned_keys<V: Held>(store: &ClientStore<V>, keyexpr: &str) -> Vec<String> {
         let mut keys: Vec<String> = store
-            .values()
-            .flat_map(|ids| ids.values())
+            .faces()
+            .flat_map(|f| store.keys_of(f))
             .filter(|sub| keyexpr_intersects(sub, keyexpr))
             .map(|sub| sub.to_string())
             .collect();
@@ -559,9 +727,8 @@ mod tests {
     /// which.
     fn assert_exact_answers<V: Held>(store: &ClientStore<V>, keyexpr: &str) {
         let naming: Vec<FaceId> = store
-            .iter()
-            .filter(|(_, ids)| ids.values().any(|sub| **sub == *keyexpr))
-            .map(|(f, _)| *f)
+            .faces()
+            .filter(|f| store.keys_of(*f).any(|sub| **sub == *keyexpr))
             .collect();
         assert_eq!(
             store.faces_naming(keyexpr),
@@ -706,13 +873,13 @@ mod tests {
         assert_eq!(store.declarations(), 3, "an id no face holds drops nothing");
         assert!(store.remove_id(face(2), 1).is_some());
         assert_eq!(store.declarations(), 2);
-        assert!(store.remove_face(face(1)).is_some());
+        assert!(store.remove_face(face(1)));
         assert_eq!(
             store.declarations(),
             0,
             "the face took both its ids with it"
         );
-        assert!(store.remove_face(face(1)).is_none());
+        assert!(!store.remove_face(face(1)));
         assert_eq!(store.declarations(), 0);
     }
 
@@ -723,7 +890,7 @@ mod tests {
         let displaced = store.insert(face(1), 1, "demo/q", info(true, 0));
         assert_eq!(displaced.as_deref(), Some("demo/q"));
         let holders = store.holders("demo/q").expect("still declared");
-        assert_eq!(holders.get(&face(1)).map(PersistentMap::len), Some(1));
+        assert_eq!(holders.declarations().count(), 1);
         assert_eq!(
             store.face_value(face(1), "demo/q"),
             Some(info(true, 0)),
@@ -754,8 +921,8 @@ mod tests {
         assert_eq!(store.face_value(face(3), "demo/q"), None);
         assert_eq!(store.key_value("demo/q"), Some(info(true, 1)));
         let holders = store.holders("demo/q").expect("declared");
-        assert_eq!(key_value(holders, Some(face(1))), Some(info(false, 1)));
-        assert_eq!(key_value(holders, Some(face(2))), Some(info(true, 3)));
+        assert_eq!(holders.value(Some(face(1))), Some(info(false, 1)));
+        assert_eq!(holders.value(Some(face(2))), Some(info(true, 3)));
         // The complete id leaves: the face's value falls back to what its other id declared.
         store.remove_id(face(1), 2);
         assert_eq!(store.face_value(face(1), "demo/q"), Some(info(false, 3)));
@@ -878,10 +1045,116 @@ mod tests {
         let mut store = ClientSubStore::new(keys());
         store.insert(face(1), 1, "demo/a", ());
         store.insert(face(2), 7, "demo/a", ());
-        let first = store.get(&face(1)).and_then(|ids| ids.get(&1)).expect("1");
-        let second = store.get(&face(2)).and_then(|ids| ids.get(&7)).expect("7");
-        assert!(Arc::ptr_eq(first, second), "the second face shares the key");
+        let first = store.key_of(face(1), 1).expect("1");
+        let second = store.key_of(face(2), 7).expect("7");
+        assert!(
+            core::ptr::eq(first, second),
+            "the second face shares the key"
+        );
         let logged = &store.log.entry(store.log.next - 1).1;
-        assert!(Arc::ptr_eq(first, logged), "and so does the log");
+        assert_eq!(first.as_ptr(), logged.as_ptr(), "and so does the log");
+    }
+
+    /// An id moved to a key above or below the one it left keeps the key it moved to, whose node
+    /// lies on the other's path. Turned red by the old key let go before the declaration stands on
+    /// the new one.
+    #[test]
+    fn an_id_moves_between_a_key_and_its_prefix() {
+        let mut store = ClientSubStore::new(keys());
+        store.insert(face(1), 1, "demo/a/b", ());
+        assert_eq!(
+            store.insert(face(1), 1, "demo/a", ()).as_deref(),
+            Some("demo/a/b")
+        );
+        assert_eq!(store.key_of(face(1), 1).map(|key| &**key), Some("demo/a"));
+        assert!(!store.names_key("demo/a/b"));
+        assert_eq!(
+            store.insert(face(1), 1, "demo/a/b", ()).as_deref(),
+            Some("demo/a")
+        );
+        assert!(store.names_key("demo/a/b") && !store.names_key("demo/a"));
+    }
+
+    /// Declarations made, made again, moved and withdrawn at random, by id and by face, against a
+    /// plain map: every key's faces, ids and value, every face's keys, and a copy that keeps what it
+    /// held. Turned red by a face counted twice on a key, a face's declarations on a key set apart,
+    /// or a list cut by a removal.
+    #[test]
+    fn the_lists_answer_as_a_plain_map_does() {
+        const KEYS: [&str; 6] = ["a", "a/b", "a/b/c", "a/*", "**", "d"];
+        type Model = std::collections::BTreeMap<(u64, u64), (&'static str, QueryableInfo)>;
+        fn check(store: &ClientQablStore, model: &Model) {
+            assert_eq!(store.declarations(), model.len());
+            assert_eq!(store.is_empty(), model.is_empty());
+            for key in KEYS {
+                let on_key: Vec<_> = model.iter().filter(|(_, held)| held.0 == key).collect();
+                let mut faces: Vec<u64> = on_key.iter().map(|((face, _), _)| *face).collect();
+                faces.dedup();
+                assert_eq!(store.names_key(key), !on_key.is_empty(), "{key}");
+                assert_eq!(store.ids_naming(key), on_key.len(), "{key}");
+                assert_eq!(store.faces_naming(key), faces.len(), "{key}");
+                let mut told: Vec<u64> = store
+                    .holders(key)
+                    .map(|holders| holders.faces().map(|face| face.0).collect())
+                    .unwrap_or_default();
+                told.sort_unstable();
+                assert_eq!(told, faces, "each face once, {key}");
+                for f in 0..5 {
+                    let value = on_key
+                        .iter()
+                        .filter(|((of, _), _)| *of == f)
+                        .map(|(_, held)| held.1)
+                        .reduce(Held::merge);
+                    assert_eq!(store.face_value(face(f), key), value, "face {f}, {key}");
+                    assert_eq!(store.face_names(face(f), key), value.is_some());
+                }
+            }
+            for ((f, id), held) in model {
+                let key = store.key_of(face(*f), *id).map(|key| &**key);
+                assert_eq!(key, Some(held.0));
+            }
+            for f in 0..5 {
+                let held = model.keys().filter(|(of, _)| *of == f).count();
+                assert_eq!(store.keys_of(face(f)).count(), held);
+            }
+        }
+        let mut store = ClientQablStore::new(keys());
+        let mut model = Model::new();
+        let mut copy = None;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut draw = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 8) % below
+        };
+        for step in 0..4_000 {
+            let (f, id) = (draw(5), draw(6));
+            match draw(16) {
+                0 => {
+                    let held = model.keys().any(|(of, _)| *of == f);
+                    assert_eq!(store.remove_face(face(f)), held);
+                    model.retain(|(of, _), _| *of != f);
+                }
+                1..=6 => {
+                    let gone = store.remove_id(face(f), id);
+                    let held = model.remove(&(f, id));
+                    assert_eq!(gone.as_deref(), held.map(|held| held.0));
+                }
+                _ => {
+                    let key = KEYS[draw(6) as usize];
+                    let value = info(draw(2) == 0, draw(9) as u16);
+                    let before = store.insert(face(f), id, key, value);
+                    let held = model.insert((f, id), (key, value));
+                    assert_eq!(before.as_deref(), held.map(|held| held.0));
+                }
+            }
+            check(&store, &model);
+            if step == 2_000 {
+                copy = Some((store.clone(), model.clone()));
+            }
+        }
+        let (kept, held) = copy.expect("taken");
+        check(&kept, &held);
     }
 }

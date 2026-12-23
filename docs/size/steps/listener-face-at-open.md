@@ -697,7 +697,29 @@ is of 30 runs):
 The mapping lost 20 KiB in every role, the pools' five pages, and the same at a fault-around of
 4,096 B. The upper bounds of the ratios' intervals at `6a5fb28f9dd` and 65,536 B, 30 runs, are
 0.9363, 0.9708, 0.9553 and 0.9574, so the condition is met at that commit. It is read once more at
-the main that holds `AO-head` before this replacement is closed.
+a main that holds `AO-head` (`4b5e47a8740` is the first) before this replacement is closed.
+
+**What a further session of one process adds.** The condition above is of one session a process.
+`region_pages` (release, the twin's features and limits, one run) reads a second, dialling session
+at 19 pages, 76 KiB: 16 of its block (0-1, 8-13, 629-633, 642-643, 864) and 3 of its thread's
+stack, none of the process pools. zenoh-pico's round trip holds 28 KiB of heap and 8 of stack, 36
+(`docs/design/rss-parity.md` 1). No reading of several sessions of the two side by side exists, so
+the comparison is of two harnesses. The steps that take the difference, KiB, every figure below
+the first row an estimate:
+
+| cell | takes | owner |
+|------|------:|-------|
+| a further dialling session now (read) | 76 | |
+| the engine's fields the open leaves zero gathered at its end (pages 8-13) | -12 to -16 | proposed to the open's lane, no row yet |
+| `AO-block-rows` (pages 629-631 and 864) | -8 | the open's lane |
+| `AO-link-page` (pages 642 and 643) | -4 | the open's lane |
+| `AO-rx-stack`, 3 pages to 2 | -4 | AO |
+| the written fields of the face's row gathered | -4 | proposed to the open's lane, no row yet |
+| left after them | 40 to 44 | |
+| over zenoh-pico's 36, taken by no step | 4 to 8 | none |
+
+A listener's private memory after its declarations is a cell of its own: d9 read 208 KiB at
+`a6e2a7ef28c`, where `8a91d32cad9` held 180. The rows a declaration writes make it, not the open.
 
 The rest of this section reasons from the first table's 4,096 B ratios, and holds as far as they
 do. By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
