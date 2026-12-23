@@ -803,6 +803,10 @@ goes past the configuration's reading, and is in the order its steps are made. "
 | 11 | K | `tell_groups_declared`, 6 calls in a session that joins no group | 1,147 | 1,100 |
 | | | sum | | 30,810 |
 
+C and E are made in one change (RL-10ce): `ReadEndpoints` cuts and judges each endpoint once and
+every reader of the open takes its rows. The call is not measured with them yet, so the table keeps
+its estimates.
+
 The end is 38,500 (estimate), 5 % under the reference, which is less than these estimates can
 promise. So each step is measured at its tip, the call of both sessions and the images, and a step
 that saves less than its line stops the list until the table is corrected. Step 1 of RL-10 was not

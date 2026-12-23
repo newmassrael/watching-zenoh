@@ -1,0 +1,25 @@
+title = "each endpoint of an open read once, and handed to the program as written"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.1"
+status = "branch"
+branch = "open-ce-1223"
+change = "I2b10c3b8719486f44db14110b1f8ef0f3b9daa68"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Steps C and E of RL-10's open call, in one change: ReadEndpoints holds the text and the scheme of
+# each row the open takes, and the group's choice, the judgement, the TLS material, the device door
+# and the engine's open source read it. A program's link is opened by the config's own text.
+# Judged by the open call's instructions, estimated 7,300 less together (4,500 and 2,800), not
+# measured yet; its bytes are recorded and judged with the whole of 7.3.1.
+# The whole branch (RL-3 step 1, RL-6 to 4b, RL-10 step 1, RL-12a and this) at 19e4df1ac6f against
+# its merge base bd71270436: nostd +928 (text +800, rodata +144, data.rel.ro -16), pdef +472, api
+# +552, RAM +0 in all three. By symbol this step grows the open's bodies: nostd ReadEndpoints::of
+# +442, checked_view +277, place_session +266 and OpenEndpoints::walk +164, against checked -332,
+# read_open -128, write_made -51 and judge -40.
+deletes = [
+    "dialled_endpoints, listened_endpoint, is_listened_group, is_unpinned_group_endpoint",
+    "tls_config's dial_rows and the device door's own reading of each locator",
+    "open_source's row_text_of",
+    "app_link's begin_at: the address read to an IpLocator and written back",
+]

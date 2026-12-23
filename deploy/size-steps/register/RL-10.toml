@@ -19,7 +19,7 @@ owner = "one-owner"
 # reference's 40,616). Order, with each step's estimated saving: C 4,500 and E 2,800, F 3,250,
 # A1 4,060, B 2,950 and A3 2,900, A2 4,100, D 1,700, G 1,450, H 900, I 500, J 600, K 1,100: the
 # end is 38,500. Each is measured at its tip, and one that saves less than its line stops the list.
-# B and A3 also take the 1,840 B left.
+# B and A3 also take the 1,840 B left. C and E are RL-10ce's.
 estimate = [7900, 8100]
 deletes = [
     "resolve_profile_into, the open's second resolution beside resolve_layers_into (step 1)",
@@ -31,10 +31,8 @@ deletes = [
     "the &'static str of every Reason that names a policy or a limit",
     "LimitRow's three usize and its id_at and id_len",
     "the composition each door and the open run again: resolve_placed_into, PlacedLayers (B, A3)",
-    "the read_endpoint and read_link_config calls after the open's first reading (C)",
     "the walk of the config's rows for each key the open asks (D)",
     "PolicySet::state's comparison of the names in turn (A2)",
-    "the address read to an IpLocator and written back for the program's transport (E)",
     "engine_of's memset of the room its rows' marks judge (F)",
     "walk_string_body's reading of a character at a time (A1)",
 ]
