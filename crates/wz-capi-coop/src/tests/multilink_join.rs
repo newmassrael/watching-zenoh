@@ -1233,11 +1233,7 @@ fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
                     )
                 })
             });
-            *listener
-                .takes
-                .before_ended_look
-                .lock()
-                .expect("the hook's lock") = Some(Box::new(move || {
+            listener.takes.before_ended_look.set(Box::new(move || {
                 let _ = take.send(());
                 let _ = holds.recv();
             }));
@@ -1271,11 +1267,7 @@ fn hold_from_the_loss<'s>(
 ) -> std::thread::ScopedJoinHandle<'s, Option<bool>> {
     let (held, holds) = std::sync::mpsc::channel();
     let (take, taken) = std::sync::mpsc::channel();
-    *engine
-        .takes
-        .before_joined_payment
-        .lock()
-        .expect("the hook's lock") = Some(Box::new(move || {
+    engine.takes.before_joined_payment.set(Box::new(move || {
         let _ = take.send(());
         let _ = holds.recv();
     }));

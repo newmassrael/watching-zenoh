@@ -3983,11 +3983,7 @@ fn holding_an_ended_place_beside<'s>(
     });
     let (ended, ends) = std::sync::mpsc::channel();
     let (look, looks) = std::sync::mpsc::channel::<()>();
-    *listener
-        .takes
-        .before_ended_look
-        .lock()
-        .expect("the hook's lock") = Some(Box::new(move || {
+    listener.takes.before_ended_look.set(Box::new(move || {
         let _ = ended.send(());
         let _ = looks.recv();
     }));
