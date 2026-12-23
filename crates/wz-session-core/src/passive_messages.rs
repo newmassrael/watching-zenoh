@@ -6096,10 +6096,10 @@ mod tests {
         }
 
         /// Units of every kind a body is let go of in: a frame of one record and
-        /// of two, a message in three pieces, one whose two pieces are in one
-        /// unit with a keep-alive behind it, a keep-alive alone, and bytes no
-        /// message decodes from.
-        fn units(rounds: usize) -> Vec<Vec<u8>> {
+        /// of two, a message in three pieces with a keep-alive among them, and,
+        /// where the door frames units itself, bytes no message decodes from (a
+        /// stream ends its framing on them).
+        fn units(rounds: usize, door: Door) -> Vec<Vec<u8>> {
             let mut units = Vec::new();
             let mut sn = 0;
             let mut next = || {
@@ -6114,9 +6114,11 @@ mod tests {
                 units.push(alloc::vec![0x04]);
                 units.push(fragment(next(), false, &long[2_000..]));
                 units.push(frame_of(next(), &[put(200, seed + 2), put(300, seed + 3)]));
-                let mut garbage = alloc::vec![0x1f];
-                garbage.extend((0..400).map(|k| (k % 97) as u8 | 0x80));
-                units.push(garbage);
+                if door == Door::Logged {
+                    let mut garbage = alloc::vec![0x1f];
+                    garbage.extend((0..400).map(|k| (k % 97) as u8 | 0x80));
+                    units.push(garbage);
+                }
             }
             units
         }
@@ -6214,13 +6216,13 @@ mod tests {
         /// once, at the row that carried it.
         #[test]
         fn every_row_reads_on_as_its_bodies_go_and_each_is_counted_once() {
-            let units = units(3);
             for (door, compressed) in [
                 (Door::Logged, false),
                 (Door::Streamed, false),
                 (Door::Logged, true),
                 (Door::Streamed, true),
             ] {
+                let units = units(3, door);
                 let sent: Vec<Vec<u8>> = if compressed {
                     // The bytes no message decodes from do not open either.
                     units
@@ -6253,8 +6255,9 @@ mod tests {
                 // 200 and 300, and the garbage past its first 64 bytes. The last
                 // piece carries the rest of the message's own header.
                 let pieces = put(3_000, 0).len() as u64;
-                let garbage = if compressed { 0 } else { 401 - 64 };
-                let rows = if compressed { 5 } else { 6 };
+                let garbled = door == Door::Logged && !compressed;
+                let garbage = if garbled { 401 - 64 } else { 0 };
+                let rows = if garbled { 6 } else { 5 };
                 assert_eq!(went.bytes, 3 * (900 + pieces + 500 + garbage), "{door:?}");
                 assert_eq!(went.bodies, 3 * rows, "{door:?}");
 
@@ -6284,8 +6287,8 @@ mod tests {
         /// an empty list holds nothing.
         #[test]
         fn a_discard_and_a_body_let_go_meet_at_every_point() {
-            let units = units(2);
             for door in [Door::Logged, Door::Streamed] {
+                let units = units(2, door);
                 for bodies in 0..units.len() {
                     let (mut list, kept) = read(&units, door);
                     for _ in 0..bodies {
@@ -6310,7 +6313,7 @@ mod tests {
         /// held as a copy from then on, counted, and goes like another body.
         #[test]
         fn a_message_outlives_the_row_of_its_first_piece() {
-            let units = units(1);
+            let units = units(1, Door::Logged);
             let (mut list, kept) = read(&units, Door::Logged);
             let mut census = DroppedFrameCensus::default();
             census.absorb(list.discard_oldest(&Gone(0)).expect("the frame"));
@@ -6364,7 +6367,7 @@ mod tests {
         fn a_row_kept_whole_lets_its_body_go_too() {
             let mut session = crate::passive::PassiveSession::new();
             let mut list = MessageList::new();
-            for (packet, unit) in units(1).iter().enumerate() {
+            for (packet, unit) in units(1, Door::Logged).iter().enumerate() {
                 let present = LinkHandshake::Present;
                 let mut read = session
                     .next_datagram_unit_on(Direction::A, unit, packet, present)
@@ -6372,7 +6375,7 @@ mod tests {
                 refuse(&mut read.frames);
                 list.push_datagram(read, unit, None, present);
             }
-            let sent: usize = units(1).iter().map(Vec::len).sum();
+            let sent: usize = units(1, Door::Logged).iter().map(Vec::len).sum();
             assert!(list.body_bytes() > sent, "the bytes and the frames");
             let rows = list.len();
             while list.oldest_body().is_some() {
@@ -6400,7 +6403,7 @@ mod tests {
             for rounds in [40, 400] {
                 let mut session = crate::passive::PassiveSession::new();
                 let mut list = MessageList::new();
-                for (packet, unit) in units(rounds).iter().enumerate() {
+                for (packet, unit) in units(rounds, Door::Logged).iter().enumerate() {
                     let present = LinkHandshake::Present;
                     let read = session.next_datagram_unit_on(Direction::A, unit, packet, present);
                     list.push_datagram(read.expect("a unit"), unit, None, present);
