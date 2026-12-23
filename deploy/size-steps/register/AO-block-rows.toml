@@ -1,4 +1,4 @@
-title = "the rows the open writes beside the state in the link's two pages"
+title = "the rows the open writes beside the state in the link's two pages, ping's two tables on one"
 design = "docs/size/steps/listener-face-at-open.md"
 section = "8.11"
 status = "not-started"
@@ -10,6 +10,11 @@ owner = "ao-1222"
 # row directory, the read waits, the first face rows) and 560 (the ABI places): 4 pages where
 # the target is the link's buffers' 2 at the open and 1 a face more, as zenoh-pico writes a page
 # of each of its two buffers (section 8.9).
+# Target for ping (d9's R4): its block at 6 pages, the reference's cell, holds its two tables a
+# page each; laid on one page ping's block is 5 and ping's AO cells 32 KiB, equal to the
+# reference's 32 where they were 36. The gathering moves rows within the block's plan and adds
+# none, so no role writes a row it did not; it lands only where region_pages reads, for each of
+# pub, sub, ping and pong, no page more than before the step.
 estimate = [-128, 128]
-deletes = ["the open's written rows spread over four pages of the block"]
+deletes = ["the open's written rows spread over four pages of the block", "ping's two tables a page each"]
 after = ["AO"]

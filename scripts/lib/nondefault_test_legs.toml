@@ -871,7 +871,7 @@
 "wz-capi-coop:*:7edfaf4e runtime-plan" = ""
 "wz-capi-coop:*:7edfaf4e tables-on-use" = ""
 
-# The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
+# The same suite in the form the C library is built in for pico's single-threaded arm: no `threads`,
 # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
 # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
 # session steps are `threads`' and leave this build; the rest must pass in it as they do above.
@@ -957,7 +957,7 @@
 "wz-capi-coop:*:b95a81a2 request-put-del" = ""
 "wz-capi-coop:*:b95a81a2 std" = ""
 
-# The crate's whole suite in the build form the C library ships: a domain of
+# The crate's whole suite in the build form of the C library: a domain of
 # `declaration-sync-pacing` without `on`, where a link is told the session's declarations in
 # one lap when it comes up and the engine holds no code of paced turns
 # (`ReplayPacing::REACHABLE`). The default test build reaches a pace, so only this leg runs
@@ -1052,10 +1052,10 @@
 
 # The engine's heap counts after the open in the C library's own form (`c-library-form`, the one
 # feature `wz-capi-pico`'s `os-host` and `os-zephyr` name for their sessions, so the form tested
-# is the shipped one), with the release profile's listening (`udp-listen`,
+# is the library's own), with the host profile's listening (`udp-listen`,
 # `listen-in-background`) and the program's transport (`app-transport`): a port listened on
 # again, over the host's stack or the program's, a face accepted and a link dialled again after
-# the open, and a put sent under promises of its faces' room (to a set of nodes, as the release
+# the open, and a put sent under promises of its faces' room (to a set of nodes, as the host
 # profile's `publication-targets` sends one, `publish-targets`, and to all of its faces or none,
 # `atomic-tx`) each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
 # the engine's own sessions.
@@ -1248,7 +1248,7 @@
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
 # The process's pool of the threads that own faces, and each session's record of which owner
-# holds its faces (`engine::owners`), in the form the team ships in: `read-team` on a listening
+# holds its faces (`engine::owners`), in the form the team is built in: `read-team` on a listening
 # session that answers queries, with the owners a driver of the program's executor turns
 # (`driven-reader`).
 "wz-capi-coop:engine::owners:::0eda59a7" = "wz-capi-coop|hook|engine::owners::|"
@@ -1481,7 +1481,7 @@
 "wz-capi-coop:link_sets:::e25902b5 set-reads" = ""
 
 # A listening peer's heap after the open where its links promise room, as the C library's
-# publish to a set of nodes builds them (`publish-targets`, in the shipped `c-library-form`):
+# publish to a set of nodes builds them (`publish-targets`, in the library's `c-library-form`):
 # a face accepted counts its promises in its row's word, so its making takes nothing of the heap
 # (`listener_heap::`).
 "wz-capi-coop:listener_heap:::9e662599" = "wz-capi-coop|hook|listener_heap::|"
@@ -2730,7 +2730,7 @@
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
 
-# The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
+# The whole of `tests::listen_host` in the team's form, as it is built in the zenoh-c preset: the
 # process's pool of owners holds the faces, so a round trip costs each side one wait of the
 # face's owner, an owned face keeps its KeepAlives' due, the stop and the close give every face
 # back, and many sessions run on their seats and the pool's width. The pool itself is
@@ -3033,7 +3033,7 @@
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
 # Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
-# `tx-lend-only` where each face has its own send place, as the C library ships it, its puts
+# `tx-lend-only` where each face has its own send place, as the C library builds it, its puts
 # counted by the network's counters too (`transport-stats`).
 "wz-capi-coop:tests::plain_put:::1473579a" = "wz-capi-coop|hook|tests::plain_put::|"
 "wz-capi-coop:tests::plain_put:::1473579a connectivity" = ""
@@ -3057,7 +3057,7 @@
 "wz-capi-coop:tests::plain_put:::511e2576 std" = ""
 "wz-capi-coop:tests::plain_put:::511e2576 threads" = ""
 
-# The plain put's tests in the client image's form of the engine (the features the release client
+# The plain put's tests in the client image's form of the engine (the features the nostd client
 # turns on, and `std` for the simulated world): the one thread on the dial role's one face
 # (`wz_one_link`), whose put is decided by its one leg's take.
 "wz-capi-coop:tests::plain_put:::ac59aa7f" = "wz-capi-coop|hook|tests::plain_put::|"
@@ -3667,6 +3667,29 @@
 "wz-capi-coop:tests::tx_expiry:::fa46bec2 query" = ""
 "wz-capi-coop:tests::tx_expiry:::fa46bec2 queryable" = ""
 
+# A client's declarations stalled on its one link in the pico C library's form, which keeps nothing
+# of what its peer was told (`wz_told_at_once`) and where no refusal excludes a face: the one its
+# link has no room for is refused whole, and the link and the session stand.
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d" = "wz-capi-coop|hook|tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept|"
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d -default" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d c-library-form" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d group-host" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d host-pages" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d host-sys" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d lease-expiry-close" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d listen" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d liveliness" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d liveliness-get" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d lookup-walk" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d push" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d query" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d queryable" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d request-put-del" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d scout" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d std" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d tables-on-use" = ""
+"wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d threads" = ""
+
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node
 # that answered and no other, looked up again after a loss under the policy, with no allocation.
@@ -3974,7 +3997,7 @@
 "wz-capi-pico:*:922450bd" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:922450bd e2e-supervision" = ""
 
-# The release client library's form, the size verdict's image without `std`
+# The nostd client library's form, the size verdict's image without `std`
 # (`pico-client-coop-nostd`): the crate's whole suite in exactly the features that library is
 # built with. The one leg in this form ran a single test, and every other run of the crate adds
 # features, so what compiles only without the features they add ran nowhere else.
@@ -4052,7 +4075,7 @@
 # default build does not name), an arena the memory cannot give pico's out of memory and a
 # session limit over the build's value an invalid value; the limits key recorded unread
 # (`config::tests::`, gated `not(feature = "config-limits")`). The pools' door is left out,
-# as the whole-crate legs leave it, so the library is tested in the form that ships.
+# as the whole-crate legs leave it, so the library is tested in its package form.
 # NOT YET MEASURED.
 "wz-capi-pico:*:c4075172" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:c4075172 -default" = ""
@@ -4161,8 +4184,8 @@
 
 # The merged test executable `it` requires the pools' door (`object-pool`), its harness
 # reserving through it the share of the programs it runs in one process (the crate's
-# `Cargo.toml`), so a whole-crate leg leaves it out and tests the library in the form that
-# ships. These legs run it whole with the door, over the default list and over the list of the
+# `Cargo.toml`), so a whole-crate leg leaves it out and tests the library in its package
+# form. These legs run it whole with the door, over the default list and over the list of the
 # row above; a leg that names a file of it names the door too.
 "wz-capi-pico:--test-target=it:a031b592" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:a031b592 object-pool" = ""
@@ -5101,7 +5124,7 @@
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a unstable-api" = ""
 
 # The puts and gets by a shared id through the C doors (`files::key_ids::`), whose file names no
-# engine: here on the default build, the one the library ships, with the dictionary and the
+# engine: here on the default build, the library's own, with the dictionary and the
 # pools' door its target requires; the multi-threaded leg of the same file is the lane's (above).
 # Loopback only.
 "wz-capi-pico:files::key_ids:::d5298e47" = "wz-capi-pico|hook|files::key_ids::|"
@@ -5676,7 +5699,7 @@
 "wz-capi-pico:open_declared:::d38d1d07" = "wz-capi-pico|hook|open_declared::|"
 "wz-capi-pico:open_declared:::d38d1d07 close-keep-closing" = ""
 
-# The pico ABI's single-threaded arm stated (`single-thread`), as the release client is built:
+# The pico ABI's single-threaded arm stated (`single-thread`), as the nostd client is built:
 # the feature reaches the host's locks, so a thread the library would start is refused. One
 # test, so the build's one-thread locks are never shared by the harness's threads. Scope
 # `lane`: its seconds are not measured on a build host yet.
@@ -7407,7 +7430,7 @@
 # ── R2678 — session-close-ingress ──
 #
 # This row is REQUIRED for the atom's grade to mean anything, and the
-# reason is worth stating because it is easy to ship without it: both
+# reason is worth stating because it is easy to land without it: both
 # features are non-default, so the changed-crate gate (default features)
 # compiles the witness file to NOTHING, and no hosted lane turned either
 # one on. Without this row the tests exist, pass when run by hand, and are

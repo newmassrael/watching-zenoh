@@ -18,14 +18,14 @@ The owner's ruling of 2026-11-28 sets what is a target. The win target is zenoh-
 preset feature bundle (`configs/zenoh-pico_defconfig`), on Linux and Windows both:
 `pico-api-coop-nostd`, `pico-api-windows-x64` and `-x86`, and the client and peer cases; the
 performance cells are judged on the same basis (the perf ceilings already compare the
-zenoh-pico preset's packages, their `preset` field). The release DLL's rows are a ratchet only,
-outside the release-blocking conditions; the 32 single-door rows have no win target and a
+zenoh-pico preset's packages, their `preset` field). The all-doors DLL's rows are a ratchet only,
+outside the blocking conditions; the 32 single-door rows have no win target and a
 budget target, each door's budget proposed with its reasons, approved by the owner and fixed by
 a gate row. The function and performance proofs stay as they are: zenoh-pico's own tests and
-examples on the release DLL, and every performance cell.
+examples on the all-doors DLL, and every performance cell.
 
 The decisions the owner delegated to main on the same day: `pico-default` is a ratchet only
-as the release DLL is (it carries every extension door and is not the preset bundle; holding it
+as the all-doors DLL is (it carries every extension door and is not the preset bundle; holding it
 to WIN would contradict the target's definition); every extension door at both widths (16
 doors, 32 rows) gets a budget of its own; the eight budgets of `docs/c-abi-migration/arch-win-ext.md` 7 are approved
 as those doors' targets (bytes over `pico-api-windows-WIDTH`); a door's row is a
@@ -50,7 +50,7 @@ affected area rows re-read once in the commit that moves the rules and recorded 
     (`win-budget/text.md` 10), but no lane has written the body-level steps that reach the bound.
   - *form, design without an estimate*: a design names the structure and gives no figure.
   - *contract*: work zenoh-pico does not do, held by a ruling (the no-heap contract, a door wz
-    ships and zenoh-pico has no counterpart of, a behaviour switched off in the preset), or an
+    carries and zenoh-pico has no counterpart of, a behaviour switched off in the preset), or an
     owner's decision still open.
   - *attribution*: the same work zenoh-pico's build counts in another area; moving it is a rule
     of `deploy/size_ledger.json` (the owner's), and the case's total does not move with it.
@@ -98,7 +98,7 @@ bounds, which no lane has broken into body-level steps (section 2). The API twin
 carry contract that a form step does not take (the switches and the per-face sessions). Of the
 win target (owner, 2026-11-28: zenoh-pico's own preset bundle on Linux and Windows), every size
 cell but the three winning areas of each case is here: the client and peer cases' four losing
-areas, the API twin's, and the two like-for-like Windows DLLs. The release DLL, `pico-default`
+areas, the API twin's, and the two like-for-like Windows DLLs. The all-doors DLL, `pico-default`
 and the 32 single-door rows are not counted here: they have no win target (section 1.5).
 
 ### 1.2 Cells with no design (6)
@@ -137,7 +137,7 @@ carries", which only a run settles).
 ### 1.5 No win target: ratchet or budget (35)
 
 By the owner's ruling of 2026-11-28 and the decisions delegated to main the same day, these rows
-are not a target to beat zenoh-pico and are not release-blocking; section 4.2 holds them with
+are not a target to beat zenoh-pico and are not blocking; section 4.2 holds them with
 what the designs would read.
 
 - **ratchet only (the row never grows)**, 3: `pico-release-windows-x64`, `pico-release-windows-x86`, `pico-default`
@@ -177,7 +177,7 @@ not reconcile the two, and the same library wins the first and loses the second.
 | `pico-client-coop-nostd-on-use` | library text | 239,056 | 329,664 | 0.73 | none needed | WIN, held |
 | `pico-client-coop-nostd-on-use` | seven areas | 196,703 | 170,500 | 1.154 | the D12 steps (-10,590 to -18,885); the on-use columns' bodies not estimated (heap-native 7.37) | **1.067** (1.043 to 1.092) |
 | `pico-peer-coop` | library text | 411,577 | 415,599 | 0.990 (2026-11-27) | none needed; the margin is 4,022 B | WIN, held |
-| `pico-peer-coop` | seven areas | 307,918 | 179,142 | 1.719 | peer-rows 8.2's range (peer-proportion 6 -34,050, R1 to R4 -9,150: -33,300 to -53,000 on its reading) | **1.478** (1.423 to 1.533); 1.633 with the release behaviours on (W1, W2, W6) |
+| `pico-peer-coop` | seven areas | 307,918 | 179,142 | 1.719 | peer-rows 8.2's range (peer-proportion 6 -34,050, R1 to R4 -9,150: -33,300 to -53,000 on its reading) | **1.478** (1.423 to 1.533); 1.633 with the package behaviours on (W1, W2, W6) |
 | `pico-api-coop-nostd` | library text | 933,265 | 504,559 | 1.850 | as the areas | **1.55 to 1.67** (section 4) |
 | `pico-api-coop-nostd` | seven areas | 841,958 | 280,287 | 3.004 | peer-rows 8.2 (-63,500 to -117,400); this table adds codec-scale 6, lang-rt 6 and arch-l4-facade 4 (-43,850 to -73,500, overlaps not removed) | **2.472** (2.323 to 2.621); 2.585 to 2.777 by peer-rows alone |
 | `pico-api-windows-x64` | DLL text | 1,072,858 | 409,384 | 2.621 (2026-11-25 **stale**) | section 4 | **2.18 to 2.33** |
@@ -191,7 +191,7 @@ not reconcile the two, and the same library wins the first and loses the second.
 |---|---|---:|---:|---:|---|---:|
 | `pico-client-coop-local-queryable` | library text | 444,894 | 440,232 | 1.011 | section 4 | **0.997 to 1.004** |
 
-### 2.3 No win target: the release DLL and `pico-default`
+### 2.3 No win target: the all-doors DLL and `pico-default`
 
 | case | measure | wz today | zenoh-pico | ratio today | steps counted | ratio after |
 |---|---|---:|---:|---:|---|---:|
@@ -227,7 +227,7 @@ What is left, case by case:
 - **The Windows rows.** The like-for-like rows (`pico-api-windows-*`), which are the win target
   on Windows, read above their Linux twin (1.85) by more than any landed or designed Windows step
   takes (W1, W2: padding); what else makes the DLL larger than the Linux library has no area
-  reading, and a Windows explain report by area is the lane that gives one. The release rows add
+  reading, and a Windows explain report by area is the lane that gives one. The all-doors rows add
   the extension doors and have no win target (ratchet only).
 
 ## 3. Size: the size ledger's areas (28 rows)
@@ -297,11 +297,11 @@ The 13 locked WIN rows, held: `pico-client` 0.799 (2026-11-26 **stale**), `pico-
 `pico-peer-coop` / `pico-peer` (0.990) hold by under 1 %: a change that grows them is refused
 there, so the query and peer lanes read these two rows with each step.
 
-### 4.2 No win target: the release DLL and `pico-default` (ratchet), the single-door rows (budget) (35 rows)
+### 4.2 No win target: the all-doors DLL and `pico-default` (ratchet), the single-door rows (budget) (35 rows)
 
 By the owner's ruling of 2026-11-28 and the decisions delegated to main that day:
 `pico-release-windows-x64`, `-x86` and `pico-default` are ratchets only (the row never grows) and
-are not release-blocking; the 32 `pico-api-windows-WIDTH-with-DOOR` rows have no win target and
+are not blocking; the 32 `pico-api-windows-WIDTH-with-DOOR` rows have no win target and
 a budget each. The eight budgets of section 1.5 are approved; the other eight doors' budgets are
 proposed by the ext-doors lane the same way (what is reasonable for the door's work, with its
 reasons) and approved by the owner. A door's gate row is a growth-refusing ratchet at its current
@@ -311,8 +311,8 @@ designs would read, kept for information; it is no target.
 | case | current (ratio, reading, date) | owning design | ratio after the designs (informational: no win target) | residue | lane | landing |
 |---|---|---|---|---|---|---|
 | `pico-default` | 1.9339 (1,174,269 / 607,197, 2026-11-27), ratchet 1.934 | the twin's designs (section 2); `docs/c-abi-migration/arch-mono.md` 5 (M3 to M5); `docs/c-abi-migration/arch-win-ext.md` 4 to 5 (D1 to D5: the extension doors' code is the same on Linux) | **1.54 to 1.64**: the twin's -90,350 to -149,000 (section 2), M3 to M5 -7,550, the doors' D1 to D5 -83,500 (their Windows x64 estimates, used here for Linux: this table's arithmetic) | ratchet only (decided 2026-11-28): the row never grows; it carries every extension door and is not the preset bundle, so no win target is set | arch-mono; arch-win-ext; the twin's lanes (their bytes lower the ratchet) | M1, M2 landed; M3 to M5, D1 to D5 designed |
-| `pico-release-windows-x64` | 4.7970 (1,963,810 / 409,384, 2026-11-24 **stale**), ratchet 4.797 | `docs/c-abi-migration/arch-win-ext.md` 3 to 5 (W1, W2, D1 to D5, E1); `docs/c-abi-migration/arch-mono.md` 5; the twin's designs | **4.11 to 4.25**: the twin's -90,350 to -149,000, M1 to M5 -10,450, W1 up to -18,900, W2 -19,000, D1 to D5 and E1 -83,500 (arch-win-ext 5) | ratchet only (owner, 2026-11-28): the row never grows and is not a release-blocking condition; it ships every extension door, so no win target is set. The Windows-only excess over the Linux twin is read on the like-for-like rows (4.1) | arch-win-ext; arch-mono (their bytes lower the ratchet) | W1 landed; W2, D1 to D5 designed |
-| `pico-release-windows-x86` | 5.6460 (1,793,955 / 317,739, 2026-11-24 **stale**), ratchet 5.6461 | `docs/c-abi-migration/arch-win-ext.md` 3 to 5 (W1, W2, D1 to D5, E1); `docs/c-abi-migration/arch-mono.md` 5; the twin's designs | **4.84 to 5.01**: the twin's -90,350 to -149,000, M1 to M5 -10,450, W1 up to -18,900, W2 -19,000, D1 to D5 and E1 -83,500 (arch-win-ext 5), scaled by the x86 DLL's size (0.913) | ratchet only (owner, 2026-11-28): the row never grows and is not a release-blocking condition; it ships every extension door, so no win target is set. The Windows-only excess over the Linux twin is read on the like-for-like rows (4.1) | arch-win-ext; arch-mono (their bytes lower the ratchet) | W1 landed; W2, D1 to D5 designed |
+| `pico-release-windows-x64` | 4.7970 (1,963,810 / 409,384, 2026-11-24 **stale**), ratchet 4.797 | `docs/c-abi-migration/arch-win-ext.md` 3 to 5 (W1, W2, D1 to D5, E1); `docs/c-abi-migration/arch-mono.md` 5; the twin's designs | **4.11 to 4.25**: the twin's -90,350 to -149,000, M1 to M5 -10,450, W1 up to -18,900, W2 -19,000, D1 to D5 and E1 -83,500 (arch-win-ext 5) | ratchet only (owner, 2026-11-28): the row never grows and is not a blocking condition; it carries every extension door, so no win target is set. The Windows-only excess over the Linux twin is read on the like-for-like rows (4.1) | arch-win-ext; arch-mono (their bytes lower the ratchet) | W1 landed; W2, D1 to D5 designed |
+| `pico-release-windows-x86` | 5.6460 (1,793,955 / 317,739, 2026-11-24 **stale**), ratchet 5.6461 | `docs/c-abi-migration/arch-win-ext.md` 3 to 5 (W1, W2, D1 to D5, E1); `docs/c-abi-migration/arch-mono.md` 5; the twin's designs | **4.84 to 5.01**: the twin's -90,350 to -149,000, M1 to M5 -10,450, W1 up to -18,900, W2 -19,000, D1 to D5 and E1 -83,500 (arch-win-ext 5), scaled by the x86 DLL's size (0.913) | ratchet only (owner, 2026-11-28): the row never grows and is not a blocking condition; it carries every extension door, so no win target is set. The Windows-only excess over the Linux twin is read on the like-for-like rows (4.1) | arch-win-ext; arch-mono (their bytes lower the ratchet) | W1 landed; W2, D1 to D5 designed |
 | `pico-api-windows-x64-with-app-transport` | 2.7717 (1,134,710 / 409,384, 2026-11-25 **stale**), ratchet 2.7718 | none: `docs/c-abi-migration/arch-win-ext.md` 4.1 reads the door's bytes and names no step; the base row's designs | **2.34 to 2.48**: the base row's reductions, the door's bytes unchanged | budget approved (2026-11-28): 24,000 B over `pico-api-windows-x64` (adds 67,880 now); until reached a growth-refusing ratchet at its current reading, then locked at the budget; one evidence-backed correction allowed after M0 | ext-doors | budget approved; the gate row and the door's steps to write |
 | `pico-api-windows-x64-with-config-document` | 2.7535 (1,127,242 / 409,384, 2026-11-25 **stale**), ratchet 2.7536 | none: `docs/c-abi-migration/arch-win-ext.md` 4.1 reads the door's bytes and names no step; the base row's designs | **2.32 to 2.46**: the base row's reductions, the door's bytes unchanged | budget approved (2026-11-28): 22,000 B over `pico-api-windows-x64` (adds 49,968 now); until reached a growth-refusing ratchet at its current reading, then locked at the budget; one evidence-backed correction allowed after M0 | ext-doors | budget approved; the gate row and the door's steps to write |
 | `pico-api-windows-x64-with-config-policy` | 2.6908 (1,101,554 / 409,384, 2026-11-25 **stale**), ratchet 2.6908 | none: `docs/c-abi-migration/arch-win-ext.md` 4.1 reads the door's bytes and names no step; the base row's designs | **2.25 to 2.40**: the base row's reductions, the door's bytes unchanged | budget approved (2026-11-28): 12,000 B over `pico-api-windows-x64` (adds 23,592 now); until reached a growth-refusing ratchet at its current reading, then locked at the budget; one evidence-backed correction allowed after M0 | ext-doors | budget approved; the gate row and the door's steps to write |
@@ -617,7 +617,7 @@ is of 2026-11-22 (`233ed1d8d2`); 13 locked WIN rows are not listed.
 Allocations after open are won everywhere they are read: 41 of the 43 families of
 `deploy/no_heap_ratchet.json` are locked at 0, and the two of the library without `std` in its
 multi-threaded arm (`nostd-mt-put`, `nostd-mt-subscriber`) are declared and not yet read. The
-release DLL on Windows is read by its package test, which has no run yet
+all-doors DLL on Windows is read by its package test, which has no run yet
 (`docs/pico-windows-proof.md` W06).
 Won and held, so not rows: the receive's instructions a message (0.79 on main), a put (0.92), an
 open and close (0.82), a publisher's declaration (0.85; `c-abi-architecture.md` 9.1). The MCU's
@@ -628,7 +628,7 @@ Windows RSS rows in section 5.1.
 |---|---|---|---|---|---|---|
 | heap peak, subscriber program (massif, with the 4,096 B stdio buffer both pay) | 373.1 KB against about 17 KB, 21.9 (`c-abi-architecture.md` 9.1, 2026-11-25 **stale**) | `win-budget/heap.md` 3 to 5, 10; `docs/size/steps/heap-native.md` | **about 0.91**: wz's own about 11.4 KB at D4 = 1,024 and D5 = 1 plus the 4,096 B stdio buffer, against about 17 KB (heap 4) | owner decisions heap D2 to D5 open (9.4); form: the rows (H1 to H6) | heap; heap-native | after heap D2, D3 |
 | heap peak, publisher program | 262.8 KB against about 15 KB, 17.5 (9.1, 2026-11-25 **stale**) | `win-budget/heap.md` 4, 13 | **at most about 0.93**: section 13's rows put wz's own at most pico's own (about 10.9 KB) with 1 KB to spare | as above | heap | after heap D2, D3 |
-| RSS, shipped nostd form | 5,774 KiB against 4,888, 1.18 (9.1, 2026-11-25 **stale**); the perf matrix's R0 1.14 to 1.16 (`docs/c-abi-migration/base-rss.md` 2, 2026-11-26 **stale**) | `docs/c-abi-migration/base-rss.md` 5 (L1 to L7); `win-budget/rss.md` | at most 1.00 if a run executes at most 320 KiB of W's 764 KiB of text (L1 alone covers the 752 KiB, base-rss 5); L3 to L7 the rest | form; L6 the one work row (zenoh-pico's cookie in its preset) | base-rss | L1 on branch rss-2; cell R6 to read |
+| RSS, packaged nostd form | 5,774 KiB against 4,888, 1.18 (9.1, 2026-11-25 **stale**); the perf matrix's R0 1.14 to 1.16 (`docs/c-abi-migration/base-rss.md` 2, 2026-11-26 **stale**) | `docs/c-abi-migration/base-rss.md` 5 (L1 to L7); `win-budget/rss.md` | at most 1.00 if a run executes at most 320 KiB of W's 764 KiB of text (L1 alone covers the 752 KiB, base-rss 5); L3 to L7 the rest | form; L6 the one work row (zenoh-pico's cookie in its preset) | base-rss | L1 on branch rss-2; cell R6 to read |
 | RSS, std form | 1.42 of zenoh-pico's by `perf` (9.1, 2026-11-26 **stale**) | `win-budget/std-heap.md` 2, 3.1 (S1, S4) | retired if the C libraries have no std form (std-heap 1, recommended; open in 9.4); else the nostd form's | contract: an owner decision | std-heap SH1 to SH4 | after the owner's ruling |
 | text, parity preset (std) | 864,298 against 505,302, 1.71 (9.1; text.md 6, 2026-11-25 **stale**) | `win-budget/std-heap.md` 3.1 (S1 to S3); `win-budget/text.md` 6 | the nostd form's figure once `std` leaves the C library (SH1 to SH3): that is `pico-default`'s, **1.54 to 1.64** by section 4 | contract (the owner's std ruling) and the nostd form's residue | std-heap SH1 to SH3 | after the owner's ruling |
 | instructions per received message, std form | 6,522 (biased run); CPU a message 1.32 by `perf` (9.1, 2026-11-26 **stale**) | `win-budget/std-heap.md` 3.1 (S1, S3; SH6) | the nostd form's 0.79 (W 3,174.6 against P 4,042.6 on main) once S1 brings it to that form | form | std-heap SH6 | after SH2 and section 8 |

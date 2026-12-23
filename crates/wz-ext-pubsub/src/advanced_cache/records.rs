@@ -33,7 +33,7 @@ use core::sync::atomic::AtomicUsize;
 use wz_heap::tlsf::{GRANULE, LEAST_BLOCK, SIZE_WORD_AT};
 use wz_session_core::bounded::ZeroEmpty;
 pub(crate) use wz_session_core::cache_arena::CacheTable;
-use wz_session_core::cache_arena::ALIGN;
+use wz_session_core::cache_arena::{table_over, ALIGN};
 #[cfg(feature = "transport-shm")]
 use wz_session_core::extshm::ShmSendHandle;
 use wz_session_core::publish_options::PublishError;
@@ -551,7 +551,7 @@ pub(crate) unsafe fn lent_table(span: NonNull<[u8]>) -> Option<CacheTable> {
         return None;
     }
     // SAFETY: the caller's.
-    unsafe { CacheTable::new(base, span.len()) }
+    unsafe { table_over(base, span.len()) }
 }
 
 /// A queue, past the head of the block its arena lent it: its samples, oldest first, and how many

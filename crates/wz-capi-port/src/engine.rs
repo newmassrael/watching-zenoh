@@ -106,6 +106,12 @@ pub enum ChangeRefusal {
 pub enum Retraction {
     /// The entity stood, and this undeclaration ended it.
     Retracted,
+    /// The entity stood and this undeclaration ended it, but the one link of a client's session
+    /// took no retraction of it: refused, ended, or with no room within the wait of a message that
+    /// may not be dropped. Its peer may hold it still, as zenoh-pico's undeclaration whose send
+    /// fails takes the entity out and answers the failure
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
+    Unsent,
     /// A close of the session had ended it: the call returns as one that ended it does, once its
     /// last call has returned and its callback has been let go of.
     Closed,
@@ -618,7 +624,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// already retracted, or one never declared, does nothing. What it found of the entity is
     /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
     /// any callback returns from as it does from one it ended, after the entity's last call and
-    /// its callback's drop.
+    /// its callback's drop, and [`Retraction::Unsent`] for one it ended whose retraction a client's
+    /// link did not take.
     fn undeclare_entity(&self, row: EntityRow) -> Retraction;
 
     /// Let go of what `node` names once no delivery of this engine in flight can still reach it:

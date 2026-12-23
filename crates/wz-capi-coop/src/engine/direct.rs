@@ -1954,10 +1954,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(all(feature = "interest-answer", not(all(wz_plans, wz_face_places))))]
             RecordKind::Interest => {
                 let mut held = held;
-                let owed = core::mem::take(self.records.owed_answer);
-                *self.records.owed_answer =
-                    self.engine
-                        .step_link_answer(&mut held, &self.records, Some(record), owed);
+                self.engine.step_link_answer(
+                    &mut held,
+                    &self.records.answer,
+                    self.records.face,
+                    Some(record),
+                    &mut *self.records.owed_answer,
+                );
                 AfterRecord::NOTHING
             }
             // Returned before the session was taken.
@@ -2109,7 +2112,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         &mut self,
         #[cfg(all(wz_plans, wz_face_places))] asked: Option<&InPlaceRecord<'_, '_>>,
     ) {
-        let owed = core::mem::take(self.records.owed_answer);
         let engine = self.engine;
         #[cfg(all(wz_plans, wz_face_places))]
         let face = engine.direct.get(self.records.face.at());
@@ -2117,23 +2119,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let place = face.map_or(Lend::Empty, |face| face.site.try_hold_send());
         #[cfg(all(wz_plans, wz_face_places))]
         let held_off = matches!(place, Lend::Held);
-        let owed = engine
-            .live()
-            .map(|mut held| {
-                engine.step_link_answer(
-                    &mut held,
-                    &self.records,
-                    #[cfg(all(wz_plans, wz_face_places))]
-                    asked,
-                    #[cfg(not(all(wz_plans, wz_face_places)))]
-                    None,
-                    owed,
-                    #[cfg(all(wz_plans, wz_face_places))]
-                    held_off,
-                )
-            })
-            .unwrap_or_default();
-        *self.records.owed_answer = owed;
+        // Worked where the face's records keep it, lent to the step: not taken out and written back.
+        let owed = &mut *self.records.owed_answer;
+        match engine.live() {
+            Some(mut held) => engine.step_link_answer(
+                &mut held,
+                &self.records.answer,
+                self.records.face,
+                #[cfg(all(wz_plans, wz_face_places))]
+                asked,
+                #[cfg(not(all(wz_plans, wz_face_places)))]
+                None,
+                owed,
+                #[cfg(all(wz_plans, wz_face_places))]
+                held_off,
+            ),
+            None => *owed = super::replay::OwedAnswers::default(),
+        }
         #[cfg(all(wz_plans, wz_face_places))]
         {
             drop(place);
@@ -14649,10 +14651,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
-    /// A step of the answers to the peer's Interests of the face `records` reads, under the hold
-    /// `held` through the face's actions (`Dispatch::step_link_answer`): `read`, an Interest it
-    /// read, lent where its frame lies, or, with none, the rest of the answer `owed` says is under
-    /// way. What the face owes them after it. An Interest's FUTURE half is kept where the face's
+    /// A step of the answers to the peer's Interests of the face `face` reads, answered through
+    /// `answer`, under the hold `held` through the face's actions (`Dispatch::step_link_answer`):
+    /// `read`, an Interest it read, lent where its frame lies, or, with none, the rest of the answer
+    /// `owed` says is under way. What the face owes them after it is written in `owed`, where the
+    /// face's records keep it. An Interest's FUTURE half is kept where the face's
     /// peer is a client of a session that asks its faces (`EngineHalf::asks_faces`). Where the
     /// session answers an id once while its answer is owed (`repeated-current-interest`), its
     /// CURRENT half is put off to the end of its frame (`Dispatch::owe_link_interest_once`,
@@ -14667,45 +14670,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn step_link_answer<X: RecordActions>(
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
-        records: &RecordsLent<'_, X, Abi>,
+        answer: &X,
+        face: HeldFace,
         read: Option<&InPlaceRecord<'_, '_>>,
-        owed: super::replay::OwedAnswers,
+        owed: &mut super::replay::OwedAnswers,
         #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
-    ) -> super::replay::OwedAnswers {
+    ) {
         #[cfg(test)]
         if read.is_some() {
             self.takes.record_entries[RecordKind::Interest as usize]
                 .fetch_add(1, Ordering::Relaxed);
         }
-        let Some(sink) = records.answer.sink() else {
-            return super::replay::OwedAnswers::default();
+        let Some(sink) = answer.sink() else {
+            *owed = super::replay::OwedAnswers::default();
+            return;
         };
-        let keeps = held.0.engine.asks_faces() && records.answer.peer_is_client();
+        let keeps = held.0.engine.asks_faces() && answer.peer_is_client();
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
-        let head = match read {
-            Some(record) if super::replay::ANSWER_ONCE_ALLOWED && self.answers_current_once() => {
-                let mut head = owed.head;
-                if let Some(put_off) =
-                    held.0
-                        .hand()
-                        .owe_link_interest_once(records.face, record, &mut head, keeps)
-                {
-                    return put_off;
-                }
-                head
+        if let Some(record) = read {
+            if super::replay::ANSWER_ONCE_ALLOWED
+                && self.answers_current_once()
+                && held
+                    .0
+                    .hand()
+                    .owe_link_interest_once(face, record, owed, keeps)
+            {
+                return;
             }
-            _ => owed.head,
-        };
+        }
         held.0.hand().step_link_answer(
-            records.face,
+            face,
             read,
-            head,
+            owed,
             keeps,
             sink,
             #[cfg(all(wz_plans, wz_face_places))]
             held_off,
-        )
+        );
     }
 
     /// A client's Interest of the face `records` reads, which the session answers none of, kept

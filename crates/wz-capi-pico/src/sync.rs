@@ -156,7 +156,7 @@ pub unsafe extern "C" fn z_mutex_lock(m: *mut z_loaned_mutex_t) -> ZResult {
 ///
 /// Exported even though no upstream example calls it. The asymmetry this crate
 /// was bitten by — `z_put_options_default` absent while the get/queryable
-/// siblings were present — comes from shipping only the members a witness
+/// siblings were present — comes from exporting only the members a witness
 /// happened to exercise, so the family goes out whole.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_try_lock(m: *mut z_loaned_mutex_t) -> ZResult {

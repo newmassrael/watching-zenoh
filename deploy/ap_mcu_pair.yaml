@@ -8,7 +8,7 @@
 # Phase: requires both Phase A–C (MCU side, current track) and
 # Phase D.1 (AP linux side). Until Phase D.1 lands, the AP machine
 # stub fails with `deploy/platform-os-not-implemented-in-current-
-# phase` — the MCU machine builds. The skeleton is shipped now so
+# phase` — the MCU machine builds. The skeleton is authored now so
 # the canonical asymmetric pattern (warn on AP / error on MCU) is
 # already documented and reviewable.
 #

@@ -52,7 +52,7 @@
 //!   The CONTROL is a client that claims the peer's zid with another key: its session is admitted
 //!   and the peer is still waited for, so what holds a session is the key's proof and not the claim.
 //!   Those steps are the scenario of `wz_declared_commander_zenohd_target_matrix`, which runs them
-//!   against this node and against the Zephyr image that ships the profile. A passive `open` asked
+//!   against this node and against the Zephyr image that has the profile. A passive `open` asked
 //!   after the peer's session is up holds that session at once, with no session of its own;
 //! - the dialling side of decision D9: a stock zenohd that dials the listener with name verification
 //!   off and the node's own printed certificate as its root is admitted and read as verified, and

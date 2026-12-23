@@ -494,7 +494,7 @@ config WZ_CAP_TESTING_DOORS
 	bool "testing-doors"
 	default n
 	help
-	  wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a release.
+	  wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a package.
 	  Exported by: pico.
 
 config WZ_CAP_TRANSMIT_HOLD
@@ -503,7 +503,7 @@ config WZ_CAP_TRANSMIT_HOLD
 	select WZ_CAP_MULTI_THREAD
 	select WZ_CAP_TESTING_DOORS
 	help
-	  The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a release.
+	  The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a package.
 	  Exported by: pico.
 
 config WZ_CAP_OPEN_DECLARED
@@ -1556,7 +1556,7 @@ config WZ_CAP_REASSEMBLY_ROUTER
 	bool "reassembly-router"
 	default n
 	help
-	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session.
+	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline; the session holds a buffer for every chain its links claim at once, so a first fragment always finds one.
 	  Exported by: pico, c.
 
 config WZ_CAP_HANDSHAKE_REGIONS

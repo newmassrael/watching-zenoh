@@ -5566,7 +5566,7 @@ mod tests {
     /// was reading; this copy, in the test's own doc, outlived it.
     /// [`ReplyRegistry::register`] AND [`ReplyRegistry::register_sink`] are
     /// both pub and ungated (y325 named the pair; dropping one understates the
-    /// hole), so a consumer arms a deadline without the accessor. One ships:
+    /// hole), so a consumer arms a deadline without the accessor. One does:
     /// wz-ap-demo reads `--query-timeout-ms` straight into `register`, and
     /// carries zero `feature = "query-timeout"` sites — so on a build with the
     /// atom OFF it arms anyway and this sweep sees it. The narrower claim is

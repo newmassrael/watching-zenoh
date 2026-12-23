@@ -37,7 +37,7 @@
 //! four. Nowhere below does it describe today.
 //!
 //! That is the same class as an atom compiled into a preset with no flag to
-//! reach it — the capability ships and the consumer cannot call it — and the
+//! reach it — the capability is built in and the consumer cannot call it — and the
 //! reason it went unmeasured is that nothing compares the two surfaces.
 //!
 //! ## Why the emit lives HERE and not in either consumer
@@ -3129,7 +3129,7 @@ pub(crate) mod fed_tests {
         assert!(
             exchanges.contains("\"first_reply\":{\"count\":1"),
             "a correlated exchange with two capture clocks is a SAMPLE, and a \
-             delay nobody can read is the half of this plane the product needs: \
+             delay nobody can read is the half of this plane a reader needs: \
              {exchanges}"
         );
 

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R5033 (no register item) -- the DLL lanes of a commit: the lanes of ci.yml that build a crate or
-judge a file the shipped Windows DLL compiles, and what this clone's own runs judged of them
+judge a file the package DLL compiles, and what this clone's own runs judged of them
 (docs/design/capi-library-build.md section 8).
 
-A repository that pins wz and ships its DLL moves its pin to a commit whose DLL lanes hold fewer
+A repository that pins wz and builds its DLL moves its pin to a commit whose DLL lanes hold fewer
 reds than the pinned commit's, a lane not judged counted as a red; all green is where that ends. Which lanes are the DLL's is not
 written down by hand: it is derived from the DLL's crate closure, by the definition of the commit
 that is asked (`--at`), so the lanes move with the commit that defines them.
@@ -53,11 +53,11 @@ least of its CPUs, its cgroup's quota, bx's grant and the workers its memory hol
 
 ## The derivation (`--lanes`, no network)
 
-1. The DLL's builds. The library a repository ships is wz's C library crate
+1. The DLL's builds. The library a repository builds is wz's C library crate
    (`pico_windows_package.LIB_CRATE`, its cdylib under the name the repository gives it) over the ABI
    crate, with the features of a profile of the pico ABI. The profiles are
    `pico_windows_package.RELEASE_PROFILES` and every profile of `THREAD_ARMS` (both arms): wz's
-   release, its like-for-like twin, and the build with every extension on that any shipping
+   all-doors build, its like-for-like twin, and the build with every extension on that any pinning
    repository's own profile is a subset of (configs/profiles/host-peer-all.conf). Each is resolved
    as `--build` resolves it (`resolve_build`, `library_features`).
 2. The crate closure. For each build, the packages `lane_graph.feature_closure` reaches from the
@@ -2401,7 +2401,7 @@ def _selftest() -> int:
            got_steps == {"C1": [["validate", "Layer C1", False]],
                          "C1cs": [["cost (shard ${{ matrix.shard }})", "Layer C1cs", True]]}, got_steps)
 
-    # The builds of the DLL: every profile of the release and of both arms, once each.
+    # The builds of the DLL: every host profile and both arms', once each.
     class FakeRefusal(Exception):
         pass
 
@@ -2414,7 +2414,7 @@ def _selftest() -> int:
                                 resolve_build=resolve_build, library_features=lambda f, _t: list(f), Refusal=FakeRefusal)
     wzc = types.SimpleNamespace(load_decl=lambda: {}, manifest_features=lambda _p: {}, MANIFESTS={"pico": None})
     built = shipped_builds(pwp, wzc)
-    expect("the builds are the release's and both arms' profiles, each once",
+    expect("the builds are the host profiles and both arms' profiles, each once",
            [p for p, _ in built] == ["rel", "rel-st", "all-st", "all"] and built[0][1] == ["rel-f", "os-host"], built)
     pwp.RELEASE_PROFILES = ("rel", "bad")
     try:

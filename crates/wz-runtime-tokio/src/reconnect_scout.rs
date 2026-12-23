@@ -17,7 +17,7 @@
 //! wz reached the same first session by a different route and then diverged.
 //! `--scout` resolved ONE locator out of a Hello and handed it to the
 //! supervisor as though the operator had typed it, so `--scout --reconnect`
-//! (both shipped, both reachable in the demo binary) re-dialed that one address
+//! (both landed, both reachable in the demo binary) re-dialed that one address
 //! for the rest of the process. A peer that came back at a different address —
 //! the ordinary case for a restarted node on DHCP, and the entire reason
 //! discovery exists — was never found again, because nothing scouted twice.

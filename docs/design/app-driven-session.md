@@ -44,7 +44,7 @@ Read on `f5814f3c6f`; the brief's facts were read on an older main and miss most
 | The step reads, keeps the lease, redials and hands out on the caller's thread; a lease that lapses between steps is redialled by the steps | `crates/wz-capi-coop/src/tests/step.rs` `a_lease_that_runs_out_between_steps_is_dialled_again_by_the_steps` and the four tests beside it |
 | The read task is the only thread the engine starts for a session | `crates/wz-capi-coop/src/engine.rs` `CoopEngine::start_reader` (the one `os::spawn` of the engine, called from `SessionDrive::start_read_task`) |
 | A time the program supplies (`zext_time_base_*`, `zext_config_set_time_base`), read at each step | `crates/wz-capi-pico/src/time_base.rs` module doc |
-| The release Windows DLL is the `host-peer-ext` preset on the cooperative engine over the system's own calls, multi-threaded arm | `configs/profiles/host-peer-ext.conf` (`CONFIG_WZ_ENGINE_COOP=y`), `scripts/lib/pico_windows_package.py` (the DLL is the cooperative engine; a tokio profile is refused) |
+| The package's Windows DLL is the `host-peer-ext` preset on the cooperative engine over the system's own calls, multi-threaded arm | `configs/profiles/host-peer-ext.conf` (`CONFIG_WZ_ENGINE_COOP=y`), `scripts/lib/pico_windows_package.py` (the DLL is the cooperative engine; a tokio profile is refused) |
 | A pico ABI test world over the program's transport, stepped from the test's thread | `crates/wz-capi-pico/src/sim_world.rs` |
 
 So the step door, the open option that leaves the read task off, one step body with two drivers,
@@ -65,7 +65,7 @@ and the dues served inside a step already exist. What does not exist:
    the session's keep-alive interval.
 4. **Stale text.** `zext.h` (the periodic run API section, "on Windows, the only engine") and
    `docs/periodic-run-api.md` ("so on Windows a session runs on the tokio engine") say the tokio
-   engine runs on Windows, which the release DLL no longer does.
+   engine runs on Windows, which the package DLL no longer does.
 
 ## 3. The mode, chosen at the open
 
@@ -470,7 +470,7 @@ Each step is one commit that keeps every existing test, with its own tests.
 | A2 | the cooperative link honours it | `crates/wz-runtime-coop/src/app_link.rs`: `Held::send_once` (through `AppTransport::call`), `Held::flush`, `Held::send_all` (wake), the waits of 5.5 (`Held::wait_readable`, `wait_writable`, `wait_room`, `until_writable`, `AppWaits::wait`, `AppWaits::wait_room`, `wait_while_bound`), `AppDatagramSocket::send_to` and the group sends (5.7) |
 | A3 | the mode, the drive thread, the open that does not wait | `crates/wz-capi-coop/src/engine/direct.rs` (`CoopEngine::open_links` stops after the first dial; `CoopConfig` says so, beside `idle_wait_ms` 0), `crates/wz-capi-coop/src/engine.rs` (the round form's `open_links` refuses the mode: the host build is the direct form), `crates/wz-capi-pico/src/config.rs` (`ConfigState::drive`), new `crates/wz-capi-pico/src/drive_mode.rs` (`zext_drive_t`, `zext_config_set_drive`), `crates/wz-capi-pico/src/session.rs` (`open_request`, `PicoSessionHandle`, `z_close`, `zp_start_read_task`, `zp_stop_read_task`, `zp_read_task_is_running`), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step`), `crates/wz-capi-pico/src/result.rs` (three codes), `crates/wz-capi-pico/src/lib.rs` (the module), `crates/wz-capi-core/include/zext.h` |
 | A4 | the report | `crates/wz-capi-coop/src/engine.rs` (`StepReport`, `CoopEngine::step_reported`, `Core::dues` and `Core::left_ms` split out of `Core::idle_wait`), `crates/wz-capi-coop/src/engine/direct.rs` (`CoopEngine::next_due_ms`), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step_report_t`, the report of `zext_session_step`), `zext.h` |
-| A5 | the property tests and the docs | `crates/wz-capi-pico/src/sim_world.rs` (a recording transport, a drive-mode open, a mode that delivers the program's events only between steps), a new test module beside it; `docs/periodic-run-api.md`, `crates/wz-capi-pico/package/README.md`, `zext.h` (the stale Windows lines of 2) |
+| A5 | the property tests and the docs | `crates/wz-capi-pico/src/sim_world.rs` (a recording transport, a drive-mode open, a mode that delivers the program's events only between steps), a new test module beside it; `docs/periodic-run-api.md`, the package's usage notes (the package maker's input, `--notes`), `zext.h` (the stale Windows lines of 2) |
 
 Outside the pico ABI's own modules: `wz-session-core` (A1), `wz-runtime-coop` (A2), `wz-capi-port`
 and `wz-capi-coop` (A4). The new export (`zext_config_set_drive`) and the report of `zext_session_step` are

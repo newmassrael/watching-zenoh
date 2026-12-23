@@ -470,6 +470,10 @@ path = "docs/size/steps/session-holds.md"
 about = "the holds of the session an operation takes, against zenoh-pico's locks; not taken as a structure"
 
 [[document]]
+path = "docs/size/steps/answer-path.md"
+about = "ST-5: a link's owed answer and a Push's sample worked where they are kept, and the copies that go"
+
+[[document]]
 path = "docs/size/steps/handshake-chain-in-place.md"
 about = "NH-ext-chain: a handshake's extension chain read where it lies, each reader against zenoh-pico's, and the owned copies it deletes"
 
@@ -491,7 +495,7 @@ about = "Codec parity: the codec job at zenoh-pico's bytes"
 
 [[document]]
 path = "docs/size/steps/reloc-free.md"
-about = "the shipped C library with no pointer in its constants: each table of addresses read by item, and the value, offset or match that replaces it"
+about = "the packaged C library with no pointer in its constants: each table of addresses read by item, and the value, offset or match that replaces it"
 
 [[document]]
 path = "docs/size/steps/codec-one-form.md"
@@ -767,7 +771,7 @@ about = "Feature cells: the Windows doors over budget, attributed and closed"
 
 [[document]]
 path = "docs/size/win-budget/heap.md"
-about = "Winning the heap: the shipped preset's open against zenoh-pico"
+about = "Winning the heap: the default preset's open against zenoh-pico"
 
 [[document]]
 path = "docs/size/win-budget/ir-multicast.md"
@@ -787,11 +791,11 @@ about = "Size: the language area, what each feature adds to it, and why"
 
 [[document]]
 path = "docs/size/win-budget/all-doors-dll-by-crate-2026-11-25.md"
-about = "the shipped DLL by crate and feature, read from its PDB, and its first step"
+about = "the package DLL by crate and feature, read from its PDB, and its first step"
 
 [[document]]
 path = "docs/size/win-budget/all-doors-dll-by-capability-2026-12-14.md"
-about = "the release DLL by capability, each linked out of it alone, and the steps that take it back"
+about = "the all-doors DLL by capability, each linked out of it alone, and the steps that take it back"
 
 [[document]]
 path = "docs/size/win-budget/rss.md"
@@ -862,6 +866,10 @@ path = "docs/size/steps/rx-session.md"
 about = "the receiving session: the wake-up's turn and link read, and the declaration tables, against zenoh-pico"
 
 [[document]]
+path = "docs/size/steps/decl-receive.md"
+about = "A peer's declaration and undeclaration received, stage by stage against zenoh-pico and the reference (replacement DRX)"
+
+[[document]]
 path = "docs/size/steps/get-order.md"
 about = "The get's order: one record written where it is read (replacement get-order)"
 
@@ -904,6 +912,10 @@ about = "The receive of a unit after its decode: the cell's bodies by owner, its
 [[document]]
 path = "docs/size/steps/rx-path.md"
 about = "Replacement RX: the wait of a received message's read against the reference's and zenoh-pico's, and its steps"
+
+[[document]]
+path = "docs/size/steps/tx-sys.md"
+about = "Replacement TX-sys: the sending thread's kernel calls a message against the reference's and zenoh-pico's"
 
 [[document]]
 path = "docs/size/steps/look-by-events.md"

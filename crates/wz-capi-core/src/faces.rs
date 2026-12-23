@@ -3147,7 +3147,7 @@ pub struct SharedSession {
     /// ONE per node is the contract and not a convenience: [`NodeHlc`] documents that two clocks
     /// with the same `uhlc::ID` are worse than none, and a C session is several `TokioSession`s
     /// (the plane and a session per face) over ONE zid. Before this field each of them built its
-    /// own from its own handshake facts and the shipped defaults, so a config that enabled
+    /// own from its own handshake facts and the defaults, so a config that enabled
     /// timestamping reached none of them: the key was read by the config reader and ignored by
     /// the node.
     node_hlc: NodeHlc,

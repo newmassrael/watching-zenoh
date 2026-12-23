@@ -38,7 +38,7 @@ CMake's generator of the newest Visual Studio vswhere names, on that installatio
 another, whose installation CMake picks), for the plan's platform (CMake's -A x64 or Win32, the package's
 width), Release, shared, without examples and tests, with the plan's switches: the configuration
 capability_cost_gate.pico_reference_tree gives it on Linux. The cache entries of pico's own options and
-every switch pico built otherwise than asked are recorded. Arm W is the package's release DLL.
+every switch pico built otherwise than asked are recorded. Arm W is the package's all-doors DLL.
 perf_probe.c is compiled against each with MSVC, the compiler of the plan's width (vcvarsall.bat with the
 plan's vcvars).
 

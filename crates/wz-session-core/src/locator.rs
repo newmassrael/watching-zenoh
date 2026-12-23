@@ -2998,7 +2998,7 @@ mod tests {
                 text.ends_with("raise the build's MAX_LOCATOR_LEN limit"),
                 "{text}"
             );
-            // A refusal is text of the shipped library, which names no name of the core.
+            // A refusal is text of the packaged library, which names no name of the core.
             assert!(!text.contains("WZ"), "{text}");
         }
     }

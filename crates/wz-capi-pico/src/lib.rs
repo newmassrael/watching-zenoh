@@ -206,7 +206,7 @@ compile_error!(
 ))]
 compile_error!(
     "wz-capi-pico: `transport-link-quic` on the cooperative engine links `std`, and this host \
-     library is one without it, which no release library may become: name `host-std` beside it \
+     library is one without it, which no packaged library may become: name `host-std` beside it \
      to build a library with `std`, or drop the feature"
 );
 // The cooperative engine's serial lines are the host's, composed as every ABI composes them
@@ -954,7 +954,7 @@ pub mod session_task;
 #[cfg(feature = "task-attributes")]
 pub mod task_attributes;
 // A hold of every link's transmit admission kept across the program's calls: a test door of wz
-// (`zext_testing.h`), exported only by a build with the test doors, which no release has.
+// (`zext_testing.h`), exported only by a build with the test doors, which no package build has.
 #[cfg(feature = "testing-doors")]
 pub mod transmit_hold;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
@@ -1196,7 +1196,7 @@ pub use session::*;
 // allocates is pinned by that image against pico's own header as it compiles it
 // (`csrc/pico_layout_pins.c`, which the tests of `layout_pins` below hold to these declarations),
 // and a 32-bit host's the same way: the Windows package's test compiles that file against the
-// package's own headers with the compiler of each width it ships
+// package's own headers with the compiler of each width it carries
 // (`scripts/lib/pico_windows_package.py`).
 // The package this build links in the slot's place, or the slot's own build of none, is one this
 // face takes: a package's crate written against another face stops the build here, with the reason

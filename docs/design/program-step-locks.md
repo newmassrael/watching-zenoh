@@ -3,7 +3,7 @@
 Kind: structural replacement `program-step-locks`, steps ML-1 to ML-4. Lane: `mt-put-locks-1221`.
 Register rows: `deploy/size-steps/register/ML-1.toml` to `ML-3.toml`, `ML-4a.toml` and `ML-4b.toml`.
 
-The form is the one the C library ships to a program that drives its sessions: `app-transport`,
+The form is the one the C library offers a program that drives its sessions: `app-transport`,
 `time-base`, `session-step`, `config-drive`, `multi-thread`, a session's links the program's
 streams, every session stepped by the program on its own thread with a timeout of 0, the time
 told by the program (`zext_time_base_advanced`) once a pass. `docs/size/steps/put-locks.md` reads
@@ -136,7 +136,7 @@ under `_mutex_tx` alone. Read against the code, the one shape that takes neither
 row's send in a word the sender reaches with no lock: OPEN (the link open, no call of the program's
 out, nothing due) and OUT (a send let through by the word), the gate an exchange OPEN to OUT, a
 whole `Wrote` an exchange back, and every hold of the table that moves the row's state, its dues or
-its calls out (`Link::drive`, `Link::note_read`, `AppLinkTable::event`, `begin_send`,
+its calls out (`Link::drive`, `Link::note_read`, `HeldTable::event`, `begin_send`,
 `send_answered`, `release`) taking the bits back first, an OUT read as a call out.
 
 It is not taken, for what it costs against the finished replacement's terms:

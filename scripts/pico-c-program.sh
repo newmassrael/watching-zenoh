@@ -129,7 +129,7 @@ fi
 roles="${WZ_PICO_PROGRAM_ROLES:-}"
 # wz's extension header, for a program that uses a zext_* door.
 ext_inc="$PWD/crates/wz-capi-core/include"
-# The examples' own headers, for a program a package ships beside them that lives in another
+# The examples' own headers, for a program a package carries beside them that lives in another
 # directory of the tree (tests/c/pico_app_transport.c, which reads their number reader).
 example_inc="$PWD/crates/wz-capi-pico/examples/c"
 os="${RUNNER_OS:-$(uname -s)}"

@@ -1647,7 +1647,7 @@ pub struct GossipAsk {
 
 #[cfg(feature = "gossip")]
 impl GossipAsk {
-    /// `policy`, its open waiting `scouting/delay`'s shipped default for the nodes the gossip
+    /// `policy`, its open waiting `scouting/delay`'s default for the nodes the gossip
     /// names ([`wz_router_core::gossip::SCOUTING_DELAY_MS`]): what an ABI that states no delay
     /// asks.
     pub const fn of(policy: wz_router_core::gossip::GossipPolicy) -> Self {
@@ -9527,12 +9527,16 @@ fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// Whether the link of `actions` has room for a change of the declarations, waited for within a
-/// blocking message's wait. One whose wait was spent is told no change and ends
-/// (`at_once::send`).
+/// blocking message's wait. One whose wait was spent is told no change (`at_once::send`) and
+/// stands, what the change given up on costs settled here by the session's expiry policy, as for
+/// every message that may not be dropped: a session whose expiry closes it is closed.
 #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
 fn room_waited<C: ClockSource + 'static, D: ?Sized + DynSink>(actions: &LinkActions<C, D>) -> bool {
     let priority = wz_session_core::declare_ext_qos::QOS_DECLARE.priority();
-    actions.wait_for_wire_room(priority)
+    actions.wait_for_wire_room(priority) || {
+        let _ = actions.settle_blocking_expiry();
+        false
+    }
 }
 
 /// Whether the hold `tx` says, before any send, that no send through it reaches a link
@@ -18048,8 +18052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// within a blocking message's wait, the send lock held by the caller and nothing of the
     /// session: so the take that decides the change finds the room, as only a holder of that lock
     /// writes a link, and the wait keeps no reader of another link from the session. A link whose
-    /// wait was spent is one of the faces answered, which is told no change and ends
-    /// (`at_once::send`). A build without `push` has no wait apart from a send's, and waits as it
+    /// wait was spent is one of the faces answered, which is told no change (`at_once::send`). A build without `push` has no wait apart from a send's, and waits as it
     /// sends.
     #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
     #[inline(never)]
@@ -19896,6 +19899,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The aggregates the row's going retired, which the router hosted for it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut retired: Vec<DeclaredRow> = Vec::new();
+        // Whether the row's retraction was taken by no link of a client's session
+        // (`Legs::retraction_unsent`).
+        let mut unsent = false;
         // What the tables found of the row, or of its word: on an open session, or on one a step
         // ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = loop {
@@ -19913,6 +19919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 let removed = core.undo(row, word, Going::Told, joins, legs);
+                unsent = legs.retraction_unsent(core.engine.config.whatami);
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
                 // A row that stood in no slot changed nothing more; a listener that counted one that
@@ -19949,18 +19956,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for aggregate in retired {
             self.unhost_in_router(aggregate);
         }
+        let ended = if unsent {
+            wz_capi_port::Retraction::Unsent
+        } else {
+            wz_capi_port::Retraction::Retracted
+        };
         let retraction =
             match found {
                 Some(Ok(Ok((Some(taken), _)))) => {
                     drop(taken);
-                    wz_capi_port::Retraction::Retracted
+                    ended
                 }
                 Some(Ok(Ok((None, joined)))) => {
                     // A write filter's row and a key's hold have no call to wait for.
                     if row.table.listener().is_some() {
                         self.release_joined(row, joined);
                     }
-                    wz_capi_port::Retraction::Retracted
+                    ended
                 }
                 Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
                 Some(_) => wz_capi_port::Retraction::Unknown,
@@ -19990,9 +20002,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
         #[cfg(feature = "liveliness-to-self")]
-        if let Some(token_id) =
-            own_token.filter(|_| matches!(retraction, wz_capi_port::Retraction::Retracted))
-        {
+        if let Some(token_id) = own_token.filter(|_| {
+            matches!(
+                retraction,
+                wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
+            )
+        }) {
             self.hand_own_token(LivelinessSample {
                 kind: LivelinessSampleKind::Delete,
                 keyexpr: own_key.as_str(),

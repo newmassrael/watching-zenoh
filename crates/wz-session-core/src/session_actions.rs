@@ -5982,6 +5982,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
     }
 
+    /// This end closes its link first, with a Close of `reason` from `at`
+    /// ([`Self::note_close_sent`]): a link that reached its session keeps it as why the link ended,
+    /// unless a cause was told before, so the peer's answer or the link's end that follows is not
+    /// read as the peer's close. A handshake's end keeps its own reading ([`Self::handshake_loss`]).
+    #[cfg(feature = "codec-close")]
+    // Out of line: the machine's close, the session's own ask and a link's end told from outside
+    // share one body of the note and the write.
+    #[inline(never)]
+    fn close_here(&self, at: &str, reason: u8) {
+        self.note_close_sent(at, reason);
+        self.note_closed_here();
+        self.write_close_on_this_link(reason);
+    }
+
+    /// This end sends its link's Close first: a link that reached its session keeps it as why
+    /// the link ended, unless a cause was told before ([`Self::close_here`]).
+    #[cfg(feature = "codec-close")]
+    #[inline]
+    fn note_closed_here(&self) {
+        if self.link.reached_session() {
+            self.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedHere,
+                0,
+            ));
+        }
+    }
+
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
     /// application's ([`Self::send_close_with_reason`]) and the session machine's
     /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
@@ -7663,7 +7690,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// that role's ext chain, IDEMPOTENTLY: any prior auth ext is dropped first
     /// so a re-handshake's re-send never duplicates it (the slots persist across
     /// `reset_for_reopen`). `None` (no method contributes) just clears any stale
-    /// auth ext. The shipped methods' send stages are infallible; a fallible
+    /// auth ext. The in-tree methods' send stages are infallible; a fallible
     /// future method's failure would surface on the peer's recv-stage reject,
     /// not here, so a send-stage error is swallowed (no auth ext emitted).
     ///
@@ -10351,6 +10378,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `tx-expiry-keeps-session` policy ([`TxExpiry`]). Upstream's answer closes the session
     /// ([`Self::request_congestion_close`]); the policy's keeps it, and the caller reports the
     /// drop to the sender. The one place both senders ask, so the two cannot disagree.
+    // Out of line: every sender that gave up on a blocking message settles by this one body.
+    #[inline(never)]
     pub fn settle_blocking_expiry(&self) -> TxExpiry {
         let outcome = TxExpiry::of(&self.params.tx_queue);
         match outcome {
@@ -10654,6 +10683,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 "the take-down of a session its node does not hold",
                 reason as u8,
             );
+            self.note_closed_here();
             self.hand_close(reason as u8, crate::transport_tx::Unframed::CloseAtOnce);
         }
         #[cfg(not(all(feature = "codec-close", feature = "transport-keepalive")))]
@@ -18444,8 +18474,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // worker emit) must take the same pre-drain.
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
-            self.note_close_sent("the session's own ask", reason as u8);
-            self.write_close_on_this_link(reason as u8);
+            self.close_here("the session's own ask", reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
@@ -18471,8 +18500,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.flush_open_batch();
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
-            self.note_close_sent("the link's end told from outside the machine", reason as u8);
-            self.write_close_on_this_link(reason as u8);
+            self.close_here("the link's end told from outside the machine", reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
@@ -20608,12 +20636,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             if self.inner.ends_establishment_silently() {
                 return;
             }
-            self.inner
-                .note_close_sent("the machine's Closing", staged.unwrap_or_default() as u8);
             // The close rides the link whose drive loop reached Closing, and its scope follows
             // that: the sibling `release_link` action removes only this link.
             self.inner
-                .write_close_on_this_link(staged.unwrap_or_default() as u8);
+                .close_here("the machine's Closing", staged.unwrap_or_default() as u8);
         }
     }
 
