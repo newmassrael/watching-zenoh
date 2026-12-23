@@ -165,9 +165,8 @@ impl<'w> Layout<'w> {
         if self.sink.is_some() {
             return false;
         }
-        self.whole = self.whole.saturating_sub(room);
         self.rest = Default::default();
-        self.beyond = self.beyond.saturating_add(len);
+        self.count_past(len, room);
         true
     }
 
@@ -266,8 +265,16 @@ impl<'w> Layout<'w> {
     #[cold]
     #[inline(never)]
     fn past(&mut self, value: &[u8], dropped: usize) {
+        self.count_past(value.len(), dropped);
+    }
+
+    /// `len` bytes that found no room in the window, which gave up the `dropped` bytes it had left.
+    // Out of line: a store past the window and a message passed whole count by this one body.
+    #[cold]
+    #[inline(never)]
+    fn count_past(&mut self, len: usize, dropped: usize) {
         self.whole = self.whole.saturating_sub(dropped);
-        self.beyond = self.beyond.saturating_add(value.len());
+        self.beyond = self.beyond.saturating_add(len);
     }
 
     /// [`Self::past`] for a layout in turn: counted, and written to its sink while the sink has
