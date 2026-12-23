@@ -2775,6 +2775,58 @@ mod routed_tokens {
         told.lock().unwrap().clone()
     }
 
+    /// The session's own token and another node's on one key, each counted and handed on a thread
+    /// of its own as it comes and goes: whichever thread hands, the subscriber is told the key came
+    /// and went by turns, beginning with a Put and ending with a Delete, under every schedule of
+    /// the model checker. Turned red by each thread handing what it judged itself (a Delete handed
+    /// before its Put, or a Put before the Delete that came first), or by `HandOut::hand` leaving
+    /// what another thread queued as it ended.
+    #[cfg(feature = "model")]
+    #[test]
+    fn what_two_threads_judge_of_one_key_is_handed_in_the_order_judged() {
+        use wz_router_core::local_face::{HeardTokens, LocalFace};
+        use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
+        wz_host_sync::model::check(|| {
+            let face = LocalFace::<()>::default();
+            face.tokens().subscribe(
+                1,
+                DeclaredRow {
+                    table: DeclaredTable::LivelinessSubscribers,
+                    row: core::num::NonZeroU32::MIN,
+                },
+                "demo/*",
+                false,
+                HeardTokens::default(),
+            );
+            let told = Mutex::new(Vec::new());
+            let hand = || {
+                face.hand_token_samples(|(_, kind, _, _)| {
+                    told.lock().unwrap().push(kind == LivelinessSampleKind::Put);
+                });
+            };
+            wz_host_sync::model::scope(|scope| {
+                scope.spawn(|| {
+                    face.tokens().own_up(5, "demo/a");
+                    hand();
+                    face.tokens().own_down(5);
+                    hand();
+                });
+                face.tokens().up(40, "demo/a".to_owned(), None);
+                hand();
+                face.tokens().down(40, None);
+                hand();
+            });
+            let told = told.into_inner().unwrap();
+            assert!(!told.is_empty() && told.len() % 2 == 0, "told {told:?}");
+            assert!(
+                told.iter()
+                    .enumerate()
+                    .all(|(at, put)| *put == (at % 2 == 0)),
+                "told {told:?}"
+            );
+        });
+    }
+
     /// The routing session's tokens and liveliness subscribers are the router's: a token of B
     /// reaches the hub's liveliness subscriber and its retraction does, the hub's own token reaches
     /// C's subscriber, and a subscriber declared after a token is alive is told it only where it

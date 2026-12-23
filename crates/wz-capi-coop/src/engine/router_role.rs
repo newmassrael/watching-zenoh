@@ -63,11 +63,11 @@ use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
 use super::pinned::Walk;
+#[cfg(feature = "liveliness")]
+use wz_router_core::local_face::HeardTokens;
 #[cfg(feature = "queryable")]
 use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply};
-#[cfg(feature = "liveliness")]
-use wz_router_core::local_face::{HeardTokens, TokenSample};
-use wz_router_core::local_face::{LocalFace, MatchAnswer, MatchAnswers};
+use wz_router_core::local_face::{HandOut, LocalFace, MatchAnswer, MatchAnswers};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
 #[cfg(feature = "queryable")]
 use wz_session_core::query_sink::ReplyOut;
@@ -191,7 +191,7 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     routes_groups: AtomicBool,
     /// Whether a read hands out what the router handed the session now
     /// (`Session::hand_routed`), and whether another read came for it meanwhile.
-    handing: std::sync::atomic::AtomicU8,
+    handing: HandOut,
 }
 
 /// What the router hosts an entity of the session as, by the id it hosts it under.
@@ -204,7 +204,8 @@ enum Hosted {
     /// under too.
     #[cfg(feature = "liveliness")]
     Token(EntityId),
-    /// A liveliness subscriber of the session, by the interest it asked the router under.
+    /// A liveliness subscriber of the session, by the interest it asked the router under, which
+    /// its row stands under in the tokens it counts (`LocalFace::tokens`).
     #[cfg(feature = "liveliness")]
     Liveliness(u64),
     /// A publisher or a querier of the session (`queryables`), which the router holds the interest
@@ -225,12 +226,10 @@ pub(super) enum HostAs {
     /// A token of the session, which the router holds as its own.
     #[cfg(feature = "liveliness")]
     Token,
-    /// A liveliness subscriber, told the tokens alive as it asks when `history`, but for the keys
-    /// `heard` names, which it was told before the router was made.
+    /// A liveliness subscriber, told the tokens alive as it asks when `history`.
     #[cfg(feature = "liveliness")]
     Liveliness {
         history: bool,
-        heard: HeardTokens,
     },
 }
 
@@ -257,13 +256,6 @@ fn heard_before<Abi: EngineCallbacks>(
 /// every answer that names it, so none of a link's queries is taken for one of these.
 #[cfg(feature = "queryable")]
 pub(super) const ROUTED_QUERY: u64 = u64::MAX;
-
-/// No read hands out what the router handed the session (`RouterRole::handing`).
-const HANDING_NONE: u8 = 0;
-/// A read hands it out.
-const HANDING: u8 = 1;
-/// A read hands it out, and another read came for it since that read last looked.
-const HANDING_OWED: u8 = 2;
 
 /// What a ring of the router's wake leaves for the read, from whichever thread rang it: the turn
 /// owed, and the session's reader woken to take it. The reader's waker names the session's wait
@@ -406,7 +398,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             dials: None,
             #[cfg(feature = "group")]
             routes_groups: AtomicBool::new(false),
-            handing: std::sync::atomic::AtomicU8::new(HANDING_NONE),
+            handing: HandOut::default(),
         }
     }
 
@@ -965,6 +957,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held.0.engine.router_tick_us = 0;
         held.0.engine.routed_matches = Some(Arc::clone(&role.matches));
         held.0.quiet_replays();
+        #[cfg(feature = "liveliness")]
+        Self::count_standing_tokens(
+            &role,
+            &held.0.app,
+            &held.0.faces,
+            #[cfg(feature = "liveliness-to-self")]
+            held.0.engine.config.liveliness_to_self.is_some(),
+        );
         // Set under the hold every maker takes, so no other maker set it since the look above.
         self.router.set(role).is_ok()
     }
@@ -1094,15 +1094,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // It asks the router as it was declared, as upstream's subscriber asks the
                         // session it is declared on (`zenoh/src/api/session.rs` @
                         // `let known_tokens = if history {`), and what its faces told it is
-                        // not told again (`local_face::HeardTokens`).
+                        // not told again (`Self::count_standing_tokens`).
                         #[cfg(feature = "liveliness")]
                         ListenerKind::Tokens => {
                             let history = row.liveliness().is_some_and(|live| live.history());
-                            let heard = row.liveliness().map_or_else(Default::default, |live| {
-                                heard_before(&held.0.app, &held.0.faces, u64::from(live.id()))
-                            });
                             (
-                                HostAs::Liveliness { history, heard },
+                                HostAs::Liveliness { history },
                                 DeclaredTable::LivelinessSubscribers,
                             )
                         }
@@ -1282,11 +1279,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // knows which keys were alive when it asked: a token declared on one of them later is
                 // not a key that comes alive.
                 #[cfg(feature = "liveliness")]
-                HostAs::Liveliness { history, heard } => {
-                    let interest = role.local.interest();
-                    role.local
-                        .tokens()
-                        .subscribe(interest, row, keyexpr, history, heard);
+                HostAs::Liveliness { history } => {
+                    // Counted already under the session's lock, as the row was made
+                    // (`Self::counts_liveliness_subscriber`) or the router was: the interest is
+                    // the one it asks under.
+                    let interest = role.local.tokens().subscribe(
+                        role.local.interest(),
+                        row,
+                        keyexpr,
+                        history,
+                        HeardTokens::default(),
+                    );
                     role.router
                         .ask_local_tokens(interest, keyexpr, true, history);
                     Hosted::Liveliness(interest)
@@ -1301,6 +1304,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             return;
         };
+        // Before the look below: a subscriber whose declaration a link refused is counted and
+        // not hosted.
+        #[cfg(feature = "liveliness")]
+        if row.table == DeclaredTable::LivelinessSubscribers {
+            role.local.tokens().unsubscribe(row);
+        }
         let Some(id) = role.local.unhost(row.to_bits()) else {
             return;
         };
@@ -1325,7 +1334,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness")]
             Hosted::Liveliness(interest) => {
                 role.router.forget_local_tokens(interest);
-                role.local.tokens().unsubscribe(interest);
             }
         }
     }
@@ -1385,61 +1393,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// marks what it came for owed and leaves it to that read, which reads the mark as it lets go
     /// and hands out again.
     fn hand_routed(&self, role: &RouterRole<L, C, Abi>) {
-        if role.handing.swap(HANDING_OWED, Ordering::AcqRel) == HANDING_NONE {
-            loop {
-                // A swap, so the read that marked what it came for owed is read before the look
-                // below: what it was handed is in the queues by then.
-                role.handing.swap(HANDING, Ordering::AcqRel);
-                while let Some((row, sample)) = role.local.next_owed() {
-                    self.hand_routed_sample(row, &sample);
-                }
-                #[cfg(feature = "queryable")]
-                while let Some(query) = role.local.next_query() {
-                    self.hand_routed_query(role, query);
-                }
-                #[cfg(any(feature = "query", feature = "liveliness"))]
-                while let Some(event) = role.local.next_told() {
-                    match event {
-                        #[cfg(feature = "query")]
-                        LocalFaceEvent::Reply(response) => {
-                            self.hand_routed_reply(role, &response, None)
-                        }
-                        #[cfg(feature = "query")]
-                        LocalFaceEvent::ReplyRead { response, payload } => {
-                            self.hand_routed_reply(role, &response, Some(payload));
-                        }
-                        #[cfg(feature = "query")]
-                        LocalFaceEvent::ReplyFinal { request_id } => {
-                            self.end_routed_leg(request_id)
-                        }
-                        #[cfg(feature = "liveliness")]
-                        LocalFaceEvent::TokenUp {
-                            id,
-                            keyexpr,
-                            interest,
-                        } => self.hand_routed_token_up(role, id, keyexpr, interest),
-                        #[cfg(feature = "liveliness")]
-                        LocalFaceEvent::TokenDown { id, keyexpr } => {
-                            let mut owed = Vec::new();
-                            role.local.tokens().down(id, keyexpr, &mut owed);
-                            self.hand_routed_tokens(owed);
-                        }
-                        #[cfg(feature = "liveliness-get")]
-                        LocalFaceEvent::InterestFinal { interest } => {
-                            self.end_routed_tokens_get(role, interest);
-                        }
-                        _ => {}
+        role.handing.hand(|| {
+            while let Some((row, sample)) = role.local.next_owed() {
+                self.hand_routed_sample(row, &sample);
+            }
+            #[cfg(feature = "queryable")]
+            while let Some(query) = role.local.next_query() {
+                self.hand_routed_query(role, query);
+            }
+            #[cfg(any(feature = "query", feature = "liveliness"))]
+            while let Some(event) = role.local.next_told() {
+                match event {
+                    #[cfg(feature = "query")]
+                    LocalFaceEvent::Reply(response) => {
+                        self.hand_routed_reply(role, &response, None)
                     }
-                }
-                if role
-                    .handing
-                    .compare_exchange(HANDING, HANDING_NONE, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-                {
-                    break;
+                    #[cfg(feature = "query")]
+                    LocalFaceEvent::ReplyRead { response, payload } => {
+                        self.hand_routed_reply(role, &response, Some(payload));
+                    }
+                    #[cfg(feature = "query")]
+                    LocalFaceEvent::ReplyFinal { request_id } => self.end_routed_leg(request_id),
+                    #[cfg(feature = "liveliness")]
+                    LocalFaceEvent::TokenUp {
+                        id,
+                        keyexpr,
+                        interest,
+                    } => self.hand_routed_token_up(role, id, keyexpr, interest),
+                    #[cfg(feature = "liveliness")]
+                    LocalFaceEvent::TokenDown { id, keyexpr } => {
+                        role.local.tokens().down(id, keyexpr);
+                        self.hand_counted_tokens(role);
+                    }
+                    #[cfg(feature = "liveliness-get")]
+                    LocalFaceEvent::InterestFinal { interest } => {
+                        self.end_routed_tokens_get(role, interest);
+                    }
+                    _ => {}
                 }
             }
-        }
+        });
         self.match_in_router(role);
     }
 
@@ -1650,61 +1643,127 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
-        let mut owed = Vec::new();
-        role.local.tokens().up(id, keyexpr, interest, &mut owed);
-        self.hand_routed_tokens(owed);
+        role.local.tokens().up(id, keyexpr, interest);
+        self.hand_counted_tokens(role);
     }
 
-    /// Whether the session's router told it a token of another node on `key` that is alive still.
+    /// Count the session's own token `id`, which came alive on `key` or, with `None`, went, with
+    /// the tokens its router told it, and whether it did: not in a session with no router. Asked
+    /// under the session's lock, by the hold that wrote the token's row, so a subscriber's row
+    /// made under that lock stands before the token or after it in both tables. What it owes is
+    /// handed once the lock is let go of (`Self::hand_own_token_counted`).
     #[cfg(feature = "liveliness-to-self")]
-    pub(super) fn routes_token_on(&self, key: &str) -> bool {
-        self.router
-            .get()
-            .is_some_and(|role| role.local.tokens().holds(key))
+    pub(super) fn counts_own_token(&self, id: u64, key: Option<&str>) -> bool {
+        let Some(role) = self.router.get() else {
+            return false;
+        };
+        let mut tokens = role.local.tokens();
+        match key {
+            Some(key) => tokens.own_up(id, key),
+            None => tokens.own_down(id),
+        }
+        true
     }
 
-    /// Hand each sample `owed` to its liveliness subscriber's row, in order, by the one hand-out
-    /// every token takes (`Self::call_pinned`): its call begun under the session's lock, made after
-    /// it. A row undeclared since, and a closed session, are handed nothing, and so is every row
-    /// of a session that holds the key itself and tells its rows its own tokens: they hear it
-    /// alive through that one.
+    /// Hand what the session's own token owes the subscribers (`Self::counts_own_token`), on this
+    /// thread or the one that hands out now. Called with nothing of the session held.
+    #[cfg(feature = "liveliness-to-self")]
+    pub(super) fn hand_own_token_counted(&self) {
+        if let Some(role) = self.router.get() {
+            self.hand_counted_tokens(role);
+        }
+    }
+
+    /// Count the liveliness subscriber `row` on `pattern`, whose row this hold of the session's
+    /// lock made, among those the router's tokens and the session's own reach: from here a token
+    /// is news to it. Nothing in a session with no router.
     #[cfg(feature = "liveliness")]
-    fn hand_routed_tokens(&self, owed: Vec<TokenSample>) {
+    pub(super) fn counts_liveliness_subscriber(
+        &self,
+        row: DeclaredRow,
+        pattern: &str,
+        history: bool,
+    ) {
+        if let Some(role) = self.router.get() {
+            role.local.tokens().subscribe(
+                role.local.interest(),
+                row,
+                pattern,
+                history,
+                HeardTokens::default(),
+            );
+        }
+    }
+
+    /// Count in `role`, the router being made, the liveliness entities the session holds as it is:
+    /// its own tokens, where the ABI tells it them, then its subscribers, each with the keys its
+    /// faces told it. Under the hold that sets the router, so an entity of the session's stands
+    /// here or finds the router as its row is made.
+    #[cfg(feature = "liveliness")]
+    fn count_standing_tokens(
+        role: &RouterRole<L, C, Abi>,
+        app: &registry::App<Abi>,
+        faces: &dyn registry::FaceSets,
+        #[cfg(feature = "liveliness-to-self")] tells_own: bool,
+    ) {
+        let mut tokens = role.local.tokens();
+        #[cfg(feature = "liveliness-to-self")]
+        if tells_own {
+            for (_, row) in tables(app).tokens().iter() {
+                tokens.own_up(u64::from(row.id()), row.key().as_str());
+            }
+        }
+        for (handle, row) in tables(app).entity_rows() {
+            let Some(live) = row.liveliness() else {
+                continue;
+            };
+            let declared = DeclaredRow {
+                table: DeclaredTable::LivelinessSubscribers,
+                ..DeclaredRow::of(handle)
+            };
+            tokens.subscribe(
+                role.local.interest(),
+                declared,
+                row.key().as_str(),
+                live.history(),
+                heard_before(app, faces, u64::from(live.id())),
+            );
+        }
+    }
+
+    /// Hand each sample the counted tokens owe to its liveliness subscriber's row, in the order they
+    /// were judged (`LocalFace::hand_token_samples`), by the one hand-out every token takes
+    /// (`Self::call_pinned`): its call begun under the session's lock, made after it. A row
+    /// undeclared since, and a closed session, are handed nothing.
+    #[cfg(feature = "liveliness")]
+    fn hand_counted_tokens(&self, role: &RouterRole<L, C, Abi>) {
         const {
             assert!(
                 wz_session_core::session_tables::PINNED_ROWS > 0,
                 "a routed token is handed by a call pinned in the room of every pin"
             );
         }
-        for (row, kind, keyexpr, token_id) in owed {
-            let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
-            {
-                let Some(held) = self.live() else {
-                    return;
-                };
-                #[cfg(feature = "liveliness-to-self")]
-                if held.0.engine.config.liveliness_to_self.is_some()
-                    && tables(&held.0.app)
-                        .tokens()
-                        .iter()
-                        .any(|(_, row)| row.key().as_str() == keyexpr)
+        role.local
+            .hand_token_samples(|(row, kind, keyexpr, token_id)| {
+                let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
                 {
-                    continue;
+                    let Some(held) = self.live() else {
+                        return;
+                    };
+                    let Some(call) = tables(&held.0.app).begin_entity(row) else {
+                        return;
+                    };
+                    // The room is empty, and holds a call at least.
+                    let kept = calls.put(call).is_ok();
+                    debug_assert!(kept, "an empty room holds a call");
                 }
-                let Some(call) = tables(&held.0.app).begin_entity(row) else {
-                    continue;
+                let sample = LivelinessSample {
+                    kind,
+                    keyexpr: &keyexpr,
+                    token_id,
                 };
-                // The room is empty, and holds a call at least.
-                let kept = calls.put(call).is_ok();
-                debug_assert!(kept, "an empty room holds a call");
-            }
-            let sample = LivelinessSample {
-                kind,
-                keyexpr: &keyexpr,
-                token_id,
-            };
-            self.call_pinned(Some(&mut calls), true, Walk::Token(sample, None), false);
-        }
+                self.call_pinned(Some(&mut calls), true, Walk::Token(sample, None), false);
+            });
     }
 
     /// Ask the session's liveliness get `get` names, on `keyexpr`, of the router, whose leg of it

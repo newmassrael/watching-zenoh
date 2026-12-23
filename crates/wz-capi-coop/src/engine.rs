@@ -6766,7 +6766,6 @@ fn hosted_as<C>(ask: &ListenerAsk<C>) -> Option<(Locality, router_role::HostAs)>
             Locality::Any,
             router_role::HostAs::Liveliness {
                 history: ask.history(),
-                heard: Default::default(),
             },
         )),
         _ => None,
@@ -19834,7 +19833,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if row.table == DeclaredTable::Tokens && core.engine.config.liveliness_to_self.is_some()
             {
                 let id = u64::from(declared.id);
-                own_token = Some((id, core.key_holders(key, Some(registry::TokenAt::Own(id)))));
+                #[cfg(feature = "router")]
+                let counted = self.counts_own_token(id, Some(key));
+                #[cfg(not(feature = "router"))]
+                let counted = false;
+                if !counted {
+                    own_token = Some((id, core.key_holders(key, Some(registry::TokenAt::Own(id)))));
+                }
+            }
+            #[cfg(all(feature = "liveliness", feature = "router"))]
+            if interest {
+                self.counts_liveliness_subscriber(row, key, history);
             }
             #[cfg(feature = "liveliness-to-self")]
             if interest && history {
@@ -19901,6 +19910,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Locality::Any,
                 router_role::HostAs::Subscriber,
             );
+        }
+        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+        if made.0.table == DeclaredTable::Tokens {
+            self.hand_own_token_counted();
         }
         #[cfg(feature = "liveliness-to-self")]
         if let Some((token_id, holders)) = own_token {
@@ -19998,6 +20011,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // subscribers once the lock is let go where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
         let mut own_token = None;
+        // Whether that token was counted with the router's, which tell of its going.
+        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+        let mut counted = false;
+        #[cfg(all(feature = "liveliness-to-self", not(feature = "router")))]
+        let counted = false;
         #[cfg(feature = "liveliness-to-self")]
         let mut own_key =
             wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
@@ -20026,6 +20044,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 let removed = core.undo(row, word, Going::Told, joins, legs);
+                #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+                if let (Some((id, _)), Ok(Ok((Some(_), _)))) = (&own_token, &removed) {
+                    counted = self.counts_own_token(*id, None);
+                }
                 unsent = legs.retraction_unsent(core.engine.config.whatami);
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
@@ -20108,12 +20130,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_capi_port::Retraction::Closed
                 }
             };
+        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+        if counted {
+            self.hand_own_token_counted();
+        }
         #[cfg(feature = "liveliness-to-self")]
         if let Some((token_id, holders)) = own_token.filter(|_| {
-            matches!(
-                retraction,
-                wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
-            )
+            !counted
+                && matches!(
+                    retraction,
+                    wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
+                )
         }) {
             self.hand_own_token(
                 LivelinessSample {

@@ -191,14 +191,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`zenoh/src/api/session.rs` @ `zenoh_protocol::network::DeclareBody::DeclareToken(m) => {`),
     /// where zenoh-pico's tells its own subscribers nothing, so only a session whose ABI tells
     /// them (`CoopConfig::liveliness_to_self`) tells them. A closed session tells nobody, and a row
-    /// that hears the key alive through one of `holders`, or through the session's router, is
-    /// passed over.
+    /// that hears the key alive through one of `holders` is passed over. A session with a router
+    /// counts its own tokens with the router's instead (`Self::counts_own_token`).
     #[cfg(feature = "liveliness-to-self")]
     pub(super) fn hand_own_token(&self, sample: LivelinessSample<'_>, holders: KeyHolders) {
-        #[cfg(feature = "router")]
-        if self.routes_token_on(sample.keyexpr) {
-            return;
-        }
         let mut fan = PinnedFanOut::token(sample.keyexpr, false).beside(holders);
         let Some(held) = self.live() else {
             return;
