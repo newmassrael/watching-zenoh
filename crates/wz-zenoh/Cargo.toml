@@ -297,6 +297,13 @@ time-base = [
     "wz-node-time/threads",
     "wz-capi-coop/time-base",
 ]
+# For tests alone, and no door of a product: `test_support`, the simulated world this crate's own
+# tests open sessions in, to a crate above it whose tests need sessions of this API with no socket,
+# clock or thread of the host. A dev-dependency turns it on and nothing else may
+# (scripts/lib/crate_layer_gate.py, TEST-ONLY). A session opened outside a world draws from the
+# host's random source with it on as with it off. The world is the cooperative engine's, so a build
+# that names the tokio engine too has no `test_support`.
+test-support = ["app-transport", "program-driver", "time-base", "dep:wz-workload"]
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key
@@ -507,6 +514,8 @@ wz-capi-coop = { path = "../wz-capi-coop", optional = true }
 wz-auth = { path = "../wz-auth", optional = true }
 # The node clock a hosted publisher stamps by, as `advanced-host` lends it.
 wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
+# The generator the simulated world's draws come from (`test-support`).
+wz-workload = { path = "../wz-workload", optional = true, default-features = false }
 # The decoder of wz's storage intents and the storage manager's document each is written as
 # (`plugins`). Neither names a session, so neither closes a cycle back to this crate.
 wz-admin = { path = "../wz-admin", optional = true, default-features = false, features = ["adminspace-config-hotreload"] }
@@ -582,6 +591,8 @@ tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt
 # The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
 # a number the kernel never autoselects, taken without a socket bound for the moment of the pick.
 wz-host-test-support = { path = "../wz-host-test-support" }
+# The simulated world of this crate's own tests, whose generator it is.
+wz-workload = { path = "../wz-workload", default-features = false }
 # Where the example plugin's library is built, which the loader's tests load
 # (`plugin-dynamic-loading`).
 wz-codegen-build = { path = "../wz-codegen-build" }

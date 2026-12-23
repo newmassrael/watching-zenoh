@@ -10868,3 +10868,10 @@
 # the tokio engine refuses an open handed one by the door's name.
 "zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
 "zenoh:api::time_base::tests:::0a17fd74 time-base" = ""
+
+# The simulated world as a crate above this one has it, through `zenoh::test_support` alone: the
+# feature names what the world needs, so no other door is named beside it.
+"zenoh:from_outside:::298af32d" = "zenoh|hook|from_outside::|"
+"zenoh:from_outside:::298af32d -default" = ""
+"zenoh:from_outside:::298af32d test-support" = ""
+"zenoh:from_outside:::298af32d transport_tcp" = ""
