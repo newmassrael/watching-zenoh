@@ -279,7 +279,7 @@ where
         clocked: Clocked<'_, '_, H, M>,
         entropy: <L as LinksEntropy>::Source,
         input: ValueWritten<'_, OpenInput<'_>>,
-        policy: SessionPolicy,
+        policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError>

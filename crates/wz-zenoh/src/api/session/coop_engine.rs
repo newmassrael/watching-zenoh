@@ -550,7 +550,7 @@ impl CoopSession {
             wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
                 .joining(&group_views)
                 .written_at(&mut input),
-            policy,
+            &policy,
             key_ids,
             wz_capi_coop::arena::OpenStorage {
                 memory: &wz_capi_coop::arena::HostPages,

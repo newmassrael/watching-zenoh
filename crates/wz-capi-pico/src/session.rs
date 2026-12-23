@@ -6068,7 +6068,7 @@ unsafe fn place_session(
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
         Err(code) => return Err(code),
     };
-    let assembled = Engine::assemble_timed(clocked, entropy, input, *policy, key_ids, storage);
+    let assembled = Engine::assemble_timed(clocked, entropy, input, policy, key_ids, storage);
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
     let assembled = assembled.inspect(|engine| {
@@ -6138,7 +6138,7 @@ unsafe fn place_session(
                 crate::session_ext::ExtParts {
                     mode: reading.open.dial_whatami,
                     zid: &zid,
-                    policy: *policy,
+                    policy,
                     limits,
                     #[cfg(feature = "entity-link-table")]
                     entity_sets: crate::link_table::EntitySets::of_config(

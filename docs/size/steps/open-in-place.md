@@ -399,9 +399,35 @@ the assembly, read in the source at 3570ef3312a:
 | the entities' sets and the admin space's end of the transport | none | made where the handle takes them |
 | the input (`OpenInput`) | yes | at one place of the frame, written by `state_input` and read there by the assembly; the config is copied once, from there to the engine's place |
 
-What is left is the input 816, `Stated` 632, the reading once, the links' parts 264 and the
-stage's words: `place_session` 2,600 **E**, the chain 5,700 **E**, with `read_open`'s branch under
-it about 4,500 **E**. s1's next phase is a declare's, 5,608 **M**.
+The slots of `place_session` at 983a1ab1784 (d9's slot table **M**; 3,528 B, 3,536 with the return
+address) and what ST-8d2 leaves of each **E**:
+
+| slots | B | what lies there | after |
+|---|---:|---|---:|
+| rsp+2760 | 632 | `Stated` | 632 |
+| rsp+640 | 816 | `OpenInput`, sharing its slot with the reading's `Result` (624) | 816 |
+| the reading's own | 0 | shared above today; it lies beside the input after, as what the input names is read there | 624 |
+| rsp+2408 | 264 | `LinkParts` | 264 |
+| rsp+1464, rsp+2688 | 152 + 152 | `SessionTls` twice (the first goes with ST-8's step of one TLS material) | 0, in the reading |
+| rsp+104/108, 432, 528/544, 2032/2064, 2096, 2256/2304 | up to 456 | the policy, 76 B a copy | 0, in the reading |
+| left | about 1,050 | the listen and group texts, `dial_views`, the lookup's temporaries, the stage's words | about 500 |
+| sum | 3,528 | | about 2,840 |
+
+The policy, copy by copy:
+
+| copy | deleted by |
+|---|---|
+| the reading's, moved out of its `Result` | the reading read where its answer holds it |
+| the one with `concurrent-reads` turned off | selected in the reading's |
+| `OpenSnapshots`', and the one read out of it | `OpenSnapshots` holds a reference, the region build's a constant's |
+| the engine's argument | the assembly takes a reference and copies it once, into the engine |
+| the handle's argument (`ExtParts`) | a reference |
+
+The chain is then about 5,940 **E** against 6,624, and about 5,430 **E** once ST-8a2 deletes the
+plan's 504 B from `assemble_unpublished`; a declare's phase, 5,608 **M**, is the peak from there.
+The reading beside the input is the price of the input made apart: a reading that kept only what
+the assembly reads (texts, policy, material: about 380 B) would take 240 B more, and is not part
+of this step.
 
 What it deletes: `place_session`'s destructuring of the reading; `OpenSnapshots`' policy by value;
 `assemble_unpublished`'s input by value and its rebinding of the config. It adds `state_input`,
