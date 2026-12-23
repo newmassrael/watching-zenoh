@@ -108,6 +108,16 @@ callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engi
 - **Deleted.** `trait WireWrite` and its blanket implementation (`tx_buf/encode.rs`),
   `impl dyn WireWrite + '_`, every `&dyn WireWrite` parameter, and the 7 `impl WireWrite for`
   blocks, each a function the thin type is made of.
+- **A message's own writer, called directly.** A writer made of a closure that calls the message's
+  writer (`|out| write.write_wire(out)`) calls twice: the thin type's function is the closure's
+  body, which calls the writer. That cost the put path about 4 instructions an operation against
+  the table it replaced. `WireWriter::of(message, T::write_wire)` makes the thin type of the
+  message's address and its writer's own function (`WriteOf<T>`), so the call through it is the
+  writer itself. Six of the seven sends whose writer is one type's `write_wire` are made so (a
+  reply, a Push and its frames, a declaration, an interest, a final response). The query keeps
+  its closure: handed over as itself, its writer grew each get's send to a face by about 690 B on
+  the DLL images. A get's send to a face is one body (`#[inline(never)]`) for the walk over the
+  faces and the leg sent after a take. Deleted: the six closures that only called `write_wire`.
 
 #### 3.2.2 Borrowed closures (RL-9)
 
@@ -180,8 +190,65 @@ datagram and a sealed datagram. There the holder keeps the type's rank in the pl
 which it has room for beside the place) and each call is a match over the place's `OneOf` nesting,
 each arm the type's own method, which the compiler calls directly. The table, `SocketOps` and its
 forwarders, and the `dropper` of a type go; `OneSocket` keeps the identity. A type the place
-does not name cannot be held, as today. The scout port's call table is the same shape, one
+does not name is not held: step 1 refuses it at the link's open, and step 3 makes the place state
+its types so that such a hold does not compile. The scout port's call table is the same shape, one
 implementor per build: it is called by its type.
+
+#### 3.3.1 Every socket a place holds, by its rank (RL-3, step 1)
+
+A place states the socket types it holds as its leaves: `OneStream`, `OneDatagram` (a stack's
+`StackSockets` of one type a flow), and a serial line's `OneLine`, nested in `OneOf`. Each type
+has a rank, counted across the nesting (`PlacedSockets::TYPES`, `rank_of`), and a holder keeps
+its socket's rank in the byte beside the place where it kept the table's address. Every call
+of the holder is `PlacedSockets::with_table`: a match over the rank whose arms each hand the
+type's calls as a constant (`SocketOps::stream`, `datagram`, `line`), so the call in each arm
+is that type's own function, called directly, and no table is laid in the image. A flow a branch
+of the nesting holds no socket of is pruned with no rank read; a place that names one type for
+the holder's flow has one arm, as it had one type before. The drop is the same match.
+
+The set of types is now the composer's statement, not only their room. A socket of a type its
+place does not rank is not held (`ErasedSocket::hold` answers `None`, the socket dropped there)
+and the link's open answers `LinkOpenError::Unsupported`, with no panic: the place is the build's,
+so no later try can hold it, and `Refused` (worth trying again) would have the session redial a
+link it can never open. Every constructor of a link over a socket answers that `Result`
+(`Opening`, `StreamFlow::over`, `framed`, `with_peer`, `initiator`, `acceptor` and their
+`_in` forms, `link_over`). The program's transport holds a joined group's own socket, which its
+place (`AppSockets`) now names; the stacks' groups are held as their own datagram socket and a
+raw Ethernet group's socket is named by the composer that joins one (`capi-pico`).
+
+Each composer states it in a test (`wz_capi_coop::held_sockets`): the sockets its stacks hold,
+each read off the stack that holds it (`HeldSockets` of `IpLinks` names its datagram socket and
+the streams of its two dials; `tls::dtls::held` and `held_sockets::app` the `dtls/` and the
+program's sockets) or named by the features that compose a family beside them, each have a rank
+in the composer's place. The tests are
+`every_socket_the_builds_links_hold_has_a_rank_in_its_place` (`capi-pico`, `capi-c`, `zenoh`)
+and `every_socket_the_links_hold_has_a_rank_in_their_place` (`capi-coop`, its `dtls/` composer).
+
+Deleted: the holder's table pointer (`ErasedSocket::by`) and its read (`ErasedSocket::table`),
+`Dropper` and `DropOf`, `SideOf` with its `ONE` and `HELD_TABLE`, the `dropper` of
+`OneSocket`, and the assert that a held socket's type is ranked. `SocketOps` stays as the calls a
+match hands, never laid. The scout port's call table is step 2.
+
+#### 3.3.2 The scout port, by its type (RL-3, step 2)
+
+The scout port's call table (96 B on the shared library), one implementor per build, called by its
+type as 3.3 states.
+
+#### 3.3.3 A place that states its types (RL-3, step 3)
+
+Step 1 reads a socket's rank at run time (`rank_of` compares `TypeId`s), so a hold of a type
+the place does not name is found at the open. A place of role-ranked types makes it the
+compiler's: each family's stack names the role its socket fills (`Role<R>`, with an associated
+`Socket` and a constant `RANK`), the composer's place implements the roles of the families it
+composes, and a hold is `ErasedSocket::hold::<R>`, its rank the role's constant. A stack whose
+role the place does not implement does not compile. Stable Rust gives no other form: a generic
+`OneOf` membership overlaps (coherence), an index parameter is unconstrained through the generic
+holders (E0207), and `TypeId` is not comparable in a constant.
+
+The replacement is complete only with this step: a hold of a type the place does not name does
+not compile, and step 1's refusal at run time, the `Option` of `hold` and the
+`LinkOpenError::Unsupported` answers of the constructors that carry it, is then a body to delete.
+The composers' tests of step 1 then hold by construction and are deleted with it.
 
 ### 3.4 Names as one text and offsets (RL-4)
 
@@ -403,6 +470,131 @@ owner's share. zenoh-pico keeps one list, its transport's `_peers`
   40 B (three words and a 16 B `WaitOn`) for each owned face, in a `Vec` a place whose first
   growth reserves four. Read from the types, not measured.
 
+#### 3.8.3 No allocation of the pool after the open (RL-6, step 3)
+
+Read off `crates/wz-capi-coop/src/engine/owners.rs` and its callers against the owner's rulings of
+2026-12-19 (every byte reserved at the open; a host takes from its OS at the open only) and
+2026-12-22 (a receive width of two, apart from the capacity, a width past the capacity refused at
+the open). The coordinator gave this step the lines `docs/c-abi-no-heap-pools.md` section 10 had
+classed P for the pool (`engine/owners.rs`, the reach in `engine/direct.rs`, the ready set and the
+driver's box in `engine.rs`); section 10 marks them as repaid here. Line numbers are of this
+branch's base.
+
+| where | what is allocated | when | form after | step |
+|---|---|---|---|---|
+| `direct.rs` `reached` :9786 | `Arc::new` of a hold of the engine, as `Arc<dyn PooledSession>` | every give and owe whose run is not registered | the session's counted hold (`KeptHold` of its `Shared`) beside the engine's address and one function of the pool's calls, a thin callee as 3.2 | 1 |
+| `owners.rs` `seat` :1927, `owe_held` :1118 | `register.push`, `state.owed.push` | a give of a run not registered; a seat's owe | two run places and an owed word in each session's engine, made at its open and linked into the pool's list under its lock | 2 |
+| `owners.rs` `sync` :1475, `reclaim` :1784, :1812 | the `unheld` lists and the two lists of the owed's partition | every change of an owner's share; every stop | none: a run taken off is let go of after the lock, one at a time; the owed word cleared in place | 2 |
+| `owners.rs` `sync` :1506, :1520 | `entries.push`, `entry.mine.faces.push` | a row taken in | each row's own record (`Owned`) in its run place, the owner's by its mark; the owner walks the pool's list | 3 |
+| `owners.rs` `spawn` :1303, :1306; `engine.rs` `ready_set` | the stack's set (`Box<dyn ReadySet>`) and the box of it | an owner's first thread, after the open | made with the owner, by the open | 4 |
+| `owners.rs` `spawn` :1318 | the owner's thread | a give or an owe that found every owner holding a face, a blocked owner, a turn while every other is in one; again after each linger | the width's owners made by the open that first needs them, kept while a session is in the pool | 4 |
+| `owners.rs` `start_made` :831, `drive_owners` :801 | a box of each owner handed to the driver; a box of the driver | each owner made; the program's call | handed by the open that makes them; the driver kept by value in the pool's place | 4 |
+
+`owners_waker` (`direct.rs` :9958) is made once, by the open (`engine.rs` :14739), so it is within
+the rulings and stays.
+
+The steps, each landed as it is ready with its tests green, step 4 before step 3:
+
+1. **The reach.** `PooledSession` stays the trait a session answers the pool by, called by its type:
+   `Reach::of::<S>(hold)` keeps the hold and the one function `calls::<S>` that matches the pool's
+   call (`PoolCall`) onto the trait's method. Deleted: `Arc::new` in `reached`, every
+   `Arc<dyn PooledSession>` (`Registered::reach`, `Owed::reach`, `Entry::reach`,
+   `SessionReach::reach`'s result) and `PooledSession`'s table.
+2. **The register in the sessions.** A session's `PoolSeat` in its engine: two run places (the run
+   that gives and one on its way back; a give of a third run is refused and the face stays with
+   the seat, as a give that finds no owner does now) and the owed word (`by`), linked into the
+   pool's list at the session's first give or owe and unlinked by its last reclaim. Deleted:
+   `State::register`, `State::owed`, `seat`, the `Option<Registered>` returns of `given_back` and
+   `unmarked` with the `unheld` lists, the owed's partition.
+3. **The owner's faces in the row's word, after step 4.** What an owner keeps of a face
+   (`Owned`: its row, the entry its set holds it by, room, owed) goes. The row is its index; the
+   entry is read again from the face under its slot (`facts().wait()`, `group_entry`), as two
+   rules make it the one the set holds: a turn that changes a group's entry lets the old one go
+   in that turn, and an owner taking a row lets it go from the set of the owner before it at its
+   first turn of the row, under the slot. What is left is who holds the row in a set, room and
+   owed: 10 bits in the row's word in `Owners::of_row` (the run's mark narrowed to 14 bits), so
+   the step adds no byte at any count of rows or owners. An owner walks the pool's list by
+   number, a hold of the next session taken under the lock and its rows turned with the lock let
+   go of. Deleted: `OwnerLoop::entries`, `Entry`, `Owned`, `OwnedRun::faces`, the path tasks'
+   `given` and `faces` lists (`path_tasks/reads.rs` :43, :46). Proved first: a face's wait
+   entry is not cleared before its owner let go of it, and every `ReadySet`'s `let_go` holds
+   from another thread; where one fails, the entry stays in a room of the session's arena.
+   The run's mark is compared in the row's word (`owns`, `release`, `marked_by`), so a mark of
+   run r+2^14 reads as run r's. The window is not bounded by a count of runs: an owner blocked in
+   one callback keeps its list of run r while the session stops and starts any number of times, a
+   row taken from it (`take_stuck`) can come back to it in a later run, and its pass reads the
+   mark again with no full check after the callback; 24 bits leave the same window, only wider.
+   The step closes it by width, not by bits: every compare outside the pool's lock is made with
+   the run checked current in full (`run_over`, the engine's word) after the row's slot is taken,
+   and every one under the lock against the seat's runs in full. Its test: an owner blocked in a
+   callback of run r, the session moved to run r+2^14 and the row given to that owner again, whose
+   next pass does not turn it as run r's. Both checks hold at 24 bits already, over the seat's
+   places: an owner's pass by `Session::owns_now`, the lock's side by `seat_run`, which places no
+   run the marks read as a placed one, and by `PoolSeat::holds`, which `leave` asks before it
+   releases a mark. The step narrows the mark under them.
+4. **The owners at the open.** The open of a session whose faces go to the pool makes the owners
+   the width names that do not run, each with its set made by that session's stack (threads, or
+   owners handed to the driver), and refuses a width past the capacity (the 2026-12-22 ruling). An
+   owner holding no face waits until it is told; the owners end when the last session leaves the
+   pool, under its lock, so an open meanwhile keeps them. Deleted: the linger (`LINGER_MS`, the
+   `lingered` reading, `end` at a linger), the owner made where every owner holds a face
+   (`choose`), where every owner is in a turn (`turn_begins`, `owe_held`) and beside a blocked one
+   (`block_here`), and `spawn` outside the open.
+4b. **The pool's places laid at the first start, as many as the width.** The width is fixed by
+   the first start that gives faces to the pool (4 made the owners there), so the places past it
+   are never used: of `owners::PROCESS` (1,064 B of `.bss`, 16 places), 816 B are the
+   per-owner arrays and slots at the capacity (`sets`, `turning`, `words` 8 B, `shares`,
+   `turns` 4 B, `live`, `blocked`, `made` 1 B, a `Slot` 16 B on Linux: 51 B a place, 816 B)
+   and about 248 B the lock, the wait, the list's head and the settings. The static keeps what a
+   program states before any start and a word naming the pool (`OwnerPool`: the pool's word, the
+   width named and read from the variable, the read spin, the driver, and the variable's reading
+   behind its lock). The first start lays the pool for the width it resolves (`OwnerPool::lay`:
+   its lock, its wait and list in `Laid`, a `Place` and a `Slot` for each owner, made by that
+   open) and publishes it in the word; it is kept for the process, as upstream's runtime pool is
+   a static made at its first use
+   (`commons/zenoh-runtime/src/lib.rs` @ `pub static ref ZRUNTIME_POOL: ZRuntimePool = ZRuntimePool::new();`)
+   and each runtime in it built once (`OnceLock<Runtime>`). zenoh-pico keeps no pool: each
+   session's read task is its own thread, made by its start, and its library `.bss` is 1 B. A
+   width named after the pool is laid, past its places, is refused as a width past the capacity
+   is (`ReadTeamRefused::most` the places laid); one within them is kept, and its owners made at
+   the next start, as 4 makes them. The two tests that widen a pool of one after its start
+   (`a_turn_stuck_in_a_callback_holds_its_own_face_and_no_other`,
+   `a_wait_counted_for_faces_that_moved_ends_with_the_move`) start it at two, named one wide
+   while their faces are given, and two wide again. A test of the C ABI that widened the
+   process's pool once its listener had started (`wz-capi-c`'s `blocked_callback`) names the
+   width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
+   fixed at the first start is a process's, which a test beside it in one process could fix first.
+   Unlike the form withdrawn in 3.8 (the pool on the heap at the capacity, its bytes moved and
+   none taken off), the places past the width are taken off. Estimated from the layout, measured
+   at the step's tip: `.bss` -1,032 B, the heap of a process whose session starts a pooled read
+   +318 B at the default width of 2 (216 + W x 51 B), net -714 B; of a process that starts none,
+   -1,032 B. `.bss` falls from 1,944 B to about 912 B, under the RW page it overflowed by 632 B.
+   `instruments::PROCESS` (200 B) stays a static: its registry of clocks is read by every node
+   reading the time, with no handle (`wz_node_time::instruments::epoch`), which is the contract
+   of the clock-source doors, and the 632 B are paid by the pool alone. Deleted: the capacity's
+   arrays of `OwnerPool` and `State::slots` in `.bss`, and `Held` with its making at the first
+   lock (the pool is made whole by the start).
+
+What step 4 changes in the tests, each rewritten to the new rule and none deleted:
+`owners_are_made_as_faces_come_and_never_past_the_width` (owners are the width's from the open,
+never past it), `a_call_owed_while_every_owner_is_in_a_turn_is_made_by_another` (by the second
+owner the open made, not one made for it), `an_owe_with_no_owner_to_be_had_is_refused` and
+`a_thread_the_host_refuses_leaves_the_face_with_an_owner_or_its_seat` (the host refuses at the
+open), `a_callback_that_marks_its_owner_blocked_has_its_other_faces_taken_at_once` (taken by an
+owner not in a turn, no owner made beside it),
+`a_driven_pools_owners_are_its_drivers_and_turn_their_faces` and
+`an_owner_its_driver_drops_gives_its_faces_back` (handed at the open). A blocked callback while
+every other owner is in a turn now waits for one of those turns to end, where it had a new thread:
+upstream's `block_in_place` makes one after the start, which the rulings refuse. The listening
+host holds both sides: `a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another`
+(two owners wide, the other owner takes the face) and
+`a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_its_end` (one wide,
+the face waits on its blocked owner, no owner made). The cost in a
+process: the width's threads (two by default) stand from the first open of a pooled session to the
+close of the last, idle where no face is given, where they were made at the first face and ended a
+second after the last; each step's register row records the RSS of the listening host's test
+beside the images.
+
 ## 4. What does not change
 
 The C ABI's surface and every door's answers; the static images' tables except as each step
@@ -413,11 +605,12 @@ removes one; the TLS library's own tables; core's `RawWakerVTable`s (`FD_WAKER`,
 ## 5. Order and verdict
 
 Steps land as they are ready, each with its tests green, its measured deltas in its register row,
-and the old path deleted in the step that adds the new one. Order: RL-1, RL-2, RL-9, RL-3, RL-4,
-RL-5, RL-6, RL-8; RL-7 when the generator moves. The coordinator measures the shared library's sections
-at each tip. The replacement is judged when finished: `.data.rel.ro` and `.rela.dyn` of wz's own
-share at zenoh-pico's level, static RAM not grown at any step, no table form kept beside its
-replacement.
+and the old path deleted in the step that adds the new one. Order: RL-1, RL-2, RL-9, RL-3 (steps 1
+and 2), RL-6 step 3, RL-4, RL-5, RL-6, RL-8, RL-3 step 3; RL-7 when the generator moves. The
+coordinator measures the shared library's sections at each tip. The replacement is judged when
+finished: `.data.rel.ro` and `.rela.dyn` of wz's own share at zenoh-pico's level, static RAM not
+grown at any step, no table form kept beside its replacement, a hold of a socket type its place
+does not name not compiling (3.3.3), and no allocation of the pool after the open (3.8.3).
 
 ### 5.1 What the steps left delete, before they start
 
@@ -469,7 +662,7 @@ requires stays, named.
 | closures left (`reached`, `lend_push`, `receive_lent`, `step_link_answer`, `tell_miss`, `declarations_of_record`, `send_keep_alive`, `refuse_unplaced`, `declares_at`, close's `call_mut`) | ~400 | 1 each | thin callback | RL-9 |
 | pools' drops (`row_pool::drop_value`, `drop_as`, `bounded::drop_row`) | ~90 | 1 a pool's type | the pool generic over its row | RL-5 |
 | a capi-pico door trait over `Debug` (`note`, `settle`, `by_member`, `tell_reason`), `core` `place` (400 B type) | 96 | read in the step | as read | RL-8 |
-| `erased_socket` tables (6 of 104 B, 4 of 72 B, drops) and the scout port's | ~1,250 | 2 to 6 a place | match of the place's types (3.3) | RL-3 |
+| `erased_socket` tables (6 of 104 B, 4 of 72 B, drops) and the scout port's | ~1,250 | 2 to 6 a place | match of the place's types (3.3) | RL-3 1 (3.3.1), branch; the scout port's, step 2 |
 | `placed_channel`'s free of a marshalled value (3) | 144 | 3 kinds | match on the kind | RL-5 |
 | code generator's `ErasedSink`, `write_walked` | 72 | 1 | asked of the generator | RL-7 |
 | waker tables (`RawWakerVTable`: engine reader, input, parked wait, `alloc` `Wake`, no-op) | ~160 | 5 waker kinds | one waker kind of the engine; `core::task` needs one table | kept: 32 |
@@ -502,4 +695,533 @@ images measured at its tip and its row written.
   encoding of a constant holds the mark and is never let go to a pool, a pooled encoding's handle is
   never read as a mark, a dropped encoding keeps its constant, the table holds no address (its words
   are the marks), and a schema set on a constant moves it into the pool.
+- RL-3 step 1: `a_socket_of_a_type_its_place_does_not_hold_is_refused_and_dropped` (no holder,
+  the socket dropped once, no panic, in a place of one type and in a composed one),
+  `a_link_over_a_stream_its_place_does_not_hold_is_refused_as_unsupported` (the open answers
+  `Unsupported`; the CONTROL, a place that names it, opens), and each composer's test of 3.3.1.
 - RL-2 and later: named with each step.
+
+## 7. The constants of the package library (.rodata)
+
+### 7.1 What is measured
+
+The package's common library: the 123 rows of the zenoh-pico API the package compares, its MT
+release profile (99 features on the zenoh-pico defconfig; `config-policy` and `config-document`
+on, `config-limits` off), x86_64 Linux, the profile `capi-nostd`, linked with `--gc-sections`
+from a version script of the rows' roots, against the reference library linked the same way. At
+core fc4d44604c: .rodata 34,543 B against 13,796 (+20,747), .data.rel.ro 7,200 against 1,216
+(+5,984; its items are sections 2 and 5.2). Every item was split by the input section of the
+link map and attributed by the instruction that points at it.
+
+None of the four verdict images builds `config-policy` or `config-document`: both are off in
+`deploy/wz-config.toml` (`upstream_off = ["zenoh-pico"]`) and on only in the host profiles
+that carry the extension doors (`host-peer-ext`, `host-peer-ext-admin`, `host-peer-all`). In
+the core's pico-form DLL `PolicyStatements::compose_into` is the empty body
+(`crates/wz-capi-pico/src/config_policy.rs`), so the tables of 7.3 are not in it. The steps of
+7.3 measure +0 in the four images and are read on the package library, as RL-4 step 1 is.
+
+The reference library's column of 7.2 is read from its source and from its library linked by
+the same recipe. Its sessions take their settings by number keys, its library reads no document
+(its build host turns the application's manifest into C, whose structures the program hands it),
+and its .rodata holds no name of a policy or of a document's key: the one text it takes by name
+is an endpoint's `key=value` options, 323 B. So the 9,788 B of 7.3 are a feature the package has
+and the reference has not; they stay on, and their target is the same feature with smaller
+bodies. The reference names at its build and opens by numbers; 7.3 names at the doors and opens
+by places, the same direction, and the cell's comparison of like with like is the rest.
+
+### 7.2 What each library has, before its bytes
+
+| Feature | package library | reference library | wz bytes in the cell |
+|---|---|---|---|
+| policies stated by name (`zext_config_set_policy`, a document's `zext/policies`) | on, by contract | none: number keys only, 0 B of policy names | 4,185 (7.3) |
+| limits stated by a document (`zext/limits`, a runtime's document) | on, by contract | none: no document read; capacities are fields of structures its build host generates from a manifest | 5,603 (7.3) |
+| endpoint options by `key=value` | on | on | 467 against 323 |
+| encoding names | on | on | 860 against 808 |
+| error sentences | on | none: result codes only | about 2,000 (7.4) |
+| TLS over Mbed TLS | on | on | 5,807 against 6,008 of the same C files |
+
+A feature the reference library has not is written here with its bytes and stays on: the
+package's profile turns `CONFIG_WZ_CAP_CONFIG_DOCUMENT` on as part of its contract, so the
+cell's work is a smaller body of the same feature, not the feature off.
+
+### 7.3 The policy and limit tables: names at the doors, places in the open (RL-10)
+
+The open of every session composes the config's statements (`compose_into`, then
+`policy_document::resolve_layers_into`), so the 123 rows reach 9,788 B of tables, each through
+the open:
+
+| Item | Bytes | Reached from the open by |
+|---|---|---|
+| policy ids and value ids, one text (`POLICY_NAMES`) | 3,037 | refusals that name a policy (`PolicyEntry::id`), the `Stated::Read` arm |
+| where each policy's names end (`POLICY_NAME_ENDS`) | 164 | `PolicyEntry::id` |
+| `POLICIES`, 82 rows of 8 B | 656 | `write_layer` |
+| `HELD_AT`, 82 rows of 4 B | 328 | `PolicyEntry::select` |
+| `SESSION_LIMITS`, 74 rows of 32 B | 2,368 | `write_limits` over a `LimitSet` |
+| session limit ids, one text | 1,671 | refusals that name a limit (`LimitEntry::id`), `FoundLimit::find` |
+| `RUNTIME_LIMITS`, 16 rows of 32 B | 512 | `FoundLimit::find`, the `StatedLimits::Read` arm |
+| `CAPACITY_LIMITS`, 54 names | 1,052 | `FoundLimit::find` |
+
+What the code does with them at the open (read at fc4d446):
+
+- The statements a config holds are places already: the doors find each name once and keep
+  a `PolicySet` (a byte a policy) and a `LimitSet` (`policy_document.rs`, `PolicySet::state`),
+  and `compose_into` hands both as `Stated::Set` and `StatedLimits::Set`. A profile is a set
+  too (`Profile::layer`). So no value is read twice and no name is compared at the open.
+- The names are linked into the open by two things only. The resolution's `Read` arms, which
+  find a statement by its id, are compiled into the one resolution the open calls, though the
+  open never hands it a `Read`. And every refusal carries the policy's or the limit's id as
+  `&'static str` (`Reason::UnknownValue`, `OutsideDomain`, `BuildBound`, `StatedTwice`,
+  `LimitOutsideDomain`, `LimitNotRead`, ...), which `compose_into` drops at once
+  (`.map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)`).
+- `POLICIES` and `HELD_AT` are two rows of the same policy at the same index. A limit row keeps
+  three `usize` (24 B on a 64-bit host) for numbers a `u32` holds, and its id's offset.
+
+The structure:
+
+1. One resolution over sets. The open's resolution takes the layers as sets alone. A layer of
+   statements by name (a runtime's document, the zenoh-c ABI, the tests) is turned into a set
+   by the one finder of a name, which refuses an unknown id and an id stated twice as it does
+   today, and is then resolved by the same resolution. No second resolver: the `Read` arms
+   are deleted, and the finder is the doors'.
+2. A refusal names its policy or its limit by its place (a `u8` of the table), and the id is
+   read where a refusal is written out (`Display` of `Refusal`, the zenoh-c ABI's message, the
+   tests). The ids then leave every image that writes no refusal out, the 123 rows among them,
+   and stay in the doors, which compare names.
+3. One row a policy: `POLICIES` and `HELD_AT` merged, the field being the row's index; four
+   values at most (read: 110 policies of two values, 8 of three, 2 of four) fit the domain and
+   the codes in a byte each: 8 B a policy, 6 B where the row is packed.
+4. A limit row of 16 B: `least`, `most` and `capacity` as `u32`, a build whose number passes
+   it failing to compile, the open-ended `most` a flag; the id's offset moves to an array of
+   ends beside the text, read only with the id.
+
+| Item | Before | After (estimate) |
+|---|---|---|
+| policy names and their ends | 3,201 | 0 in the 123 rows |
+| limit names (session, runtime, capacity) | 2,723 | 0 in the 123 rows |
+| `RUNTIME_LIMITS` | 512 | 0 in the 123 rows (no runtime at a session's open) |
+| `POLICIES` and `HELD_AT` | 984 | 656 (492 packed) |
+| `SESSION_LIMITS` | 2,368 | 1,184 |
+| sum | 9,788 | 1,840 (1,676) |
+
+Deleted bodies: the `Read` arms of `select_each` and `select_limit_each` and
+`select_stated_limit`'s search inside the resolution, `HELD_AT` as a table of its own, the
+`&'static str` of every `Reason` variant that names a policy or a limit, `LimitRow`'s three
+`usize` and its `id_at`/`id_len`. RAM: none moves; a runtime's document is turned into a set
+of 16 places on the stack of its door, not of the open.
+
+Tests: a refusal names its policy and its limit by its place, and the id read back is the
+declared one; a layer of statements by name resolves to the snapshots the set its finder makes
+resolves to, and the finder refuses an unknown id and an id stated twice; every limit row gives
+back the domain, the capacity and the word `LimitEntry::of` was handed, and one policy row the
+field, the values and the held place its two rows give today.
+
+A name hashed in place of its text (a perfect hash with a fingerprint) would take the ids out
+of the doors too, but would admit an unknown name whose fingerprint matches; the doors keep the
+text and compare it exactly.
+
+#### 7.3.1 The open call: each value read once, where it is stated (RL-10, steps A to K)
+
+Read on core 98dec28b606, session 2, self instructions: the open call is 70,552 against
+zenoh-pico's 41,437 and the reference's 41,269. Bodies that read the configuration are 22,128 of
+the 29,115 over zenoh-pico; `from_utf8`'s callers are not split there, so that is an upper
+bound. Step 1 is not in that core. The cell covers the program's calls that make the config, the
+doors of a document and of a policy among them, so moving a read from the open to a door gains
+nothing: only a read made once in place of several does.
+
+What the code does (read at the tip of step 1):
+
+- The doors find each name once and keep places. Then each door composes every layer to judge
+  its one statement (`amend` and `judge_document` through `resolve_snapshots`), and the open
+  composes them all again (`resolve_open`): with n doors called, n + 1 compositions, each a walk
+  of `POLICIES` for each layer and of `SESSION_LIMITS`.
+- An endpoint is text to the end. Whether it names a group, whether its link can be opened
+  (`endpoint::checked`), its TLS keys, the engine's open source and the dial (`locator_text`) each
+  cut it again with `read_endpoint`, and most read its pairs again with `read_link_config`.
+- Each key the open asks for walks the config's rows (`entries::Walk::next`).
+- A policy's name is found by comparing the table's names in turn (`PolicySet::state`).
+
+Measured again at 6a5fb28f9dd (the call's whole path, by the measuring session): 69,332 against the
+reference's 40,616, so 28,716 to go. The parts, with what they call: the document's door 17,582,
+`z_open` 40,047 (`read_open` 10,911, `assemble_unpublished` 15,374, `open_links` 9,544, the rest of
+`place_session` 4,131), the subscriber and the queryable 9,352, the rest 2,351. The list below
+goes past the configuration's reading, and is in the order its steps are made. "Now" is measured,
+"saves" estimated.
+
+| Order | Step | What goes | Now | Saves |
+|---|---|---|---:|---:|
+| 1 | C | an endpoint is read 13 times, its pairs with it: the open cuts and judges it once and hands on the view and the pairs. Deleted: the later `read_endpoint` and `read_link_config` calls | 4,890 | 4,500 |
+| 1 | E | the address given to the program's transport is read to an `IpLocator` and written back to text (`EndpointText::write` under `begin_at`): the transport is handed the config's own text | 2,802 | 2,800 |
+| 2 | F | one `memset` of 3,304 B in `engine_of`, at every open | 3,321 | 3,250 |
+| 3 | A1 | a document's string read a character at a time (`walk_string_body`, 46 `write_str`, 92 `from_utf8`): the text is checked once at its door, and a run with no escape is one slice | 4,564 | 4,060 |
+| 4 | B | `compose_snapshots` in `read_open`: the open copies the config's snapshot | 3,106 | 2,950 |
+| 4 | A3 | `judge_document` composing every layer: a door judges its own statements | 3,215 | 2,900 |
+| 5 | A2 | a policy's name compared with the table's in turn (106 `PolicyEntry::id`, `PolicySet::state`, `holds`): found by halving a sorted table | 4,300 | 4,100 |
+| 6 | D | the walk of the config's rows for each key: one walk fills `OpenConfig` | 2,054 | 1,700 |
+| 7 | G | the plan put a row at a time (53 `ArenaPlan::put`), then laid out: one fold over the rows | 2,113 | 1,450 |
+| 8 | H | `tls_config::resolve` for a session with no TLS endpoint: the endpoints' kinds first | 960 | 900 |
+| 9 | I | `pico_uuid_wire`: a nibble table | 954 | 500 |
+| 10 | J | `getenv` for the clock's delta at each open: read where the first stamp is made | 654 | 600 |
+| 11 | K | `tell_groups_declared`, 6 calls in a session that joins no group | 1,147 | 1,100 |
+| | | sum | | 30,810 |
+
+The end is 38,500 (estimate), 5 % under the reference, which is less than these estimates can
+promise. So each step is measured at its tip, the call of both sessions and the images, and a step
+that saves less than its line stops the list until the table is corrected. Step 1 of RL-10 was not
+in the measured core and takes part of B and A3 ahead of them. Complete at 40,000 or less, with no
+second reader of an endpoint's text left. Steps are RL-10's by these letters; step 2 is 7.3's (the
+names out of the refusals, the narrow rows): bytes, no instructions.
+
+B and A3 are one structure, the composed snapshot in the config. A config keeps the policies and
+the limits its layers compose, and beside each the layer it came from, in place of the document's
+set, the caller's set and the document's limits. A door judges the statements it is handed, each
+once, and writes those no higher layer holds; a second document or profile first gives back what
+the layer it replaces had written. Deleted: `resolve_placed_into`, `PlacedLayers`,
+`write_policy_set`, `write_limit_set`, `write_placed_limits`, the `resolve_snapshots` of `amend`
+and of `judge_document`, `compose_into`'s resolution. The tables then leave the open, and the 123
+rows with it: the 1,840 B of 7.3 go too. A refusal keeps its code and its door. To settle before
+its code: a config must not grow by it.
+
+F is proved before its code, not assumed. The room is said to be judged by each row's own mark;
+the step lists every place that reads the room and shows for each that the mark is written before
+the row is read, a drop, a close of an open that failed and an unwind among them. A reader that has
+no such mark keeps its fill. No byte is read that was not written.
+
+Tests: a statement of a lower layer leaves a higher one's value; a second document gives back
+what the first stated and no more; a refused door leaves the snapshot as it was; every order of
+the doors ends in the snapshot `resolve_layers_under` resolves, which stays the tests' oracle.
+
+### 7.4 The rest of the cell, by owner
+
+| Item | Bytes | Owner, structure |
+|---|---|---|
+| policy and limit tables | 9,788 | RL-10, 7.3 |
+| Mbed TLS (C) | 5,807 | none: under the reference's 6,008 of the same files |
+| jump tables of the compiled machines and passes | 5,328 | none: the reference's are 5,380 |
+| `process_pool::Reserved::region`'s constant | 1,064 | another lane: the arena's initializer, copied from .rodata (7.5) |
+| `place_session`'s constants | 728 | another lane: the open's initializers, as above |
+| `walk_chain_with::<ExtEntryWalk, ...>`'s constants | 1,048 | SCE, one request with every generated share (7.7) |
+| `ENCODING_NAMES` | 860 | RL-1 (3.1): the text of the encodings zenoh-pico names |
+| endpoint option names (`EndpointText`) | 467 | the locator grammar's, RL-4 (3.4) |
+| error sentences of the host stack and `Display` texts | about 2,000 | RL-12: the diagnostics `log-sink` turns on (7.8) |
+
+The cell is complete when the package library's .rodata is at most the reference library's,
+read by the same recipe, and each line above has either gone or stands with its reason. Its
+.data.rel.ro cell is complete the same way, at most the reference library's 1,216 B, its items
+owned by RL-1 to RL-9 (sections 2 and 5.2).
+
+### 7.5 Whether the cells win once every step is done
+
+Read on the split of 7.1's libraries by symbol (2026-12-23, the reference's column corrected
+for its Mbed TLS share). An amount marked est. is an estimate; a line whose amount is not read
+is marked so, and nothing is counted for it. Each column sums to its section.
+
+.rodata, 34,543 B against 13,796 B (gap 20,747):
+
+| Item | wz | reference | Step | Takes off | Left over the reference |
+|---|---:|---:|---|---:|---:|
+| policy and limit tables, ids and rows | 9,788 | 0 (number keys, 7.2) | RL-10 (7.3) | -7,948 est. | 1,840 est. |
+| runtime limit ids (one text) | 336 | 0 | RL-10: no runtime table at a session's open | -336 est. | 0 |
+| error sentences and `Display` texts no row reads (`wz_runtime_posix` 925, unreferenced 850, the rest) | 2,000 est. | 0 (result codes only) | RL-12 (7.6): a refusal held by its place, its text made only where it is read | -2,000 est. | 0 est. |
+| initializers copied from .rodata (`Reserved::region` 1,064, `place_session` 728, `ArenaPlan::blank` 104) | 1,896 | 0 | another lane: the arena's (`region`, `blank`) and the open's (`place_session`), asked by the coordinator | -1,500 est. | 396 est. |
+| `walk_chain_with`'s constants (generated) | 1,048 | 0 | SCE (7.7): accepted, its landing awaited; first whether the walker's leaving takes it | not read | 1,048 |
+| endpoint option names | 467 | 323 | RL-4 (3.4) | 0 | 144 |
+| encoding names | 860 | 808 | RL-1 (3.1) | 0 | 52 |
+| capi-pico's send statics (`REPLY_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND`) | 360 | 0 | RL-5 (3.5) | -360 est. | 0 |
+| `core`'s (digits, `from_utf8`, a jump table) | 784 | 0 | RL-13 (7.6): `core::fmt` out of the 123 rows | not read | 784 |
+| format pieces | 139 | 0 | RL-13 | not read | 139 |
+| other strings (the engine's, the runtimes', the generated code's) | 2,425 | 232 | RL-11 (7.6): read item by item | not read | 2,193 |
+| other constants (the session core's and the engine's rows, literal pools) | 2,977 | 1,130 | RL-11 (7.6): read item by item | not read | 1,847 |
+| jump tables of wz's machines and passes | 5,212 | 4,836 | none | 0 | 376 |
+| alignment | 444 | 459 | follows the rest | 0 | -15 |
+| Mbed TLS | 5,807 | 6,008 | none | 0 | -201 |
+| sum | 34,543 | 13,796 | | -12,144 est. | 8,603 est. |
+
+7.10 reads this again with every item owned: about 17,343 B, 3,547 over, not 8,603.
+
+So .rodata does not win with the steps of RL-1 to RL-10: about 22,400 B against 13,796. The
+8.6 KB left are the lines marked not read, each now a step (7.6): the constants and strings of
+the session core, the engine and the runtimes read item by item (about 4 KB over the reference,
+the largest share), `core::fmt` out of the 123 rows, and the generated constants in the SCE
+request (7.7). The error sentences' line and the initializers' are counted as taken off; the
+first is RL-12's to design, the second another lane's.
+
+.data.rel.ro, 7,200 B against 1,216 B (gap 5,984; with .data and the other data sections,
+8,752 B against 3,072 B, the rest of which wz has less of):
+
+| Item | wz | reference | Step | Takes off | Left |
+|---|---:|---:|---|---:|---:|
+| vtables (43) | 2,064 | 0 | RL-8 static dispatch, RL-9 thin callbacks; `log::Log` a C callback (5.2) | -1,904 est. | 160 (`core::fmt`'s `Write`, `Display`) |
+| hand-made call tables: `erased_socket` (6 x 240) | 1,440 | 0 | RL-3 (3.3) | -1,440 | 0 |
+| hand-made call tables: pools' drops, scout port, the session's, wakers | 448 | 0 | RL-5, RL-3 step 2, RL-9; one waker table kept | -416 est. | 32 |
+| `ChainSite`s of the generated codecs (30, two `&str` each) | 960 | 0 | SCE (7.7): a site's number, its names one text and u16 offsets; accepted, its landing awaited | -960 | 0 |
+| `ChainSiteRule`s of the generated codecs (29, a site's address each) | 464 | 0 | SCE (7.7): integers alone once the site is a number; accepted, its landing awaited | -464 | 0 |
+| pointer structures of wz (`resolve_layers_into`'s layers 128, `Role::named` 120, `read_link_config` 72, `PathTasks::of` 48) | 368 | 0 | RL-10 step 2, RL-4 | -368 est. | 0 |
+| capi-pico's entity statics (18 x 24) | 432 | 0 | RL-5 (3.5) | -432 | 0 |
+| `NO_CELLS`, a `&str` array and format pieces of the engine and the C ABI | 56 | 0 | RL-4 | -32 est. | 24 |
+| C tables (Mbed TLS) | 824 | 1,168 | none: under the reference's same files | 0 | 824 |
+| alignment | 144 | 48 | none of its own: measured again once the tables are gone | not read | 144 |
+| sum | 7,200 | 1,216 | | -6,016 est. | 1,184 est. |
+
+So .data.rel.ro wins, narrowly, when every step lands and SCE's change for the request lands:
+about 1,184 B against 1,216 B, estimated. SCE accepted the request (its probe asserts no
+relocation); without it the cell would be about 2,600 B and lose.
+
+### 7.6 The steps the cell still needs (RL-11 to RL-13)
+
+- RL-11, the rest read item by item: read (7.9), every item given to its owner, and folded into
+  RL-10 and RL-12.
+- RL-12, records by event: a diagnostic is an event number and its typed arguments, as RL-10
+  step 1 holds a policy's refusal by its place, and its sentence is made outside the image (7.8,
+  the owner's ruling of 2026-12-23).
+- RL-13, `core::fmt` out of the 123 rows: the callers that pull it in are written down first,
+  by the chain of calls to `core::fmt::write`, `<u32 as Display>::fmt` and the format pieces
+  in the measured library (read by the measuring session), then each is given a writer that does
+  not go through `core::fmt` (`PieceOut`, 5.2). It takes `core`'s digits (784), the pieces
+  (139) and the `fmt` vtables (160 of .data.rel.ro).
+
+Mbed TLS opens no step: its .data.rel.ro (824 B) is under the reference's same files (1,112 B).
+
+### 7.7 The generated codecs' share: one request to SCE
+
+Measured at core `fc4d44604c` with SCE `dc6069b8043`; read again with the pin after the
+dispatch rework. Three items, one request, accepted by SCE and awaiting its landing:
+
+1. `ChainSite { codec: &'static str, field: &'static str }` (forge runtime `records.rs`), a
+   constant for each chain of a generated codec (`*_EXTENSIONS_SITE`): 30 of 32 B in
+   .data.rel.ro and 60 relocations. Wanted: a site is a `u16`, its names one generated text of
+   `codec\0field\0` with `u16` ends, read only where a hook shows a chain or writes a refusal.
+2. `ChainSiteRule` (`chain.rs`), a constant for each chain a view scans (`*_SITE_RULE`): 29
+   of 16 B in .data.rel.ro, as its `site: &'static ChainSite` makes the compiler promote the
+   constant there, though the type's own comment says no image relocates a rule. With 1, the
+   rule is integers alone and lives in the code.
+3. The constants `walk_chain_with::<ExtEntryWalk, ..>` reads (952 B and 96 B of .rodata, no
+   relocation): first whether they leave the image with the walker under the dispatch rework's
+   by-document form, in which case that rework pays them; else which of the set's tables
+   (`SCANS`, `ADMIT`, `PLACES`) they are, then their fields' widths and shared rows.
+
+### 7.8 The library's log: records by event, sentences outside the image (RL-12, RL-13)
+
+Owner's ruling, 2026-12-23: shape 1 below, a change of the public log ABI.
+
+What it replaces. The session core's diagnostics (`diag_error!`, `diag_warn!`, `diag_info!`,
+`diag_debug!`, `diag.rs`) write a record only with `wz-session-core/log`, which every crate of
+the package takes with `default-features = false`; the package library turns it on with
+`log-sink` (`wz-capi-pico`). Each record goes through the `log` facade as
+`core::fmt::Arguments` (`diag::Sink::write`), and the sink formats it where it is written into
+its ring; the door `zext_log_set_callback` then hands the program a `zext_log_record_t` whose
+`message` is that NUL-terminated sentence (`log_sink.rs`). So the door pulls in every sentence a
+diagnostic writes and `core::fmt` with them: `wz_runtime_posix`'s 142 B and 113 B sentences, for
+one, are written only by the warning of a refused join (`host_group.rs`). The state machines'
+runtime writes through the same facade under its own target, with `wz-session-core/log` turning
+its `log` feature on. The reference library logs nothing at its release level.
+
+The shape:
+
+1. A record is an event: `zext_log_record_t` carries the level, an `event_id` (`u16`), an array
+   of typed arguments (a tag and a value each: integers, an address with its port, a short text
+   copied into the record, a result code) and the library's build id. The NUL-terminated
+   `message` is deleted, with `module` and `truncated`.
+2. The catalog of events (number, level, sentence template, argument types) is generated by the
+   build from the record sites: each site names its event and its template; a generator collects
+   them, refuses a number used twice and a number a retired event held, and writes the catalog
+   with the build id. The catalog ships beside the library and is not in its image.
+3. One entry, `zext_log_format(record, buf, len)`, makes the sentence outside the library: it
+   matches the record's build id with its catalog, and where they differ writes the number and
+   the arguments as they are.
+4. A number is never given again: a deleted event stays in the catalog marked retired.
+5. The old path goes in the same step: the ring keeps no text, no sink formats a record, and the
+   `log` facade's `Arguments` leave the record sites.
+
+An event is named by a pair, its provider and its number, as a system's event providers name
+theirs: `zext_log_record_t` holds a `provider` beside `event_id`, wz is one provider and the state
+machines' runtime (SCE) another, each giving its numbers from one declaration and never again.
+Every catalog is one JSON form, headed by its provider's name and the form's version: wz's is
+generated in that form, and SCE generates its own from its declaration (its event seam, a
+`no_std` sink with no `core::fmt`, which leaves nothing where no sink is set). SCE's record holds no provider: its sink trait is
+SCE's alone and names it, so wz's implementation of that sink sends SCE's record as wz's one
+`zext_log_record_t` with `provider` set to SCE's (SCE's decision record confirms the shape). One
+formatter reads the two catalogs and the names of the machines' states and events, which are
+generated outside the image: SCE's catalog points at the code generator's table where one
+exists, and a table is generated beside the machine where none does. That bridge is a step of
+its own, RL-12b, once the SCE pin has moved to the seam.
+
+The formatter and the catalog are one body (a crate of their own): the tool beside the library
+that `zext_log_format` is links it, and so does the zenoh-c preset, which is held to a sentence.
+In zenoh-c, `zc_init_log_with_callback(min_severity, callback)` hands the callback each record at
+`min_severity` or above with its level and its `message` (zenoh-c 1.10.2,
+`src/lib.rs` @ `pub extern "C" fn zc_init_log_with_callback(`), the `message` field of the
+tracing event formatted into the record (zenoh 1.10.2, `commons/zenoh-util/src/log.rs` @
+`record.message = Some(format!("{value:?}"));`), a sentence; a program reads it
+as the reason a declaration was refused, as upstream refuses with a log line only. The preset
+(`wz-capi-c`, `log.rs`) is a sink of the same diagnostics (`handed`, over `diag::Sink`), not of
+the `zext` door, so after the change its sink formats each event by the linked catalog, compiled
+into it as generated constants, and hands the callback the sentence as today. The sentences stay
+in that image because its contract asks for them; the pico DLL and the package library carry
+numbers and arguments alone, and the cell is read on those two.
+
+Tests of the step: an event's record carries its number and its arguments, and the formatter
+gives back the sentence the template states; a catalog of another build id gives the number and
+the arguments; the generator refuses a number used twice and a retired number given again; and in
+the zenoh-c preset one refused declaration hands `zc_init_log_with_callback`'s callback the
+sentence of its reason.
+
+The ABI record the step files with its code (`docs/abi/pending`, `change = "break"`, approved by
+the owner, 2026-12-23) says: `zext_log_record_t` holds `event_id`, the typed arguments and the
+build id in place of `module`, `message` and `truncated`; `zext_log_format` is new. Two of the
+package's test programs read `message` today, and the 0.1.0 release's `include/zext/node.h`
+ships the old type. For the 0.2.0 release notes: a program that printed `record->message` calls
+`zext_log_format(record, buf, sizeof buf)` with the catalog that ships beside the library and
+prints `buf`; one that kept no catalog prints the event number and the arguments it is handed,
+and the sentence is made later from the build id by the same tool.
+
+Before its code walks, the step's proof of completion (estimates; each is measured at the step's
+tip on the package library and the pico DLL by the package's recipe):
+
+| Measure | Now | Target |
+|---|---:|---:|
+| record sites in the package's crates (`diag_*!`) | 115 | 115 events |
+| the state machines' runtime's log calls (`vendor/sce`) | 39 | events through SCE's event seam (asked 2026-12-23), the `log` crate and its sentences out of the two images; on today's path until the seam lands |
+| catalog, outside the image | none | about 115 events, about 8 KB |
+| .rodata of the package library, sentences and `Display` texts | about 2,000 B | 0 |
+| `core::fmt`'s bundle, .text: 25 functions (7,488 B) and `format_inner` (797 B) | 8,285 B | 0 |
+| its .rodata: the decimal digits 200 B, jump tables 32 B, the pieces 139 B, pools 96 B | 485 B | 0 |
+| its .data.rel.ro: the vtables 160 B, the pieces' array 16 B | 176 B | 0 |
+| the log's own share of all three (.text 6,202, .rodata 1,715 and pools 1,523, .data.rel.ro 64) | 9,504 B | the event record's body, its bytes written apart: not 0 |
+| the put path with the log on and no record written (Ir) | not read | no growth: one level compare |
+| a record written (Ir) | not read | below today's: no formatting at the site |
+
+The callers of the bundle, read by the measuring session on the same library: 24 functions at
+59 sites, all on the path of a log record or a diagnostic but one, `PathTasks::of`'s
+`alloc::format!` (`path_tasks.rs`, reached from `zext_open`), which joins a path's name and a
+task's below it. That one is a step of its own, RL-12a, ahead of RL-12: a join of the two texts
+with no formatting. With RL-12a and RL-12 the bundle leaves the image whole, about 8.9 KB.
+The log is turned on by one chain, `abi/log-sink` to `wz-capi-pico/log-sink` to
+`wz-session-core/log`, and stays on: the owner's ruling turns each diagnostic into an event, it
+does not delete one. RL-13 is read again once RL-12 lands, on what is left of `core`'s 784 B
+outside `core::fmt` (552 B).
+
+The resolver of the pinned upstream checkout (`upstream_root()` of
+`scripts/lib/upstream_citation_anchor_gate.py`) finds zenoh alone; a zenoh-c or zenoh-pico
+citation of this note is read from a checkout at the pinned version that no resolver checks yet,
+an extension of that gate.
+
+### 7.9 Every item of the .rodata by its owner (RL-11)
+
+Read on the package library of 7.1 (sha256 `385cab9b...`), by the same recipe: 662 items of
+34,099 B and 444 B of alignment, the section's 34,543 B. Each item is given to the step that
+deletes it, or written as a kind the reference library carries too; the item's reader is the
+function that takes its address (for a table reached by offsets alone, the function that names
+it in the source).
+
+| Owner | Items | Bytes | strings | constants | other |
+|---|---:|---:|---:|---:|---:|
+| RL-10: the names of the policies and the limits and their tables | 18 | 10,339 | 5,152 | 5,155 | 32 |
+| RL-12: the diagnostics' sentences, the words a log names a cause by, the format pieces | 154 | 4,296 | 3,710 | 518 | 68 |
+| the initializers (another lane) | 20 | 3,176 | 124 | 2,960 | 92 |
+| the state machines' runtime and the code it generates (SCE) | 53 | 2,718 | 366 | 1,136 | 1,216 |
+| `core` (232 B of it `core::fmt`'s, out with RL-12) | 29 | 653 | 285 | 368 | 0 |
+| features the reference library has not | 17 | 255 | 127 | 128 | 0 |
+| the reference has the same: Mbed TLS | 114 | 5,973 | 1,080 | 4,277 | 616 |
+| the reference has the same: jump tables of a match | 101 | 3,832 | 0 | 0 | 3,832 |
+| the reference has the same: the code's literal pools and lookup tables | 118 | 1,216 | 0 | 1,216 | 0 |
+| the reference has the same: the encodings' names | 2 | 904 | 0 | 904 | 0 |
+| the reference has the same: a locator's keys | 10 | 625 | 500 | 125 | 0 |
+| the reference has the same: the protocol's words | 26 | 112 | 112 | 0 | 0 |
+| total | 662 | 34,099 | | | |
+
+What each holds:
+
+- RL-10: the policies' and the limits' ids (3,037 B and 1,671 B and 336 B of names), the limits'
+  rows (2,368 B), the places' tables (656 B, 512 B, 328 B), `CAPACITY_LIMITS` (1,052 B, packed as
+  the encodings' names are and first counted with them) and the joined names' offsets.
+- RL-12: every sentence of a `Display` or a `diag_*!` record, the words a refusal is logged by
+  (`CloseReason::as_str`, `Refusal::cause`, `LinkCauseKind::name` and their lookup tables), the
+  names of the host's calls a failure names, and the 139 B of pieces; each becomes an event's
+  number and typed arguments (7.8).
+- The initializers: the blank images a region, a session's place, a group's rows and a pool are
+  written from (1,064 B, 632 B, 224 B, ...): the other lane's (7.4).
+- SCE: of the 16,787 B of constants, SCE's are 1,136 B (the chain walk's table 952 B, a rule's
+  scan 96 B, two pools 64 B, a judged read 24 B); the jump tables of the generated selects and of
+  the runtime's `get_current_state` are 1,216 B, and the machines' names 366 B. The three asks of
+  7.7 take these.
+- Features the reference has not: `ZENOH_RUNTIME` and `UHLC_MAX_DELTA_MS` read from the
+  environment, the words of a runtime's parameters, `CLOCK_MAX_FORWARD_STEP_MS` and
+  `clock-quality`, the `unixsock-stream`, `serial` and `ws` schemes, `multicast-peer`, and the
+  default scouting locator: none is in the reference's .rodata.
+- The kinds the reference carries too, read on its library (`readelf -p .rodata`): the
+  encodings' names from `zenoh/bytes` on, a locator's keys (`iface`, `tout`, `join`), `/dev/random`;
+  its C jump tables are 5,380 B against these 3,832 B.
+
+Nothing is left without an owner, so RL-11 opens no step of its own: it is folded into RL-10 and
+RL-12, and its other items are the steps' and the lanes' named above.
+
+### 7.10 What is over the reference once every step lands
+
+Read on 7.9's table, whose every byte has an owner; 7.5's 8,603 B counted the lines it had not
+read as staying whole. From 34,543 B: RL-10 steps 1 and 2 take 8,284 (7.3's 7,948 and the
+runtime ids 336), RL-12 4,296 and `core::fmt`'s 232, the SCE request 1,048, the initializers'
+lane 1,500. That leaves 19,183 B, 5,387 over the reference; RL-10 steps B and A3 (7.3.1) take 1,840
+more, which leaves 3,547. All of it is estimated.
+
+| Over the reference | Bytes | Covered by |
+|---|---:|---|
+| the initializers (`region` 1,064, `place_session` 632, a group's rows 224 and the rest) past the 1,500 | 1,676 | the initializers' lane, if it deletes them whole; not in its estimate |
+| the generated machines' jump tables (`sce_select`, `get_current_state`) | 1,216 | no step |
+| the machines' names | 366 | RL-12b, if the names leave with SCE's event seam |
+| `core` outside `core::fmt` | 421 | RL-13, not designed |
+| features the reference has not (7.9) | 255 | no step: they stay on |
+| RL-10's small items, SCE's pools and judged read | 303 | no step |
+| the kinds both carry (Mbed TLS, jump tables, pools, names, keys) | -675 | |
+| alignment | -15 | |
+| sum | 3,547 | |
+
+So with every step above at its fullest (1,676, 366 and 421) the section is still 1,084 B over.
+No step covers that share: it needs a design of its own, of the jump tables first, the
+generated machines' 1,216 B and the 3,832 B of wz's own matches.
+
+## 8. The imports of the package library
+
+Read on the libraries of 7.1, built again by the same recipe (the same bytes), with
+`nm -D --undefined-only`, 2026-12-23.
+
+| Item | package library | reference library |
+|---|---:|---:|
+| undefined dynamic symbols | 82 | 113 |
+| of them strong | 78 | 95 |
+| of them weak | 4 | 18 (14 its own hooks left unfilled) |
+| `inet_*` | 2 (`inet_ntop`, `inet_pton`) | 1 (`inet_pton`) |
+| the `printf` family | 0 | 0 |
+
+The cell is the package library's: fewer imports. Its one import the reference has not of the
+same kind is `inet_ntop`, called at one place, the session core's writer of an address's text
+(`TextOut::push_ip` with `host-address-text`, `text_out.rs`); glibc's `inet_ntop` calls
+`__sprintf_chk` inside the C library, which is no import. The reference's source writes an
+address's text with `inet_ntop` and `snprintf` too, but its common library does not link that
+function: no root of the 123 rows reaches it.
+
+### 8.1 Which path brings `inet_ntop`
+
+Read by the measuring session on the chain of calls of the same library: `inet_ntop` is called
+at one place, `address_text::host::write_ip` under `text_out::address_text` (521 B on the
+path's floor), from 11 roots. Every writer of an address's text comes to that one place:
+`face::member_end`, `AppLinkTable::aim_group`, `AddrText`'s `Display` in the diagnostics, and
+`EndpointText::write` under `begin_at` (where the S2 lane's stack peak is, the fifth path);
+`ws_link`'s host text is not linked. `EndpointText::write` writes a whole endpoint and hands its
+address to `address_text`, so the two are not two bodies of one job.
+
+Why the host's library writes it: the pico preset's `os-host` names `host-address-text`, so an
+address's text is `inet_ntop`'s, as zenoh-pico's links write theirs, and the core's own writer
+(`own_ip_text`, `text_out.rs`) is not linked; the two differ on an IPv4-compatible IPv6 address
+alone. The writer without the C library already exists: no step writes a new one.
+
+Each path, by what the reference library does:
+
+| Path | The reference library | Verdict |
+|---|---|---|
+| `AddrText` in the diagnostics | logs nothing at its release level | out with RL-12: the record carries the address's bytes as a typed argument |
+| `face::member_end`, the `udp/` locator of a group member's end, for its row and its snapshot | keeps a multicast peer's address as bytes and writes no text of it (no `inet_ntop` import) | a feature difference: wz reports the member's locator as zenoh does |
+| `AppLinkTable::aim_group`, the destinations of an application transport's group link | has no application transport | a feature difference |
+| `EndpointText::write` under `begin_at` | writes no endpoint's text in the 123 rows | a feature difference, the S2 lane's to weigh with its stack |
+
+So no step opens here: once RL-12 lands, `inet_ntop` stays for three features the reference
+has not, and the import is theirs.

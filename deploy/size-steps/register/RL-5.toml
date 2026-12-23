@@ -9,6 +9,12 @@ cases = ["*"]
 owner = "rl8-3-1223"
 # Read on the shared library of main f296cfbac0f: 18 door records of 24 B and 6 row shapes of
 # 32 B, 624 B of .data.rel.ro.
+# Against the count of 65db704116 (24 *_DEFAULTS 960, 22 descriptors 528, drop_value and drop_as
+# 48, 1,536 in all):
+# - gone, the descriptors: the 18 records that library still held, 432 B of the 528;
+# - gone, the drops: the whole of the 6 shapes that held them, 192 B where 48 counts the functions;
+# - left, the *_DEFAULTS: they stay statics of the source, and are in no table of the library read,
+#   whose one writer takes a row's fields by value there, so nothing of the 960 is claimed here.
 estimate = [0, 624]
 deletes = [
     "door::OrderOf and FilterOf, the functions a door's facts held",

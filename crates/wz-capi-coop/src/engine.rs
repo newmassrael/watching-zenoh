@@ -3405,7 +3405,7 @@ pub struct Session<
     ))]
     followers: AtomicBool,
     zid: SessionZid,
-    closed: AtomicBool,
+    closed: CloseMark,
     /// Whether the program's close has begun: a declaration or a get made from then on is refused
     /// as one on a closed session, while the close may still wait for the read task to stop
     /// before it marks the session closed (`closed`), which ends what the session reads.
@@ -3502,8 +3502,51 @@ pub(crate) mod seams {
     }
 }
 
-/// What a test runs in the close's window between its drain and its rows' closes, handed the
-/// session ([`Takes::close_window`]).
+/// How far the session's close came, in one word a reader reads whole: open, closed (what the
+/// session reads ends there), then released by the close (its rows close whole from there). A
+/// reader that stands up hands the rows' close over on the last alone
+/// (`direct::Session::hand_over_close`): one that read the session closed before the close
+/// released it would close no row whole, and the close could find it still in the seat. The mark
+/// only rises, whoever marks it closed first.
+struct CloseMark(crate::atomic::portable::AtomicU8);
+
+impl CloseMark {
+    const OPEN: u8 = 0;
+    const CLOSED: u8 = 1;
+    #[cfg(feature = "threads")]
+    const RELEASED: u8 = 2;
+
+    fn new() -> Self {
+        Self(crate::atomic::portable::AtomicU8::new(Self::OPEN))
+    }
+
+    /// Whether the session is closed: by its close, or ended by its links.
+    #[inline]
+    fn load(&self, order: Ordering) -> bool {
+        self.0.load(order) != Self::OPEN
+    }
+
+    /// Mark the session closed.
+    fn mark(&self) {
+        self.0.fetch_max(Self::CLOSED, Ordering::Release);
+    }
+
+    /// Mark the session released by its close, its lock let go of: a row closed from here closes
+    /// whole.
+    #[cfg(feature = "threads")]
+    fn release(&self) {
+        self.0.fetch_max(Self::RELEASED, Ordering::Release);
+    }
+
+    /// Whether the close released the session ([`Self::release`]).
+    #[cfg(feature = "threads")]
+    fn released(&self, order: Ordering) -> bool {
+        self.0.load(order) == Self::RELEASED
+    }
+}
+
+/// What a test runs at a point of the close, handed the session ([`Takes::close_window`],
+/// [`Takes::close_marked`], [`Takes::seated_let_go`]).
 #[cfg(all(test, feature = "std"))]
 pub(crate) type CloseWindow = Box<dyn FnOnce(&dyn core::any::Any) + Send>;
 
@@ -3632,6 +3675,16 @@ pub(crate) struct Takes {
     /// thread's read may in that window.
     #[cfg(feature = "std")]
     pub(crate) close_window: std::sync::Mutex<Option<CloseWindow>>,
+    /// Set by a test: what the close runs once, handed the session, as soon as it marked the
+    /// session closed and before anything of the session goes (`Session::close`), as a reader of
+    /// another thread may stand up in that window.
+    #[cfg(feature = "std")]
+    pub(crate) close_marked: std::sync::Mutex<Option<CloseWindow>>,
+    /// Set by a test: what a let-go of the rows runs once in the reader's seat, handed the session,
+    /// after it closed the rows and before it stands up (`direct::Session::let_go_link`), as the
+    /// thread in the seat may still sit when the close tries it.
+    #[cfg(feature = "std")]
+    pub(crate) seated_let_go: std::sync::Mutex<Option<CloseWindow>>,
     /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
     /// gets out (`Session::hand_out_mid_issue`), with no lock held, as another thread may
     /// between two of the issue's holds.
@@ -7717,10 +7770,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// A session as the pool of owners reaches it (`owners`): its engine, held while one of its faces
-/// is owned.
+/// is owned (`owners::Reach`).
 #[cfg(wz_owners)]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    owners::PooledSession for EngineHold<Session<L, C, Abi>>
+    owners::PooledSession for Session<L, C, Abi>
 {
     fn owners(&self) -> &owners::Owners {
         &self.owners
@@ -7743,7 +7796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         came: &[usize],
         set: &dyn wz_runtime_coop::session_drive::ReadySet,
     ) -> owners::Pass {
-        Session::own_pass(&**self, member, run, base, mine, came, set)
+        Session::own_pass(self, member, run, base, mine, came, set)
     }
 
     fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
@@ -7752,10 +7805,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn give_back(&self, rows: leader_seat::LentSet) {
         self.back_owned(rows);
-    }
-
-    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
-        wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
     }
 
     #[cfg(test)]
@@ -7769,9 +7818,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`); `None` leaves it to
 /// the variable's count and else to two, whatever the host's CPUs. The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
-/// session's; owners made already past a narrower count are given no face more. A count past the
-/// owners the build holds (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`) is refused and the count named
-/// before is kept. A build whose read has no owners names nothing and refuses nothing.
+/// session's; owners made already past a narrower count are given no face more, and a wider count
+/// makes its owners at the next start of a session's read. The first start that gives faces to
+/// the owners lays the pool for the count then, kept for the process, as upstream's runtime pool
+/// is made at its first use; so a count past the owners the build holds
+/// (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`), or past the places laid once a start laid them, is
+/// refused (`ReadTeamRefused::most`) and the count named before is kept.
+/// A build whose read has no owners names nothing and refuses nothing.
 #[cfg(feature = "read-team")]
 pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) -> Result<(), ReadTeamRefused> {
     #[cfg(wz_owners)]
@@ -7792,7 +7845,7 @@ pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) -> Result<(), Rea
 pub struct ReadTeamRefused {
     /// The count named.
     pub named: usize,
-    /// The most owners the build holds.
+    /// The most owners the build holds, or the places the first start laid once it laid them.
     pub most: usize,
 }
 
@@ -10070,6 +10123,9 @@ struct GetSend<'a> {
 
 #[cfg(feature = "query")]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_> {
+    // One body for the walk over the faces and for a leg sent after a take (`RequestLeg`), which
+    // would otherwise each hold a copy of the request's send.
+    #[inline(never)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         let took = face_took(
             self.passes_ended.get(),
@@ -16221,7 +16277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 node_clock,
             ));
             addr_of_mut!((*at).longest_key).write(longest_key);
-            addr_of_mut!((*at).closed).write(AtomicBool::new(false));
+            addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
@@ -16908,7 +16964,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn end_with_links(&self) {
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
-        self.closed.store(true, Ordering::Release);
+        self.closed.mark();
         #[cfg(wz_push_runs)]
         self.cut_runs();
         #[cfg(wz_owners)]
@@ -22220,6 +22276,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(engine) = self.hold() else {
             return Ok(());
         };
+        // The pool's owners are made here, the width's and no more, before anything of the run:
+        // none is made past the start, and a host that gives no thread refuses it, as zenoh-pico's
+        // start of its read task is refused.
+        #[cfg(wz_owners)]
+        if !self.open_owners() {
+            return Err(ReadTaskStartRefused::NoThread);
+        }
         // Read under the reader's lock, which every stop moves the run under too. Begun before a
         // thread is made, so a callback it runs at once finds the task running.
         let run = self.begin_run();
@@ -24509,7 +24572,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The close waits as long as the task takes, what a stop that gave up left too.
         #[cfg(feature = "task-deadlines")]
         let _ = self.stop_reader(None);
-        self.closed.store(true, Ordering::Release);
+        self.closed.mark();
+        #[cfg(all(test, feature = "std"))]
+        if let Some(run) = self
+            .takes
+            .close_marked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            run(wz_capi_port::SessionDrive::as_any(self));
+        }
         #[cfg(wz_push_runs)]
         self.cut_runs();
         // The paths' tasks end before anything of the session goes, as the read task did: one the
@@ -24531,6 +24604,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.reclaim_owned(None);
         #[cfg(all(wz_owners, feature = "task-deadlines"))]
         let _ = self.reclaim_owned(None, None);
+        // The owners stand while a session that started its read in the pool is open: the last
+        // close ends them.
+        #[cfg(wz_owners)]
+        self.pool().close_owners(&self.owners);
         // Each group's session leaves from its row before the groups' faces go with the links,
         // its row's send place held before the session's lock, as every send on the row takes
         // them.
@@ -24575,6 +24652,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(guard);
         #[cfg(all(wz_send_lock, wz_in_place))]
         drop(send);
+        // A reader that stands up from here closes the rows where this close finds the seat taken
+        // (`Self::let_go_link`): the session is released, so a row it closes closes whole.
+        #[cfg(feature = "threads")]
+        self.closed.release();
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self
             .takes

@@ -672,7 +672,10 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
 #[allow(dead_code)]
 mod layout_bound {
     use super::LinkBody;
-    use crate::erased_socket::{Absent, OneOf, PlacedSockets, Present};
+    use crate::erased_socket::{Absent, Flow, OneOf, PlacedSockets, Present, Side, SocketOps};
+    use crate::stream_link::NoStream;
+    use crate::udp_link::NoDatagram;
+    use core::any::TypeId;
     use core::mem::size_of;
 
     const TWO_FLOW_BODY: usize = match (
@@ -686,21 +689,41 @@ mod layout_bound {
 
     struct DatagramsAlone(u32);
 
+    // Laid out only: no socket is held in it, so every rank answers refused.
     impl PlacedSockets for DatagramsAlone {
+        const TYPES: u8 = 0;
         type Datagrams = Present;
         type Streams = Absent;
+
+        fn rank_of(_: TypeId, _: Flow) -> Option<u8> {
+            None
+        }
+
+        fn with_table<W: Side, R>(_: u8, f: impl FnOnce(&'static SocketOps) -> R) -> R {
+            f(SocketOps::stream::<NoStream>())
+        }
     }
 
     struct StreamsAlone(u32);
 
     impl PlacedSockets for StreamsAlone {
+        const TYPES: u8 = 0;
         type Datagrams = Absent;
         type Streams = Present;
+
+        fn rank_of(_: TypeId, _: Flow) -> Option<u8> {
+            None
+        }
+
+        fn with_table<W: Side, R>(_: u8, f: impl FnOnce(&'static SocketOps) -> R) -> R {
+            f(SocketOps::datagram::<NoDatagram>())
+        }
     }
 
     const _: () = assert!(size_of::<LinkBody<DatagramsAlone>>() <= TWO_FLOW_BODY);
     const _: () = assert!(size_of::<LinkBody<StreamsAlone>>() <= TWO_FLOW_BODY);
-    const _: () = assert!(size_of::<LinkBody<OneOf<u32, u32>>>() <= TWO_FLOW_BODY);
+    const _: () =
+        assert!(size_of::<LinkBody<OneOf<DatagramsAlone, StreamsAlone>>>() <= TWO_FLOW_BODY);
 }
 
 #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]

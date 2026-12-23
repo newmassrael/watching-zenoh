@@ -778,7 +778,10 @@ type BuildPlace = WrappedPlace;
 /// beside them where the build has serial links. A `ws/` link runs over the host's own TCP
 /// stream, which that place holds already.
 #[cfg(feature = "transport-link-serial")]
-type TtyPlace = wz_capi_coop::OneOf<GroupsPlace, crate::coop_host::SerialStream>;
+type TtyPlace = wz_capi_coop::OneOf<
+    GroupsPlace,
+    wz_capi_coop::host_serial::OneLine<crate::coop_host::SerialStream>,
+>;
 #[cfg(not(feature = "transport-link-serial"))]
 type TtyPlace = GroupsPlace;
 
@@ -787,7 +790,7 @@ type TtyPlace = GroupsPlace;
 #[cfg(all(feature = "raweth-transport", not(windows)))]
 type GroupsPlace = wz_capi_coop::OneOf<
     <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
-    crate::coop_host::RawethSocket,
+    wz_capi_coop::OneDatagram<crate::coop_host::RawethSocket>,
 >;
 #[cfg(not(all(feature = "raweth-transport", not(windows))))]
 type GroupsPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
@@ -795,14 +798,16 @@ type GroupsPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
 /// them ([`PipeLinks`]).
 #[cfg(all(feature = "transport-link-unixpipe", unix))]
-type PipePlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
+type PipePlace =
+    wz_capi_coop::OneOf<TtyPlace, wz_capi_coop::OneStream<crate::coop_host::PipeStream>>;
 #[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
 type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC
 /// links ([`HostLinks`]).
 #[cfg(feature = "transport-link-quic")]
-type QuicPlace = wz_capi_coop::OneOf<PipePlace, crate::coop_host::QuicStream>;
+type QuicPlace =
+    wz_capi_coop::OneOf<PipePlace, wz_capi_coop::OneStream<crate::coop_host::QuicStream>>;
 #[cfg(not(feature = "transport-link-quic"))]
 type QuicPlace = PipePlace;
 
@@ -9746,6 +9751,45 @@ mod socket_place_tests {
         let longest = parts.iter().map(|part| part.1).max().unwrap_or(0);
         assert_eq!(align_of::<BuildPlace>(), align);
         assert_eq!(size_of::<BuildPlace>(), longest.next_multiple_of(align));
+    }
+
+    /// Every socket the build's links hold has a rank in the place they hold it in, each read off
+    /// the stack or the family that holds it: no link of the build is refused at its open as one
+    /// the build cannot open. Turned red by a family composed beside the host's links whose socket
+    /// the place leaves out.
+    #[test]
+    fn every_socket_the_builds_links_hold_has_a_rank_in_its_place() {
+        use wz_capi_coop::held_sockets as held;
+        use wz_capi_coop::held_sockets::{Held, HeldSockets};
+        let host = SocketLinks::held();
+        let beside: &[Held] = &[
+            #[cfg(feature = "transport-link-serial")]
+            Held::of::<crate::coop_host::SerialStream>("a serial/ line", held::Flow::Line),
+            #[cfg(all(feature = "transport-link-unixpipe", unix))]
+            Held::of::<crate::coop_host::PipeStream>("a unixpipe/ FIFO pair", held::Flow::Stream),
+            #[cfg(feature = "transport-link-quic")]
+            Held::of::<crate::coop_host::QuicStream>("a quic/ connection", held::Flow::Stream),
+            #[cfg(all(feature = "raweth-transport", not(windows)))]
+            Held::of::<crate::coop_host::RawethSocket>(
+                "a reth/ group's socket",
+                held::Flow::Datagram,
+            ),
+        ];
+        #[cfg(feature = "link-dtls")]
+        let dtls =
+            wz_capi_coop::tls::dtls::held::<crate::coop_host::DtlsDatagram, SessionClockOf>();
+        #[cfg(not(feature = "link-dtls"))]
+        let dtls: [Held; 0] = [];
+        #[cfg(feature = "app-transport")]
+        let app = held::app();
+        #[cfg(not(feature = "app-transport"))]
+        let app: [Held; 0] = [];
+        let every = [host.as_ref(), beside, &dtls, &app].concat();
+        let unranked: std::vec::Vec<_> = held::unranked::<BuildPlace>(&every).collect();
+        assert!(
+            unranked.is_empty(),
+            "sockets the place gives no rank: {unranked:?}"
+        );
     }
 }
 
