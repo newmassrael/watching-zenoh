@@ -34,7 +34,14 @@ owner = "ao-rx-look-1224"
 # - a control record (read_control 720), 152 B and its callee's: this row.
 # - a send (TxRoute::push to the socket's write), 568 B and its callee's, its caller not read yet:
 #   this row.
-# The row closes only when all six are under.
+# Read by unwinding with this row's deletes in, over main 399f0a003b8 (section 8.14): three chains
+# still touch the third page in a run of a dial, a subscriber, a queryable and ten faces. A link's
+# placing, its last frame begun at 8,448 B (ST-8); a Declare taken, at 9,312 B (the declaration
+# receive lane); and the send, which is a face told what it is owed (look, turn_replay, transfer,
+# tell_owed 848, OwedSend 432, the session's send), its C library call begun at 8,768 B: this row.
+# look's frame is 576 B where it was 3,112. Images of the deletes against 399f0a003b8: nostd +0,
+# pdef -960, api -848 B of flash, RAM +0 in each; the DLL's image is not read here.
+# The row closes only when every chain is under.
 estimate = [-64, 64]
 deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire", "FaceRead::walk_beside's hand by value", "GroupPump::open_join's GroupRecords by value", "JoinFacts' MulticastParams made anew each join", "diag::__write's Record in each writer's frame", "Told's whole copy"]
 after = ["AO"]

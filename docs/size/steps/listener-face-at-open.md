@@ -909,6 +909,27 @@ bring that chain under either; `WireBuilt` with `WireMaking` and `PlacedWire` is
 stack lane keeps for the rest of `ST-8e` (`open-in-place.md` 4.2). The largest slots of the first
 chain's frame are one of 784 B and four of 112 to 288 B, not yet named by the value each holds.
 
+**Read again with those deleted, by unwinding** (main `399f0a003b8` merged with them, the same
+form, one run on one machine). The third page was made unreadable again and again while one session
+of the same process dialled the listener, declared a subscriber and a queryable, and ten clients
+came; the thread was unwound where it touched the page, and each frame is the distance between two
+callers' frame addresses. Three chains touched it, not six: a life's look, the watches told and a
+control record that is no declaration did not in that run, which runs no lease out and makes no
+group join.
+
+| chain, below the read's turn | frames, B | starts the frame that crosses at | owner |
+|---|---|---:|---|
+| a link's placing | `look` 576 > `begin_handshake` 768 > `place_link_session` 1,328 > the wire's making 464 > `of_node` | 8,448 | `ST-8` |
+| a Declare taken | the walk's hand 1,056 > `walk_lent` 528 > `lend_view` 1,232 > `DirectSink::declare` | 9,312 | the declaration receive lane |
+| a face told what it is owed | `look` 576 > `turn_replay` 224 > `transfer` 64 > `tell_owed` 848 > `Reach::send` 32 > `OwedSend` 48 and 432 > the session's send 32, 64, 272 and 176 > `TxRoute::push` 272 > the batch's write 288 > the socket's 128 > the C library's `send` | 8,768 | `AO-rx-stack` |
+
+The send whose caller was not read is the last: the read thread writing a new face the session's
+declarations. `look`'s own frame is 576 B where it was 3,112. A figure is the depth at which the
+frame that crosses begins, so a chain is under two pages when that and the frame itself are under
+8,192: the first asks 256 B and `of_node`'s frame, the third 576 B and the C library's. A chain
+the run did not take is not shown to be under; the two that hang on a lease or a join are read when
+the three are.
+
 ### 8.15 The engine's fields the open writes, in two pages (`AO-engine-tail`)
 
 A design, of which nothing is built. The field sizes are those `print_the_parts_of_a_sessions_image`
