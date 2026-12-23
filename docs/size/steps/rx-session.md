@@ -801,30 +801,34 @@ tell.
 
 ### 2.14 A step that finds marks alone turns their rows, before any code
 
-After 2.13 b the cell is still short: 4,338 less 400 is 3,938 against 3,669. This is where the 270 are, line by
-line, for a receive of 8 B in the step that turns its row. **Now** is d9's count of `0c3766a5abb`; **after b** and
-**after** are estimates counted off the bodies.
+Measured by d9 from main `399f0a003b8`, with rxs-K, rxs-Q, rxs-F and the two steps of 2.13 in it. This step
+takes the place of both of 2.13's.
 
-| line | what it does | now | after b | after | why it can go |
-|---|---|---:|---:|---:|---|
-| the door | guard, the report's size, the handle, the drive thread, the report copied out | 156 | 156 | 140 | one body with the step: a frame less |
-| `step_at` | asks the kept look, and gives up at the first word that differs | 16 | 16 | 150 | it reads every word once, for the whole step |
-| `read_direct` | whether a delivery runs here, who reads, whether to ask | 72 | 72 | 30 | the door asked the first |
-| the seat | sat in and stood up from | 17 | 17 | 17 | stays |
-| the opening look | the flag, the clock, every row's facts, dues and end, each link's mark | 388 | 388 | 25 | the door read them: only which row a mark is |
-| `pump` | the pass's reading, the walk of all rows, the pass's end | 196 | 196 | 90 | the rows found are turned, no other is reached |
-| `row_turn` | whether the step is owed: the row's facts, dues, entry; after the walk, the life's time and end | 291 | 291 | 230 | a marked row is owed its step; nothing judges it |
-| the closing look | as the opening one, made again | 411 | about 11 | 35 | the kept due, or the turned row's where it is sooner |
-| all of it | | 1,547 | 1,147 | 717 | |
-| the rest of the step | the link's read, the framing, the decode, the call | 2,173 | 2,173 | 2,173 | rxs-L1, rxs-R, step 5 |
-| the empty step | | 464 | 464 | 444 | the door's frame |
-| the program's calls | | 154 | 154 | 154 | |
-| **the cell, 8 B** | target 3,669 | **4,338** | **3,938** | **3,488** | |
-| 64 B | target 3,669 | 4,360 | 3,960 | 3,510 | |
-| 1,024 B | target 3,678 | 4,623 | 4,223 | 3,773 | rxs-L1 and rxs-R, 322 by their estimate |
+| | main `399f0a003b8` | with 2.14 | target | to go |
+|---|---:|---:|---:|---:|
+| a receive of 8 B, instructions | 4,341 | 3,825 | 3,669 | 156 |
+| of 64 B | 4,363 | 3,847 | 3,669 | 178 |
+| of 1,024 B | 4,626 | 4,110 | 3,678 | 432 |
+| L1 misses, 8 B, one layout | 261.6 | 233.3 | | 6 to 8 |
+| of 64 B | 265 | 239 | | 6 to 8 |
+| of 1,024 B | 282.4 | 254.4 | | 6 to 8 |
+| a put, instructions | 4,341 | 3,641 | | |
+| the second session's stack, bytes | 9,272 | 9,160 | | |
 
-8 B needs 669 of the 850 these two steps are counted at, 0.79, and 0.63 with rxs-L1 and rxs-R beside them.
-1,024 B needs 945 of 1,172, 0.81, with all of them. The steps measured so far gave less than that.
+The step was counted at -850 off the bodies and took 516.
+
+**What is left, and who takes it.** The estimates are not results. "Code lines" is the number of lines of 64
+bytes a message no longer touches; a step that takes instructions and leaves its lines is seen by it.
+
+| step | 8 B | 64 B | 1,024 B | code lines | |
+|---|---:|---:|---:|---|---|
+| rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | not counted | estimate |
+| rxs-R (2.10), on top of rxs-L1 | -29 | -29 | -132 | not counted | estimate |
+| `read_direct`, now 381 with what is folded in it | not read | | | it touches 34 | the largest new body |
+| `step_at`, now 302 | not read | | | not counted | the door's look |
+
+The cell is won when a message takes no more instructions than the target, touches at most 215 code lines, and
+its L1 misses are fewer over twenty layouts and with both linkers.
 
 **The one look.** `stands_quiet` answers one of three: nothing came; input came on marked links and all else
 stands; look. In the second everything a look would read was read, so the step sits, checks that the kept
@@ -1019,6 +1023,7 @@ where it is made, and a received key is made by the peer.
 | rxs-L2 | link | `rxs-L2` | yes | the wait of the program's transport |
 | IDLE-1 | turn | `IDLE-1`, after rxs-W3 | yes | a step that finds nothing; no wait in the step that reads |
 | rxs-K | turn, over sockets | `rxs-K`, after IDLE-1 | yes | a receive and an idle step over sockets, 2.7 |
+| rxs-Q, rxs-F, rxs-M | turn | the same names, after rxs-K | yes | receive/8 and the empty step, 2.9, 2.11, 2.14 |
 | rxs-T1 | tables | `rxs-T1`, after `LG-2` | yes | tables, decl/sub, decl/qbl, undecl/sub |
 | rxs-T3 | tables | `rxs-T3` | withdrawn (4.3) | |
 | rxs-T2 | tables | none until read | | `from_utf8` a declaration |
