@@ -1213,7 +1213,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "readings", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
@@ -1280,7 +1280,19 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             "id": 5, "name": opcount_lowered.ARTIFACT, "expired": False, "size_in_bytes": 400,
             "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
         hub = tools / "gh"
-        hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n*name=*) cat "$here/artifacts.json" ;;\n'
+        # And what main's runs kept of the tests they ran, under a name and a number of its own.
+        import test_sets  # noqa: PLC0415 -- the fixture's alone; no landing's preflight reads the records
+
+        ran_there = {"C1z": {test_sets.row_key("leg one", "p|src/lib.rs|t")}}
+        with zipfile.ZipFile(tools / "tests.zip", "w") as into:
+            into.writestr(test_sets.pending_name("C1z", ran_there["C1z"]), test_sets.render_record(ran_there["C1z"]))
+        (tools / "tests.json").write_text(json.dumps({"artifacts": [{
+            "id": 6, "name": test_sets.HOSTED_NAME, "expired": False, "size_in_bytes": 400,
+            "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
+        # It knows no flag for escape bytes, as an older gh does not (`commit_verdict.gh_api_flags`).
+        hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n--*) exit 1 ;;\n'
+                       f'*name={test_sets.HOSTED_NAME}*) cat "$here/tests.json" ;;\n'
+                       '*name=*) cat "$here/artifacts.json" ;;\n*/6/zip) cat "$here/tests.zip" ;;\n'
                        '*) cat "$here/lowered.zip" ;;\nesac\n', encoding="utf-8")
         hub.chmod(0o755)
 
@@ -1291,6 +1303,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: the round's commit carries what a lane of main read below its row",
                rc == 0 and took == [after] and len(receipts_in(after)) == 1
                and _text(root, "rev-parse", f"{after}^").strip() == theirs, (rc, said))
+        names = _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split()
+        expect("land.sh: the same commit carries the tests main's runs ran that its records lack",
+               names == [f"deploy/test-sets/pending/{test_sets.pending_name('C1z', ran_there['C1z'])}"], (names, said))
         rc, said, took, after = land(theirs, "--commit", theirs)
         expect("land.sh: a landing with no round is submitted as it was named", rc == 0 and took == [theirs], (rc, said))
         hub.write_text("#!/bin/sh\necho 'no network' >&2\nexit 1\n", encoding="utf-8")
