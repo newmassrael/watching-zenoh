@@ -1154,11 +1154,9 @@ where
         &self,
         peer: DialPeer<'_>,
         carrier: LinkCarrier,
+        begun: &mut crate::dial::Begun<Self::Dial>,
         place: &mut dyn BodyPlace<A::Body>,
-    ) -> Result<
-        crate::dial::Begun<DialBegun<Self::Dial>>,
-        wz_session_core::transport_refusal::Refusal,
-    >
+    ) -> Result<(), wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {
@@ -1179,7 +1177,8 @@ where
                 Ok(links) => links.resolve(name, room),
                 Err(links) => links.resolve(name, room),
             },
-            |to| begin_on_side::<N, A, B>(on, to, peer, &mut *place),
+            begun,
+            &mut |_, to| begin_on_side::<N, A, B>(on, to, peer, &mut *place),
         )
     }
 
@@ -1934,19 +1933,16 @@ mod tests {
         assert!(Resolving::Left(Second).resolves());
         let chosen = Resolving::Right(First);
         assert!(!chosen.resolves(), "the chosen stack has no resolver");
-        let begun = crate::dial::begin::<crate::link_cells::OneTask, _>(
+        let mut begun = crate::dial::Begun::default();
+        let answer = crate::dial::begin::<crate::link_cells::OneTask, _>(
             DialPeer::of("udp/10.0.0.7:7447"),
             &chosen,
+            &mut begun,
             &mut core::mem::MaybeUninit::uninit(),
         );
+        assert_eq!(answer, Ok(()));
         assert!(
-            matches!(
-                begun,
-                Ok(crate::dial::Begun {
-                    pending: DialBegun::Pending(EitherDial::Right(_)),
-                    ..
-                })
-            ),
+            matches!(begun.pending, Some(EitherDial::Right(_))),
             "the address is dialled on the chosen stack"
         );
     }
@@ -3052,19 +3048,18 @@ mod tests {
             let links = both();
             let endpoint = "udp/10.0.0.7:7447";
             let mut place = core::mem::MaybeUninit::uninit();
-            let Ok(begun) =
-                links.begin_dial_on(DialPeer::of(endpoint), LinkCarrier::System, &mut place)
-            else {
-                panic!("the system's stack dials udp/");
+            let mut on = |carrier| {
+                let mut begun = crate::dial::Begun::default();
+                links
+                    .begin_dial_on(DialPeer::of(endpoint), carrier, &mut begun, &mut place)
+                    .map(|()| begun.pending)
             };
-            let DialBegun::Pending(earlier) = begun.pending else {
+            let Ok(Some(earlier)) = on(LinkCarrier::System) else {
                 panic!("the system's stack leaves its dial under way");
             };
             assert!(matches!(earlier, EitherDial::Left(_)));
             assert!(
-                links
-                    .begin_dial_on(DialPeer::of(endpoint), LinkCarrier::Program, &mut place)
-                    .is_err(),
+                on(LinkCarrier::Program).is_err(),
                 "the program's transport refuses every dial"
             );
             assert!(matches!(
@@ -3093,8 +3088,9 @@ mod tests {
             let links = both();
             let peer = DialPeer::of("udp/router.example:7447");
             let mut place = core::mem::MaybeUninit::uninit();
+            let mut begun = crate::dial::Begun::default();
             assert!(matches!(
-                links.begin_dial_on(peer, LinkCarrier::System, &mut place),
+                links.begin_dial_on(peer, LinkCarrier::System, &mut begun, &mut place),
                 Err(Refusal::Locator(_))
             ));
             assert_eq!(
@@ -3103,7 +3099,7 @@ mod tests {
                 "no resolver is asked for the system's stack"
             );
             assert!(matches!(
-                links.begin_dial_on(peer, LinkCarrier::Program, &mut place),
+                links.begin_dial_on(peer, LinkCarrier::Program, &mut begun, &mut place),
                 Err(Refusal::Link(LinkOpenError::Refused))
             ));
             assert_eq!(ASKED.get(), 1, "the program's resolver is asked once");

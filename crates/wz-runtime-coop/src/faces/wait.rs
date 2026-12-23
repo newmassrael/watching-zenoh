@@ -512,7 +512,11 @@ impl<
         let stack_us = u64::MAX;
         #[cfg(not(all(feature = "listen", any(feature = "quic", feature = "serial"))))]
         let _ = wakes;
-        self.dial_answers(dials, |on| look_again |= !waits.put(on));
+        // In a table of the dial role's face alone, an entry put by now is that face's own input: its
+        // link is placed, and it dials nothing.
+        if P::TAKES || waits.is_empty() {
+            self.dial_answers(dials, |on| look_again |= !waits.put(on));
+        }
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes. Held ports
         // give none either, nor a look again: what waits on them is taken once they are let go.
@@ -661,7 +665,7 @@ impl<
             if let Some(answer) = place
                 .dial
                 .as_ref()
-                .and_then(|dial| dial.pending.answer_wait())
+                .and_then(|dial| dial.begun.pending.as_ref()?.answer_wait())
             {
                 each(answer.for_dial(at));
             }

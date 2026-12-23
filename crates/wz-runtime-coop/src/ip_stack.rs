@@ -4657,12 +4657,12 @@ mod tests {
         /// dial under way, asked once.
         fn opened_of<L: SessionLinks>(
             _: &L,
-            begun: crate::dial::BegunDial<L, OpenedLink<L::Pump>>,
+            (made, begun): (Option<OpenedLink<L::Pump>>, crate::dial::Begun<L::Dial>),
         ) -> Option<Result<OpenedLink<L::Pump>, LinkOpenError>> {
             use crate::session_drive::PendingDial;
-            match begun.pending {
-                crate::dial::DialStart::Made(opened) => Some(Ok(opened)),
-                crate::dial::DialStart::UnderWay(mut dial) => dial.poll(),
+            match made {
+                Some(opened) => Some(Ok(opened)),
+                None => begun.pending?.poll(),
             }
         }
 

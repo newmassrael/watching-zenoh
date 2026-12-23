@@ -3485,16 +3485,14 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
+        begun: &mut crate::dial::Begun<Self::Dial>,
         place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<
-        crate::dial::Begun<DialBegun<Self::Dial>>,
-        wz_session_core::transport_refusal::Refusal,
-    >
+    ) -> Result<(), wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {
         let _ = carrier;
-        crate::dial::begin::<N, Self>(peer, self, place)
+        crate::dial::begin::<N, Self>(peer, self, begun, place)
     }
 
     /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides

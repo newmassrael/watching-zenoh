@@ -116,7 +116,6 @@ use wz_runtime_coop::session_drive::MadeHold;
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::{LinkBody, PlacedBody};
 use wz_runtime_coop::session_runtime::CoopActions;
-use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
@@ -6444,9 +6443,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// Keep in the place of the face at `at` why `endpoint` came to no link, `why`: what the session
-/// ends with when the face's life ends it. Out of line and cold: each refusal a dial or a
-/// handshake's placing meets is kept here; those the life's effects leave are the look's own
-/// (`SessionState::look`).
+/// ends with when the face's life ends it. Out of line and cold: the refusals of a lookup and of a
+/// group's join are kept here; a dial's is kept as it is answered (`LinkSupervisor::dial`), and
+/// those the life's effects leave are the look's own (`SessionState::look`).
+#[cfg(any(
+    feature = "lookup-walk",
+    all(feature = "group", feature = "app-transport")
+))]
 #[cold]
 #[inline(never)]
 fn keep_refusal<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -6674,37 +6677,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.dial_endpoint(state, row)
     }
 
-    /// Dial the endpoint the session writes at `row`, as [`Self::dial_row`] does where no
-    /// lookup is the row's dial: put in the face and asked there once (`LinkSupervisor::ask_dial`).
-    // Out of line: the dial of a row and the dial of the node a look found each make one.
-    #[inline(never)]
+    /// Dial the endpoint the session writes at `row`, the row the face's life dials, as
+    /// [`Self::dial_row`] does where no lookup is the row's dial: begun in the face and asked there
+    /// once (`LinkSupervisor::dial`).
     fn dial_endpoint(&self, state: &mut EngineState<L, C, Abi>, row: usize) -> LinkInput {
-        let at = self.at();
         let transport = &mut state.engine.transport;
-        let peer = DialPeer::in_row(transport.endpoints.dial_text(row), row);
-        let begun = match transport.begin_dial(peer, &mut self.room_hold()) {
-            Ok(begun) => begun,
-            Err(why) => {
-                keep_refusal(state, at, EndpointAt::Dial(row), why);
-                // A refusal no retry answers ends the open's retry, where the engine's links can
-                // meet one at all.
-                if <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::MEMORY_REFUSES
-                    && !why.retries()
-                {
-                    if let Some(place) = state.faces.get_mut(at) {
-                        place.life.end_retry();
-                    }
-                }
-                return LinkInput::DialRefused;
-            }
-        };
-        transport.links.ask_dial(
-            &mut state.faces,
-            at,
-            begun,
-            &transport.endpoints,
-            &mut self.room_hold(),
-        )
+        transport.dial_endpoint(&mut state.faces, self.at(), row, &mut self.room_hold())
     }
 
     /// The lookup of the node of the dial role's walk, where the session looks it up
