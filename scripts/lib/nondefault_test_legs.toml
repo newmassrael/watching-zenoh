@@ -727,19 +727,19 @@
 # The transfer endpoint through this ABI's doors, bound to sessions of the simulated world among
 # them (`transfer_endpoint::binding_tests`, which the world's drive and step build), without
 # zenoh-c's unstable API: the binding is wz's own and hears a closed transport from the engine.
-"wz-capi-c:transfer_endpoint:::0db30c65" = "wz-capi-c|hook|transfer_endpoint::|"
-"wz-capi-c:transfer_endpoint:::0db30c65 app-transport" = ""
-"wz-capi-c:transfer_endpoint:::0db30c65 config-drive" = ""
-"wz-capi-c:transfer_endpoint:::0db30c65 session-step" = ""
-"wz-capi-c:transfer_endpoint:::0db30c65 transfer-endpoint" = ""
-"wz-capi-c:transfer_endpoint:::0db30c65 zenoh-c-no-unstable-api" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499" = "wz-capi-c|hook|transfer_endpoint::|"
+"wz-capi-c:transfer_endpoint:::5e5c7499 app-transport" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499 config-drive" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499 session-step" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499 transfer-endpoint" = ""
+"wz-capi-c:transfer_endpoint:::5e5c7499 zenoh-c-no-unstable-api" = ""
 
 # The same with zenoh-c's unstable API, as the crate's default has it.
-"wz-capi-c:transfer_endpoint:::7824f652" = "wz-capi-c|hook|transfer_endpoint::|"
-"wz-capi-c:transfer_endpoint:::7824f652 app-transport" = ""
-"wz-capi-c:transfer_endpoint:::7824f652 config-drive" = ""
-"wz-capi-c:transfer_endpoint:::7824f652 session-step" = ""
-"wz-capi-c:transfer_endpoint:::7824f652 transfer-endpoint" = ""
+"wz-capi-c:transfer_endpoint:::ce1a8f8f" = "wz-capi-c|hook|transfer_endpoint::|"
+"wz-capi-c:transfer_endpoint:::ce1a8f8f app-transport" = ""
+"wz-capi-c:transfer_endpoint:::ce1a8f8f config-drive" = ""
+"wz-capi-c:transfer_endpoint:::ce1a8f8f session-step" = ""
+"wz-capi-c:transfer_endpoint:::ce1a8f8f transfer-endpoint" = ""
 
 # The engine's suite where one thread steps the session (no `threads`): the links, the handshake,
 # the reassembly and the waits a build with a read task states beside it. Scope `lane`: its tests
