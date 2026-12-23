@@ -974,6 +974,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/interceptor_rules/mod.rs` | S4 | |
 | `crates/wz-router-core/src/interceptor_rules/qos_overwrite.rs` | S4 | |
 | `crates/wz-router-core/src/interest_broker.rs` | S4 | |
+| `crates/wz-router-core/src/key_tree.rs` | S4 | |
 | `crates/wz-router-core/src/keyexpr_index.rs` | S4 | |
 | `crates/wz-router-core/src/lib.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_interest.rs` | S4 | |
@@ -1015,6 +1016,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_locks.rs` | S4 | |
 | `crates/wz-router-core/src/routing_region.rs` | S4 | |
 | `crates/wz-router-core/src/routing_spans.rs` | S4 | |
+| `crates/wz-router-core/src/rows.rs` | S4 | |
 | `crates/wz-router-core/src/session_auth.rs` | S4 | |
 | `crates/wz-router-core/src/session_face.rs` | S4 | |
 | `crates/wz-router-core/src/shm_relay.rs` | S5 | |

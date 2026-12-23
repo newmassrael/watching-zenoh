@@ -1,0 +1,26 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+A client's declarations and the keys they are on are held in rows named by place, the first part of the second cut of the replacement in which a session becomes a node at its first client. A declaration, its face's list and its key's chunks were blocks of persistent maps, one map entry each; they are rows of three vectors now, and a list runs through the rows. A key's node is found by one keyed hash of its text and one comparison, not chunk by chunk.
+'''
+changes = '''
+- crates/wz-router-core/src/rows.rs: new; rows named by place and the hash chains over them
+- crates/wz-router-core/src/key_tree.rs: new; the chunks of the declared keys as rows, found by the hash of the path to them, and the walk that finds the keys a key meets
+- crates/wz-router-core/src/client_store.rs: the declarations as rows, linked by face and by key; the map by key and the maps of ids are gone
+- crates/wz-router-core/src/keyexpr_index.rs: the index over the same tree; its node of three maps a chunk and its sweep are gone
+- crates/wz-router-core/src/router_forward/table_heap_tests.rs: asserts the heap a declaration takes
+- crates/wz-router-core/tests/declaration_cost.rs: new; the scenes whose instructions are counted
+- docs/design/node-on-first-client.md, deploy/size-steps/register/NFC-2a.toml: the figures of the step, and what it owes
+'''
+verification = '''
+- heap a subscriber on a key of its own takes from the 64th to the 512th: 980 bytes in 17.5 blocks before, 192 in 1.3; the test asserts at most two blocks a declaration
+- instructions an operation, before to after, callgrind over 512 keys for a short, a long and a deep key: a declaration made and withdrawn 12458/18999/29059 to 5933/6700/11456; keys a literal key meets 5687/13018/20869 to 4413/11382/17059; asked with a wild chunk 5566/9792/20714 to 4110/8177/16711; asked with a double wildcard 832937/836631/863218 to 319806/323793/333339; a stored wild chunk 5558/10305/20703 to 4218/8570/16726; a face's value on a key 41 to 46 fewer; a key found 20 or 21 more, a key missed 24 or 25 more
+- text of the router image capic-router-node, read at 1865dfe1f78: 4074597, where main at bd712704361 is 4175390 and step 1 is 4186451
+- wz-router-core with every feature, tests picked by name over the rows, the key tree, the index, the client store, the route cache, the heap, the future interests and the counted scenes: ran 119, 119 passed
+- clippy, all targets, rc 0: wz-router-core default and with every feature; wz-capi-coop with the router and host pages
+- the static gates the lane may run: rc 0; the entity-holders verdict is rc 1 and names no type of this crate
+- the lane ran no whole suite and no size verdict of the four images on this tip
+'''
+carry = '''
+- a key found, or missed, by its text costs 20 to 25 instructions more than the map this replaces; the replacement pays it before it is finished.
+- declarations of the mesh, future interests and advertised tokens still lie in persistent maps; the next parts of the step move them.
+'''

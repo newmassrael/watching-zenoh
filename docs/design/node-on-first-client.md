@@ -314,7 +314,21 @@ first client, as memory is taken at the open alone.
    move into the row before step 3 has routes name faces by place: moved now, two faces whose
    aliases route to each other would keep each other.
 2. Declarations: the pools pass to the router, the index, the router's key arena; the old stores go.
-3. Routes, pending queries and the destinations' queues in rows, their sum settled first.
+   In parts, by the same reading:
+
+   | A subscriber on a key of its own, from the 64th to the 512th | Blocks | Bytes |
+   |---|---:|---:|
+   | before | 17.5 | 980 |
+   | a. the declaration, its face's list and its key's chunks in rows over the heap | 1.3 | 192 |
+
+   The block left is the key's text. A peer node with no face went from 130 blocks and 10,692 bytes
+   to 83 and 9,084 by the same part, and a kept route to one face from 15 and 758 to 7 and 320, as
+   the memo's index is the same tree. A key takes one text whatever its depth, and a chunk's node
+   names its key by it. What part a leaves in the maps of before: the ids of a mesh's declarations,
+   the interests, what was told of tokens, and the aliases.
+3. Routes, pending queries and the destinations' queues in rows, their sum settled first. Routes
+   name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as blocks
+   of their own. Finished is no block of the heap a face.
 4. Together: the reservation in the plan with the resident-page test, and the rule with its one
    critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of
    section 8.

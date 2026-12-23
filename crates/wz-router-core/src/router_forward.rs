@@ -960,7 +960,7 @@ fn merged_qabl_info_in<F: FaceIo, L: RouterEngine>(
     // querier's own queryables are not folded.
     for hat in hats.values().filter_map(Hat::broker) {
         for (_, holders) in hat.qabls.keys_backing(ke, aggregate) {
-            if let Some(info) = client_store::key_value(holders, Some(exclude_face)) {
+            if let Some(info) = holders.value(Some(exclude_face)) {
                 fold(info);
             }
         }
@@ -1041,10 +1041,10 @@ fn any_qabl_matches_in<F: FaceIo, L: RouterEngine>(
 
 /// R2906 — what a reader of one client face's declarations on a plane sees:
 /// each keyexpr once, however many ids name it. Every reader goes through this
-/// rather than the id map, so a face with two subscribers on one key is never
-/// delivered to, advertised or counted twice.
-fn face_keyexprs(by_id: &PersistentMap<u64, Arc<str>>) -> HashSet<&str> {
-    by_id.values().map(|key| &**key).collect()
+/// rather than the face's declarations, so a face with two subscribers on one key
+/// is never delivered to, advertised or counted twice.
+fn face_keyexprs<V>(store: &client_store::ClientStore<V>, face: FaceId) -> HashSet<&str> {
+    store.keys_of(face).map(|key| &**key).collect()
 }
 
 /// A client face's liveliness tokens, decl id -> keyexpr (an `UndeclareToken`
@@ -2156,9 +2156,9 @@ struct OwnedSnapshot<'k, P: DeclPlane> {
 }
 
 /// The set of keyexprs one face holds on a plane, per face — the shape the
-/// adminspace view buckets by. The keys are the store's own shared copies.
+/// adminspace view buckets by. The keys are the store's own.
 #[cfg(feature = "adminspace-introspection-handlers")]
-type FaceKeyexprs = HashMap<FaceId, HashSet<Arc<str>>>;
+type FaceKeyexprs<'a> = HashMap<FaceId, HashSet<&'a str>>;
 
 /// The keyexprs every broker hat's store of one plane holds, merged into one
 /// face-keyed map, each keyexpr once however many ids name it. A face is owned
@@ -2166,14 +2166,14 @@ type FaceKeyexprs = HashMap<FaceId, HashSet<Arc<str>>>;
 #[cfg(feature = "adminspace-introspection-handlers")]
 fn client_keyexprs<'a, V: client_store::Held + 'a>(
     stores: impl Iterator<Item = &'a client_store::ClientStore<V>>,
-) -> FaceKeyexprs {
-    let mut out = FaceKeyexprs::new();
-    for store in stores {
-        for (face, by_id) in store.iter() {
-            out.insert(*face, by_id.values().cloned().collect());
-        }
-    }
-    out
+) -> FaceKeyexprs<'a> {
+    stores
+        .flat_map(|store| {
+            store
+                .faces()
+                .map(move |face| (face, face_keyexprs(store, face)))
+        })
+        .collect()
 }
 
 /// The region a router places a face in, as the pin computes it when the
@@ -3122,7 +3122,7 @@ where
         tables: &Tables<F, L>,
         routers: &[(Region, &LinkstatepeerInterest<A>)],
         peers: &[(Region, &LinkstatepeerInterest<B>)],
-        clients: &FaceKeyexprs,
+        clients: &FaceKeyexprs<'_>,
     ) -> Vec<(String, wz_admin::adminspace::AdminSources)>
     where
         A: Clone,
@@ -7136,13 +7136,12 @@ impl<
         match declared {
             Declared::Face(_) => {
                 let hat = self.tables.owner_broker(region);
-                let held = match plane {
-                    DeclKind::Subscriber => hat.subs.get(&inbound),
-                    DeclKind::Queryable => hat.qabls.get(&inbound),
+                !match plane {
+                    DeclKind::Subscriber => hat.subs.holds(inbound, decl_id),
+                    DeclKind::Queryable => hat.qabls.holds(inbound, decl_id),
                     #[cfg(feature = "routing-token-tables")]
-                    DeclKind::Token => hat.tokens.get(&inbound),
-                };
-                !held.is_some_and(|ids| ids.contains_key(&decl_id))
+                    DeclKind::Token => hat.tokens.holds(inbound, decl_id),
+                }
             }
             Declared::Sourced(sourced) => {
                 let hat = self.tables.mesh(region);
@@ -9123,12 +9122,7 @@ impl<
             exts,
             DeclKind::Subscriber,
             decl_id,
-            |hat| {
-                hat.subs
-                    .get(&inbound)
-                    .and_then(|by_id| by_id.get(&decl_id))
-                    .map(|key| key.to_string())
-            },
+            |hat| hat.subs.key_of(inbound, decl_id).map(|key| key.to_string()),
         ) else {
             return;
         };
@@ -9306,8 +9300,7 @@ impl<
             decl_id,
             |hat| {
                 hat.qabls
-                    .get(&inbound)
-                    .and_then(|by_id| by_id.get(&decl_id))
+                    .key_of(inbound, decl_id)
                     .map(|key| key.to_string())
             },
         ) else {
@@ -9403,8 +9396,7 @@ impl<
                 .tables
                 .owner_broker(region)
                 .tokens
-                .get(&inbound)
-                .and_then(|ids| ids.get(&decl_id))
+                .key_of(inbound, decl_id)
                 .filter(|old| ***old != **keyexpr)
                 .map(|old| old.to_string()),
             Declared::Sourced(_) => None,
@@ -9507,8 +9499,7 @@ impl<
                     .tables
                     .owner_broker(region)
                     .tokens
-                    .get(&inbound)
-                    .and_then(|ids| ids.get(&decl_id))
+                    .key_of(inbound, decl_id)
                     .is_some_and(|held| **held == **keyexpr);
                 if held {
                     return false;
@@ -9565,8 +9556,7 @@ impl<
             decl_id,
             |hat| {
                 hat.tokens
-                    .get(&inbound)
-                    .and_then(|ids| ids.get(&decl_id))
+                    .key_of(inbound, decl_id)
                     .map(|key| key.to_string())
             },
         ) else {
@@ -10139,7 +10129,7 @@ impl<
             };
             for (k, holders) in keys {
                 // Never advertise a face its own subscription.
-                if holders.keys().any(|face| *face != inbound) {
+                if holders.faces().any(|face| face != inbound) {
                     per_ke.insert(k.to_string(), ());
                 }
             }
@@ -10262,7 +10252,7 @@ impl<
                 None => hat.qabls.every_key(),
             };
             for (k, holders) in keys {
-                if let Some(info) = client_store::key_value(holders, Some(inbound)) {
+                if let Some(info) = holders.value(Some(inbound)) {
                     per_ke
                         .entry(k.to_string())
                         .and_modify(|e| *e = e.merge(info))
@@ -10439,7 +10429,7 @@ impl<
             };
             for (k, holders) in keys {
                 // Never replay a face its own token.
-                if holders.keys().any(|face| *face != inbound) {
+                if holders.faces().any(|face| face != inbound) {
                     per_ke.insert(k.to_string(), ());
                 }
             }
@@ -13536,8 +13526,7 @@ impl<
             .tables
             .owner_broker(Region::Local)
             .tokens
-            .get(&LOCAL_FACE)
-            .and_then(|ids| ids.get(&id))
+            .key_of(LOCAL_FACE, id)
             .cloned()
         else {
             return false;
@@ -14272,20 +14261,19 @@ impl<
                         .subs
                         .keys_intersecting(keyexpr)
                         .into_iter()
-                        .any(|(_, holders)| holders.contains_key(&face)),
+                        .any(|(_, holders)| holders.faces().any(|holder| holder == face)),
                     (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
                         hat.qabls.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
-                                holders.get(&face).is_some_and(|ids| {
-                                    ids.values().any(|info| {
-                                        queryable_meets(
+                                holders.declarations().any(|(holder, info)| {
+                                    holder == face
+                                        && queryable_meets(
                                             region,
                                             declared,
                                             keyexpr,
                                             info.complete,
                                             complete_required,
                                         )
-                                    })
                                 })
                             },
                         )
@@ -14630,7 +14618,7 @@ impl<
                     (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
                         hat.qabls.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
-                                holders.values().flat_map(|ids| ids.values()).any(|info| {
+                                holders.declarations().any(|(_, info)| {
                                     meets(region, declared, info.complete, complete_required)
                                 })
                             },
@@ -16936,17 +16924,11 @@ impl<
         // Client face is skipped by the peer/router fan-out (its tier), so
         // flooding before its `faces` entry is dropped is harmless.
         let qabl_snapshots: Vec<Snapshot<QablPlane>> = owner_region
-            .and_then(|region| {
-                self.tables
-                    .owner_broker(region)
-                    .qabls
-                    .get(&id)
-                    .map(|by_id| {
-                        face_keyexprs(by_id)
-                            .into_iter()
-                            .map(str::to_string)
-                            .collect::<Vec<_>>()
-                    })
+            .map(|region| {
+                face_keyexprs(&self.tables.owner_broker(region).qabls, id)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
             })
             .unwrap_or_default()
             .iter()
@@ -16964,13 +16946,11 @@ impl<
             self.repropagate(snapshot);
         }
         let sub_snapshots: Vec<Snapshot<SubPlane>> = owner_region
-            .and_then(|region| {
-                self.tables.owner_broker(region).subs.get(&id).map(|by_id| {
-                    face_keyexprs(by_id)
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
+            .map(|region| {
+                face_keyexprs(&self.tables.owner_broker(region).subs, id)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
             })
             .unwrap_or_default()
             .iter()
@@ -16998,12 +16978,11 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         let departed_token_keys: Vec<String> = {
             let keyexprs: HashSet<String> = owner_region
-                .and_then(|region| {
-                    self.tables
-                        .owner_broker(region)
-                        .tokens
-                        .get(&id)
-                        .map(|ids| ids.values().map(|key| key.to_string()).collect())
+                .map(|region| {
+                    face_keyexprs(&self.tables.owner_broker(region).tokens, id)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect()
                 })
                 .unwrap_or_default();
             let snapshots: Vec<Snapshot<TokenPlane>> = keyexprs
@@ -18467,7 +18446,7 @@ mod tests {
         // The broker hat holding the client's declaration was not written, and is shared whole.
         let original_clients = on.tables.owner_broker(CLIENTS_REGION);
         let copy_clients = draft.owner_broker(CLIENTS_REGION);
-        assert!(original_clients.subs.contains_key(&FaceId(1)));
+        assert!(original_clients.subs.faces().any(|face| face == FaceId(1)));
         assert!(Arc::ptr_eq(&original_clients.subs, &copy_clients.subs));
         assert!(Arc::ptr_eq(&original_clients.qabls, &copy_clients.qabls));
         assert!(Arc::ptr_eq(
@@ -27890,7 +27869,8 @@ mod tests {
             fwd.on_tables()
                 .owner_broker(CLIENTS_REGION)
                 .subs
-                .get(&FaceId(0))
+                .keys_of(FaceId(0))
+                .next()
                 .is_none(),
             "the client sub store was purged"
         );
@@ -32356,7 +32336,7 @@ mod tests {
         let on = fwd.on_tables();
         let store = &on.owner_broker(CLIENTS_REGION).qabls;
         assert!(
-            store.contains_key(&FaceId(0)),
+            store.keys_of(FaceId(0)).next().is_some(),
             "the client's queryable is stored"
         );
         assert_eq!(
@@ -33894,17 +33874,21 @@ mod tests {
             fwd.on_tables()
                 .owner_broker(CLIENTS_REGION)
                 .qabls
-                .contains_key(&FaceId(0)),
+                .keys_of(FaceId(0))
+                .next()
+                .is_some(),
             "the client's queryable is stored"
         );
         let pushed_id = last_declared_queryable_id(&sink_p);
         sink_p.reset();
         fwd.deregister(FaceId(0)); // the client face goes down (linkless)
         assert!(
-            !fwd.on_tables()
+            fwd.on_tables()
                 .owner_broker(CLIENTS_REGION)
                 .qabls
-                .contains_key(&FaceId(0)),
+                .keys_of(FaceId(0))
+                .next()
+                .is_none(),
             "client_qabls purged on face-down (OBLIGATION 1)"
         );
         assert!(
