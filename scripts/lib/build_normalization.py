@@ -89,9 +89,9 @@ A file holds a prefix when the prefix's bytes occur anywhere in it. That is the 
 `check-footprint.sh` made with `strings` and a fixed-string grep: a path is printable, so the
 two agree, and a byte search needs no tool that can be absent.
 
-## The ship rule
+## The packaging rule
 
-A library a deployer receives carries no path of the build at all, not even one mapped to `/wz`:
+A packaged library carries no path of the build at all, not even one mapped to `/wz`:
 every source file the library is compiled from becomes a neutral name of its own (`SHIP_TO` and a
 digest of its package and its path there, `ship_name`), so a location that survives in the file
 names neither the host, nor the package, nor the file (owner, 2026-12-01;
@@ -107,14 +107,14 @@ compiler joins it, `..` kept, so a package that compiles another package's file 
 spelling of its own and maps it to that file's one name), after the broad prefixes that catch
 what no file names, each to the token of its role (`SHIP_ROLES`: `_checkout`, `_workspace`,
 `_rustc`, ...), which names no host, user or package. So the rule is one to one, and `ShipNames`
-reads a shipped library's paths back as the gate's rule writes them. A build that compiles the
+reads a packaged library's paths back as the gate's rule writes them. A build that compiles the
 standard library itself reads it from `rust-src` in the sysroot (`STD_SOURCE`), which is then the
 directory `_rustc` stands for, so its sources have the names a prebuilt library's have. A remap compares leading
 path components, so a file entry, written last, wins over the prefix that holds it. The list is thousands of flags, more than one environment variable
 carries, so it is an argument file the compiler reads (`@FILE`), named by the digest of its text
 so that cargo, which compares the flag and not the file, rebuilds when the list changes. The size
-rule above is untouched: the ship rule is for the C libraries' shipped builds, which the size gate
-builds as they ship.
+rule above is untouched: the packaging rule is for the C libraries' package builds, which the size
+gate builds as they are packaged.
 
 ## Usage
 
@@ -127,7 +127,7 @@ builds as they ship.
     build_normalization.py --check-binary FILE...   exit 1 when a file holds a prefix
     build_normalization.py --check-workflows        exit 1 when a workflow names the epoch
     build_normalization.py --ship-remap MANIFEST PACKAGE TARGET DIR
-                                                    write the ship rule's argument file and the
+                                                    write the packaging rule's argument file and the
                                                     cargo configuration naming it into DIR, and
                                                     print the configuration's path
     build_normalization.py --selftest
@@ -426,12 +426,12 @@ def _remapped(path: str, maps: list[tuple[str, str]]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# The ship rule (module doc): no path of the build in a shipped library
+# The packaging rule (module doc): no path of the build in a packaged library
 # ---------------------------------------------------------------------------
 
-#: What every source file of a shipped library becomes.
+#: What every source file of a packaged library becomes.
 SHIP_TO = "_"
-#: The broad prefixes of the ship rule by role, in the order `ship_prefixes` finds them. Each maps
+#: The packaging rule's broad prefixes by role, in the order `ship_prefixes` finds them. Each maps
 #: to its role's token (`ship_role_token`), so a path no file entry names keeps which directory it
 #: was under and the rule stays one to one, which `ShipNames` reads back. A role names no host,
 #: user or package; every reader takes the roles from here.
@@ -543,7 +543,7 @@ def module_files(spelling: str, real: pathlib.Path, sep: str = os.sep) -> list[t
     (`_spelled_join`), an out-of-line module of a file reached that way beside it, and one of that
     module's in a directory of the module's name. A file that is not there is no module of the build
     (an attribute in a comment, a module of another `cfg`) and is left out; a module inside an inline
-    module is not followed, so a file of one is read by the check of the shipped file instead."""
+    module is not followed, so a file of one is read by the check of the packaged file instead."""
     out: list[tuple[str, pathlib.Path]] = []
     seen: set[pathlib.Path] = set()
 
@@ -585,7 +585,7 @@ def module_files(spelling: str, real: pathlib.Path, sep: str = os.sep) -> list[t
 
 def ship_sources(metadata: Mapping, root: str) -> list[tuple[str, str]]:
     """Every spelling under which the compiler reads a source file of the library `root`'s graph
-    (module doc, the ship rule), each once, in the order found, with the file's identity: its
+    (module doc, the packaging rule), each once, in the order found, with the file's identity: its
     package's name and version and its path in the package (`ship_identity`), the same for every
     spelling of the file and on every host, and naming no host's directory. A file a module names by
     its `path` attribute (`module_files`) has the identity its own package gives it, whichever
@@ -644,7 +644,7 @@ def ship_role_token(role: str, nth: int = 0) -> str:
     after the first its ordinal from 2, for a role a build has more than one directory of (the
     Windows package's workspaces). A role `SHIP_ROLES` does not hold is refused."""
     if role not in SHIP_ROLES:
-        raise NormalizationError(f"{role!r} is no role of the ship rule's broad prefixes "
+        raise NormalizationError(f"{role!r} is no role of the packaging rule's broad prefixes "
                                  f"({', '.join(SHIP_ROLES)})")
     return SHIP_TO + role + ("" if nth == 0 else str(nth + 1))
 
@@ -652,7 +652,7 @@ def ship_role_token(role: str, nth: int = 0) -> str:
 def ship_prefixes(metadata: Mapping, env: Mapping[str, str] | None, sysroot: str | None,
                   rustc_commit: str | None, target_dir: str | None = None,
                   std_source: bool = False) -> list[tuple[str, str]]:
-    """The broad prefixes of the ship rule, for what no file entry names, each with its role
+    """The broad prefixes of the packaging rule, for what no file entry names, each with its role
     (`SHIP_ROLES`): this checkout, the artifact root, the build's workspace and target directory
     (`target_dir`, the workspace's when not given), the cargo home, the toolchain's sysroot and its
     virtual root `/rustc/<commit>`. Each directory once, under the first role that names it.
@@ -730,15 +730,15 @@ def read_ship_args(text: str) -> list[tuple[str, str]]:
     for number, line in enumerate(text.splitlines(), 1):
         src, sep, dst = line[len(SHIP_ARG):].rpartition("=")
         if not line.startswith(SHIP_ARG) or not sep or not src or not dst:
-            raise NormalizationError(f"line {number} of the ship rule's argument file is no "
+            raise NormalizationError(f"line {number} of the packaging rule's argument file is no "
                                      f"{SHIP_ARG}FROM=TO: {line!r}")
         maps.append((src, dst))
     return maps
 
 
 class ShipNames:
-    """The ship rule read back: what a path in a library built by it stands for, written as the
-    gate's rule writes it (`mappings` of `prefixes`), so a reader of the shipped library's line
+    """The packaging rule read back: what a path in a library built by it stands for, written as the
+    gate's rule writes it (`mappings` of `prefixes`), so a reader of the packaged library's line
     tables reads the paths a build by the gate's rule holds. The rule is one to one: each file has
     a name of its own (`ship_mappings` refuses two identities of one name) and each broad prefix a
     token of its own (`ship_role_token`), so a name reads back as its file, by its absolute
@@ -762,7 +762,7 @@ class ShipNames:
                 if self._roots.setdefault(dst, src) != src:
                     raise NormalizationError(f"{dst} stands for both {self._roots[dst]} and {src}")
             else:
-                raise NormalizationError(f"{dst!r} (for {src}) is no name or token of the ship rule")
+                raise NormalizationError(f"{dst!r} (for {src}) is no name or token of the packaging rule")
         relative = sorted(named - set(self._files))
         if relative:
             raise NormalizationError(f"{', '.join(relative)} name(s) no file by an absolute spelling")
@@ -781,7 +781,7 @@ class ShipNames:
         return bool(SHIP_NAME.fullmatch(first) or SHIP_ROLE_TOKEN.fullmatch(first) or first == SHIP_TO)
 
     def source(self, written: str) -> str:
-        """`written`, a path of the shipped library (`rooted` ones joined to no directory), as the
+        """`written`, a path of the packaged library (`rooted` ones joined to no directory), as the
         gate's rule writes it: a file's name is that file, a path under a token is under its
         directory, and a path the rule did not write is `written`. A name or a token this rule did
         not give, and a name inside a longer path, which the rule never writes, are refused by
@@ -790,17 +790,17 @@ class ShipNames:
         if len(parts) == 1 and SHIP_NAME.fullmatch(written):
             found = self._files.get(written)
             if found is None:
-                raise NormalizationError(f"{written} is the name of no file of this build's ship rule")
+                raise NormalizationError(f"{written} is the name of no file of this build's packaging rule")
             return _remapped(found, self._gate)
         stray = next((part for part in parts if SHIP_NAME.fullmatch(part)), None)
         if stray is not None:
             raise NormalizationError(f"{written!r} holds the file name {stray} inside a longer path, "
-                                     f"which the ship rule never writes")
+                                     f"which the packaging rule never writes")
         if not self.rooted(written):
             return written
         root = self._roots.get(parts[0])
         if root is None:
-            raise NormalizationError(f"{parts[0]} (in {written!r}) is no token of this build's ship "
+            raise NormalizationError(f"{parts[0]} (in {written!r}) is no token of this build's packaging "
                                      f"rule (roles: {', '.join(SHIP_ROLES)})")
         return _remapped(root + written[len(parts[0]):], self._gate)
 
@@ -825,7 +825,7 @@ def ship_config_text(args_file: pathlib.Path, target: str) -> str:
                                  f"TOML literal string cannot hold")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", target):
         raise NormalizationError(f"{target!r} is not a target triple")
-    return ("# The ship rule of scripts/lib/build_normalization.py, named with --config.\n"
+    return ("# The packaging rule of scripts/lib/build_normalization.py, named with --config.\n"
             f"[target.{target}]\nrustflags = ['{flag}']\n")
 
 
@@ -857,7 +857,7 @@ def rustc_facts(cwd: pathlib.Path) -> tuple[str | None, str | None]:
 
 
 def metadata_command(manifest: pathlib.Path, target: str) -> list[str]:
-    """The `cargo metadata` the ship rule reads the workspace of `manifest` by for `target`: held to
+    """The `cargo metadata` the packaging rule reads `manifest`'s workspace by for `target`: held to
     the workspace's lock, so a stale lock fails the reading and is not written into the tree."""
     return ["cargo", "metadata", "--format-version", "1", "--all-features", "--locked",
             "--filter-platform", target, "--manifest-path", str(manifest)]
@@ -877,7 +877,7 @@ def ship_remap(manifest: pathlib.Path, package: str, target: str,
                directory: pathlib.Path | None = None, env: Mapping[str, str] | None = None,
                target_dir: pathlib.Path | None = None, *, std_source: bool = False
                ) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
-    """The ship rule for the library `package` of the workspace of `manifest` built for
+    """The packaging rule for the library `package` of the workspace of `manifest` built for
     `target` in `target_dir` (the workspace's target directory at its product location when not
     given, where a build under an artifact root writes): the configuration file a build names with
     `--config` (written into `directory`, `ship_config_dir` when not given), the mappings it
@@ -1128,7 +1128,7 @@ def selftest() -> int:
         except NormalizationError:
             expect("a tree with no commit to read is refused", True)
 
-    # The ship rule.
+    # The packaging rule.
     with tempfile.TemporaryDirectory() as tmp:
         top = pathlib.Path(tmp)
 

@@ -5,10 +5,10 @@
 //! on an MSVC target linked by the toolchain's own linker the link without Visual Studio's
 //! libraries, as the core's library has it (`wz_cdylib_build::emit_pico_ext_library`).
 //!
-//! The SONAME is the name the package that ships the library gives it (`WZ_CAPI_PICO_EXT_NAME`),
-//! its target's (`zext_pico`) when it gives none, since a package renames the file it ships and a
+//! The SONAME is the name the package that carries the library gives it (`WZ_CAPI_PICO_EXT_NAME`),
+//! its target's (`zext_pico`) when it gives none, since a package renames the file it carries and a
 //! program records the SONAME. The core is named by its library name (`WZ_CAPI_PICO_CORE_NAME`, `wz_capi_pico` when the build
-//! names none), which the package that ships the two gives it, so the additional library of a
+//! names none), which the package that carries the two gives it, so the additional library of a
 //! renamed core imports that core. `wz_cdylib_build::emit_pico_ext_library` writes the macro every
 //! block of imports is written in (`src/core_view.rs`): on Windows it names the core's DLL itself
 //! (`raw-dylib`), and nothing more is needed here. Elsewhere the core is a cdylib of another crate,

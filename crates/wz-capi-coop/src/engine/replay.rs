@@ -2133,8 +2133,9 @@ pub(super) fn answer_link<
 }
 
 /// Answer `asked` through `sink`, its face's actions, whose link is `link`, from `start`
-/// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id, and
-/// what is left of it, kept, where the link had no room. Where another send holds its face's place
+/// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id. What
+/// is left of it is kept in `owed`, written where it is kept, where the link had no room, and
+/// `owed` is left empty where nothing is left. Where another send holds its face's place
 /// (`held_off`), nothing is written and it is kept from `start`, waiting for that place.
 // One body for an Interest answered as it is read and for one kept owed behind another's answer.
 #[cfg(feature = "interest-answer")]
@@ -2148,21 +2149,27 @@ pub(super) fn answer_link_from<
     start: AnswerProgress,
     link: FaceLink,
     sink: &S,
+    owed: &mut Option<OwedAnswer>,
     #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
-) -> (bool, Option<OwedAnswer>) {
+) -> bool {
     #[cfg(all(wz_plans, wz_face_places))]
     if held_off {
-        return (
-            false,
-            OwedAnswer::of(asked, start).map(|owed| owed.waiting_place(true)),
-        );
+        if OwedAnswer::keep_link(owed, asked, start) {
+            if let Some(owed) = owed {
+                owed.wait_place(true);
+            }
+        }
+        return false;
     }
     let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
-    // A key the session composed fits the buffer it is kept in.
-    (
-        told_kept,
-        stopped.and_then(|progress| OwedAnswer::of(asked, progress)),
-    )
+    match stopped {
+        // A key the session composed fits the buffer it is kept in.
+        Some(progress) => {
+            OwedAnswer::keep_link(owed, asked, progress);
+        }
+        None => *owed = None,
+    }
+    told_kept
 }
 
 /// How far an answer went ([`answer_link`], [`answer_member`]): the row it goes on from, the id
@@ -2473,24 +2480,21 @@ impl OwedAnswer {
         self.progress
     }
 
-    /// The same answer, gone as far as `progress` says.
-    pub(super) fn went(self, progress: AnswerProgress) -> Self {
-        Self { progress, ..self }
+    /// The answer, gone as far as `progress` says, where it is kept.
+    pub(super) fn went(&mut self, progress: AnswerProgress) {
+        self.progress = progress;
     }
 
-    /// `asked`, whose answer stopped where `progress` says, kept. `None` for a key longer than
-    /// the session composes one, which no Interest's resolved key is.
-    pub(super) fn of(asked: &LinkInterest<'_>, progress: AnswerProgress) -> Option<Self> {
-        let mut key_text = KeyexprBuf::new();
-        let key = match asked.key {
-            LinkKey::Every => LinkKey::Every,
-            LinkKey::Key(key) => {
-                key_text.push_str(key).ok()?;
-                LinkKey::Key(())
-            }
-            LinkKey::PastBound => LinkKey::PastBound,
-        };
-        Some(Self {
+    /// Keep `asked`, a linked peer's Interest whose answer stopped where `progress` says, in
+    /// `owed`, written where it is kept, as the key's buffer is the row's largest part: whether it
+    /// is kept, which one with a key longer than the session composes one, which no Interest's
+    /// resolved key is, is not, `owed` left empty.
+    pub(super) fn keep_link(
+        owed: &mut Option<Self>,
+        asked: &LinkInterest<'_>,
+        progress: AnswerProgress,
+    ) -> bool {
+        let kept = owed.insert(Self {
             id: asked.id,
             #[cfg(feature = "group")]
             keyexprs: false,
@@ -2498,27 +2502,36 @@ impl OwedAnswer {
             queryables: asked.queryables,
             tokens: asked.tokens,
             aggregate: asked.aggregate,
-            key,
-            key_text,
+            key: LinkKey::Every,
+            key_text: KeyexprBuf::new(),
             kept: asked.kept,
             progress,
             #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
             waits_place: false,
             #[cfg(feature = "group")]
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
-        })
-    }
-
-    /// The same answer, waiting for its face's send place where `waits`, its room otherwise.
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
-    pub(super) fn waiting_place(self, waits: bool) -> Self {
-        Self {
-            waits_place: waits,
-            ..self
+        });
+        match asked.key {
+            LinkKey::Every => {}
+            LinkKey::Key(key) => {
+                if kept.key_text.push_str(key).is_err() {
+                    *owed = None;
+                    return false;
+                }
+                kept.key = LinkKey::Key(());
+            }
+            LinkKey::PastBound => kept.key = LinkKey::PastBound,
         }
+        true
     }
 
-    /// Whether the answer waits for its face's send place ([`Self::waiting_place`]).
+    /// The answer, waiting for its face's send place where `waits`, its room otherwise.
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    pub(super) fn wait_place(&mut self, waits: bool) {
+        self.waits_place = waits;
+    }
+
+    /// Whether the answer waits for its face's send place ([`Self::wait_place`]).
     #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
     pub(super) fn waits_place(&self) -> bool {
         self.waits_place
@@ -3255,8 +3268,8 @@ mod tests {
 
     /// An owed answer keeps its Interest's key in the row's one place for it and gives each form
     /// of the key back as it was asked; a key longer than the build composes one is not kept.
-    /// Turned red by an arm of `asked` that reads the row's text for another form, or by `of`
-    /// keeping no text for a key.
+    /// Turned red by an arm of `asked` that reads the row's text for another form, by `keep_link`
+    /// keeping no text for a key, or by one that leaves a refused key's answer in `owed`.
     #[cfg(feature = "interest-answer")]
     #[test]
     fn an_owed_answer_gives_back_the_key_it_was_asked_under() {
@@ -3281,16 +3294,20 @@ mod tests {
             key,
             kept: None,
         };
-        for key in [LinkKey::Every, LinkKey::Key("demo/**"), LinkKey::PastBound] {
-            let owed = OwedAnswer::of(&asked(key), progress).expect("a key within the bound");
-            assert_eq!(owed.asked().key, key);
-            assert_eq!(owed.asked().id, 7);
+        // Each form written over the one before it, where an owed answer is kept.
+        let mut owed = None;
+        for key in [LinkKey::Key("demo/**"), LinkKey::Every, LinkKey::PastBound] {
+            assert!(OwedAnswer::keep_link(&mut owed, &asked(key), progress));
+            let kept = owed.as_ref().expect("a key within the bound");
+            assert_eq!(kept.asked().key, key);
+            assert_eq!(kept.asked().id, 7);
         }
         // Past the bound: kept exactly where the build's buffer holds it (the growable backing),
-        // and not kept where it refuses it (the fixed one).
+        // and not kept where it refuses it (the fixed one), which leaves nothing owed.
         let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
         let held = KeyexprBuf::new().push_str(&long).is_ok();
-        let owed = OwedAnswer::of(&asked(LinkKey::Key(&long)), progress);
+        let kept = OwedAnswer::keep_link(&mut owed, &asked(LinkKey::Key(&long)), progress);
+        assert_eq!(kept, held);
         assert_eq!(owed.is_some(), held);
         if let Some(owed) = owed {
             assert_eq!(owed.asked().key, LinkKey::Key(long.as_str()));

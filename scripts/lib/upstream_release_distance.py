@@ -281,7 +281,7 @@ PINNED: dict[str, tuple[str, int]] = {
 # are both one release), so `BUMP_GRADE` below became the round-opening
 # predicate and THIS one became the DRIFT REPORT that feeds it context.
 #
-# Measured before the change, on this file's own shipped functions: `judge`
+# Measured before the change, on this file's own committed functions: `judge`
 # returns `("MEASURED", 1)` for a pin one PATCH behind, one MINOR behind and one
 # MAJOR behind alike, and no value of this constant separates them — at 0 all
 # three open a round and at 1 or more none of them does.
@@ -351,7 +351,7 @@ def threshold_findings(
 #
 # `distance` is defined at the top of this file as "how many releases upstream
 # has published since the pinned one", so a PATCH and a MINOR are both one step.
-# Measured on the shipped code before this was written, and it is the whole
+# Measured on the committed code before this was written, and it is the whole
 # argument:
 #
 #     judge("1.10.0", ["1.10.1", ...])  ->  ("MEASURED", 1)

@@ -19,7 +19,7 @@
 //!    profile, it is left out and [`OriginalProfile::departure`] says which policy it departs on
 //!    and why;
 //! 3. the profiles the build itself declares: `[[profile]]` rows of a file kept outside this
-//!    tree, which a package that ships a library hands its build by naming the file in
+//!    tree, which a package that builds a library hands its build by naming the file in
 //!    [`PROFILES_FILE_VARIABLE`]. The build script reads the rows (`src/profile_rows.rs`) and
 //!    writes each as a profile here, with a constant check of each value it states: a policy or a
 //!    limit the build does not have, a value the build's domain leaves out, a policy only the

@@ -1917,7 +1917,7 @@ const ADVANCED_KEY: &CStr = c"noheap/advanced";
 
 /// An advanced publisher of the dialling session with its cache on, and an advanced subscriber of
 /// the listening session with its history on, both on `ADVANCED_KEY`: what a program of the
-/// release profile's advanced plane holds.
+/// host profile's advanced plane holds.
 #[cfg(feature = "advanced")]
 struct Advanced {
     publisher: wz_capi_pico::advanced::ze_owned_advanced_publisher_t,
@@ -5063,7 +5063,7 @@ unsafe extern "C" fn on_get_end(
 
 /// The open session pair a stage's rounds call through.
 ///
-/// The measured build is the release profile merged onto zenoh-pico's defconfig, which turns on
+/// The measured build is the host profile merged onto zenoh-pico's defconfig, which turns on
 /// `WZ_LIMITS_ZENOH_PICO`; that switch states only zenoh-pico's own bounds and leaves
 /// `HELD_SESSIONS` at the build's value, while an MCU image of the pico C ABI states two
 /// (`deploy/zephyr-capi-pico/prj.conf`), so a stage holds no more than one pair open. Each pair a

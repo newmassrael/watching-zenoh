@@ -1,0 +1,16 @@
+title = "the owed Interest answer worked where the face's records keep it"
+design = "docs/size/steps/answer-path.md"
+section = "4"
+status = "branch"
+branch = "st5-1222"
+change = "Ifb44c17830a14d27840cb060abd34d34d14f6d40"
+families = ["interest-replay", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "st5-1222"
+# answer_under_place held OwedAnswers 328 B twice (mem::take and its write-back) and OwedAnswer
+# 320 B in four slots (MT twin of d0e4b33d7e); the step writes the face's owed answer where it is
+# kept: 1,856 to 288 B. Not in nostd, which builds no Interest answer. Its symbols in the size
+# verdict's diff at 2ab4dcb265a, merged on main 92ada16f097: Dispatch +10 in pdef, api and ship; the
+# twin's take and write-back are not built in the four images.
+estimate = [-10, -10]
+deletes = ["the take and write-back of OwedAnswers", "OwedAnswer::of and its by-value went and waiting_place", "the Cell the stopped answer was moved through"]

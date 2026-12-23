@@ -11,7 +11,7 @@
  * section that is not loaded (INFO), at address 0, so a pointer in it relative to its own place
  * still names the code. The package moves it into the library's debug file as `.debug_frame`,
  * the frame descriptions a debugger and a profiler's call graph read there
- * (scripts/lib/unwind_debug_frame.py), and ships the library without it. The descriptions are
+ * (scripts/lib/unwind_debug_frame.py), and leaves the library without it. The descriptions are
  * in `.eh_frame` and not `.debug_frame` even for functions that never unwind: a module with one
  * function that keeps a personality routine writes those of all its functions there, and the
  * prebuilt `core` and `alloc` carry theirs there.

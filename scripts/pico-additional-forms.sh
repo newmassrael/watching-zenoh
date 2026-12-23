@@ -75,7 +75,7 @@ PY
 rm -f "$report"
 
 # The library is the C library's crate, `wz-capi-pico-lib`, each feature named through its
-# dependency on the ABI crate (`abi/`), built as it ships: without `std`, by the `capi-nostd`
+# dependency on the ABI crate (`abi/`), built as it is packaged: without `std`, by the `capi-nostd`
 # profile and its configuration, for the host's own target (crates/.cargo/capi-nostd.toml).
 host_triple="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
 [ -n "$host_triple" ] || fail "rustc named no host target"

@@ -118,7 +118,7 @@ wz's `ship` profile keeps unwinding so that a door can turn a panic into an erro
 (`crates/Cargo.toml`, the comment of `[profile.ship]` and `[profile.capi-small]`). Under S1 there is
 no unwinder to keep: the C libraries build with `capi-nostd` (`panic = "abort"`, `lto = "fat"`)
 and a panic is a defect the no-panic gate (decision Q5 of `docs/c-abi-engine-and-memory.md`) must
-find before it ships. A C callback that unwinds (a C++ exception thrown through a C function
+find before it lands. A C callback that unwinds (a C++ exception thrown through a C function
 pointer) is undefined in C itself and zenoh-pico does not catch it either; the `InCallback` mark
 of `hand_sample` stays (`crates/wz-capi-pico/src/pubsub.rs`, re-entry is a semantic of the ABI, not
 a panic matter) and the `catch` around the call becomes a plain call.
@@ -333,7 +333,7 @@ gate (measure, harness f5f8ce646, for the std form).
   client, `panic = "abort"` removed 18.2 percent of the text, and the same reading states that
   `panic = "abort"` alone keeps the symbolizer (`docs/c-abi-engine-and-memory.md`, section 5).
 - **Build `std` from source with an immediate-abort panic** (`-Zbuild-std`): a nightly toolchain for
-  every shipped library, against a stable pin, to keep a form that serves a C caller nothing.
+  every packaged library, against a stable pin, to keep a form that serves a C caller nothing.
 - **Count `std`'s text in the Rust API's budget**: it charges wz for a cost the program pays with or
   without it, and upstream zenoh would be charged the same, so the comparison says nothing about
   either.

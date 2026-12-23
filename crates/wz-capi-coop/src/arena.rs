@@ -3888,8 +3888,9 @@ fn handshake_of(config: &CoopConfig) -> usize {
 
 /// The bytes of blocks of the key arena every keyed row of a session of `limits` keeps its key in
 /// (`KEY_ARENA_BYTES`). The plan's walk judges the limit where it lays the plan out
-/// (`key_bytes_limit`); the tests read the answer alone.
-#[cfg(test)]
+/// (`key_bytes_limit`); a report of a session whose tables take their memory on use reads the
+/// answer alone (`crate::held_memory`), as the tests do.
+#[cfg(any(test, all(wz_on_use, feature = "memory-rows")))]
 pub(crate) const fn key_bytes(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
     let (limit, value, ceiling) = key_bytes_limit(limits);
     lent_under(limit, value, ceiling)

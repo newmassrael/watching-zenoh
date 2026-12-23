@@ -105,7 +105,7 @@ mod tests {
 
     /// The per-role autoconnect default is zenoh's (`commons/zenoh-config/src/defaults.rs` @
     /// `pub mod gossip {`, its `autoconnect`): a peer and a client dial every role gossip names,
-    /// a router nobody, and it is the one the open plan's gossip policy ships. Turned red by a
+    /// a router nobody, and it is the one the open plan's gossip policy carries. Turned red by a
     /// role arm of `default_autoconnect_matcher` that answers another matcher, as a router given
     /// `router|peer` would dial every peer it hears of.
     #[test]

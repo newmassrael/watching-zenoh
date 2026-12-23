@@ -4464,7 +4464,7 @@ mod tests {
     }
 
     /// The refusal of a locator past the bound names the build's limit to raise by the limit's
-    /// own name: it is text of the shipped library, which holds no name of the core. Turned red
+    /// own name: it is text of the packaged library, which holds no name of the core. Turned red
     /// by a text that names the core's configuration symbol for the limit.
     #[cfg(feature = "alloc")]
     #[test]

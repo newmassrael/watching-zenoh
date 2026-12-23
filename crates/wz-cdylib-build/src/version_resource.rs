@@ -21,7 +21,7 @@ pub struct LibraryVersion<'a> {
     pub major: u32,
     /// The contract revision within the major.
     pub revision: u32,
-    /// The product version the package that ships the library names and versions its DLL by:
+    /// The product version the package that carries the library names and versions its DLL by:
     /// `None` names and versions it by the ABI ([`LibraryVersion::version`]).
     pub product: Option<ProductVersion>,
     /// The copyright line the library's maker gives it, stated as the resource's `LegalCopyright`:
@@ -41,7 +41,7 @@ impl LibraryVersion<'_> {
         })
     }
 
-    /// The file name the library ships under ([`dll_file_name`] of [`LibraryVersion::version`]).
+    /// The file name the library takes ([`dll_file_name`] of [`LibraryVersion::version`]).
     pub fn file_name(&self) -> String {
         dll_file_name(self.library, &self.version())
     }
@@ -131,7 +131,7 @@ const CODE_PAGE: u16 = 0x04B0;
 
 /// The `VS_VERSIONINFO` tree of a library: the fixed part (a DLL, of 32-bit Windows or later, its
 /// file and product version [`LibraryVersion::version`]) and the strings a reader of the file
-/// shows, the file name it ships under and that name without `.dll` as its internal name, the ABI
+/// shows, the file name it takes and that name without `.dll` as its internal name, the ABI
 /// major and revision in its description, and its `LegalCopyright` only where the library's maker
 /// gives one.
 pub fn version_info(version: &LibraryVersion<'_>) -> Vec<u8> {
@@ -476,7 +476,7 @@ mod tests {
     }
 
     /// A library named by its product version states that version as its file and product
-    /// version, in the fixed part and the strings, and the file it ships under, while its
+    /// version, in the fixed part and the strings, and the file it is packaged under, while its
     /// description keeps the ABI major and revision it is of. Turned red by a resource that states
     /// the ABI's version or name for a library the package names by its product's, or one whose
     /// description loses the ABI.

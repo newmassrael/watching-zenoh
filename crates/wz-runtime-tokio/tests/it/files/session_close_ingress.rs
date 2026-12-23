@@ -123,7 +123,7 @@ fn monitor(policy: &dyn Policy) -> Monitor<'_> {
 }
 
 /// The admin keyexpr this witness maps to the close verb. WHICH key is the
-/// TEST's choice — a deployment picks its own, which is why wz ships no default
+/// TEST's choice — a deployment picks its own, which is why wz carries no default
 /// row — but its SHAPE is not: R2718 made
 /// `@/<zid>/<whatami>/session/<verb>/<peer-zid>` a parsed grammar, and the
 /// injector refuses a key that is not one.

@@ -3134,7 +3134,7 @@ mod tests {
     }
 
     /// A document that states `sn-resolution` = `bits-64` is refused where the build leaves
-    /// that width out of its domain, as the release profile does and as zenoh refuses a
+    /// that width out of its domain, as the package form does and as zenoh refuses a
     /// resolution above 32 bits in its configuration
     /// (`commons/zenoh-config/src/lib.rs` @ `fn sequence_number_resolution_validator(b: &Bits) -> bool {`),
     /// and taken where the domain holds it.

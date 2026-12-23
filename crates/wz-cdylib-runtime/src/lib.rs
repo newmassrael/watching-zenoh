@@ -37,7 +37,7 @@
 //! was raised, and the build that formats a report its message too, to standard error first, and
 //! on Windows to a debugger, from a buffer on the stack. A release build writes nothing and reads
 //! nothing of the panic, so no place or message of any panic is linked into its image: a person
-//! reading the shipped library learns from it neither the sources nor the toolchain it was built
+//! reading the packaged library learns from it neither the sources nor the toolchain it was built
 //! from, and a crash is located by the symbols kept apart from it. The personality routine the
 //! toolchain's prebuilt `core` names on a POSIX host is answered here too, and it aborts.
 //!
@@ -367,7 +367,7 @@ pub(crate) struct PanicReport {
 
 #[cfg(any(test, debug_assertions, feature = "panic-report-formatted"))]
 impl PanicReport {
-    /// The report of a panic raised at `place`: the place alone, a debug build's. The shipped library is held to no
+    /// The report of a panic raised at `place`: the place alone, a debug build's. The library is held to no
     /// panic reachable from its input, so a report only locates a defect, which the place does.
     /// No message is read, not even a literal one: a handler that reads none leaves the arguments of
     /// every panic of the image unread, so the code that would format them is not linked.

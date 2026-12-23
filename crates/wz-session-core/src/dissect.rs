@@ -181,14 +181,14 @@ impl FieldValue {
     ///
     /// R2182 (open-debt item 555). Literals in an exhaustive match, which is
     /// `RefusedUnder::name`'s shape one crate over and for the reason that one
-    /// gives: a variant added with someone else's word compiles, ships, and
+    /// gives: a variant added with someone else's word compiles, lands, and
     /// silently shares it.
     ///
     /// THE EMITTER CALLS THIS, so the word on the wire and the word in the
     /// walk below are one thing rather than two that agree. Before this round
     /// they were two: the arms of `push_json` spelled the words and the only
     /// walk that collected them lived inside `mod tests`, where no consumer
-    /// surface could reach it — so `fields[].kind` shipped as a closed set
+    /// surface could reach it — so `fields[].kind` went out as a closed set
     /// nothing declared, and the consuming surface that switches on it was
     /// missing `opaque` outright.
     pub fn kind_word(&self) -> &'static str {

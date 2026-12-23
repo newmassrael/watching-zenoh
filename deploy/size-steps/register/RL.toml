@@ -1,4 +1,4 @@
-title = "the shipped C library with no pointer in its constants: values, offsets and matches"
+title = "the packaged C library with no pointer in its constants: values, offsets and matches"
 design = "docs/size/steps/reloc-free.md"
 section = "2"
 status = "folded"

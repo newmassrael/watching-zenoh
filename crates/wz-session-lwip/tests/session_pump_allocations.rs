@@ -29,7 +29,7 @@
 //! image declares, the task in a cell of the runtime's task table, the deadline in
 //! its timer table) every window must cost the heap NOTHING, and a full table is a
 //! COUNTED refusal that costs it nothing either. Without it (the profile every
-//! shipped image and the AP run today) the windows that make or host something
+//! packaged image and the AP run today) the windows that make or host something
 //! must cost it something (the runtime, the spawn of each pump, a sleeping task;
 //! a pump of this file's lend-only build stages nothing on the heap and is only
 //! printed there): that half is the instrument's own control, since a

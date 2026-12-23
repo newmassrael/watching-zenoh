@@ -14,7 +14,7 @@ crate: a Rust symbol by the first crate its path names, an exported C function o
 ABI crate, the C the library links (Mbed TLS and the TLS channel's C side) as one, the compiler's
 helpers apart. The ELF is one that
 keeps its symbol table: the debug file `wz_package.py` writes beside the library it built
-(`libwz_capi_pico.so.debug`), the shipped library having none. It prints the table and, with
+(`libwz_capi_pico.so.debug`), the packaged library having none. It prints the table and, with
 `--json`, writes it for `compare`, which prints what moved by crate.
 
 `plan` names COUNT commits of the first-parent chain from BASE (excluded) to TIP, evenly spaced and
@@ -29,7 +29,7 @@ toolchain held by the channel written into that worktree's `rust-toolchain.toml`
         --profile host-peer-ext-admin --out DIR
 
 That is the library of the profile a host program links for wz's doors and zenoh-pico's admin
-space, in the release form of the platform. Its text is the measure here, not a verdict: the
+space, in the package form of the platform. Its text is the measure here, not a verdict: the
 verdict of a landing is scripts/size-verdict.sh, by sections.
 """
 from __future__ import annotations
