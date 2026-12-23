@@ -145,17 +145,18 @@ struct Reading {
     stream: TcpStream,
     clock: Arc<dyn Clock>,
     tapping: Option<Tapping>,
+    /// When the last read returned. An arrival is timed by the read that completed it, so the
+    /// run's instant of a message and the tap's of its last piece are one reading of the clock.
+    last_read: Duration,
 }
 
 impl Read for Reading {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.stream.read(buf)?;
+        let read = self.stream.read(buf);
+        self.last_read = self.clock.elapsed();
+        let read = read?;
         if let Some(tapping) = &self.tapping {
-            tapping.hand(
-                Direction::FromImplementation,
-                self.clock.elapsed(),
-                &buf[..read],
-            );
+            tapping.hand(Direction::FromImplementation, self.last_read, &buf[..read]);
         }
         Ok(read)
     }
@@ -190,6 +191,7 @@ impl StreamLink {
             stream: stream.try_clone()?,
             clock: Arc::clone(&clock),
             tapping: tapping.clone(),
+            last_read: Duration::ZERO,
         };
         let reader = thread::spawn(move || read_messages(reading, framing, key, &events));
         Ok(StreamLink {
@@ -272,7 +274,7 @@ fn read_messages(mut reading: Reading, framing: Framing, key: usize, events: &Se
             Ok(Framed::Message(octets)) => {
                 let arrival = Arrival {
                     key,
-                    at: reading.clock.elapsed(),
+                    at: reading.last_read,
                     event: LinkEvent::Message { octets },
                 };
                 if events.send(arrival).is_err() {
@@ -289,7 +291,7 @@ fn read_messages(mut reading: Reading, framing: Framing, key: usize, events: &Se
     };
     let _ = events.send(Arrival {
         key,
-        at: reading.clock.elapsed(),
+        at: reading.last_read,
         event: last,
     });
 }
@@ -483,6 +485,72 @@ mod tests {
             .flat_map(|(_, _, octets)| octets.iter().copied())
             .collect();
         assert_eq!(from, answer);
+    }
+
+    /// A clock that moves one microsecond each time it is read, so that two readings never agree.
+    #[derive(Default)]
+    struct Ticking(std::sync::atomic::AtomicU64);
+
+    impl Clock for Ticking {
+        fn elapsed(&self) -> Duration {
+            let micros = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Duration::from_micros(micros + 1)
+        }
+    }
+
+    #[test]
+    fn an_arrival_is_timed_by_the_given_clock_at_the_tap_reading_of_its_last_piece() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let lower = TcpStream::connect(listener.local_addr().expect("the listener's address"))
+            .expect("dial loopback");
+        let (mut peer, _) = listener.accept().expect("accept");
+        peer.set_read_timeout(Some(WAIT)).expect("read timeout");
+        let timed = Arc::new(TimedKept::default());
+        let tap = LinkTap {
+            tap: Arc::clone(&timed) as Arc<dyn Tap>,
+            port: "link".to_string(),
+            interface: None,
+        };
+        let (events, arrivals) = mpsc::channel();
+        let clock: Arc<dyn Clock> = Arc::new(Ticking::default());
+        let mut link =
+            StreamLink::over(lower, Framing::Batch, clock, 3, events, Some(tap)).expect("link");
+
+        let message = batch(&[1, 2, 3]);
+        peer.write_all(&message[..2]).expect("the length");
+        peer.write_all(&message[2..]).expect("the body");
+        let arrival = arrivals.recv_timeout(WAIT).expect("an arrival");
+        assert_eq!(arrival.event, LinkEvent::Message { octets: message });
+        link.write(&batch(&[9]), None).expect("a write");
+
+        let told = timed.0.lock().unwrap().clone();
+        let last_read = told
+            .iter()
+            .filter(|(direction, _)| *direction == Direction::FromImplementation)
+            .map(|(_, at)| *at)
+            .last()
+            .expect("a read was told");
+        assert_eq!(arrival.at, last_read, "{told:?}");
+        let written: Vec<Duration> = told
+            .iter()
+            .filter(|(direction, _)| *direction == Direction::ToImplementation)
+            .map(|(_, at)| *at)
+            .collect();
+        assert_eq!(written.len(), 1, "{told:?}");
+        assert!(
+            written[0] > arrival.at,
+            "the write reads the clock again: {told:?}"
+        );
+    }
+
+    /// A tap that keeps the direction and the instant of each thing it is told.
+    #[derive(Default)]
+    struct TimedKept(Mutex<Vec<(Direction, Duration)>>);
+
+    impl Tap for TimedKept {
+        fn octets(&self, _link: &TappedLink, direction: Direction, at: Duration, _octets: &[u8]) {
+            self.0.lock().unwrap().push((direction, at));
+        }
     }
 
     #[test]

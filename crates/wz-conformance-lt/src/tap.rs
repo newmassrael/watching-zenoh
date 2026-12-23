@@ -41,7 +41,10 @@ pub struct TappedLink {
 /// It is called on the thread that read or wrote the octets, so a tap that blocks holds that link
 /// for as long.
 pub trait Tap: Send + Sync {
-    /// `octets`, never empty, crossed `link` `direction`, `at` after the run's logical 0.
+    /// `octets`, never empty, crossed `link` `direction`, `at` after the run's logical 0 on
+    /// the clock the adapter was made on: read just before a write and just after a read. A
+    /// message the run receives is timed by the same reading as the read of its last piece, so
+    /// the run's instant of it and the tap's are one.
     fn octets(&self, link: &TappedLink, direction: Direction, at: Duration, octets: &[u8]);
 }
 
