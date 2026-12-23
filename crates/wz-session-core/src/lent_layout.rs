@@ -137,8 +137,8 @@ impl<'w> Layout<'w> {
 
     /// The next `len` bytes of the window, for a writer that knows what its message takes and lays
     /// it in one run. `None` where the window holds fewer, which is left as it was, and where there
-    /// is no window: the writer hands its bytes store by store there, after it asked for the whole
-    /// ([`Self::hold`]).
+    /// is no window: the writer asks there whether its message is to be laid at all
+    /// ([`Self::passes`]).
     #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
     #[inline(always)]
     pub(crate) fn run(&mut self, len: usize) -> Option<&'w mut [u8]> {
@@ -150,19 +150,24 @@ impl<'w> Layout<'w> {
         Some(run)
     }
 
-    /// Whether the window holds `len` bytes more. One that does not takes no store after it, so a
-    /// message asked for whole before its first store leaves nothing of itself in a window too
-    /// short for it.
+    /// Whether a message of `len` bytes is answered with nothing laid: a count counts it, and a
+    /// window too short for it counts it past its end and takes no store after it, as it does once
+    /// the message's first store that does not fit is made. `false`, with nothing changed, where
+    /// the message is to be laid: the window holds it, or a sink takes its stores.
+    ///
+    /// A sender asks a batch it is filling for the room of each message, and a batch that is full
+    /// refuses one for every batch it sends, so the refusal is part of a stream of long messages.
     #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
     #[inline(always)]
-    pub(crate) fn hold(&mut self, len: usize) -> bool {
+    pub(crate) fn passes(&mut self, len: usize) -> bool {
         let room = self.rest.len();
-        if len <= room {
-            return true;
+        if len <= room || self.sink.is_some() {
+            return false;
         }
         self.whole = self.whole.saturating_sub(room);
         self.rest = Default::default();
-        false
+        self.beyond = self.beyond.saturating_add(len);
+        true
     }
 
     /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder where it
@@ -487,9 +492,10 @@ mod tests {
     }
 
     /// A run is the window's next bytes, and what follows goes after it. One the window has no room
-    /// for is refused with the window as it was, a hold of as much closes the window to every store
-    /// after it, and a layout of no window gives no run. Turned red by a run that hands the part that
-    /// fits, or by a hold that leaves the window open to a shorter store.
+    /// for is refused with the window as it was, a message passed as too long for it closes the
+    /// window to every store after it, and a layout of no window gives no run: a count counts the
+    /// message, and a sink is to be written it. Turned red by a run that hands the part that fits, by
+    /// a passed message that leaves the window open to a shorter store, or by one a sink never sees.
     #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
     #[test]
     fn a_run_is_the_windows_next_bytes_or_none_of_them() {
@@ -507,8 +513,9 @@ mod tests {
         let mut out = Layout::window(&mut small);
         assert!(out.run(3).is_none());
         assert_eq!(out.left(), Some(2), "a refused run takes nothing");
-        assert!(out.hold(2));
-        assert!(!out.hold(3));
+        assert!(!out.passes(2), "a message the window holds is laid");
+        assert_eq!(out.left(), Some(2));
+        assert!(out.passes(3));
         out.byte(0x11);
         assert_eq!(out.stored(), Err(CodecError::BufferOverflow));
         assert_eq!(small, [0; 2], "nothing after the refusal");
@@ -516,7 +523,21 @@ mod tests {
         let mut count = Layout::count();
         assert!(count.run(1).is_none());
         count.byte(0x11);
-        assert_eq!(count.counted(), 1);
+        assert!(count.passes(300));
+        assert_eq!(count.counted(), 301);
+
+        let mut stores = 0usize;
+        let mut on = |_: &[u8]| {
+            stores += 1;
+            Ok(())
+        };
+        let mut turn = Layout::in_turn(crate::tx_buf::InTurn::new(&mut on));
+        assert!(turn.run(1).is_none());
+        assert!(!turn.passes(1), "a sink is written the message");
+        assert_eq!(turn.counted(), 0);
+        turn.byte(0x11);
+        turn.finish().expect("the sink takes it");
+        assert_eq!(stores, 1);
     }
 
     /// A VLE is laid out as the codec runtime writes one, at each width it changes at and at the

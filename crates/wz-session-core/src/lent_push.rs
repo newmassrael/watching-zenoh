@@ -628,6 +628,8 @@ std::thread_local! {
     /// How many times [`write_plain_put`] ran on this thread: what a test of how often a Put is
     /// written counts, here and in `session_actions`'s lent frame tests.
     pub(crate) static WRITER_RUNS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// How many Puts a [`PutHead`] laid in one run on this thread.
+    pub(crate) static HEAD_RUNS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// The bytes of a plain Put on a key a declaration names whole, up to the payload's length: what
@@ -767,6 +769,8 @@ impl PutHead {
         let Some(run) = out.run(size) else {
             return false;
         };
+        #[cfg(test)]
+        HEAD_RUNS.with(|runs| runs.set(runs.get().saturating_add(1)));
         let word = u64::from_le_bytes(self.bytes)
             | (length as u64).wrapping_shl(u32::from(self.len).wrapping_mul(8));
         if let Some(front) = run.first_chunk_mut() {
@@ -780,16 +784,19 @@ impl PutHead {
         true
     }
 
-    /// [`Self::write`] by the direct writer, the room of the whole Put asked for first: for what
-    /// [`Self::write_run`] lays not, a payload of pieces and a layout that counts its stores or
-    /// hands them to its sink among them.
+    /// [`Self::write`] of what [`Self::write_run`] lays not. A layout that would keep nothing of the
+    /// Put, a count or a window too short for it, is told its length alone ([`Layout::passes`]);
+    /// any other, a payload of pieces among them, is laid by the direct writer, which is also who
+    /// refuses a payload past the protocol's `u32` length.
     #[inline(never)]
     fn write_apart(
         &self,
         out: &mut Layout<'_>,
         value: &crate::byte_run::RunRef<'_>,
     ) -> Result<(), CodecError> {
-        out.hold(self.len_with(value));
+        if u32::try_from(value.len()).is_ok() && out.passes(self.len_with(value)) {
+            return Ok(());
+        }
         write_plain_put(out, self.id, None, value, self.qos)
     }
 }
@@ -928,6 +935,41 @@ mod tests {
             }
         }
         assert_eq!(compared, 5 * 4 * 134 * 2);
+    }
+
+    /// A layout that would keep nothing of a Put is told its length and the direct writer does not
+    /// run: a window one byte short, which is refused with nothing laid, and a count, for a flat
+    /// payload and one of pieces. A sink is written the Put. Turned red by a refusal that lays the
+    /// Put out to count it, whose answer is the same and which every full batch pays.
+    #[test]
+    fn a_put_no_layout_keeps_is_not_laid_out() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        let bytes = [0x5au8; 1024];
+        let head = PutHead::new(1, crate::sample::QosLevel::DEFAULT).expect("a declared key");
+        let (first, second) = bytes.split_at(8);
+        let pieces = Pieces(core::slice::from_ref(&second));
+        let rest = Rest::walked(&pieces);
+        let split = RunRef::along(first, &rest).expect("a put's run lends its rest");
+        let ran = || (WRITER_RUNS.with(|n| n.get()), HEAD_RUNS.with(|n| n.get()));
+        for value in [&RunRef::of(&bytes), &RunRef::of(&bytes[..1]), &split] {
+            let len = head.len_with(value);
+            let before = ran();
+            let mut short = alloc::vec![0u8; len - 1];
+            assert_eq!(
+                crate::tx_buf::over_slice(&mut short, |out| head.write(out, value)),
+                Err(CodecError::BufferOverflow)
+            );
+            assert!(short.iter().all(|byte| *byte == 0), "nothing laid");
+            let mut count = Layout::count();
+            assert_eq!(head.write(&mut count, value), Ok(()));
+            assert_eq!(count.counted(), len);
+            assert_eq!(ran(), before, "neither writer ran");
+            let mut in_turn = alloc::vec::Vec::new();
+            crate::tx_buf::over_vec(&mut in_turn, |out| head.write(out, value))
+                .expect("a Vec grows");
+            assert_eq!(in_turn.len(), len);
+            assert_eq!(ran(), (before.0 + 1, before.1), "a sink is written the Put");
+        }
     }
 
     /// The one run reaches from a put as long as its word to a front that fills it: a byte shorter,
