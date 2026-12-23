@@ -75,9 +75,8 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// message), a statement the engine does not carry out (a set of links) wz's
 /// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
 /// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
-/// than the link's queue), and a publication to an engine built without the Push, and any other
-/// refusal the generic error. A blocking publication its
-/// link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
+/// than the link's queue), and a publication to an engine built without the Push. A blocking
+/// publication its link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
 /// pico's failed send too, the code pico's stream write answers when the stream did not take the
 /// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
 /// so is one a callback made that its link had no room for, which the reader may not wait for.
@@ -88,6 +87,10 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// that was gone or failed the write, is pico's failed send as well, the code pico's put answers
 /// where its link failed the send of its batch
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
+/// So is every other refusal, a publication its links' codec cannot encode among them: pico's write
+/// tells any failure of its send, its encoding's too, so
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`).
 #[inline]
 pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
@@ -101,10 +104,6 @@ pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
 #[inline(never)]
 fn refused_code(refused: FanoutError) -> ZResult {
     match refused {
-        FanoutError::HeldConduit
-        | FanoutError::Expired
-        | FanoutError::NoRoom
-        | FanoutError::LinkLost => Z_ERR_TRANSPORT_TX_FAILED,
         // A write to a set of nodes one of which nothing reached is sent to none, which its report
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
@@ -116,7 +115,7 @@ fn refused_code(refused: FanoutError) -> ZResult {
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
-        _ => Z_ERR_GENERIC,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -149,11 +148,12 @@ pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
 #[cfg(test)]
 mod publish_code_tests {
     use super::publish_code;
-    use crate::result::{Z_ERR_GENERIC, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
+    use crate::result::{Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
     use wz_capi_port::FanoutError;
 
     /// A publication dropped behind a held conduit answers pico's code for a failed send; one the
-    /// engine sent answers `Z_OK` whatever reached it, and any other refusal the generic error.
+    /// engine sent answers `Z_OK` whatever reached it, and a statement or a publication the engine does
+    /// not carry out wz's own code.
     #[test]
     fn a_drop_behind_a_held_conduit_answers_picos_failed_send() {
         assert_eq!(
@@ -162,10 +162,6 @@ mod publish_code_tests {
         );
         assert_eq!(publish_code(Ok(0)), Z_OK);
         assert_eq!(publish_code(Ok(2)), Z_OK);
-        assert_eq!(
-            publish_code(Err(FanoutError::ExceedsCapacity)),
-            Z_ERR_GENERIC
-        );
         assert_eq!(
             publish_code(Err(FanoutError::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links
@@ -182,6 +178,20 @@ mod publish_code_tests {
             publish_code(Err(FanoutError::NoPush)),
             crate::result::ZEXT_ERR_UNSUPPORTED,
             "an engine built without the Push does not carry out a publication"
+        );
+    }
+
+    /// A publication its links' codec cannot encode, a field past the protocol's bound or a
+    /// timestamp whose id names no clock, answers pico's code for a failed send: zenoh-pico's
+    /// write tells any failure of its send, its encoding among them, so
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`). Turned red by
+    /// an encoding failure left to the generic error.
+    #[test]
+    fn a_publication_its_codec_cannot_encode_answers_picos_failed_send() {
+        assert_eq!(
+            publish_code(Err(FanoutError::ExceedsCapacity)),
+            Z_ERR_TRANSPORT_TX_FAILED
         );
     }
 
