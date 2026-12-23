@@ -1,0 +1,19 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+The door records of the C ABI and the row shapes of its pools hold no address: a door says its entity's kind by an enum and its facts by value, and a pool's drop is handed beside its shape. By the reading of the shared library they were 624 bytes of constants the loader writes at every load. This is a step of the replacement RL, RL-5; the replacement is judged when it is finished.
+'''
+changes = '''
+- wz-capi-pico: a door's row holds its kind's facts, and ListenerKind, FilterKind and WrittenKind name what the kind does, called by a match
+- wz-session-core: a pool's drop is RowKind::DROP, handed to the three operations that drop rows, and a row shape is plain values
+- deleted: the types OrderOf and FilterOf, the function fields of AskOf, the reference in Declare::Entity, the function in Declare::Written, RowShape's drop and drop_item
+- row RL-5 and docs/size/steps/reloc-free.md 3.5
+'''
+verification = '''
+- wz-capi-pico with the packaged library's features: 110 named tests passed; wz-session-core with all features: 85 named tests passed
+- clippy with warnings denied, every target, exit 0 for wz-session-core in its default form and with all features, and for wz-capi-pico in its default form and with the packaged library's features
+- static gates: exit 0
+- the shared library's data at 2d92d52f247, before the merge of RL-10: 7,440 bytes, from 8,176 at the step before and 8,688 on main; the four images' sizes are not measured at this tip
+'''
+carry = '''
+Four statically linked programs grew by 1,992 to 2,056 bytes against the step before: read as the match over every kind, which keeps the bodies of kinds a program does not use; the next step hands a door its kind's functions as arguments. The tables left are the rows RL-8c, RL-9c and RL-3 of the replacement.
+'''
