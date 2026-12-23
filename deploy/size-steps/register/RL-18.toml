@@ -9,7 +9,7 @@ cases = ["*"]
 owner = "rl8-3-1223"
 # Read at 3829e14bbf6 by functions, a message: take_input's closure 198 to 231 instructions and
 # reads_stop_for_room called twice for once. seat_wait and pump, 74 more, are IDLE-1's. No byte is
-# claimed. Not measured yet.
+# claimed. Not measured yet, the four images neither.
 estimate = [0, 0]
 deletes = ["the question whether the read goes on, asked after a unit with none behind it"]
 after = ["RL-17"]
