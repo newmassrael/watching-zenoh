@@ -8464,8 +8464,10 @@ impl ZenohNodeConfig {
         source: &str,
         reading: ConfigReading,
     ) -> Result<ZenohConfigIngest, ConfigIngestError> {
-        let mut doc = wz_session_core::json5::parse(source).map_err(ConfigIngestError::Syntax)?;
-        let Json5Value::Object(members) = &mut doc else {
+        let mut doc = crate::secret_text::WipedDocument(
+            wz_session_core::json5::parse(source).map_err(ConfigIngestError::Syntax)?,
+        );
+        let Json5Value::Object(members) = &mut doc.0 else {
             return Err(ConfigIngestError::NotAnObject);
         };
         // wz's own member is no key of zenoh's: it is taken out before the boundary below, which

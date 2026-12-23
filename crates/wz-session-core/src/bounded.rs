@@ -1872,6 +1872,13 @@ pub fn heap_text_copy(s: &str) -> Option<String> {
     Some(copy)
 }
 
+/// Overwrite `text`, and all the room it was given, and leave it empty: a secret's last holder's
+/// act on it, before its memory is given back.
+#[cfg(feature = "alloc")]
+pub fn wipe_text(text: &mut String) {
+    zeroize::Zeroize::zeroize(text);
+}
+
 /// Append `value` to `rows` on the heap, or hand it back when the heap has no room for one more
 /// row. The room is asked with `try_reserve` and the row written into it, so the append has no
 /// path that ends the program, where `Vec::push` growing would; every heap sequence of the crate

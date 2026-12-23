@@ -372,6 +372,17 @@ pub enum PemSource {
     File(String),
 }
 
+/// The text of a material is overwritten before its memory is given back: a source does not say
+/// whether it is a private key's.
+impl Drop for PemSource {
+    fn drop(&mut self) {
+        match self {
+            Self::Raw(text) | Self::Base64(text) => crate::bounded::wipe_text(text),
+            Self::File(_) => {}
+        }
+    }
+}
+
 /// The text of a material is shown by its length: a source does not say whether it is a
 /// certificate's or a private key's.
 impl core::fmt::Debug for PemSource {

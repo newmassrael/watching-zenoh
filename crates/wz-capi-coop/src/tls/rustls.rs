@@ -4,9 +4,9 @@
 //! The `tls/` link's channel on a host by `wz-tls-rustls`: rustls on upstream zenoh's provider,
 //! verifying a peer's chain as zenoh's TLS link does.
 //!
-//! rustls keeps no process-wide state, so nothing starts; an identity or a set of roots is made
-//! once for each distinct PEM and lent for the program, as the Mbed TLS channel's are, so a
-//! program that opens the same session a thousand times makes one of each. The dates are read on
+//! rustls keeps no process-wide state, so nothing starts; an identity is made once for the
+//! sessions open with it and a set of roots once for each distinct PEM and lent for the program,
+//! as the Mbed TLS channel's are. The dates are read on
 //! the host's wall clock at each handshake, so a certificate that lapsed while the program ran is
 //! refused at its next handshake.
 
@@ -14,10 +14,13 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use wz_platform::os::Mutex;
+use wz_platform::secret_bytes::SecretBytes;
 use wz_tls_rustls::{
-    Identity, MaterialError, Roots, RustlsError, RustlsPolicy, RustlsTrust, WALL_CLOCK,
+    Identity, MaterialError, Roots, RustlsError, RustlsPolicy, RustlsTrust, SharedIdentity,
+    WALL_CLOCK,
 };
 
+use super::shared::OpenMaterial;
 use super::{HostChannel, HostTlsError};
 
 /// The channel of rustls.
@@ -26,7 +29,7 @@ pub struct RustlsTls;
 impl HostChannel for RustlsTls {
     type Error = RustlsError;
     type Material = MaterialError;
-    type Identity = Identity;
+    type Identity = SharedIdentity;
     type Roots = Roots;
     type Policy = RustlsPolicy;
 
@@ -34,22 +37,15 @@ impl HostChannel for RustlsTls {
         Ok(())
     }
 
-    /// The identity made from `chain` and `key`, made once for each distinct pair.
     fn identity(
         chain: &[u8],
-        key: &[u8],
-    ) -> Result<&'static Identity, HostTlsError<RustlsError, MaterialError>> {
-        type Entry = (Vec<u8>, Vec<u8>, &'static Identity);
-        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
-        let mut made = MADE.lock();
-        if let Some((_, _, kept)) = made.iter().find(|(c, k, _)| c == chain && k == key) {
-            return Ok(kept);
-        }
-        let kept: &'static Identity = Box::leak(Box::new(
-            Identity::from_pem(chain, key).map_err(HostTlsError::Material)?,
-        ));
-        made.push((chain.to_vec(), key.to_vec(), kept));
-        Ok(kept)
+        key: &SecretBytes,
+    ) -> Result<SharedIdentity, HostTlsError<RustlsError, MaterialError>> {
+        static OPEN: OpenMaterial<Identity> = OpenMaterial::new();
+        let made = OPEN.of(chain, key, || {
+            Identity::from_pem(chain, key).map_err(HostTlsError::Material)
+        })?;
+        Ok(made)
     }
 
     /// The public authorities and the roots `roots` (PEM) names, made once for each distinct
@@ -102,7 +98,7 @@ impl HostChannel for RustlsTls {
     }
 
     fn chain(
-        identity: Option<&'static Identity>,
+        identity: Option<SharedIdentity>,
         roots: Option<&'static Roots>,
         mutual: bool,
         verify_name: bool,

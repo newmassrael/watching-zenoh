@@ -43,6 +43,7 @@ use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{
     EngineBuild, EngineCarries, OpenPlan, SessionReach, StatedEndpoints,
 };
+use wz_open_plan::secret_text::SecretText;
 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
 use wz_open_plan::session_defaults::ShmPromotion;
 use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
@@ -386,11 +387,10 @@ impl CoopSession {
         };
         let document = open_document::document_of(&expanded, role, &zid)?;
         open_document::refuse_repeated_ids(&document)?;
+        let text = SecretText::of(&document);
         let mut plan =
-            OpenPlan::resolve_under::<ZenohCoop>(role, stated, Some(&document.to_string()), |_| {
-                snapshot
-            })
-            .map_err(open_document::refusal_error)?;
+            OpenPlan::resolve_under::<ZenohCoop>(role, stated, Some(text.expose()), |_| snapshot)
+                .map_err(open_document::refusal_error)?;
         // Refused after the document is read, so a router's document that no engine opens is
         // refused in upstream's words first, as upstream's runtime refuses it before it runs any
         // role.
@@ -1369,7 +1369,7 @@ pub(super) fn start_scout(
         open_document::role_of(WhatAmI::Peer),
         &expanded.id(),
     )?;
-    let node = ZenohNodeConfig::from_json5(&document.to_string())
+    let node = ZenohNodeConfig::from_json5(SecretText::of(&document).expose())
         .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
         .config;
     let asked = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
