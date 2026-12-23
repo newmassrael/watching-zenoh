@@ -301,7 +301,7 @@ fn an_open_of_a_silent_port_sleeps_for_the_time_the_session_gives_it() {
     let Err(OpenError::Unreachable(refusal)) = came else {
         panic!("the open came to {came:?}");
     };
-    assert_eq!(refusal.why, Refusal::Link(LinkOpenError::Refused));
+    assert_eq!(refusal.why, Refusal::NoAnswerInTime);
     assert!(
         took >= Duration::from_millis(OPEN_MS) && took < Duration::from_millis(OPEN_MS) + AT_ONCE,
         "{took:?}"

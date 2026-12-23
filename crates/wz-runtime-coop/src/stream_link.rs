@@ -91,9 +91,9 @@ use crate::erased_socket::{
     StreamSide,
 };
 use crate::link_storage::{RxRegion, TxRegion};
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::session_drive::WaitOn;
 use crate::session_drive::{CloseClock, CloseTurn, LinkProto, OnUnit, PostedRead};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::session_drive::{LinkWait, WaitOn};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::DatagramSocket;
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
@@ -452,6 +452,35 @@ pub trait StreamSocket: Sized {
         Ok(true)
     }
 
+    /// What a dial answers for `why`, the failure [`Self::connected`] answered. The provided form is
+    /// the other end not taking the link, as a refused connection is; a secure channel tells a
+    /// memory with no room and a policy that makes no session apart.
+    fn open_refused(why: Self::Error) -> LinkOpenError {
+        let _ = why;
+        LinkOpenError::Refused
+    }
+
+    /// Wait up to `timeout_us` microseconds for what the stream being made waits for
+    /// ([`Self::connected`] answered `Ok(false)`), and answer how many were spent. The provided form
+    /// is a wait for room, as a stack reports the end of a connect.
+    fn wait_opening(&self, timeout_us: u64) -> u64 {
+        self.wait_writable(timeout_us).1
+    }
+
+    /// What a thread other than the link's waits on for the stream to be made or refused, while
+    /// [`Self::connected`] answers `Ok(false)`: the wait of a session with nothing else to do ends
+    /// as the network answers its dial. `None`, the provided form, for a stream whose stack gives
+    /// no such wait, which is asked at the pace of a dial under way.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn opening_wait(&self) -> Option<LinkWait> {
+        None
+    }
+
+    /// Whether [`Self::opening_wait`] may name a wait: a build whose streams never do leaves the
+    /// gathering of such an entry out.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    const NAMES_OPENING: bool = false;
+
     /// End the stream's sending direction: the peer reads every byte written before, then the end
     /// of the stream (a TCP stream's FIN). The receiving direction stays open, so what the peer
     /// still sends is read rather than refused, and the connection ends whole when the stream is
@@ -649,6 +678,37 @@ pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
     Ok(())
 }
 
+/// `stream`, begun without waiting ([`StreamDial::dial_for`]), waited for in the call until it is
+/// made, for at most `wait_ms` milliseconds; `u64::MAX` is no bound. One the other end has not
+/// answered by then is given up and refused, as one it did not take is, so a host that drops the
+/// dial holds the caller no longer than that, and not for the stack's own time to give up. For a
+/// caller that needs its link made as the call returns; a session a program steps asks the stream
+/// at its steps instead.
+pub fn made_within<S: StreamSocket>(stream: S, wait_ms: u64) -> Result<S, LinkOpenError> {
+    made_in_waits(stream, wait_ms.saturating_mul(1_000), u64::MAX)
+}
+
+/// [`made_within`], for at most `left_us` microseconds in waits of at most `each_us` each.
+pub(crate) fn made_in_waits<S: StreamSocket>(
+    mut stream: S,
+    mut left_us: u64,
+    each_us: u64,
+) -> Result<S, LinkOpenError> {
+    loop {
+        match stream.connected() {
+            Ok(true) => return Ok(stream),
+            Ok(false) => {}
+            Err(why) => return Err(S::open_refused(why)),
+        }
+        if left_us == 0 {
+            stream.shutdown();
+            return Err(LinkOpenError::Refused);
+        }
+        // A wait that tells no time still spends the bound, so it is over whatever the stack says.
+        left_us = left_us.saturating_sub(stream.wait_opening(left_us.min(each_us)).max(1));
+    }
+}
+
 /// How a stack opens the connected streams its `tcp/` links run over: a value the stack holds,
 /// so whatever a dial needs besides the address (a secure channel's identity, its context
 /// table) is the dial's, and the stack and the link stay written once.
@@ -676,30 +736,17 @@ pub trait StreamDial {
         self.dial(to)
     }
 
-    /// Dial `to` as one address of `peer`, the endpoint the stack dials: what the stack calls for
-    /// every stream it dials, waited for or not. `wait` is how long, in milliseconds, the
-    /// connection is waited for in the call: one the other end has not answered by then is given up
-    /// and refused ([`LinkOpenError::Refused`]), as one it did not take is, so a host that drops
-    /// the dial holds whoever dials no longer than its session gives an endpoint
-    /// (`SessionLinks::hold_dials_to`), and not for the stack's own time to give up (minutes,
-    /// where the stack sends its SYN again and again); `u64::MAX` is no bound. `None` waits for
-    /// nothing, the stream left under way as [`Self::dial_started`] leaves one. A stream that names
-    /// no peer of its own (a plain connection) is the dial of the address; a secure channel checks
-    /// the server by the host `peer` names, and takes the material of that endpoint. The provided
-    /// form is the dial of the address: for a dial that sizes no socket, which refuses an endpoint
-    /// that states a buffer ([`refuse_stated_buffers`]), and whose stack holds its connect to a
-    /// bound of its own (lwIP's, polled to `DIAL_TIMEOUT_MS`) or cannot wait on it apart.
-    fn dial_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait: Option<u64>,
-    ) -> Result<Self::Stream, LinkOpenError> {
+    /// Begin a dial of `to` as one address of `peer`, the endpoint the stack dials, without waiting
+    /// for its connection, as [`Self::dial_started`] does: what the stack calls for every stream it
+    /// dials. Whoever holds the stream asks it ([`StreamSocket::connected`]) and gives it up once
+    /// its time is spent, or waits for it in the call ([`made_within`]). A stream that names no peer
+    /// of its own (a plain connection) is the dial of the address; a secure channel checks the
+    /// server by the host `peer` names, and takes the material of that endpoint. The provided form
+    /// is the dial of the address: for a dial that sizes no socket, which refuses an endpoint that
+    /// states a buffer ([`refuse_stated_buffers`]).
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
         refuse_stated_buffers(peer.endpoint())?;
-        match wait {
-            Some(_) => self.dial(to),
-            None => self.dial_started(to),
-        }
+        self.dial_started(to)
     }
 
     /// Whether the dial opens streams at all. A stack asks before it claims any buffer, so a
@@ -5396,11 +5443,7 @@ mod tests {
         let to = SocketAddr::from(([127, 0, 0, 1], 7447));
         let sized = DialPeer::of("tcp/127.0.0.1:7447#so_rcvbuf=4096");
         assert!(matches!(
-            plain.dial_for(to, sized, Some(u64::MAX)),
-            Err(LinkOpenError::Unsupported)
-        ));
-        assert!(matches!(
-            plain.dial_for(to, sized, None),
+            plain.dial_for(to, sized),
             Err(LinkOpenError::Unsupported)
         ));
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -5410,11 +5453,11 @@ mod tests {
         ));
         assert_eq!(plain.0.get(), 0, "nothing dialled");
         assert!(matches!(
-            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447"), Some(u64::MAX)),
+            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447")),
             Err(LinkOpenError::Refused)
         ));
         assert!(matches!(
-            plain.dial_for(to, DialPeer::NONE, Some(u64::MAX)),
+            plain.dial_for(to, DialPeer::NONE),
             Err(LinkOpenError::Refused)
         ));
         assert_eq!(

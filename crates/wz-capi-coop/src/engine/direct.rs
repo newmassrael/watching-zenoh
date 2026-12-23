@@ -11844,10 +11844,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(at) = entry.face_row() {
                 #[cfg(any(feature = "listen", feature = "group"))]
                 ready.insert(at);
-                // A dial's answer is the one entry of a face's row that waits for room alone and
-                // names no link the face holds.
-                if Self::DIALS_ANSWER && !entry.input {
-                    self.dial_answered(at, entry.on);
+                if Self::DIALS_ANSWER && entry.answers_dial() {
+                    self.dial_answered(at);
                 }
                 continue;
             }
@@ -11876,39 +11874,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             LinkCount,
         >>::NAMES_ANSWER;
 
-    /// Have the life of the face whose dial's answer the read's wait may have found looked at
-    /// (`Self::dial_answered`), `found` entries of `rows`, from the first: the entry is the one of the
-    /// face's row that waits for room alone and names no link the face holds. The one thing a read
-    /// that keeps no waits reads off what its wait found, which is every entry there (`wait_rows`):
-    /// the turn reads the face as it is, and nothing else tells it of an answer before the
-    /// life's own time.
+    /// Have the life of the one face looked at now where the read's wait, which found the first
+    /// `found` entries of `rows`, was made on its dial's answer (`LinkWait::answers_dial`), as
+    /// `dial_answered` does in a build that takes faces. The one thing a read that keeps no waits
+    /// reads off what its wait found, which is every entry there (`wait_rows`): the turn reads the
+    /// face as it is, and nothing else tells it of an answer before the life's own time.
     #[cfg(not(any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn mark_dials_answered(&self, rows: &WaitRows, found: usize) {
-        if !Self::DIALS_ANSWER {
-            return;
-        }
-        for entry in rows.iter().take(found).filter(|entry| !entry.input) {
-            if let Some(at) = entry.face_row() {
-                self.dial_answered(at, entry.on);
-            }
+        if Self::DIALS_ANSWER && rows.iter().take(found).any(LinkWait::answers_dial) {
+            self.arm_life(self.direct.dial(), 0);
         }
     }
 
-    /// Have the life of the face in row `at` looked at now where the entry on `on` that the
-    /// read's wait found waits for its dial's answer, and not for room on a link the face holds
-    /// (`SiteFacts::wait`): the life's own look at a dial under way is paced on the session's
-    /// clock, which a clock the program moves leaves where it was, and a read that did not look
-    /// would wait on the answer again and find it at once. Armed no later than now, beside the
+    /// Have the life of the face in row `at` looked at now, the read's wait having found the
+    /// entry of its dial's answer (`LinkWait::answers_dial`): the life itself is owed a look by
+    /// the dial's deadline alone, and a read that did not look would wait on the answer again and
+    /// find it at once. Armed no later than now, beside the
     /// holder of the row's read slot, as a cause on another thread arms it. Out of line: only a
     /// build whose dials name their answers reaches it.
     #[cold]
     #[inline(never)]
-    fn dial_answered(&self, at: usize, on: wz_runtime_coop::session_drive::WaitOn) {
+    fn dial_answered(&self, at: usize) {
         if let Some(face) = self.direct.get(at) {
-            if face.site.facts().wait() != Some(on) {
-                face.words.read.due.life.lower(0);
-            }
+            face.words.read.due.life.lower(0);
         }
     }
 
@@ -13443,7 +13432,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             brought_up =
                 input == LinkInput::Established && matches!(place.life.phase(), LinkPhase::Up);
             replays = brought_up || place.replay.turn_due(now_us / 1000);
-            wake_us = place.life.wake_at(now_us);
+            // A dial that names its answer to the read's wait is owed a look by its deadline: the
+            // look its answer brings is that wait's.
+            wake_us = if links.dial_names_answer(&place.dial) {
+                place.life.dial_deadline()
+            } else {
+                None
+            }
+            .or_else(|| place.life.wake_at(now_us));
             linkless = matches!(place.link, Link::Idle | Link::Dialing);
             #[cfg(any(feature = "listen", feature = "group"))]
             {

@@ -448,15 +448,6 @@ where
         self.links.lend_heap_wake()
     }
 
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        self.links.dial_in_flight(in_flight);
-    }
-
-    fn hold_dials_to(&mut self, wait_ms: u64) {
-        self.links.hold_dials_to(wait_ms);
-    }
-
     // The stack's own stream links and those of the links it wraps are told alike.
     #[cfg(feature = "handshake-sieve")]
     fn read_handshakes_through(&mut self, through: bool) {

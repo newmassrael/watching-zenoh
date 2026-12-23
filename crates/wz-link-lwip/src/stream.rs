@@ -37,7 +37,9 @@ use crate::tcp::TcpSocketPool;
 use crate::tcp::{LwipTcpListener, LwipTcpSocket, TcpError, TcpState};
 use crate::{ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LwipLink};
 use wz_runtime_coop::session_drive::LinkProto;
-use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket, Taken};
+use wz_runtime_coop::stream_link::{
+    made_within, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+};
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
@@ -185,6 +187,20 @@ where
         }
     }
 
+    // The handshake completes as lwIP is polled: the wait polls it until the connection is made or
+    // has ended, or the time is out, on the port's millisecond clock.
+    fn wait_opening(&self, timeout_us: u64) -> u64 {
+        let started = self.link.now_ms();
+        loop {
+            let spent_us =
+                u64::from(self.link.now_ms().wrapping_sub(started)).saturating_mul(1_000);
+            if spent_us >= timeout_us || self.socket.borrow().state() != TcpState::Connecting {
+                return spent_us;
+            }
+            pump(&self.link, self.service);
+        }
+    }
+
     fn shutdown(&self) {
         self.socket.borrow_mut().shutdown();
         // The FIN goes out with the next poll.
@@ -316,23 +332,8 @@ where
     const IPV6: bool = false;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        let stream = self.begin(to)?;
-        // The handshake completes as lwIP is polled.
-        let started = self.link.now_ms();
-        loop {
-            let state = stream.socket.borrow().state();
-            match state {
-                TcpState::Open => break,
-                TcpState::Connecting => {}
-                // Refused (reset), or ended before it began: the socket drops and frees its cell.
-                TcpState::PeerClosed | TcpState::Failed(_) => return Err(LinkOpenError::Refused),
-            }
-            if self.link.now_ms().wrapping_sub(started) >= DIAL_TIMEOUT_MS {
-                return Err(LinkOpenError::Refused);
-            }
-            pump(&self.link, self.service);
-        }
-        Ok(stream)
+        // A dial refused or given up drops its socket, which frees its cell.
+        made_within(self.begin(to)?, u64::from(DIAL_TIMEOUT_MS))
     }
 
     /// The connect handed to lwIP and the stream returned at once; its

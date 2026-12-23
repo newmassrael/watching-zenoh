@@ -658,12 +658,12 @@ impl<
             if lent.holds(at) || place.link.wire().is_some() {
                 continue;
             }
-            if let Some(on) = place
+            if let Some(answer) = place
                 .dial
                 .as_ref()
                 .and_then(|dial| dial.pending.answer_wait())
             {
-                each(LinkWait::room(on).of_face(at));
+                each(answer.for_dial(at));
             }
         }
     }

@@ -597,7 +597,7 @@ where
         on_side!(EitherDial, self, dial => dial.link_cells())
     }
 
-    fn answer_wait(&self) -> Option<WaitOn> {
+    fn answer_wait(&self) -> Option<LinkWait> {
         on_side!(EitherDial, self, dial => dial.answer_wait())
     }
 
@@ -679,7 +679,7 @@ type SideBegun<N, A, B> =
 /// Begin a link at `to`, an address of `peer`, over the stack `on` names, the first of two or the
 /// second, its dial held as the side it is on. Every dial over two stacks begins each address
 /// here, one that begins and one passed on, so the choice of the side is all its callers hold.
-#[cfg_attr(feature = "dial-in-flight", inline(never))]
+#[inline(never)]
 fn begin_on_side<N, A, B>(
     on: Result<&A, &B>,
     to: Locator,
@@ -938,31 +938,6 @@ where
             Self::Right(links) => links.link_cells(),
             #[cfg(feature = "link-settings")]
             Self::Both(both) => both.program.link_cells(),
-        }
-    }
-
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        match self {
-            Self::Left(links) => links.dial_in_flight(in_flight),
-            Self::Right(links) => links.dial_in_flight(in_flight),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => {
-                both.system.dial_in_flight(in_flight);
-                both.program.dial_in_flight(in_flight);
-            }
-        }
-    }
-
-    fn hold_dials_to(&mut self, wait_ms: u64) {
-        match self {
-            Self::Left(links) => links.hold_dials_to(wait_ms),
-            Self::Right(links) => links.hold_dials_to(wait_ms),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => {
-                both.system.hold_dials_to(wait_ms);
-                both.program.hold_dials_to(wait_ms);
-            }
         }
     }
 

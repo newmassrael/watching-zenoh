@@ -8405,11 +8405,7 @@ mod program_order;
 mod routed_ping;
 // What a session tells its links of the policies of its links, and of the interfaces its process
 // lends a link.
-#[cfg(any(
-    feature = "dial-in-flight",
-    feature = "dial-address-reader",
-    feature = "link-interfaces"
-))]
+#[cfg(any(feature = "dial-address-reader", feature = "link-interfaces"))]
 mod link_policies;
 mod stated;
 

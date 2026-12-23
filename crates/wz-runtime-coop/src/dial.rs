@@ -3,7 +3,7 @@
 
 //! The one dial of an endpoint: its text read once, a host name resolved by the network's
 //! resolver, and the walk over the host's addresses that passes from a refused address to the
-//! next, at once or, with `dial-in-flight`, when the refusal comes later, answering one refusal
+//! next, at once or when the refusal comes later, answering one refusal
 //! once none is left.
 //!
 //! Dialing is cold: it runs once per link, never per message. Its one body reads a [`LinkPlan`]
@@ -12,12 +12,9 @@
 //! address as an address of the endpoint dialled (`SessionLinks::begin_initiator_for`, handed
 //! the endpoint as a [`DialPeer`], so a secure channel checks the server by the host name written
 //! and not by the address the name resolved to) and resolves a name (`SessionLinks::resolve`).
-//! The faces begin a dial here (`LinkSupervisor::begin_dial`), hold the [`Begun`] dial and, with
-//! `dial-in-flight`, pass it on with `HostWalk::pass_on` when the network refuses the address it
-//! is under way to, by the same walk. Without it a begun dial keeps no address to pass to: the IP
-//! stack's dial is answered in the call that begins it, so the walk of `begin` meets each refusal
-//! of it, as zenoh-pico's open walks the resolver's answer inside its one call, and a dial another
-//! stack answers later is refused by the refusal it answers.
+//! The faces begin a dial here (`LinkSupervisor::begin_dial`), hold the [`Begun`] dial and pass it
+//! on with `HostWalk::pass_on` when the network refuses the address it is under way to, or its time
+//! there is spent, by the same walk.
 
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
@@ -75,8 +72,8 @@ impl<'a> LinkPlan<'a> {
 
 /// The addresses of a named host a dial has not tried yet, each at the port the name is dialled
 /// at, and the link the dial opens at each: it begins the first, and passes to the next in turn
-/// when the network refuses the one it dials, at once or, with `dial-in-flight`, later (a
-/// connection refused once under way), as zenoh-pico's open walks the resolver's answer
+/// when the network refuses the one it dials, at once or later (a connection
+/// refused once under way, or not answered in its time), as zenoh-pico's open walks the resolver's answer
 /// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `it = it->ai_next`). None for a
 /// dial of an address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +120,7 @@ impl HostWalk {
     /// left to try. The one walk over a host's addresses, of a dial that begins and of one passed
     /// on once under way, over the call that begins a link rather than a stack, so a build that
     /// has both holds it once.
-    #[cfg_attr(feature = "dial-in-flight", inline(never))]
+    #[inline(never)]
     fn begin_next<D>(
         &mut self,
         refused: LinkOpenError,
@@ -144,7 +141,6 @@ impl HostWalk {
     /// (`SessionLinks::begin_initiator_as`): the link made at once in `place`, the dial left
     /// under way, or the refusal of the last address tried, which is `refused` when none is left
     /// to try.
-    #[cfg(feature = "dial-in-flight")]
     pub(crate) fn pass_on<N: CountKind, L: SessionLinks<N>>(
         &mut self,
         links: &L,
@@ -160,13 +156,12 @@ impl HostWalk {
 }
 
 /// A dial begun: the stack's dial (as `begin` answers it, its link made at once or the dial
-/// under way, [`DialBegun`]), and, with `dial-in-flight`, the addresses of its host it passes to
-/// when that one is refused once under way.
+/// under way, [`DialBegun`]), and the addresses of its host it passes to when that one is refused
+/// once under way.
 pub struct Begun<D> {
     /// The stack's dial of the address it is under way to.
     pub pending: D,
     /// The addresses left after it.
-    #[cfg(feature = "dial-in-flight")]
     pub walk: HostWalk,
 }
 
@@ -175,7 +170,6 @@ impl<D> Begun<D> {
     pub fn alone(pending: D) -> Self {
         Self {
             pending,
-            #[cfg(feature = "dial-in-flight")]
             walk: HostWalk::NONE,
         }
     }
@@ -184,7 +178,6 @@ impl<D> Begun<D> {
     pub fn map<E>(self, side: impl FnOnce(D) -> E) -> Begun<E> {
         Begun {
             pending: side(self.pending),
-            #[cfg(feature = "dial-in-flight")]
             walk: self.walk,
         }
     }
@@ -192,7 +185,7 @@ impl<D> Begun<D> {
 
 /// Begin a dial of `peer`'s endpoint over `links`, which the network answers later: of the
 /// address it names, or of the first address of the host it names that the network begins, the
-/// rest kept for the dial to pass to with `dial-in-flight`. Each address is begun as an address
+/// rest kept for the dial to pass to. Each address is begun as an address
 /// of `peer`, the endpoint and the row of the session's that holds it, so the stack makes the link
 /// of that endpoint's material, a link made at once written in `place`. Refused with why
 /// ([`begin_planned`]): the caller names the endpoint in the refusal it makes of it.
@@ -253,7 +246,6 @@ pub(crate) fn begin_planned<D>(
     };
     Ok(Begun {
         pending: begun.map_err(Refusal::Link)?,
-        #[cfg(feature = "dial-in-flight")]
         walk,
     })
 }
@@ -330,7 +322,6 @@ pub(crate) fn held<N: CountKind, L: SessionLinks<N>, H: MadeHold<L::Body, N>>(
     };
     Ok(Begun {
         pending,
-        #[cfg(feature = "dial-in-flight")]
         walk: begun.walk,
     })
 }
@@ -416,7 +407,6 @@ mod tests {
         let Ok(begun) = begun else {
             panic!("the address is begun");
         };
-        #[cfg(feature = "dial-in-flight")]
         assert_eq!(begun.walk.left(), 0, "an address has none to pass to");
         let () = begun.pending;
         assert_eq!(*asked.begun.borrow(), [at]);
@@ -446,10 +436,7 @@ mod tests {
             let Ok(begun) = begun else {
                 panic!("an address is begun");
             };
-            #[cfg(feature = "dial-in-flight")]
             assert_eq!(begun.walk.left(), left);
-            #[cfg(not(feature = "dial-in-flight"))]
-            let _ = left;
             let () = begun.pending;
             assert_eq!(*asked.begun.borrow(), tried);
             assert_eq!(*asked.hosts.borrow(), [("router.example".into(), 7447)]);
@@ -524,7 +511,6 @@ mod tests {
         let Ok(begun) = begun else {
             panic!("the address the resolver answers is begun");
         };
-        #[cfg(feature = "dial-in-flight")]
         assert_eq!(begun.walk.left(), 0, "the one address is begun");
         let () = begun.pending;
         assert_eq!(*asked.hosts.borrow(), [("::1".into(), 7447)]);
