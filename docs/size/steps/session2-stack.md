@@ -372,10 +372,17 @@ The loop alone cost every receive the entry of a body that a frame with no Reque
 (`walk_lending_requests` +56 a message). `driver_loop::walk_frame` walks a link's `Frame` and a
 member's first and enters the loop only where that walk stopped before a Request; it costs that
 library 448 B, in the link's and the group's read of a `Frame`. Session 1's peak is 6,488 as main's.
-Session 2 is 600 B under S2Q-1f's 9,608 and 768 B under the compared library's 9,776. Its open costs
-1,917 fewer instructions and its recovery 1,985 fewer. **Owed:** the program's call that opens
-session 1 costs 184 instructions more and the open's link 8, session 1's open in all 13 fewer; read
-at `8beebf7d502`, not attributed to a body.
+Session 2 is 600 B under S2Q-1f's 9,608 and 768 B under the compared library's 9,776. The program's
+call that opens session 1 read 184 instructions more there, which was the dial's `begin_link` out of
+line (below).
+
+With main `4b5e47a8740`, which holds S2Q-1f, merged and `begin_link` left to the compiler, the
+measuring session read `f2cdbebdf91` against that main **M**, over the simulator and over real
+sockets: no line grew. A receive -11 instructions (sockets -8), a query -204, a declaration -12, the
+call that opens session 1 -35, session 2 -29; session 2's stack 9,176 to 8,968, session 1's 6,440 as
+it was. Flash of the same code over **M**: nostd -608, pdef -1,216, api -1,152, ship -1,760, static RAM
++0 in each. Added to S2Q-1f's reading that leaves nostd +176, pdef +352, api +288 and ship -104 against
+`cd00a9bd7de`; the sum is not a reading of its own.
 
 #### 4.0.1 What pays S2 back, by body
 
@@ -418,7 +425,8 @@ estimated with its design.
 Three outlinings were tried beside S2Q-1g (named S2Q-1h). The last id a full room is fenced at,
 read out of line (`last_id`), took 439 B of the library and is kept. A JOIN's arm out of line
 (`member_join`) read pdef +15 and api -26, and the dial's `begin_link` out of line read its four
-bodies 4,224 B from 4,158, main's own change to that file in it: both are taken back.
+bodies 4,224 B from 4,158, main's own change to that file in it, and cost the open's call its 184
+instructions: both are taken back.
 
 ### 4.1 The chains that bound session 2 after S2Q-1
 
@@ -485,7 +493,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-1d | the sink's lend of one Request one body for each sink (`EventSink::lend_request` out of line), which every walk and the store call; the store's kept Request lent through `DirectSink`, handed to its hand of a kept one (`EventSink::kept_request`) | the lend written again in `walk_lent`, `walk_rejoined_records`, `lend_member_records` and `lend_left_request`; `KeptHand` with its lend and its `lend_view` instance | -1,600 to -800 **E** |
 | S2Q-1e | a kept Request's hand in the Request's read alone, none in a build that keeps none; every walk of a sink that handed Requests apart stops before each, and one body lends them for the callers that hold the whole payload (`walk_lending_requests`) | the kept record's hand in every other kind's read; the lend in place in that sink's walk; `LentWalk::apart` | -2,300 to -1,300 **E**, stack unchanged |
 | S2Q-1f | a kept Request's record a value of its own, so a Request's read holds a Request's hand alone; a whole payload's walk makes what is left of it once | the hand of the other kinds in a Request's read; the second copy in `walk_lending_requests` | images -150 to -40 **E**; the library with every feature on -2,300 to -1,400 **E**; stack unchanged |
-| S2Q-1g | every walk of every sink stops before each Request, and one loop for each sink lends them (`walk_lending_requests`), for a link's `Frame`, a member's, a rejoined message, a lean batch, a frame stepped over and a kept Request; a `Frame` is walked first and enters the loop only at a Request (`walk_frame`); a full room's last id out of line | `lend_left_request`, `lend_member_request`, `UnitReader` with its two readers, `EventSink::hands_requests_apart` and the walk that lent in place | nostd +784 to about +128, pdef +1,568 to about 0, api +1,440 to about -192 **M** at `523a245cf12`; session 2 9,608 to 9,008 **M** |
+| S2Q-1g | every walk of every sink stops before each Request, and one loop for each sink lends them (`walk_lending_requests`), for a link's `Frame`, a member's, a rejoined message, a lean batch, a frame stepped over and a kept Request; a `Frame` is walked first and enters the loop only at a Request (`walk_frame`); a full room's last id out of line | `lend_left_request`, `lend_member_request`, `UnitReader` with its two readers, `EventSink::hands_requests_apart` and the walk that lent in place | nostd -608, pdef -1,216, api -1,152, ship -1,760 **M** over main `4b5e47a8740`; session 2 9,176 to 8,968 **M** |
 | S2Q-2a | ST-8g: the pin's room a chunk of 8, no more than the most rows of a kind; a walk that fills it fenced at the last entity id handed out then, so its later pins reach the rows its first pin saw, as zenoh-pico's list taken under its lock; an aggregate's holders pinned a room at a time | the room of every row of a kind in each delivery's frame (808 to 80 B); `hand_routed_sample`'s one room for every holder | stack about -726 **E**, images +16 to +64 **E** |
 | S2Q-2b | the key read where the lent record holds it | the key's room in `DirectSink::request` | stack about -210 **E** |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
