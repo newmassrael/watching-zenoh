@@ -417,6 +417,7 @@ mod test_session;
 use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
+use crate::declared_rows::DeclaredRows;
 use crate::face::{FaceId, ReservedFace};
 use crate::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
 use crate::hash::RemoteKeyHasher;
@@ -441,8 +442,7 @@ use crate::linkstate_routes::{
     QueryCandidate,
 };
 #[cfg(feature = "routing-token-tables")]
-use crate::persistent_map::PersistentSet;
-use crate::persistent_map::{AssignedKeyMap, PersistentMap};
+use crate::persistent_map::{PersistentMap, PersistentSet};
 #[cfg(feature = "router-multicast-faces")]
 use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
@@ -1496,81 +1496,28 @@ pub struct RefusedDeclarations {
 /// resolved by, upstream's hat keeping `remote_subs`, `remote_qabls` and `remote_tokens` for every
 /// face. A linkstate flood names its key and does not read this.
 ///
-/// Held in [`PersistentMap`]s for the reason the client stores are: a version of the tables
-/// shares it, and a declaration writes it, so a `HashMap` was copied whole by the first
-/// declaration of each version (`docs/router-table-snapshots.md`, phase 6).
+/// The rows the client stores keep ([`DeclaredRows`]), with no value and no log of changes, as no
+/// route is cached against them. How many each plane holds is what its limit bounds
+/// ([`OnTables::admits_declaration`]).
 #[derive(Clone)]
 struct MeshDeclaredIds {
-    subscribers: DeclaredIdsOf,
-    queryables: DeclaredIdsOf,
+    subscribers: DeclaredRows<()>,
+    queryables: DeclaredRows<()>,
     #[cfg(feature = "routing-token-tables")]
-    tokens: DeclaredIdsOf,
-    /// How many ids of each plane the faces hold, together: what the plane's limit bounds the
-    /// index by ([`OnTables::admits_declaration`]).
-    held: DeclaredIdCounts,
-    /// The router's keys, which every face's map of ids hashes under.
-    keys: RemoteKeyHasher,
+    tokens: DeclaredRows<()>,
 }
-
-/// The ids [`MeshDeclaredIds`] holds of each plane, over every face.
-#[derive(Clone, Copy, Default)]
-struct DeclaredIdCounts {
-    subscribers: usize,
-    queryables: usize,
-    #[cfg(feature = "routing-token-tables")]
-    tokens: usize,
-}
-
-impl DeclaredIdCounts {
-    fn of_mut(&mut self, plane: DeclKind) -> &mut usize {
-        match plane {
-            DeclKind::Subscriber => &mut self.subscribers,
-            DeclKind::Queryable => &mut self.queryables,
-            #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token => &mut self.tokens,
-        }
-    }
-
-    fn of(self, plane: DeclKind) -> usize {
-        match plane {
-            DeclKind::Subscriber => self.subscribers,
-            DeclKind::Queryable => self.queryables,
-            #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token => self.tokens,
-        }
-    }
-}
-
-/// One plane's declarations of [`MeshDeclaredIds`]: per face, the key of each id. The ids are the
-/// remote's, so the inner map is keyed by a keyed hasher; the faces are the node's own numbers.
-type DeclaredIdsOf = AssignedKeyMap<FaceId, PersistentMap<u64, String>>;
 
 impl MeshDeclaredIds {
     fn new(keys: RemoteKeyHasher) -> Self {
         Self {
-            subscribers: DeclaredIdsOf::default(),
-            queryables: DeclaredIdsOf::default(),
+            subscribers: DeclaredRows::new(keys),
+            queryables: DeclaredRows::new(keys),
             #[cfg(feature = "routing-token-tables")]
-            tokens: DeclaredIdsOf::default(),
-            held: DeclaredIdCounts::default(),
-            keys,
+            tokens: DeclaredRows::new(keys),
         }
     }
 
-    /// How many ids of `plane` the faces hold.
-    fn held(&self, plane: DeclKind) -> usize {
-        self.held.of(plane)
-    }
-
-    /// Whether `face` holds `id` of `plane`: a declaration under it again moves its key and adds
-    /// no id.
-    fn holds(&self, plane: DeclKind, face: FaceId, id: u64) -> bool {
-        self.of(plane)
-            .get(&face)
-            .is_some_and(|ids| ids.contains_key(&id))
-    }
-
-    fn of(&self, plane: DeclKind) -> &DeclaredIdsOf {
+    fn of(&self, plane: DeclKind) -> &DeclaredRows<()> {
         match plane {
             DeclKind::Subscriber => &self.subscribers,
             DeclKind::Queryable => &self.queryables,
@@ -1579,7 +1526,7 @@ impl MeshDeclaredIds {
         }
     }
 
-    fn of_mut(&mut self, plane: DeclKind) -> &mut DeclaredIdsOf {
+    fn of_mut(&mut self, plane: DeclKind) -> &mut DeclaredRows<()> {
         match plane {
             DeclKind::Subscriber => &mut self.subscribers,
             DeclKind::Queryable => &mut self.queryables,
@@ -1588,48 +1535,11 @@ impl MeshDeclaredIds {
         }
     }
 
-    fn remember(&mut self, plane: DeclKind, face: FaceId, id: u64, keyexpr: &str) {
-        let keys = self.keys;
-        let replaced = self
-            .of_mut(plane)
-            .get_mut_or_insert_with(face, || PersistentMap::with_hasher(keys))
-            .insert(id, keyexpr.to_owned());
-        if replaced.is_none() {
-            *self.held.of_mut(plane) += 1;
-        }
-    }
-
-    fn recall(&self, plane: DeclKind, face: FaceId, id: u64) -> Option<String> {
-        self.of(plane).get(&face)?.get(&id).cloned()
-    }
-
-    /// Forget `id` of `face`. Looked up before it is written, so that an id the face does not
-    /// hold (every client's, whose ids its broker hat keeps) copies nothing.
-    fn forget(&mut self, plane: DeclKind, face: FaceId, id: u64) {
-        let by_face = self.of_mut(plane);
-        let Some(ids) = by_face.get_mut_if(&face, |ids| ids.contains_key(&id)) else {
-            return;
-        };
-        ids.remove(&id);
-        if ids.is_empty() {
-            by_face.remove(&face);
-        }
-        *self.held.of_mut(plane) -= 1;
-    }
-
     fn forget_face(&mut self, face: FaceId) {
-        for plane in [
-            DeclKind::Subscriber,
-            DeclKind::Queryable,
-            #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token,
-        ] {
-            if self.of(plane).contains_key(&face) {
-                if let Some(ids) = self.of_mut(plane).remove(&face) {
-                    *self.held.of_mut(plane) -= ids.len();
-                }
-            }
-        }
+        self.subscribers.remove_face(face, |_| ());
+        self.queryables.remove_face(face, |_| ());
+        #[cfg(feature = "routing-token-tables")]
+        self.tokens.remove_face(face, |_| ());
     }
 }
 
@@ -4702,7 +4612,7 @@ where
                 plane: plane.admin_plane(),
                 limit: limit.most(),
                 rows: tables.declarations_held(plane),
-                ids: Some(tables.mesh_ids.held(plane)),
+                ids: Some(tables.mesh_ids.of(plane).declarations()),
                 refused: self.refusals.declarations.of(plane).get(),
             })
             .collect();
@@ -7179,10 +7089,17 @@ impl<
         // limit bounds: one key declared under ever new ids adds no row and an id each time.
         let adds_id = matches!(declared, Declared::Sourced(_))
             && self.numbers_declarations(region)
-            && !self.tables.mesh_ids.holds(plane, inbound, decl_id);
+            && !self.tables.mesh_ids.of(plane).holds(inbound, decl_id);
         let row_fits =
             !adds_row || limit.admits(self.tables.declarations_held(plane).saturating_add(1));
-        let id_fits = !adds_id || limit.admits(self.tables.mesh_ids.held(plane).saturating_add(1));
+        let id_fits = !adds_id
+            || limit.admits(
+                self.tables
+                    .mesh_ids
+                    .of(plane)
+                    .declarations()
+                    .saturating_add(1),
+            );
         if row_fits && id_fits {
             return true;
         }
@@ -8784,9 +8701,12 @@ impl<
         // (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `.remote_subs.remove(&id)`).
         if let Declared::Sourced(sourced) = declared {
             if self.numbers_declarations(region) {
-                self.tables
-                    .mesh_ids_mut()
-                    .remember(kind, inbound, decl_id, &sourced.keyexpr);
+                self.tables.mesh_ids_mut().of_mut(kind).insert(
+                    inbound,
+                    decl_id,
+                    &sourced.keyexpr,
+                    (),
+                );
             }
         }
     }
@@ -8820,8 +8740,8 @@ impl<
                     resolve_ext_keyexpr(exts, t).filter(|keyexpr| !keyexpr.is_empty())
                 })
                 .or_else(|| {
-                    let keyexpr = self.tables.mesh_ids.recall(plane, inbound, decl_id)?;
-                    self.resolve_sourced(inbound, region, declare, |_| Some(keyexpr))
+                    let keyexpr = self.tables.mesh_ids.of(plane).key_of(inbound, decl_id)?;
+                    self.resolve_sourced(inbound, region, declare, |_| Some(keyexpr.to_string()))
                 })
                 .map(Declared::Sourced),
             Hat::Broker(hat) => stored(hat).map(Declared::Face),
@@ -9128,7 +9048,8 @@ impl<
         };
         self.tables
             .mesh_ids_mut()
-            .forget(DeclKind::Subscriber, inbound, decl_id);
+            .of_mut(DeclKind::Subscriber)
+            .remove_id(inbound, decl_id);
         let snapshot = self.snapshot_owned::<SubPlane>(declared.keyexpr(), region);
         if self.unregister_subscriber(inbound, region, reliable, &declared, decl_id) {
             self.repropagate_owned(snapshot);
@@ -9308,7 +9229,8 @@ impl<
         };
         self.tables
             .mesh_ids_mut()
-            .forget(DeclKind::Queryable, inbound, decl_id);
+            .of_mut(DeclKind::Queryable)
+            .remove_id(inbound, decl_id);
         let snapshot = self.snapshot_owned::<QablPlane>(declared.keyexpr(), region);
         if self.unregister_queryable(inbound, region, reliable, &declared, decl_id) {
             self.repropagate_owned(snapshot);
@@ -9564,7 +9486,8 @@ impl<
         };
         self.tables
             .mesh_ids_mut()
-            .forget(DeclKind::Token, inbound, decl_id);
+            .of_mut(DeclKind::Token)
+            .remove_id(inbound, decl_id);
         let snapshot = self.snapshot::<TokenPlane>(declared.keyexpr());
         if self.unregister_token(inbound, region, reliable, &declared, decl_id) {
             self.repropagate(snapshot);
@@ -35114,7 +35037,7 @@ mod tests {
         fwd.register(FaceId(0), &peer);
         fwd.tick();
         let ids =
-            |fwd: &RouterForwarder| fwd.on_tables().tables.mesh_ids.held(DeclKind::Subscriber);
+            |fwd: &RouterForwarder| fwd.on_tables().tables.mesh_ids.subscribers.declarations();
         for id in 1..=most as u64 {
             forward_one(&fwd, FaceId(0), declare_sub_id(id, "demo/k"));
         }
@@ -35939,7 +35862,7 @@ mod tests {
             "two routers do not share their keys"
         );
         assert_eq!(
-            a.tables.mesh_ids.keys.hash_one(key),
+            a.tables.mesh_ids.subscribers.key_hasher().hash_one(key),
             a.tables.keys.hash_one(key),
             "a store hashes under its router's keys"
         );
@@ -35966,7 +35889,10 @@ mod tests {
         for router in [&session, &node] {
             let held = router.on_tables();
             assert_eq!(held.tables.keys.hash_one(key), keys.hash_one(key));
-            assert_eq!(held.tables.mesh_ids.keys.hash_one(key), keys.hash_one(key));
+            assert_eq!(
+                held.tables.mesh_ids.subscribers.key_hasher().hash_one(key),
+                keys.hash_one(key)
+            );
         }
     }
 
