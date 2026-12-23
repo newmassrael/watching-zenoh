@@ -2,14 +2,15 @@ title = "a token's room for a token's record alone, and no copy of the places be
 design = "docs/size/steps/decl-receive.md"
 section = "6"
 status = "branch"
-branch = "drx-2b-1223"
+branch = "drx-2b-2-1224"
 change = "Ifed9c97595810f23aa37a21c5d7fa3c640e3eb31"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-2"]
 # Judged on instructions, counted on the image before the step (note 5.1): 37 a key's record and 17 an
-# entity's, so -54 in decl/sub, decl/qbl and undecl/sub and -37 in decl/pub and undecl/pub (E). It owes
-# back in bytes what DRX-1 and DRX-2 left: nostd 16, pdef 64, api 32, ship 80.
+# entity's, so -54 in decl/sub, decl/qbl and undecl/sub and -37 in decl/pub and undecl/pub (E). Measured:
+# -46, -44, -32, -46 and -36 (note 5.3). It does not pay back in bytes what DRX-1 and DRX-2 left. With
+# rxs-4a, over 36bbdf6af4a: nostd +144, pdef +176, api +464, data +0; its own part was not read apart.
 estimate = [-200, 0]
 deletes = ["the TokenRoom of a record that is no token", "lend_token's own test of the record's kind", "BesideSets' own copy of the places beside a face", "the own key space lent for a key declared under no id"]

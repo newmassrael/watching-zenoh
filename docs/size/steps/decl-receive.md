@@ -285,21 +285,21 @@ session's thread does in it. A figure over zero is what wz still pays more.
 | IDLE-1 alone, `12b9af43127` (M) | 8,564 | won | 7,858 | 5,239 | 4,732 |
 | over the reference, IDLE-1 alone (M) | +155 | won | +80 | +482 | +1,074 |
 | **over it, with DRX-2 (D)** | **+35** | won | **-31** | **+378** | **+973** |
-| DRX-2b (E, 5.1) | -54 | -54 | -54 | -37 | -37 |
-| after it | -19 | won | -85 | +341 | +936 |
+| DRX-2b (M, `0d58bca6752`) | -46 | -44 | -32 | -46 | -36 |
+| after it (D) | -11 | won | -63 | +332 | +937 |
 | rxs-L1, the link's bytes copied once (E) | -160 | -160 | -160 | -160 | -160 |
-| after it | -179 | won | -245 | +181 | +776 |
+| after it (E) | -171 | won | -223 | +172 | +777 |
 | DRX-4, the Declare read straight (E) | -315 | -262 | -358 | -144 | -67 |
-| after it | -494 | won | -603 | +37 | +709 |
+| after it (E) | -486 | won | -581 | +28 | +710 |
 | one-read 4, `OnUnit` gone (E) | -135 | -135 | -135 | -135 | -135 |
-| after it | -629 | won | -738 | -98 | +574 |
+| after it (E) | -621 | won | -716 | -107 | +575 |
 | one-read 5, the turn in one walk (E) | not counted | not counted | not counted | -637 | -637 |
-| **at the end (E)** | **-629** | **won** | **-738** | **-735** | **-63** |
+| **at the end (E)** | **-621** | **won** | **-716** | **-744** | **-62** |
 
-- **decl/qbl is won.** decl/sub and undecl/sub are won with DRX-2 and DRX-2b, by 19 and 85: so little is said
-  only once it is measured.
-- **decl/pub is won with every row but one-read 5**, by 98, and with it by a wide margin.
-- **undecl/pub is planned as lost.** The rows come to 1,137 against 1,074, and 1,036 of them is estimated.
+- **decl/qbl is won.** decl/sub and undecl/sub are won with DRX-2 and DRX-2b, by 11 and 63 (D): so
+  little is said only once the three are measured on one main.
+- **decl/pub is won with every row but one-read 5**, by 107 (E), and with it by a wide margin.
+- **undecl/pub is planned as lost.** The rows come to 1,136 against 1,074, and 999 of them is estimated.
   It is lost if they come out a sixteenth short, so any one of them failing loses it.
 - one-read 5's 637 is its own lane's count, body by body, of what IDLE-1 left:
 
@@ -320,8 +320,14 @@ session's thread does in it. A figure over zero is what wz still pays more.
   its share is not less.
 - An item here reads 35 to 63 more than the difference of two run lengths that sections 1 and 5 take, and
   the reference's 117 to 198 more. A saving moves from one to the other; a total does not.
-- That DRX-2 and IDLE-1 add up is taken, not measured: one changes what runs for a record, the other the
-  step and the wait. The two are to be read together once both are on one main.
+- That DRX-2, DRX-2b and IDLE-1 add up is taken, not measured: the first two change what runs for a record,
+  the last the step and the wait. They are to be read together once all are on one main.
+- DRX-2b was measured over main `36bbdf6af4a` with rxs-4a beside it, which costs 74 to 76 an item (M):
+  `seat_wait` 42 to 44 and `pump` 32, the bodies IDLE-1 replaces. No row holds that cost.
+- DRX-2b's functions (M): `bind_alias` -39, `lend_ref` -20, `place` -15, `dispatch_declare_record` +25 to +27.
+  In the pdef image nothing new is written into the last: `bind_alias` lies in it before the step and after,
+  and the whole of it counts 1 less on a declared key and 1 more on an undeclared one (D). So the 39 and
+  the 25 may be one body told under two names, which the measured image has yet to say.
 
 **Why the two kinds of item lose apart.** By layer, wz less the reference, on the image of section 1 (D, by
 function):
@@ -370,7 +376,7 @@ the counts do not hold is said in the row.
   the lock is let go of between two of them; the row taken out of the sorted column of aliases
   (`place_of_id`, a block move); the release of the alias's text.
 - No other body of the four is a second copy of a work done elsewhere. With DRX-5 whole, undecl/pub's end
-  is 95 under: still planned as lost.
+  is 94 under (E): still planned as lost.
 
 ## 6. Steps
 
@@ -388,7 +394,8 @@ test. What the record says of the Interest it answers is read before the return.
 **DRX-2b. A token's room for a token's record alone.** `DirectSink::declare` reads the kind and makes a
 `TokenRoom` for a token's record alone, and `lend_token` is called for such a one alone. The places
 beside a face are read where its lookup answers them, and the session's own key space is lent for a key
-declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the same body.
+declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the same body. Measured (5.3): -46,
+-44, -32, -46 and -36.
 
 **DRX-5. A record's view read where it is handed from.** `lend_where_read` makes the view's default and has
 the codec's `read_into_with` read into it, in place of `read_with`, which returns the view by value. The
