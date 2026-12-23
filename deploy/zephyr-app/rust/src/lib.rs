@@ -44,6 +44,7 @@ use wz::runtime_coop::link_body::LinkBody;
 use wz::runtime_coop::link_cells::{CellRc, OneTask};
 use wz::runtime_coop::session_drive::OpenedLink;
 use wz::runtime_coop::stream_link::StreamFlow;
+use wz::runtime_coop::udp_link::DatagramSocket;
 use wz::runtime_coop::ClockSource;
 use wz::runtime_zephyr::glue::{log, log_line};
 use wz::runtime_zephyr::net::ZephyrUdpSocket;

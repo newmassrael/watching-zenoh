@@ -2458,11 +2458,19 @@ impl DatagramSocket for SimUdpSocket {
         false
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, AddressHeld> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, AddressHeld> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, AddressHeld> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, AddressHeld> {
         Ok(self.net.take(self.local, buf))
     }
 
@@ -2657,7 +2665,11 @@ impl StreamSocket for SimStream {
         (room, clock.now_us().saturating_sub(from))
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, StreamReset> {
         let mut net = self.net.state();
         net.stream_reads += 1;
         if net.reset.contains(&self.id) {
@@ -2678,6 +2690,18 @@ impl StreamSocket for SimStream {
         fn room_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(self.id))
         }
+    }
+}
+
+impl SimStream {
+    /// What waits at this end, read by a test that holds the stream shared: the world hands over
+    /// bytes it holds within the call, so no read is left with a system for another to meet.
+    #[cfg(feature = "listen")]
+    pub(super) fn read_now(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
+        // SAFETY: the read ends within this call, in which no other read of the stream runs: the
+        // world's streams are reached under its one state.
+        let right = unsafe { wz_runtime_coop::read_right::ReadRight::of_one_socket() };
+        self.try_read_by(right, buf)
     }
 }
 
@@ -5833,7 +5857,7 @@ impl ResponderInner {
     fn turn(&self) -> bool {
         let mut buffer = [0u8; 512];
         let mut moved = false;
-        while let Ok(Some(Received { len, from, .. })) = self.socket.try_recv(&mut buffer) {
+        while let Some(Received { len, from, .. }) = self.net.take(self.socket.local, &mut buffer) {
             moved = true;
             let header = buffer.get(..len).and_then(<[u8]>::first).copied();
             if header.map(|byte| byte & 0x1f) != Some(wz_codecs::wire_const::S_MID_SCOUT) {
@@ -6717,7 +6741,7 @@ fn a_command_given_to_a_stand_in_whose_session_ended_says_nothing() {
 fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     let _sim = Sim::new(0x5eed_50c4);
     let at = SocketAddr::new(SESSION_HOST, 7_000);
-    let socket = SimUdpSocket::bind(at).expect("the address is free");
+    let mut socket = SimUdpSocket::bind(at).expect("the address is free");
     assert_eq!(socket.local(), at);
     assert_eq!(
         SimUdpSocket::bind(at).err(),
@@ -6798,7 +6822,7 @@ fn a_blocked_wait_ends_only_at_its_input_or_its_bound() {
     let sim = Sim::new(0x5eed_b10c);
     let clock = sim.clock();
     let at = SocketAddr::new(SESSION_HOST, 7_001);
-    let socket = SimUdpSocket::bind(at).expect("the address is free");
+    let mut socket = SimUdpSocket::bind(at).expect("the address is free");
     let sender = SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a port of the range");
     let waits = SimWaits::default();
     let on = socket
@@ -7187,13 +7211,13 @@ fn a_stream_of_the_world_connects_carries_bytes_both_ways_and_reads_its_end() {
         matches!(listener.accepted(), Ok(None)),
         "CONTROL: nothing to take"
     );
-    let dialled = tcp.dial(at).expect("something listens there");
+    let mut dialled = tcp.dial(at).expect("something listens there");
     assert_eq!(
         waits.wait_ready(&mut on_listener, 0),
         1,
         "a connection waits on the listener"
     );
-    let accepted = listener
+    let mut accepted = listener
         .accepted()
         .expect("the listener is whole")
         .expect("the connection waits");
@@ -7279,7 +7303,7 @@ fn a_stream_whose_other_side_is_let_go_of_reads_its_end() {
     let tcp = SimTcpDial::on(SESSION_HOST);
     let at = SocketAddr::new(SESSION_HOST, 7447);
     let listener = tcp.listen(at).expect("the port is free");
-    let unheard = tcp.dial(at).expect("something listens there");
+    let mut unheard = tcp.dial(at).expect("something listens there");
     drop(listener);
     let mut buf = [0u8; 4];
     assert_eq!(
@@ -7290,7 +7314,7 @@ fn a_stream_whose_other_side_is_let_go_of_reads_its_end() {
     assert_eq!(unheard.write(b"x"), Err(StreamReset));
     let listener = tcp.listen(at).expect("the port is free again");
     let dialled = tcp.dial(at).expect("something listens there");
-    let accepted = listener
+    let mut accepted = listener
         .accepted()
         .expect("the listener is whole")
         .expect("the connection waits");
@@ -7881,14 +7905,14 @@ fn an_unread_end_and_an_untaken_connection_wait_for_their_readers() {
         0,
         "CONTROL: nothing waits"
     );
-    let dialled = tcp.dial(at).expect("something listens there");
+    let mut dialled = tcp.dial(at).expect("something listens there");
     assert_eq!(
         sim.net.waiting_on(SESSION_HOST),
         1,
         "the connection waits to be taken"
     );
     assert!(sim.net.state().waiting_at(at), "at the listener's address");
-    let accepted = listener
+    let mut accepted = listener
         .accepted()
         .expect("a listener of the world takes what waits")
         .expect("the dial waits at the listener");

@@ -100,7 +100,7 @@ pub trait ReadableAmong: DatagramSocket<Error: CallFailure> {
     /// [`DatagramSocket::try_recv`], with what the host told of where the datagram was sent
     /// ([`MulticastSocket::try_recv_to`] on a host's socket), which a window keeps its group
     /// socket's datagrams by. The provided form tells nothing.
-    fn try_recv_told(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+    fn try_recv_told(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
         Ok(self
             .try_recv(buf)?
             .map(|got| Arrival::untold(got.len, got.from, got.cut)))
@@ -597,7 +597,7 @@ mod tests {
     /// address nothing can be sent to.
     #[test]
     fn a_scout_is_sent_when_one_member_sent_it() {
-        let responder = loopback();
+        let mut responder = loopback();
         let dead = asking(SocketAddr::from(([0, 0, 0, 0], 0)));
         let members = ScoutMembers::asking([dead, asking(responder.local())]);
         assert!(members.send(b"scout"));
@@ -711,11 +711,19 @@ mod tests {
             false
         }
 
-        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
-            self.try_recv(buf)
+        fn recv_waiting_by(
+            &self,
+            right: wz_runtime_coop::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Broken> {
+            self.try_recv_by(right, buf)
         }
 
-        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        fn try_recv_by(
+            &self,
+            _right: wz_runtime_coop::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<Received>, Broken> {
             if self.broken.get() {
                 return Err(Broken);
             }

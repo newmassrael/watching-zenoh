@@ -3522,6 +3522,9 @@ impl CloseMark {
     const CLOSED: u8 = 1;
     #[cfg(feature = "threads")]
     const RELEASED: u8 = 2;
+    /// Released, and the time its close gave its links' peers is over.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    const EXPIRED: u8 = 3;
 
     fn new() -> Self {
         Self(crate::atomic::portable::AtomicU8::new(Self::OPEN))
@@ -3548,7 +3551,28 @@ impl CloseMark {
     /// Whether the close released the session ([`Self::release`]).
     #[cfg(feature = "threads")]
     fn released(&self, order: Ordering) -> bool {
-        self.0.load(order) == Self::RELEASED
+        self.0.load(order) >= Self::RELEASED
+    }
+
+    /// The time the close gave a reader to read its links' peers to their ends is over: the rows
+    /// go with nothing more waited for.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    fn expire(&self) {
+        self.0.fetch_max(Self::EXPIRED, Ordering::Release);
+    }
+
+    /// Whether that time is over ([`Self::expire`]).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn expired(&self) -> bool {
+        #[cfg(feature = "threads")]
+        {
+            self.0.load(Ordering::Acquire) == Self::EXPIRED
+        }
+        // The one thread reads its links out itself.
+        #[cfg(not(feature = "threads"))]
+        {
+            false
+        }
     }
 }
 
@@ -13660,7 +13684,7 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// [`WireDialect::tells_peers_of_a_close`], or told by its ABI beyond it). Each face's life
     /// is closed after, by the close of its row, once the session's lock is let go of
     /// (`Session::close_row`).
-    fn end_links(&mut self)
+    fn end_links(&mut self) -> Option<u64>
     where
         C: Clone;
 }
@@ -13739,7 +13763,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         }
     }
 
-    fn end_links(&mut self)
+    /// How long the links whose peers are still to be read out are given for it
+    /// (`FaceLinks::tell_end`).
+    fn end_links(&mut self) -> Option<u64>
     where
         C: Clone,
     {
@@ -13765,7 +13791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             waits: engine.rooms.waits(),
             sleep_us: wz_runtime_coop::faces::SleepUs::new(&mut sleep),
         };
-        engine.transport.links.tell_end(&mut self.faces, drain);
+        engine.transport.links.tell_end(&mut self.faces, drain)
     }
 }
 
@@ -24686,7 +24712,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.app).close_keyexpr_counts();
-        core.end_links();
+        let _read_by = core.end_links();
         // The rows of the session's own declarations, its tokens among them, and the callbacks
         // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
         // The watches end with the session; their sinks, and the C contexts they hold, are let go
@@ -24718,8 +24744,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // seat, as it stands up (`direct`). The session was closed before its lock
         // was taken, and the close let go of the lock once it drained the links: a read in between
         // reads the session closed and its link's loss with it, and closes its rows as the close
-        // does (`Session::close_row`).
+        // does (`Session::close_row`). The peers of the links are read to their ends there too, by
+        // the thread that holds the rows' read slots, which this close waits for as long as it
+        // would have read them itself.
+        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         self.let_go_link();
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        self.let_go_link_by(_read_by);
         // A sink out for a call on another thread is let go of here after the call returns.
         #[cfg(any(
             feature = "remote-declaration-watch",

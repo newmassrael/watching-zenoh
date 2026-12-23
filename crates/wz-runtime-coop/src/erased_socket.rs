@@ -53,6 +53,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{TcpConnection, TcpLinkMtu};
 
 use crate::datagram_loss::DatagramLoss;
+use crate::read_right::ReadRight;
 #[cfg(feature = "serial")]
 use crate::serial_link::SerialDevice;
 use crate::session_drive::PostedRead;
@@ -474,6 +475,9 @@ pub struct SocketOps {
     #[cfg(test)]
     type_id: fn() -> core::any::TypeId,
     wait_readable: unsafe fn(&SocketPlace, c_int),
+    // The wait of a reader that may have posted one, which a build that posts none has none of.
+    #[cfg(feature = "posted-reads")]
+    wait_readable_by: unsafe fn(&SocketPlace, ReadRight<'_>, c_int),
     // A read posted into the link's buffer is a stack's that completes it there later; a build
     // whose sockets read in the call carries none of it (`posted-reads`).
     #[cfg(feature = "posted-reads")]
@@ -520,9 +524,11 @@ pub struct SocketOps {
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     set_send_low_water: unsafe fn(&SocketPlace, usize),
-    try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    try_read:
+        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     #[cfg(feature = "posted-reads")]
-    read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    read_posted:
+        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
     #[cfg(feature = "dtls")]
     sealed: unsafe fn(&SocketPlace) -> Result<bool, SocketFault>,
@@ -566,10 +572,13 @@ pub struct SocketOps {
     #[cfg(feature = "fragment-pacing")]
     hold_for: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     set_receive_timeout: unsafe fn(&SocketPlace, c_int) -> bool,
-    recv_waiting: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
-    try_recv: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    recv_waiting:
+        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    try_recv:
+        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     #[cfg(feature = "posted-reads")]
-    recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    recv_posted:
+        unsafe fn(&SocketPlace, ReadRight<'_>, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "udp-listen")]
     holds_port_source: unsafe fn(&SocketPlace) -> bool,
@@ -647,6 +656,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             type_id: core::any::TypeId::of::<S>,
             drop: drop_socket::<S>,
             wait_readable: stream_wait_readable::<S>,
+            #[cfg(feature = "posted-reads")]
+            wait_readable_by: stream_wait_readable_by::<S>,
             #[cfg(feature = "posted-reads")]
             posted_read: stream_posted_read::<S>,
             #[cfg(feature = "posted-reads")]
@@ -767,6 +778,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             type_id: core::any::TypeId::of::<S>,
             drop: drop_socket::<S>,
             wait_readable: datagram_wait_readable::<S>,
+            #[cfg(feature = "posted-reads")]
+            wait_readable_by: datagram_wait_readable_by::<S>,
             #[cfg(feature = "posted-reads")]
             posted_read: datagram_posted_read::<S>,
             #[cfg(feature = "posted-reads")]
@@ -893,6 +906,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         type_id: core::any::TypeId::of::<S>,
         drop: drop_socket::<S>,
         wait_readable: line_wait_readable::<S>,
+        #[cfg(feature = "posted-reads")]
+        wait_readable_by: line_wait_readable_by::<S>,
         #[cfg(feature = "posted-reads")]
         posted_read: no_posted_read,
         #[cfg(feature = "posted-reads")]
@@ -1200,6 +1215,24 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.wait_readable)(self.place(), timeout_ms) })
     }
 
+    /// [`Self::wait_readable`] of the socket's reader, what it posted settled first
+    /// (`StreamSocket::wait_readable_by`, `DatagramSocket::wait_readable_by`).
+    pub fn wait_readable_by(&self, right: ReadRight<'_>, timeout_ms: c_int) {
+        #[cfg(feature = "posted-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`.
+            self.with_table(|table| unsafe {
+                (table.wait_readable_by)(self.place(), right, timeout_ms)
+            })
+        }
+        // No socket of the build posts a read to settle.
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            let _ = right;
+            self.wait_readable(timeout_ms);
+        }
+    }
+
     /// Where the read or receive last posted stands.
     pub fn posted_read(&self) -> PostedRead {
         #[cfg(feature = "posted-reads")]
@@ -1387,28 +1420,36 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.set_send_low_water)(self.place(), bytes) })
     }
 
-    /// Read what the stream holds into `buf` without waiting (`StreamSocket::try_read`).
-    pub fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
+    /// Read what the stream holds into `buf` without waiting (`StreamSocket::try_read_by`).
+    pub fn try_read_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.try_read)(self.place(), buf) })
+        self.with_table(|table| unsafe { (table.try_read)(self.place(), right, buf) })
     }
 
     /// Take what a read posted into `buf` completed with, or post one
-    /// (`StreamSocket::read_posted`).
+    /// (`StreamSocket::read_posted_by`).
     ///
     /// # Safety
     ///
-    /// The contract of `StreamSocket::read_posted` for `buf`.
-    pub unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
+    /// The contract of `StreamSocket::read_posted_by` for `buf`.
+    pub unsafe fn read_posted_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, SocketFault> {
         #[cfg(feature = "posted-reads")]
         {
             // SAFETY: as in `Self::wait_readable`; the caller keeps the posted read's contract.
-            self.with_table(|table| unsafe { (table.read_posted)(self.place(), buf) })
+            self.with_table(|table| unsafe { (table.read_posted)(self.place(), right, buf) })
         }
-        // The provided form of `StreamSocket::read_posted`, every socket's in such a build.
+        // The provided form of `StreamSocket::read_posted_by`, every socket's in such a build.
         #[cfg(not(feature = "posted-reads"))]
         {
-            self.try_read(buf)
+            self.try_read_by(right, buf)
         }
     }
 
@@ -1588,34 +1629,46 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.set_receive_timeout)(self.place(), ms) })
     }
 
-    /// Wait for a datagram and take it (`DatagramSocket::recv_waiting`).
-    pub fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+    /// Wait for a datagram and take it (`DatagramSocket::recv_waiting_by`).
+    pub fn recv_waiting_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.recv_waiting)(self.place(), buf) })
+        self.with_table(|table| unsafe { (table.recv_waiting)(self.place(), right, buf) })
     }
 
-    /// Take a queued datagram without waiting (`DatagramSocket::try_recv`).
-    pub fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+    /// Take a queued datagram without waiting (`DatagramSocket::try_recv_by`).
+    pub fn try_recv_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.try_recv)(self.place(), buf) })
+        self.with_table(|table| unsafe { (table.try_recv)(self.place(), right, buf) })
     }
 
     /// Take what a receive posted into `buf` completed with, or post one
-    /// (`DatagramSocket::recv_posted`).
+    /// (`DatagramSocket::recv_posted_by`).
     ///
     /// # Safety
     ///
-    /// The contract of `DatagramSocket::recv_posted` for `buf`.
-    pub unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+    /// The contract of `DatagramSocket::recv_posted_by` for `buf`.
+    pub unsafe fn recv_posted_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, SocketFault> {
         #[cfg(feature = "posted-reads")]
         {
             // SAFETY: as in `Self::wait_readable`; the caller keeps the posted receive's contract.
-            self.with_table(|table| unsafe { (table.recv_posted)(self.place(), buf) })
+            self.with_table(|table| unsafe { (table.recv_posted)(self.place(), right, buf) })
         }
-        // The provided form of `DatagramSocket::recv_posted`, every socket's in such a build.
+        // The provided form of `DatagramSocket::recv_posted_by`, every socket's in such a build.
         #[cfg(not(feature = "posted-reads"))]
         {
-            self.try_recv(buf)
+            self.try_recv_by(right, buf)
         }
     }
 
@@ -1709,6 +1762,16 @@ fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
 unsafe fn stream_wait_readable<S: StreamSocket>(place: &SocketPlace, timeout_ms: c_int) {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
+}
+
+#[cfg(feature = "posted-reads")]
+unsafe fn stream_wait_readable_by<S: StreamSocket>(
+    place: &SocketPlace,
+    right: ReadRight<'_>,
+    timeout_ms: c_int,
+) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_readable_by(right, timeout_ms);
 }
 
 #[cfg(feature = "posted-reads")]
@@ -1853,22 +1916,24 @@ unsafe fn stream_set_send_low_water<S: StreamSocket>(place: &SocketPlace, bytes:
 
 unsafe fn stream_try_read<S: StreamSocket>(
     place: &SocketPlace,
+    right: ReadRight<'_>,
     buf: &mut [u8],
 ) -> Result<Option<usize>, SocketFault> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
-        .try_read(buf)
+        .try_read_by(right, buf)
         .map_err(stream_fault::<S>)
 }
 
 #[cfg(feature = "posted-reads")]
 unsafe fn stream_read_posted<S: StreamSocket>(
     place: &SocketPlace,
+    right: ReadRight<'_>,
     buf: &mut [u8],
 ) -> Result<Option<usize>, SocketFault> {
-    // SAFETY: the caller's contract, and the caller of `ErasedSocket::read_posted` keeps the
+    // SAFETY: the caller's contract, and the caller of `ErasedSocket::read_posted_by` keeps the
     // posted read's.
-    unsafe { socket::<S>(place).read_posted(buf) }.map_err(stream_fault::<S>)
+    unsafe { socket::<S>(place).read_posted_by(right, buf) }.map_err(stream_fault::<S>)
 }
 
 unsafe fn stream_connected<S: StreamSocket>(place: &mut SocketPlace) -> Result<bool, SocketFault> {
@@ -1947,6 +2012,16 @@ unsafe fn line_wait_readable<S: SerialDevice>(place: &SocketPlace, timeout_ms: c
     unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
 }
 
+#[cfg(all(feature = "serial", feature = "posted-reads"))]
+unsafe fn line_wait_readable_by<S: SerialDevice>(
+    place: &SocketPlace,
+    _right: ReadRight<'_>,
+    timeout_ms: c_int,
+) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
+}
+
 #[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
 unsafe fn line_input_wait<S: SerialDevice>(place: &SocketPlace) -> Option<WaitOn> {
     // SAFETY: the caller's contract.
@@ -2009,6 +2084,7 @@ unsafe fn line_wait_writable<S: SerialDevice>(place: &SocketPlace, timeout_us: u
 #[cfg(feature = "serial")]
 unsafe fn line_try_read<S: SerialDevice>(
     place: &SocketPlace,
+    _right: ReadRight<'_>,
     buf: &mut [u8],
 ) -> Result<Option<usize>, SocketFault> {
     // SAFETY: the caller's contract.
@@ -2022,6 +2098,16 @@ unsafe fn line_try_read<S: SerialDevice>(
 unsafe fn datagram_wait_readable<S: DatagramSocket>(place: &SocketPlace, timeout_ms: c_int) {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
+}
+
+#[cfg(feature = "posted-reads")]
+unsafe fn datagram_wait_readable_by<S: DatagramSocket>(
+    place: &SocketPlace,
+    right: ReadRight<'_>,
+    timeout_ms: c_int,
+) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_readable_by(right, timeout_ms);
 }
 
 #[cfg(feature = "posted-reads")]
@@ -2111,32 +2197,35 @@ unsafe fn datagram_set_receive_timeout<S: DatagramSocket>(place: &SocketPlace, m
 
 unsafe fn datagram_recv_waiting<S: DatagramSocket>(
     place: &SocketPlace,
+    right: ReadRight<'_>,
     buf: &mut [u8],
 ) -> Result<Option<Received>, SocketFault> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
-        .recv_waiting(buf)
+        .recv_waiting_by(right, buf)
         .map_err(datagram_fault::<S>)
 }
 
 unsafe fn datagram_try_recv<S: DatagramSocket>(
     place: &SocketPlace,
+    right: ReadRight<'_>,
     buf: &mut [u8],
 ) -> Result<Option<Received>, SocketFault> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
-        .try_recv(buf)
+        .try_recv_by(right, buf)
         .map_err(datagram_fault::<S>)
 }
 
 #[cfg(feature = "posted-reads")]
 unsafe fn datagram_recv_posted<S: DatagramSocket>(
     place: &SocketPlace,
+    right: ReadRight<'_>,
     buf: &mut [u8],
 ) -> Result<Option<Received>, SocketFault> {
-    // SAFETY: the caller's contract, and the caller of `ErasedSocket::recv_posted` keeps the
+    // SAFETY: the caller's contract, and the caller of `ErasedSocket::recv_posted_by` keeps the
     // posted receive's.
-    unsafe { socket::<S>(place).recv_posted(buf) }.map_err(datagram_fault::<S>)
+    unsafe { socket::<S>(place).recv_posted_by(right, buf) }.map_err(datagram_fault::<S>)
 }
 
 #[cfg(feature = "dtls")]
@@ -2232,7 +2321,11 @@ unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
 }
 
-unsafe fn no_read(_: &SocketPlace, _: &mut [u8]) -> Result<Option<usize>, SocketFault> {
+unsafe fn no_read(
+    _: &SocketPlace,
+    _: ReadRight<'_>,
+    _: &mut [u8],
+) -> Result<Option<usize>, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 
@@ -2323,7 +2416,11 @@ unsafe fn no_receive_timeout(_: &SocketPlace, _: c_int) -> bool {
     false
 }
 
-unsafe fn no_recv(_: &SocketPlace, _: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+unsafe fn no_recv(
+    _: &SocketPlace,
+    _: ReadRight<'_>,
+    _: &mut [u8],
+) -> Result<Option<Received>, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 

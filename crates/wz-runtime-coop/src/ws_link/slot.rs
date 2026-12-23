@@ -316,7 +316,7 @@ where
             };
             let since_us = shake.since_us;
             match answer_request(
-                &shake.stream,
+                &mut shake.stream,
                 Some(shake.rx.as_mut_slice()),
                 &mut shake.filled,
             ) {

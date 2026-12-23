@@ -171,7 +171,11 @@ impl<T: FamilySocket> StreamSocket for SockStream<T> {
         self.socket.wait_writable(timeout_us)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, T::Error> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, T::Error> {
         self.socket.try_read(buf)
     }
 

@@ -3927,6 +3927,11 @@ pub(super) enum RowRecords<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     Group(super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>) = ROW_GROUP,
 }
 
+/// How long a close that waits for the reader in the seat sleeps between two looks at it
+/// (`Session::let_go_link_by`), in microseconds.
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+const READER_LOOK_US: u64 = 10_000;
+
 /// The tag of [`RowRecords::Empty`].
 const ROW_EMPTY: u8 = 0;
 /// The tag of [`RowRecords::Link`].
@@ -12134,6 +12139,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// keeps the one face's slot, the close is its one caller.
     #[cfg_attr(any(feature = "listen", feature = "group", wz_leaders), inline(never))]
     pub(super) fn let_go_links(&self) {
+        // Before a row is closed, so no link's drop reads its peer out alone.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.read_out_links();
         for face in self.direct.iter() {
             #[cfg(wz_leaders)]
             let Some(mut held) = face.try_slot() else {
@@ -19190,24 +19198,92 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Close each row at the close, in the reader's seat, unless a reader sits in it: a reader of
     /// another thread closes them as it stands up (`Self::hand_over_close`), and a read whose
-    /// callback closed the session at its end (`Self::read_ends`). A place a send holds is
+    /// callback closed the session at its end (`Self::read_ends`). Whether the seat was free and the
+    /// rows are closed. A place a send holds is
     /// emptied by that send as it lets go (`DirectFace::drop_link`). Where reads lead and follow
     /// each other, a face whose slot a read's step holds with the seat free is passed over: that
     /// read lets it go once its step is done (`Self::read_ends`), and a close from a callback
     /// inside the step would otherwise wait for its own thread.
-    pub(super) fn let_go_link(&self) {
+    pub(super) fn let_go_link(&self) -> bool {
         // Paired with the fence of a reader's stand-up (`seat::Seated`), and of a read's end
         // where reads lead (`Self::read_ends`): either this sit finds the seat free, or that
         // reader reads the session closed.
         #[cfg(feature = "threads")]
-        crate::atomic::fence(Ordering::SeqCst);
-        let Some(_seat) = self.seat.sit(self) else {
-            return;
+        let seat = self.seat.sit_after_a_mark(self);
+        #[cfg(not(feature = "threads"))]
+        let seat = self.seat.sit(self);
+        let Some(_seat) = seat else {
+            return false;
         };
         self.let_go_links();
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self.takes.seated_let_go.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
+        }
+        true
+    }
+
+    /// [`Self::let_go_link`] at the close, which gave the peers of its links `read_by`
+    /// microseconds to be read to their ends, `None` where none is left to read: a reader of another
+    /// thread found in the seat holds the rows' read slots, so it alone reads them, as it stands up
+    /// (`Self::hand_over_close`), and the close waits for it that long. A reader that did not come
+    /// back by then, in a callback of the program's, is told the time is over and lets the links go
+    /// with no wait once it stands up: until then their sockets stay open, and nothing it reads is
+    /// freed under it. A close from inside a callback, or made by the thread that sits in the seat,
+    /// waits for no reader, which may be the one it runs in (`Self::read_ends`).
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    pub(super) fn let_go_link_by(&self, read_by: Option<u64>) {
+        let mut left_us = read_by.unwrap_or(0);
+        while !self.let_go_link()
+            && left_us > 0
+            && !self.seat.sits_here()
+            && !self.deliveries.delivers_here()
+        {
+            let look_us = left_us.min(READER_LOOK_US);
+            super::sleep_us(look_us);
+            left_us = left_us.saturating_sub(look_us);
+            if left_us == 0 {
+                self.closed.expire();
+            }
+        }
+    }
+
+    /// Read the peers of the links the close ended to their ends, side by side, so the whole waits
+    /// for the slowest alone (`SessionDatagramLink::read_out_turn`): by the holder of the rows' read
+    /// slots, which every read of a link is made under. A link no close began on is passed over, and
+    /// so is a row whose slot another read's step holds, which reads that link out as it ends
+    /// (`Self::read_ends`). Once the time the close gave is over, one turn ends each.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn read_out_links(&self) {
+        let mut clock = wz_runtime_coop::session_drive::CloseClock::default();
+        loop {
+            let now_us = if self.closed.expired() {
+                u64::MAX
+            } else {
+                clock.now_us()
+            };
+            let mut reads = false;
+            for face in self.direct.iter() {
+                #[cfg(wz_leaders)]
+                let Some(held) = face.try_slot() else {
+                    continue;
+                };
+                #[cfg(not(wz_leaders))]
+                let held = face.hold_slot();
+                if let Some(pump) = pump_of(&held.0) {
+                    // One wait a round, on the first link that still reads: the turns of the
+                    // others follow it.
+                    let turn = pump.link().read_out_turn(now_us, !reads);
+                    reads |= matches!(
+                        turn,
+                        wz_runtime_coop::session_drive::CloseTurn::Reads { .. }
+                    );
+                }
+            }
+            if !reads {
+                return;
+            }
+            clock.waited(wz_runtime_coop::session_drive::READ_OUT_TICK_US);
         }
     }
 
@@ -19227,6 +19303,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.closed.released(Ordering::Acquire) {
             self.let_go_link();
         }
+    }
+
+    /// The close's wait for a reader in the seat (`Self::let_go_link_by`), as a test makes it on a
+    /// closed session.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "threads",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(crate) fn wait_for_the_reader(&self, read_by: Option<u64>) {
+        self.let_go_link_by(read_by);
     }
 
     /// Sit in the reader's seat on the calling thread for `f`, then stand up as a read does

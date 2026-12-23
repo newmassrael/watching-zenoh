@@ -695,7 +695,11 @@ impl StreamSocket for PosixTcpSocket {
         (room, crate::PosixClock.now_us().saturating_sub(started))
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, PosixNetError> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, PosixNetError> {
         // SAFETY: `buf` is live and writable for its length.
         let got = unsafe {
             libc::recv(
@@ -950,7 +954,7 @@ mod tests {
     }
 
     /// Read until `want` bytes have come, waiting on the socket between reads.
-    fn read_exactly(socket: &PosixTcpSocket, want: usize) -> std::vec::Vec<u8> {
+    fn read_exactly(socket: &mut PosixTcpSocket, want: usize) -> std::vec::Vec<u8> {
         let mut out = std::vec::Vec::new();
         let mut buf = [0u8; 64];
         for _ in 0..200 {
@@ -1761,17 +1765,17 @@ mod tests {
 
     #[test]
     fn a_read_takes_what_is_queued_and_says_nothing_yet_without_blocking() {
-        let (near, mut far) = pair();
+        let (mut near, mut far) = pair();
         let mut buf = [0u8; 16];
         assert_eq!(near.try_read(&mut buf), Ok(None));
         far.write_all(b"hello").expect("a write");
-        assert_eq!(read_exactly(&near, 5), b"hello");
+        assert_eq!(read_exactly(&mut near, 5), b"hello");
         assert_eq!(near.try_read(&mut buf), Ok(None), "and then nothing");
     }
 
     #[test]
     fn the_peer_closing_the_stream_is_a_read_of_nothing() {
-        let (near, far) = pair();
+        let (mut near, far) = pair();
         drop(far);
         near.wait_readable(1000);
         let mut buf = [0u8; 16];
@@ -1970,7 +1974,7 @@ mod tests {
     fn an_accepted_connection_is_a_stream_in_both_directions_and_its_reads_do_not_block() {
         let (listener, port) = listening();
         let mut far = std_connect(port);
-        let near = accepted(&listener);
+        let mut near = accepted(&listener);
         let mut buf = [0u8; 16];
         assert_eq!(
             near.try_read(&mut buf),
@@ -1978,7 +1982,7 @@ mod tests {
             "a read with nothing queued answers at once"
         );
         far.write_all(b"hello").expect("a write");
-        assert_eq!(read_exactly(&near, 5), b"hello");
+        assert_eq!(read_exactly(&mut near, 5), b"hello");
         near.write_all(b"\x02\x00ok").expect("a send");
         let mut got = [0u8; 4];
         far.read_exact(&mut got).expect("the bytes");
@@ -2001,7 +2005,7 @@ mod tests {
     fn a_connection_closed_before_it_is_taken_still_comes_and_reads_as_ended() {
         let (listener, port) = listening();
         drop(std_connect(port));
-        let near = accepted(&listener);
+        let mut near = accepted(&listener);
         near.wait_readable(1000);
         let mut buf = [0u8; 16];
         assert_eq!(near.try_read(&mut buf), Ok(Some(0)));

@@ -1379,11 +1379,19 @@ impl DatagramSocket for PosixUdpSocket {
         }
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+    fn recv_waiting_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, PosixNetError> {
         self.receive(buf, 0)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, PosixNetError> {
         self.receive(buf, libc::MSG_DONTWAIT)
     }
 
@@ -1570,7 +1578,7 @@ mod tests {
         let stranger = PosixUdpSocket::bind(LOOPBACK).expect("a stranger");
         let node = IpAddr::from([127, 0, 0, 1]);
         let to = peer.local();
-        let dialled = dial_socket::<PosixUdpSocket>(
+        let mut dialled = dial_socket::<PosixUdpSocket>(
             &(),
             node,
             to,
@@ -1869,7 +1877,7 @@ mod tests {
     #[test]
     fn an_ipv6_datagram_is_taken_with_its_source() {
         let a = PosixUdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
-        let b = PosixUdpSocket::bind(LOOPBACK_V6).expect("a second IPv6 socket");
+        let mut b = PosixUdpSocket::bind(LOOPBACK_V6).expect("a second IPv6 socket");
         assert_eq!(b.local().ip(), LOOPBACK_V6.ip());
         assert_ne!(b.local().port(), 0, "the locator must name a real port");
         a.send_to(b.local(), b"ping6").expect("a send");
@@ -2115,7 +2123,7 @@ mod tests {
 
     #[test]
     fn a_datagram_sent_to_a_socket_is_taken_with_its_source() {
-        let (a, b) = pair();
+        let (a, mut b) = pair();
         a.send_to(b.local(), b"ping").expect("a send");
         let mut buf = [0u8; 16];
         let Received { len, from: src, .. } = b
@@ -2185,7 +2193,7 @@ mod tests {
 
     #[test]
     fn a_quiet_socket_answers_nothing_yet_both_ways_and_does_not_block() {
-        let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
+        let mut socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
         let mut buf = [0u8; 16];
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
         let started = std::time::Instant::now();
@@ -2199,7 +2207,7 @@ mod tests {
 
     #[test]
     fn a_queued_datagram_is_taken_without_waiting() {
-        let (a, b) = pair();
+        let (a, mut b) = pair();
         a.send_to(b.local(), b"now").expect("a send");
         // Let the loopback deliver it, then ask without waiting.
         b.wait_readable(100);
@@ -2214,7 +2222,7 @@ mod tests {
 
     #[test]
     fn a_longer_receive_timeout_is_taken_and_a_datagram_still_wakes_the_wait_at_once() {
-        let (a, b) = pair();
+        let (a, mut b) = pair();
         assert!(b.set_receive_timeout(2000), "the kernel takes two seconds");
         // A thread would make this test timing-dependent; send first, then ask: the wait returns
         // with the datagram without using its two seconds.
@@ -2353,8 +2361,8 @@ mod tests {
     fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
         let own = PosixUdpSocket::bind(LOOPBACK).expect("the own socket");
         let member = PosixUdpSocket::bind(LOOPBACK).expect("a member's socket");
-        let plain = PosixUdpSocket::bind(LOOPBACK).expect("a socket with no filter");
-        let filtered = PosixUdpSocket::bind(LOOPBACK).expect("a filtered socket");
+        let mut plain = PosixUdpSocket::bind(LOOPBACK).expect("a socket with no filter");
+        let mut filtered = PosixUdpSocket::bind(LOOPBACK).expect("a filtered socket");
         assert!(
             filtered.drop_sent_by(own.local()),
             "the kernel takes the filter"
@@ -2395,7 +2403,7 @@ mod tests {
     /// anything but the kernel's flags, or that leaves it out.
     #[test]
     fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
-        let (a, b) = pair();
+        let (a, mut b) = pair();
         a.send_to(b.local(), b"0123456789").expect("a send");
         a.send_to(b.local(), b"0123").expect("a send");
         let mut buf = [0u8; 4];
@@ -2420,7 +2428,7 @@ mod tests {
     #[test]
     fn a_datagram_past_the_zenoh_mtu_is_told_cut_and_one_of_it_is_whole() {
         let mtu = usize::from(wz_session_core::link::UDP_MAX_MTU);
-        let (a, b) = pair();
+        let (a, mut b) = pair();
         let mut buf = std::vec![0u8; wz_runtime_coop::udp_link::UDP_RX_CAPACITY];
         a.send_to(b.local(), &std::vec![7u8; mtu + 1])
             .expect("a datagram an IPv4 socket carries");

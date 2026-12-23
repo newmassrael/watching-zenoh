@@ -399,7 +399,11 @@ impl StreamSocket for ZephyrTcpSocket {
         );
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ZephyrNetError> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, ZephyrNetError> {
         // A load and a store rather than a swap: one thread touches the flag, and a target with
         // no compare-and-swap has the two.
         let was_readable = self.readable.load(Ordering::Relaxed);

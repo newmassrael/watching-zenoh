@@ -732,7 +732,7 @@ impl ZephyrUdpSocket {
     /// stack where [`Self::wait_readable`] and [`Self::try_recv`] make two, which is what
     /// zenoh-pico's read does. Only for a socket whose [`Self::times_out`] is true: without the
     /// timeout the read would block for ever.
-    pub fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ZephyrNetError> {
+    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ZephyrNetError> {
         debug_assert!(
             self.times_out,
             "a read without a timeout would block for ever"
@@ -761,7 +761,7 @@ impl ZephyrUdpSocket {
     /// queued" told apart from a failure by `errno`, which the board reads
     /// (`wz_net_recv_timed_out`). A `poll` of no time before it made every datagram cross the
     /// socket layer twice, where zenoh-pico's read crosses it once.
-    pub fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ZephyrNetError> {
+    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ZephyrNetError> {
         let mut src = RawAddr::empty();
         // SAFETY: `buf` and `src` are live and writable for the lengths given.
         let got = unsafe {
@@ -859,11 +859,19 @@ impl DatagramSocket for ZephyrUdpSocket {
         self.times_out && unsafe { wz_net_set_rcvtimeo_ms(self.fd, ms) } == 0
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ZephyrNetError> {
+    fn recv_waiting_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ZephyrNetError> {
         ZephyrUdpSocket::recv_waiting(self, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ZephyrNetError> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ZephyrNetError> {
         ZephyrUdpSocket::try_recv(self, buf)
     }
 

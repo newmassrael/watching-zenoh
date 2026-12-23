@@ -698,8 +698,16 @@ impl StreamSocket for WindowsTcpSocket {
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
+        poll_readable(self.socket, timeout_ms);
+    }
+
+    fn wait_readable_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        timeout_ms: c_int,
+    ) {
         // A receive standing into the link's buffer would take the bytes the poll waits for.
-        if self.posted.settle_read() {
+        if self.posted.settle_read(right) {
             return;
         }
         poll_readable(self.socket, timeout_ms);
@@ -715,17 +723,25 @@ impl StreamSocket for WindowsTcpSocket {
 
     // Read in the call; on a socket a session's waits hold, a receive of no bytes then stands, so
     // the session's wait ends when more is queued.
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
-        self.posted.read_in_call(|| self.recv_now(buf))
+    fn try_read_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, WindowsNetError> {
+        self.posted.read_in_call(right, || self.recv_now(buf))
     }
 
     const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
 
-    unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
+    unsafe fn read_posted_by(
+        &self,
+        mut right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, WindowsNetError> {
         let room = buf.len();
         // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
         // posted into it needs.
-        match unsafe { self.posted.read(buf) } {
+        match unsafe { self.posted.read(right.lend(), buf) } {
             Some(Ok(got)) => {
                 if got == Some(0) {
                     self.read_end("posted receive (op READ)", room);
@@ -733,7 +749,7 @@ impl StreamSocket for WindowsTcpSocket {
                 Ok(got)
             }
             Some(Err(code)) => Err(WindowsNetError::Recv(self.failed("posted receive", code))),
-            None => self.try_read(buf),
+            None => self.try_read_by(right, buf),
         }
     }
 
@@ -905,7 +921,7 @@ mod tests {
     }
 
     /// Read until `want` bytes have come, waiting on the socket between reads.
-    fn read_exactly(socket: &WindowsTcpSocket, want: usize) -> std::vec::Vec<u8> {
+    fn read_exactly(socket: &mut WindowsTcpSocket, want: usize) -> std::vec::Vec<u8> {
         let mut out = std::vec::Vec::new();
         let mut buf = [0u8; 64];
         for _ in 0..200 {
@@ -1400,11 +1416,11 @@ mod tests {
 
     #[test]
     fn a_read_takes_what_is_queued_and_says_nothing_yet_without_blocking() {
-        let (near, mut far) = pair();
+        let (mut near, mut far) = pair();
         let mut buf = [0u8; 16];
         assert_eq!(near.try_read(&mut buf), Ok(None));
         far.write_all(b"hello").expect("a write");
-        assert_eq!(read_exactly(&near, 5), b"hello");
+        assert_eq!(read_exactly(&mut near, 5), b"hello");
         assert_eq!(near.try_read(&mut buf), Ok(None), "and then nothing");
     }
 
@@ -1414,7 +1430,7 @@ mod tests {
     /// made three. The CONTROL is the wait, which polls.
     #[test]
     fn a_read_asks_the_stream_with_no_poll_before_it() {
-        let (near, mut far) = pair();
+        let (mut near, mut far) = pair();
         let mut buf = [0u8; 16];
         let polls = super::super::readable_polls();
         assert_eq!(near.try_read(&mut buf), Ok(None), "nothing queued yet");
@@ -1448,7 +1464,7 @@ mod tests {
 
     #[test]
     fn the_peer_closing_the_stream_is_a_read_of_nothing() {
-        let (near, far) = pair();
+        let (mut near, far) = pair();
         drop(far);
         near.wait_readable(1000);
         let mut buf = [0u8; 16];
@@ -1478,14 +1494,14 @@ mod tests {
     fn an_accepted_connection_is_a_stream_in_both_directions_and_its_reads_do_not_block() {
         let (listener, port) = listening();
         let mut far = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-        let near = accepted(&listener);
+        let mut near = accepted(&listener);
         assert_eq!(ip_ends(&near).0, at(port));
         assert_eq!(ip_ends(&near).1, far.local_addr().unwrap());
         assert!(nodelay_of(near.socket));
         let mut buf = [0u8; 16];
         assert_eq!(near.try_read(&mut buf), Ok(None));
         far.write_all(b"hello").expect("a write");
-        assert_eq!(read_exactly(&near, 5), b"hello");
+        assert_eq!(read_exactly(&mut near, 5), b"hello");
         let big = std::vec![0x17u8; 1 << 20];
         let reader = std::thread::spawn(move || {
             let mut got = std::vec![0u8; 1 << 20];
@@ -1501,7 +1517,7 @@ mod tests {
     fn a_connection_closed_before_it_is_taken_still_comes_and_reads_as_ended() {
         let (listener, port) = listening();
         drop(TcpStream::connect(("127.0.0.1", port)).expect("a connection"));
-        let near = accepted(&listener);
+        let mut near = accepted(&listener);
         near.wait_readable(1000);
         let mut buf = [0u8; 16];
         assert_eq!(near.try_read(&mut buf), Ok(Some(0)));
@@ -1618,7 +1634,7 @@ mod tests {
             use std::time::{Duration, Instant};
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
             let chunk = std::vec![0x3cu8; 1 << 20];
-            let (near, mut far) = pair();
+            let (mut near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             let on = WaitOn::Socket(near.socket);
             waits.attach(on);
@@ -1669,6 +1685,109 @@ mod tests {
             assert_eq!(read, total);
         }
 
+        /// A link closed on one thread while another reads it has one receive on its socket at a
+        /// time: the close leaves the peer to the reader, which reads it to its end once the close
+        /// is under way. A second reach of the socket's receive is refused before Winsock is
+        /// called (`posted::reads_under_way`) and ends the test. CONTROL: the reader's first look
+        /// leaves a receive standing before the close begins. Bounded whatever happens: 4 closes
+        /// one after another, each of a listener and a connection's two ends, one port and one
+        /// thread, and at most `LOOKS` looks of the reader; the socket holds one receive. Turned red
+        /// by a close that reads its link's socket (`StreamFlow::close_turn`).
+        #[cfg(feature = "ws")]
+        #[test]
+        fn a_close_beside_a_links_reader_leaves_one_receive_at_a_time() {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::mpsc::sync_channel;
+            use std::time::Duration;
+            use wz_runtime_coop::link_body::LinkBody;
+            use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
+            use wz_runtime_coop::session_drive::{
+                CloseTurn, LinkWaits, PostedRead, SessionDatagramLink, WaitOn,
+            };
+            use wz_runtime_coop::stream_link::link_over;
+
+            use super::super::posted::reads_under_way::refused;
+
+            const CLOSES: usize = 4;
+            const LOOKS: usize = 200;
+            type Link = LinkBody<wz_runtime_coop::erased_socket::OneStream<WindowsTcpSocket>>;
+
+            /// The link as its closer reaches it beside its reader.
+            struct Closer<'a>(&'a Link);
+            // SAFETY: the closer makes a close's turns alone, which reach the link's send half
+            // under its hold and nothing of its read side, as a session's close does.
+            unsafe impl Send for Closer<'_> {}
+
+            impl Closer<'_> {
+                fn turn(&self, now_us: u64) -> CloseTurn {
+                    self.0.close_turn(now_us)
+                }
+            }
+
+            /// Tells the reader to end as it drops, by a panic of the closer's too.
+            struct Over<'a>(&'a AtomicBool);
+            impl Drop for Over<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+
+            let before = refused();
+            for _ in 0..CLOSES {
+                let (near, mut far) = pair();
+                let socket = near.socket;
+                let waits = super::super::WindowsWaits::holding(2);
+                waits.attach(WaitOn::Socket(socket));
+                let link: Link = link_over(
+                    near,
+                    RxRegion::own(std::vec![0u8; 4096]),
+                    TxRegion::heap(2, 2048),
+                )
+                .expect("the place holds the socket's type")
+                .into();
+                let link = link.waited_by_owner();
+                let over = AtomicBool::new(false);
+                let (reads, reading) = sync_channel::<()>(1);
+                std::thread::scope(|threads| {
+                    let closer = Closer(&link);
+                    let over = &over;
+                    let closing = threads.spawn(move || {
+                        let _over = Over(over);
+                        reading
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("the reader reads");
+                        for turn in 0..16 {
+                            assert_ne!(closer.turn(turn), CloseTurn::Held);
+                            std::thread::yield_now();
+                        }
+                    });
+                    link.recv_with(&mut |_| panic!("the peer sent nothing"));
+                    assert_eq!(
+                        super::super::posted::Posted::stream(socket).standing(),
+                        PostedRead::Pending,
+                        "CONTROL"
+                    );
+                    reads.send(()).expect("the closer waits");
+                    for _ in 0..LOOKS {
+                        if over.load(Ordering::Acquire) || refused() != before {
+                            break;
+                        }
+                        link.recv_with(&mut |_| panic!("the peer sent nothing"));
+                    }
+                    closing.join().expect("the closer");
+                });
+                assert_eq!(refused(), before, "one reader of the socket at a time");
+                let mut end = [0u8; 16];
+                far.set_read_timeout(Some(Duration::from_secs(5)))
+                    .expect("a read timeout");
+                assert_eq!(far.read(&mut end).expect("the link's end"), 0);
+                drop(far);
+                let ended = (16..16 + LOOKS as u64)
+                    .any(|turn| link.read_out_turn(turn, true) == CloseTurn::Ended);
+                assert!(ended, "the reader read the peer to its end");
+            }
+        }
+
         /// Write `chunk` round to `near` until a send stands: the bytes taken before it, and where
         /// in the chunk the bytes it stands for start.
         fn stand_a_send(near: &WindowsTcpSocket, chunk: &[u8]) -> (usize, usize) {
@@ -1713,7 +1832,7 @@ mod tests {
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
             for ended in [false, true] {
                 let chunk = std::vec![0x3cu8; 1 << 20];
-                let (near, far) = pair();
+                let (mut near, far) = pair();
                 let waits = super::super::WindowsWaits::holding(8);
                 let on = WaitOn::Socket(near.socket);
                 waits.attach(on);
@@ -1762,7 +1881,7 @@ mod tests {
         fn a_cancelled_standing_send_leaves_the_connection_standing() {
             use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
             let chunk = std::vec![0x3cu8; 1 << 20];
-            let (near, mut far) = pair();
+            let (mut near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             waits.attach(WaitOn::Socket(near.socket));
             let (sent, _) = stand_a_send(&near, &chunk);
@@ -1877,7 +1996,7 @@ mod tests {
             while got.len() < SAID.len() && started.elapsed() < Duration::from_secs(5) {
                 waits.wait(&[LinkWait::input(on)], 10_000);
                 // SAFETY: `buf` is handed to every read and outlives the stream.
-                match unsafe { near.read_posted(&mut buf) } {
+                match unsafe { near.read_posted_by(wz_runtime_coop::read_right::ReadRight::of_one_socket(), &mut buf) } {
                     Ok(Some(n)) => {
                         assert_ne!(n, 0, "the stream ended");
                         got.extend_from_slice(&buf[..n]);

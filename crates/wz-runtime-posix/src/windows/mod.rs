@@ -796,7 +796,11 @@ impl Unheld {
     /// # Safety
     ///
     /// None here; the heap profile's form keeps `StreamSocket::read_posted`'s contract.
-    pub(crate) unsafe fn read(&self, _buf: &mut [u8]) -> Option<Result<Option<usize>, i32>> {
+    pub(crate) unsafe fn read(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Option<Result<Option<usize>, i32>> {
         None
     }
 
@@ -811,13 +815,14 @@ impl Unheld {
     }
 
     /// No receive stands to end before a poll.
-    pub(crate) fn settle_read(&self) -> bool {
+    pub(crate) fn settle_read(&self, _right: wz_runtime_coop::read_right::ReadRight<'_>) -> bool {
         false
     }
 
     /// The read in the call, and nothing armed.
     pub(crate) fn read_in_call<T, E>(
         &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
         mut read: impl FnMut() -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         read()
@@ -1346,7 +1351,7 @@ mod tests {
             port: u16,
         ) -> (stream::WindowsTcpSocket, std::net::TcpStream, LinkWait) {
             let far = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-            let face = taken(waits, listener);
+            let mut face = taken(waits, listener);
             let on = LinkWait::input(face.input_wait().expect("a stream names its socket"));
             waits.attach(on.on);
             assert_eq!(
@@ -1465,7 +1470,7 @@ mod tests {
         fn bytes_left_after_a_partial_read_keep_the_face_ready() {
             let waits = WindowsWaits::holding(8);
             let (listener, port, _port_on) = held_port(&waits);
-            let (face, mut far, face_on) = quiet_face(&waits, &listener, port);
+            let (mut face, mut far, face_on) = quiet_face(&waits, &listener, port);
             far.write_all(b"0123456789").expect("a write");
             assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
             let mut part = [0u8; 4];
@@ -1484,7 +1489,7 @@ mod tests {
         fn an_end_after_the_bytes_were_read_is_told_and_stays_told() {
             let waits = WindowsWaits::holding(8);
             let (listener, port, _port_on) = held_port(&waits);
-            let (face, mut far, face_on) = quiet_face(&waits, &listener, port);
+            let (mut face, mut far, face_on) = quiet_face(&waits, &listener, port);
             far.write_all(b"bytes").expect("a write");
             assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
             let mut buf = [0u8; 16];
@@ -1518,13 +1523,15 @@ mod tests {
             assert_eq!(waits.wait_ready(&mut [face_on], 0), 1, "CONTROL: the association");
             let mut buf = [0u8; 64];
             // SAFETY: the same buffer is handed again, untouched, and outlives the face.
-            assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(None), "CONTROL");
+            assert_eq!(unsafe { face.read_posted_by(
+                wz_runtime_coop::read_right::ReadRight::of_one_socket(), &mut buf) }, Ok(None), "CONTROL");
             assert_eq!(face.posted_read(), PostedRead::Pending);
             far.write_all(b"posted").expect("a write");
             assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
             assert_eq!(face.posted_read(), PostedRead::Done);
             // SAFETY: as above.
-            assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(Some(6)));
+            assert_eq!(unsafe { face.read_posted_by(
+                wz_runtime_coop::read_right::ReadRight::of_one_socket(), &mut buf) }, Ok(Some(6)));
             assert_eq!(buf.get(..6), Some(&b"posted"[..]));
             drop(face);
         }

@@ -59,6 +59,7 @@ use core::sync::atomic::{
 use windows_sys::Win32::Foundation::{HANDLE, STATUS_PENDING};
 use windows_sys::Win32::Networking::WinSock as ws;
 use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED, OVERLAPPED_ENTRY};
+use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::session_drive::LinksRefused;
 
 #[cfg(test)]
@@ -686,8 +687,10 @@ impl Slot {
         if !self.done(op) {
             return None;
         }
-        self.standing_of(op).store(IDLE, Ordering::Relaxed);
-        Some(self.result(op))
+        // Read before the standing ends: the structure is the next operation's from then on.
+        let result = self.result(op);
+        self.standing_of(op).store(IDLE, Ordering::Release);
+        Some(result)
     }
 
     /// Cancel `op`, standing, which completes as aborted unless it completed first. A refusal is
@@ -1067,7 +1070,15 @@ impl Posted {
     ///
     /// `StreamSocket::read_posted`'s contract for `buf`: after `Ok(None)` the caller hands the
     /// next call the same `buf`, touches none of it, and lets it go only after [`Self::end`].
-    pub(crate) unsafe fn read(&self, buf: &mut [u8]) -> Option<Result<Option<usize>, i32>> {
+    pub(crate) unsafe fn read(
+        &self,
+        _right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Option<Result<Option<usize>, i32>> {
+        #[cfg(test)]
+        let Some(_under_way) = reads_under_way::enter(self.socket) else {
+            return Some(Err(ws::WSAEALREADY));
+        };
         let slot = self.slot()?;
         #[cfg(feature = "owner-ports")]
         finish_return(slot);
@@ -1142,7 +1153,11 @@ impl Posted {
     /// since the bytes it takes never reach the poll. `true` when it had completed with input, or
     /// with a failure, which the next read takes, or did not end within [`SETTLE_MS`], which
     /// leaves the socket stuck and the next read failed.
-    pub(crate) fn settle_read(&self) -> bool {
+    pub(crate) fn settle_read(&self, _right: ReadRight<'_>) -> bool {
+        #[cfg(test)]
+        let Some(_under_way) = reads_under_way::enter(self.socket) else {
+            return true;
+        };
         let Some(slot) = self.slot() else {
             return false;
         };
@@ -1158,6 +1173,7 @@ impl Posted {
     /// now where the read found none, and the socket is marked ready, so the next wait answers it.
     pub(crate) fn read_in_call<T, E>(
         &self,
+        _right: ReadRight<'_>,
         mut read: impl FnMut() -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let got = read();
@@ -1188,8 +1204,14 @@ impl Posted {
         port.forget(slot);
         match slot.standing.load(Ordering::Relaxed) {
             ARM if !slot.done(Op::Read) => return None,
-            // A receive or an accept standing tells of input as an armed one does.
-            READ | ACCEPT => return None,
+            // A receive or an accept standing tells of input as an armed one does; one that
+            // completed told of it already, which was forgotten above and is told again.
+            READ | ACCEPT => {
+                if slot.done(Op::Read) {
+                    port.mark(slot);
+                }
+                return None;
+            }
             _ => {}
         }
         slot.standing.store(IDLE, Ordering::Relaxed);
@@ -2266,6 +2288,54 @@ impl alloc::task::Wake for Port {
     }
 }
 
+/// The sockets whose posted receive a call reaches now, so a test meets a second reader before it
+/// reaches Winsock: the call beside another on one socket is refused and counted.
+#[cfg(test)]
+pub(super) mod reads_under_way {
+    use super::{ws, AtomicUsize, Ordering};
+
+    const FREE: usize = ws::INVALID_SOCKET;
+    static PLACES: [AtomicUsize; 64] = [const { AtomicUsize::new(FREE) }; 64];
+    static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+    /// One call's place in the table, given back as the call returns.
+    pub(in super::super) struct UnderWay(&'static AtomicUsize);
+
+    impl Drop for UnderWay {
+        fn drop(&mut self) {
+            self.0.store(FREE, Ordering::SeqCst);
+        }
+    }
+
+    /// Enter a call on `socket`; `None` beside another call on it. Each claims its place before
+    /// it looks for the other, so of two at once one at least is refused.
+    pub(in super::super) fn enter(socket: ws::SOCKET) -> Option<UnderWay> {
+        let mine = PLACES
+            .iter()
+            .find(|place| {
+                place
+                    .compare_exchange(FREE, socket, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            })
+            .expect("no more than a call for each of the test's threads");
+        let under_way = UnderWay(mine);
+        let met = PLACES
+            .iter()
+            .filter(|place| place.load(Ordering::SeqCst) == socket)
+            .count();
+        if met > 1 {
+            REFUSED.fetch_add(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(under_way)
+    }
+
+    /// The calls refused in this process.
+    pub(in super::super) fn refused() -> usize {
+        REFUSED.load(Ordering::SeqCst)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2324,6 +2394,12 @@ mod tests {
 
     #[global_allocator]
     static ALLOCATOR: Counting = Counting;
+
+    /// The right to read the socket a test holds, which it reads on one thread.
+    pub(super) fn own() -> ReadRight<'static> {
+        // SAFETY: made for one read of the test's own socket, over before the next is made.
+        unsafe { ReadRight::of_one_socket() }
+    }
 
     /// The allocations this thread makes while `f` runs.
     fn counted(f: impl FnOnce()) -> u64 {
@@ -2388,7 +2464,11 @@ mod tests {
         let (_port, posted, socket) = held_datagram_socket();
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is settled before the test ends.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)), "CONTROL");
+        assert_eq!(
+            unsafe { posted.read(own(), &mut buf) },
+            Some(Ok(None)),
+            "CONTROL"
+        );
         let slot = posted.slot().expect("held");
         let started = Instant::now();
         assert!(!slot.settle(Op::Read, 50), "nothing completes the receive");
@@ -2415,12 +2495,16 @@ mod tests {
         let (port, posted, socket) = held_datagram_socket();
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is settled before the test ends.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)), "CONTROL");
+        assert_eq!(
+            unsafe { posted.read(own(), &mut buf) },
+            Some(Ok(None)),
+            "CONTROL"
+        );
         let slot = posted.slot().expect("held");
         slot.stuck_read.store(true, Ordering::Relaxed);
         // SAFETY: as above.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Err(ws::WSAETIMEDOUT))
         );
         let key = port.held_key(socket).expect("held");
@@ -2461,7 +2545,7 @@ mod tests {
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which the end below ends.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Ok(None)),
             "the receive stands"
         );
@@ -2469,7 +2553,7 @@ mod tests {
         slot.stuck_of(Op::Read).store(true, Ordering::Relaxed);
         // SAFETY: as above.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Err(ws::WSAETIMEDOUT)),
             "a stuck receive fails the read"
         );
@@ -2494,7 +2578,7 @@ mod tests {
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which the close below ends and a dequeue takes.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Ok(None)),
             "CONTROL: it stands"
         );
@@ -2536,7 +2620,7 @@ mod tests {
         let first_key = slot.key.load(Ordering::Relaxed);
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which completes before the test ends.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+        assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
         assert!(
             slot.owed.load(Ordering::SeqCst) >= 1,
             "CONTROL: the receive is owed its packet"
@@ -2714,14 +2798,14 @@ mod tests {
                 assert!(port.hold(*socket), "a kept slot");
                 let mut buf = [0u8; 16];
                 // SAFETY: `buf` outlives the receive, which is ended before the loop moves on.
-                assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+                assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
                 send_from(sender, *at);
                 assert!(
                     finds(&port, *socket, 5_000),
                     "CONTROL: the receive completed"
                 );
                 // SAFETY: as above.
-                if unsafe { posted.read(&mut buf) } == Some(Ok(Some(3))) {
+                if unsafe { posted.read(own(), &mut buf) } == Some(Ok(Some(3))) {
                     read += 1;
                 }
                 assert!(posted.end(), "the receive is ended in time");
@@ -2764,18 +2848,18 @@ mod tests {
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Ok(None)),
             "it stands until its packet"
         );
         port.wait_for(5_000, |state| port.ready(state, key));
         assert!(port.with_state(|_| slot.has(LANDED)));
         // SAFETY: as above.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(Some(3))));
+        assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(Some(3))));
         assert_eq!(buf.get(..3), Some(&b"one"[..]));
         // SAFETY: as above.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Ok(None)),
             "posted again"
         );
@@ -2799,11 +2883,11 @@ mod tests {
         assert!(finds(&port, socket, 1_000), "CONTROL: the hold's mark");
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+        assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
         port.mark(posted.slot().expect("held"));
         // SAFETY: as above.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Ok(None)),
             "the receive still stands"
         );
@@ -2877,7 +2961,7 @@ mod tests {
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Ok(None)),
             "posted on the set's port"
         );
@@ -2889,7 +2973,7 @@ mod tests {
         );
         assert_eq!(keys.first(), Some(&41));
         // SAFETY: as above.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(Some(3))));
+        assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(Some(3))));
         assert_eq!(buf.get(..3), Some(&b"one"[..]));
         assert!(!finds(&port, socket, 50), "not the session's");
         set.let_go(WaitOn::Socket(socket));
@@ -2909,7 +2993,7 @@ mod tests {
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Ok(None)),
             "CONTROL: it stands"
         );
@@ -2918,7 +3002,7 @@ mod tests {
         assert!(set.hold(WaitOn::Socket(socket), 5, false));
         // SAFETY: as above.
         assert_eq!(
-            unsafe { posted.read(&mut buf) },
+            unsafe { posted.read(own(), &mut buf) },
             Some(Ok(Some(3))),
             "the completed receive is read after the move"
         );
@@ -2942,13 +3026,13 @@ mod tests {
         assert!(port.holds(socket));
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+        assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
         send_to(bound);
         assert!(finds(&port, socket, 5_000), "the session's port takes it");
         let mut keys = [0usize; 4];
         assert_eq!(set.wait(&mut keys, 50), 0, "not the set's");
         // SAFETY: as above.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(Some(3))));
+        assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(Some(3))));
         assert!(posted.end(), "the receive is ended in time");
         close(socket);
     }
@@ -2978,8 +3062,8 @@ mod tests {
         let mut other_buf = [0u8; 16];
         // SAFETY: the buffers outlive the receives, which are ended before the test ends.
         unsafe {
-            assert_eq!(first_posted.read(&mut buf), Some(Ok(None)));
-            assert_eq!(second_posted.read(&mut other_buf), Some(Ok(None)));
+            assert_eq!(first_posted.read(own(), &mut buf), Some(Ok(None)));
+            assert_eq!(second_posted.read(own(), &mut other_buf), Some(Ok(None)));
         }
         send_to(second_at);
         let mut keys = [0usize; 4];
@@ -3021,7 +3105,7 @@ mod tests {
         assert!(!port.holds(socket));
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
-        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+        assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
         send_to(bound);
         let mut keys = [0usize; 4];
         assert_eq!(taker.wait(&mut keys, 5_000), 1, "the taker's wait takes it");
@@ -3069,7 +3153,7 @@ mod tests {
 /// subject, which no simulated transport stands in for.
 #[cfg(test)]
 mod host_completion_tests {
-    use super::tests::{bound_datagram_socket, port_keeping, send_from};
+    use super::tests::{bound_datagram_socket, own, port_keeping, send_from};
     #[cfg(feature = "owner-ports")]
     use super::tests::{send_to, session_with_a_set};
     use super::*;
@@ -3097,7 +3181,7 @@ mod host_completion_tests {
         );
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which completes in the call or is ended below.
-        let got = unsafe { posted.read(&mut buf) };
+        let got = unsafe { posted.read(own(), &mut buf) };
         // Takes every packet queued for the slot: the hold's mark and any of the receive.
         port.wait_for(200_000, |_| false);
         assert_eq!(
@@ -3143,7 +3227,7 @@ mod host_completion_tests {
         );
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which completes in the call or is ended below.
-        let got = unsafe { posted.read(&mut buf) };
+        let got = unsafe { posted.read(own(), &mut buf) };
         // Takes every packet queued for the slot: the hold's mark and any of the receive.
         port.wait_for(200_000, |_| false);
         assert_eq!(
@@ -3185,7 +3269,7 @@ mod host_completion_tests {
         );
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which completes in the call or is ended below.
-        let got = unsafe { posted.read(&mut buf) };
+        let got = unsafe { posted.read(own(), &mut buf) };
         // Takes every packet queued for the slot on either port, for their whole time: the hold's
         // mark, the move's and any of the receive. The set's own wait would end at once, as the
         // read keeps the socket ready.

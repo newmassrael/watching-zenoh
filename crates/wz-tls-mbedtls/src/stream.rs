@@ -660,7 +660,11 @@ mod place {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+        fn try_read_by(
+            &self,
+            _right: wz_runtime_coop::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<usize>, ()> {
             Ok(None)
         }
 
@@ -873,7 +877,11 @@ mod over_memory {
             (room, waited)
         }
 
-        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Stalled> {
+        fn try_read_by(
+            &self,
+            _right: wz_runtime_coop::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<usize>, Stalled> {
             let armed = self.hold.lock().expect("the hold").take();
             if let Some((begun, let_go)) = armed {
                 begun.send(()).expect("the test waits for the read");
@@ -949,6 +957,12 @@ mod over_memory {
         (client, server)
     }
 
+    /// The right to read a stream one thread of a test reads, its writers beside it on others.
+    fn own() -> wz_runtime_coop::read_right::ReadRight<'static> {
+        // SAFETY: the caller is the stream's one reader, for the one call the right is lent to.
+        unsafe { wz_runtime_coop::read_right::ReadRight::of_one_socket() }
+    }
+
     /// `len` bytes read off `stream`, waiting for them as a link's receive does.
     fn read_exactly(
         stream: &TlsStream<End>,
@@ -957,7 +971,7 @@ mod over_memory {
         let mut got = Vec::with_capacity(len);
         let mut buf = [0u8; 512];
         while got.len() < len {
-            match stream.try_read(&mut buf)? {
+            match stream.try_read_by(own(), &mut buf)? {
                 Some(0) => break,
                 Some(n) => got.extend_from_slice(&buf[..n]),
                 None => stream.wait_readable(10),
@@ -986,7 +1000,7 @@ mod over_memory {
         let (read, written) = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
                 let mut buf = [0u8; 64];
-                lent.stream().try_read(&mut buf)
+                lent.stream().try_read_by(own(), &mut buf)
             });
             begun.recv().expect("the read reaches its socket");
             let writer = scope.spawn(|| lent.stream().write(SENT));

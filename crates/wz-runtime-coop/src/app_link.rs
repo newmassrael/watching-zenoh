@@ -1539,7 +1539,11 @@ impl StreamSocket for AppStreamSocket {
         self.held.room_within(timeout_us)
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, AppLinkError> {
+    fn try_read_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, AppLinkError> {
         let handle = self.held.handle;
         // The read, its end and the links it read down that the program refused are one hold. The
         // end's cause is looked up only for a read that met the end, so a read finds the link once.
@@ -1771,11 +1775,19 @@ impl DatagramSocket for AppDatagramSocket {
         false
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, AppLinkError> {
         self.take(buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, AppLinkError> {
         self.take(buf)
     }
 
@@ -2072,11 +2084,19 @@ impl DatagramSocket for AppGroupSocket {
         false
     }
 
-    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+    fn recv_waiting_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, AppLinkError> {
         Ok(None)
     }
 
-    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+    fn try_recv_by(
+        &self,
+        _right: crate::read_right::ReadRight<'_>,
+        _buf: &mut [u8],
+    ) -> Result<Option<Received>, AppLinkError> {
         Ok(None)
     }
 }

@@ -165,7 +165,11 @@ where
         }
     }
 
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, TcpError> {
+    fn try_read_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, TcpError> {
         pump(&self.link, self.service);
         self.socket.borrow_mut().try_read(buf)
     }
@@ -560,7 +564,7 @@ mod tests {
         let (_gate, link) = lwip_test_link();
         server(47_301);
         let to = SocketAddr::from(([127, 0, 0, 1], 47_301));
-        let stream = dial(&link).dial(to).expect("dial");
+        let mut stream = dial(&link).dial(to).expect("dial");
         assert_eq!(ip_ends(&stream).1, to);
         assert_ne!(
             ip_ends(&stream).0.port(),
@@ -621,7 +625,7 @@ mod tests {
     fn a_peer_that_closes_reads_as_the_end_of_the_stream() {
         let (_gate, link) = lwip_test_link();
         server(47_302);
-        let stream = dial(&link)
+        let mut stream = dial(&link)
             .dial(SocketAddr::from(([127, 0, 0, 1], 47_302)))
             .expect("dial");
         assert_eq!(stream.write(b"bye"), Ok(3));

@@ -57,11 +57,19 @@ impl DatagramSocket for Udp {
         false
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        _right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         match self.0.recv_from(buf) {
             Ok((len, from)) => Ok(Some(Received::whole(len, from))),
             Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
@@ -182,13 +190,21 @@ impl DatagramSocket for Lossy {
         false
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
-        self.try_recv(buf)
+    fn recv_waiting_by(
+        &self,
+        right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
+        self.try_recv_by(right, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+    fn try_recv_by(
+        &self,
+        mut right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<Received>, ()> {
         loop {
-            let Some(received) = self.udp.try_recv(buf)? else {
+            let Some(received) = self.udp.try_recv_by(right.lend(), buf)? else {
                 return Ok(None);
             };
             self.tally.received.fetch_add(1, Ordering::SeqCst);
@@ -281,7 +297,7 @@ fn write_all(end: &QuicConnection<Udp>, bytes: &[u8], lane: Priority) {
 }
 
 /// Read from `end` until `len` bytes came, the writer `other` driven between reads.
-fn read(end: &QuicConnection<Udp>, other: &QuicConnection<Udp>, len: usize) -> Vec<u8> {
+fn read(end: &mut QuicConnection<Udp>, other: &mut QuicConnection<Udp>, len: usize) -> Vec<u8> {
     let mut got = Vec::new();
     let mut buf = [0u8; 7];
     until(|| {
@@ -311,12 +327,12 @@ fn streams_of(end: &QuicConnection<Udp>) -> (bool, usize) {
 fn frames_cross_on_the_stream_of_their_priority_and_are_read_whole() {
     let pki = Pki::new();
     let host = pki.host();
-    let (dial, accepted, _listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let (mut dial, mut accepted, _listening) = meet(&host, &host, QuicStreams::DEFAULT);
     let control = frame(b"the control frame");
     let data = frame(b"a data frame, longer than the reader's buffer");
     write_all(&dial, &data, Priority::Data);
     write_all(&dial, &control, Priority::Control);
-    let got = read(&accepted, &dial, control.len() + data.len());
+    let got = read(&mut accepted, &mut dial, control.len() + data.len());
     let control_first = [control.as_slice(), data.as_slice()].concat();
     let data_first = [data.as_slice(), control.as_slice()].concat();
     assert!(got == control_first || got == data_first, "{got:?}");
@@ -330,7 +346,7 @@ fn frames_cross_on_the_stream_of_their_priority_and_are_read_whole() {
     // And back: the listener writes on the stream the dialler opened.
     let reply = frame(b"the reply");
     write_all(&accepted, &reply, Priority::Control);
-    assert_eq!(read(&dial, &accepted, reply.len()), reply);
+    assert_eq!(read(&mut dial, &mut accepted, reply.len()), reply);
 }
 
 /// A dial that turns a stream per priority off agrees on one stream, and every priority's frame
@@ -343,10 +359,10 @@ fn a_dial_of_one_stream_carries_every_priority_on_it() {
         multistream: QuicStreamChoice::Disabled,
         mixed_rel: QuicStreamChoice::Disabled,
     };
-    let (dial, accepted, _listening) = meet(&host, &host, one);
+    let (mut dial, mut accepted, _listening) = meet(&host, &host, one);
     let data = frame(b"data on the one stream");
     write_all(&dial, &data, Priority::Data);
-    assert_eq!(read(&accepted, &dial, data.len()), data);
+    assert_eq!(read(&mut accepted, &mut dial, data.len()), data);
     assert_eq!(streams_of(&dial), (false, 0));
     assert_eq!(streams_of(&accepted), (false, 0));
     assert_eq!(dial.apart_mtu(), None, "no datagram companion");
@@ -365,7 +381,7 @@ fn a_best_effort_batch_crosses_on_a_datagram_and_is_read_behind_its_length() {
         multistream: QuicStreamChoice::Auto,
         mixed_rel: QuicStreamChoice::Enabled,
     };
-    let (dial, accepted, _listening) = meet(&host, &host, mixed);
+    let (mut dial, mut accepted, _listening) = meet(&host, &host, mixed);
     assert_eq!(dial.apart_mtu(), Some(MIXED_RELIABILITY_MTU));
     assert_eq!(accepted.apart_mtu(), Some(MIXED_RELIABILITY_MTU));
     assert!(streams_of(&dial).0, "zenoh-ms-mr carries both");
@@ -373,12 +389,15 @@ fn a_best_effort_batch_crosses_on_a_datagram_and_is_read_behind_its_length() {
     let batch = b"a best-effort batch, longer than the reader's buffer";
     assert_eq!(dial.send_apart(batch), Ok(true));
     assert!(dial.ms_since_apart().is_some());
-    assert_eq!(read(&accepted, &dial, batch.len() + 2), frame(batch));
+    assert_eq!(
+        read(&mut accepted, &mut dial, batch.len() + 2),
+        frame(batch)
+    );
     let past = vec![0u8; MIXED_RELIABILITY_MTU + 1];
     assert_eq!(dial.send_apart(&past), Ok(false));
     // And back, the listener's end sending apart as well.
     assert_eq!(accepted.send_apart(b"back"), Ok(true));
-    assert_eq!(read(&dial, &accepted, 6), frame(b"back"));
+    assert_eq!(read(&mut dial, &mut accepted, 6), frame(b"back"));
 }
 
 /// The application protocol a connection's handshake agreed on.
@@ -403,7 +422,7 @@ fn protocol_of(end: &QuicConnection<Udp>) -> Option<Vec<u8>> {
 fn frames_cross_as_datagrams_on_a_connection_of_datagrams_alone() {
     let pki = Pki::new();
     let host = pki.host();
-    let (dial, accepted, _listening) = meet(&host, &host, QuicCarriage::Datagrams);
+    let (mut dial, mut accepted, _listening) = meet(&host, &host, QuicCarriage::Datagrams);
     for end in [&dial, &accepted] {
         assert_eq!(protocol_of(end).as_deref(), Some(b"hq-29".as_slice()));
         assert!(end.apart_only());
@@ -427,15 +446,18 @@ fn frames_cross_as_datagrams_on_a_connection_of_datagrams_alone() {
     let control = b"a frame of the handshake, longer than the reader's buffer";
     assert_eq!(dial.send_apart(control), Ok(true));
     assert!(dial.ms_since_apart().is_some());
-    assert_eq!(read(&accepted, &dial, control.len() + 2), frame(control));
+    assert_eq!(
+        read(&mut accepted, &mut dial, control.len() + 2),
+        frame(control)
+    );
     let mtu = dial.apart_mtu().expect("a bound");
     let widest = vec![7u8; mtu];
     assert_eq!(dial.send_apart(&widest), Ok(true), "as long as the bound");
-    assert_eq!(read(&accepted, &dial, mtu + 2), frame(&widest));
+    assert_eq!(read(&mut accepted, &mut dial, mtu + 2), frame(&widest));
     assert_eq!(dial.send_apart(&vec![0u8; mtu + 1]), Ok(false));
     // And back, the listener's end sending as well.
     assert_eq!(accepted.send_apart(b"back"), Ok(true));
-    assert_eq!(read(&dial, &accepted, 6), frame(b"back"));
+    assert_eq!(read(&mut dial, &mut accepted, 6), frame(b"back"));
 }
 
 /// A dial of datagrams offers the legacy protocol alone, so a listener whose streams leave it
@@ -472,7 +494,7 @@ fn a_dial_of_datagrams_is_refused_by_a_listener_that_offers_no_legacy_protocol()
 fn a_connection_is_due_at_once_for_input_the_endpoint_holds() {
     let pki = Pki::new();
     let host = pki.host();
-    let (dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let (mut dial, mut accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
     assert_eq!(accepted.try_read(&mut [0u8; 8]), Ok(None));
     assert_ne!(accepted.step_due_ms(), Some(0), "CONTROL: nothing held");
     let sent = frame(b"driven in by a call that reads nothing");
@@ -482,7 +504,7 @@ fn a_connection_is_due_at_once_for_input_the_endpoint_holds() {
         assert!(listening.accepted().expect("a sound listener").is_none());
         (accepted.step_due_ms() == Some(0)).then_some(())
     });
-    assert_eq!(read(&accepted, &dial, sent.len()), sent);
+    assert_eq!(read(&mut accepted, &mut dial, sent.len()), sent);
     let due = accepted
         .step_due_ms()
         .expect("an open connection keeps a timer");
@@ -499,10 +521,10 @@ fn a_connection_is_due_at_once_for_input_the_endpoint_holds() {
 fn a_shutdown_is_read_after_every_byte_written_before_it() {
     let pki = Pki::new();
     let host = pki.host();
-    let (dial, accepted, _listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let (mut dial, mut accepted, _listening) = meet(&host, &host, QuicStreams::DEFAULT);
     let opening = frame(b"the dialer's first frame");
     write_all(&dial, &opening, Priority::Control);
-    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    assert_eq!(read(&mut accepted, &mut dial, opening.len()), opening);
     let last = frame(b"written before the end");
     write_all(&accepted, &last, Priority::Control);
     accepted.shutdown();
@@ -535,17 +557,17 @@ fn shut_after(
     host: &QuicHost<Udp>,
     written: &[u8],
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
-    let (dial, accepted, listening) = meet(host, host, QuicStreams::DEFAULT);
+    let (mut dial, mut accepted, listening) = meet(host, host, QuicStreams::DEFAULT);
     let opening = frame(b"the dialer's first frame");
     write_all(&dial, &opening, Priority::Control);
-    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    assert_eq!(read(&mut accepted, &mut dial, opening.len()), opening);
     write_all(&accepted, written, Priority::Control);
     accepted.shutdown();
     (dial, accepted, listening)
 }
 
 /// Everything `end` holds to read now, added to `got`, each read driving its endpoint.
-fn read_out(end: &QuicConnection<Udp>, got: &mut Vec<u8>) {
+fn read_out(end: &mut QuicConnection<Udp>, got: &mut Vec<u8>) {
     let mut buf = [0u8; 4096];
     while let Ok(Some(read)) = end.try_read(&mut buf) {
         if read == 0 {
@@ -563,10 +585,10 @@ fn holding(
     carriage: QuicCarriage,
     sent: &[u8],
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
-    let (dial, accepted, listening) = meet_at(dialler, listening, carriage);
+    let (mut dial, mut accepted, listening) = meet_at(dialler, listening, carriage);
     let opening = frame(b"opens the stream");
     write_all(&dial, &opening, Priority::Control);
-    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    assert_eq!(read(&mut accepted, &mut dial, opening.len()), opening);
     write_all(&accepted, sent, Priority::Control);
     until(|| {
         dial.with(|_| ());
@@ -600,7 +622,7 @@ fn a_datagram_the_peer_never_takes_ends_the_connection_behind_what_it_sent() {
     let socket = Udp::bind(&(), LOOPBACK).expect("a socket");
     let listening = QuicListener::new(socket, Arc::new(config), false, None);
     let sent = frame(b"sent before");
-    let (dial, _accepted, _listening) = holding(&dialler, listening, carriage, &sent);
+    let (mut dial, _accepted, _listening) = holding(&dialler, listening, carriage, &sent);
     let woken = wakes.0.load(Ordering::SeqCst);
     assert_eq!(dial.send_apart(b"never taken"), Err(QuicError::Failed));
     assert!(wakes.0.load(Ordering::SeqCst) > woken, "the owner is woken");
@@ -610,7 +632,7 @@ fn a_datagram_the_peer_never_takes_ends_the_connection_behind_what_it_sent() {
         "CONTROL: the connection stands"
     );
     let mut got = Vec::new();
-    read_out(&dial, &mut got);
+    read_out(&mut dial, &mut got);
     assert_eq!(got, sent);
     assert_eq!(dial.try_read(&mut [0u8; 8]), Err(QuicError::Failed));
 }
@@ -625,7 +647,7 @@ fn a_stream_the_peer_stopped_ends_the_connection_behind_what_it_sent() {
     let carriage = QuicCarriage::from(QuicStreams::DEFAULT);
     let listening = host.listen(LOOPBACK, carriage).expect("a listener");
     let sent = frame(b"sent before");
-    let (dial, accepted, _listening) = holding(&host, listening, carriage, &sent);
+    let (mut dial, accepted, _listening) = holding(&host, listening, carriage, &sent);
     accepted.with(|conn| {
         let stream = conn.bi.expect("the dialer's stream");
         conn.conn
@@ -641,7 +663,7 @@ fn a_stream_the_peer_stopped_ends_the_connection_behind_what_it_sent() {
         "CONTROL: the connection stands"
     );
     let mut got = Vec::new();
-    read_out(&dial, &mut got);
+    read_out(&mut dial, &mut got);
     assert_eq!(got, sent);
     assert_eq!(dial.try_read(&mut [0u8; 8]), Ok(Some(0)));
 }
@@ -683,7 +705,7 @@ fn an_end_let_go_once_delivered_is_read_whole_then_closed_at_once() {
     let host = pki.host();
     let written: Vec<u8> = (0..8u8).flat_map(|at| frame(&[at; 32 * 1024])).collect();
     {
-        let (dial, accepted, _listening) = shut_after(&host, &written);
+        let (mut dial, mut accepted, _listening) = shut_after(&host, &written);
         // The accepted end alone driven, long enough for its pacing to let its whole window go.
         let began = Instant::now();
         while began.elapsed() < Duration::from_millis(50) {
@@ -698,7 +720,7 @@ fn an_end_let_go_once_delivered_is_read_whole_then_closed_at_once() {
         let mut got = Vec::new();
         let began = Instant::now();
         while began.elapsed() < Duration::from_millis(500) {
-            read_out(&dial, &mut got);
+            read_out(&mut dial, &mut got);
             thread::sleep(Duration::from_millis(1));
         }
         assert!(
@@ -712,16 +734,16 @@ fn an_end_let_go_once_delivered_is_read_whole_then_closed_at_once() {
             "CONTROL: the close was held behind the window, leaving the dialer open"
         );
     }
-    let (dial, accepted, _listening) = shut_after(&host, &written);
+    let (mut dial, accepted, _listening) = shut_after(&host, &written);
     assert!(!accepted.delivered(), "nothing acknowledged yet");
     let mut got = Vec::new();
     until(|| {
-        read_out(&dial, &mut got);
+        read_out(&mut dial, &mut got);
         accepted.delivered().then_some(())
     });
     drop(accepted);
     until(|| {
-        read_out(&dial, &mut got);
+        read_out(&mut dial, &mut got);
         ended(&dial).then_some(())
     });
     assert_eq!(got.len(), written.len(), "every byte read");
@@ -806,7 +828,7 @@ fn answer_sent_again_when_its_first_datagram_is(spoiled: fn(&Tally) -> &AtomicBo
 fn a_listener_is_due_at_once_for_a_connection_another_call_drove_in() {
     let pki = Pki::new();
     let host = pki.host();
-    let (_dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let (_dial, mut accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
     assert_ne!(listening.step_due_ms(), Some(0), "CONTROL: nothing to take");
     let mut second = host
         .dial(
@@ -850,7 +872,7 @@ impl std::task::Wake for Wakes {
 fn a_listener_wakes_its_owner_for_a_connection_another_call_drove_in() {
     let pki = Pki::new();
     let host = pki.host();
-    let (_dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let (_dial, mut accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
     let wakes = Arc::new(Wakes::default());
     listening.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
     assert!(listening.asked_when_ready(), "CONTROL: nothing under way");
@@ -899,12 +921,12 @@ fn a_listener_wakes_its_owner_for_a_connection_another_call_drove_in() {
 fn a_listener_wakes_its_owner_for_input_another_call_took_off_a_taken_connection() {
     let pki = Pki::new();
     let host = pki.host();
-    let (dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let (mut dial, mut accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
     let wakes = Arc::new(Wakes::default());
     listening.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
     let sent = frame(b"read by the connection's own read");
     write_all(&dial, &sent, Priority::Control);
-    assert_eq!(read(&accepted, &dial, sent.len()), sent);
+    assert_eq!(read(&mut accepted, &mut dial, sent.len()), sent);
     assert_eq!(
         wakes.0.load(Ordering::SeqCst),
         0,
@@ -920,7 +942,7 @@ fn a_listener_wakes_its_owner_for_input_another_call_took_off_a_taken_connection
         wakes.0.load(Ordering::SeqCst) > 0,
         "the listener's owner was woken"
     );
-    assert_eq!(read(&accepted, &dial, sent.len()), sent);
+    assert_eq!(read(&mut accepted, &mut dial, sent.len()), sent);
 }
 
 /// A dialled connection whose host was given a waker wakes it for input a call other than its
@@ -935,14 +957,14 @@ fn a_dial_wakes_its_hosts_owner_for_input_a_write_took() {
     let wakes = Arc::new(Wakes::default());
     dialler.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
     let listener = pki.host();
-    let (dial, accepted, _listening) = meet(&dialler, &listener, QuicStreams::DEFAULT);
+    let (mut dial, mut accepted, _listening) = meet(&dialler, &listener, QuicStreams::DEFAULT);
     // The dial opens the stream the accepted end answers on.
     let opening = frame(b"opens the stream");
     write_all(&dial, &opening, Priority::Control);
-    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    assert_eq!(read(&mut accepted, &mut dial, opening.len()), opening);
     let sent = frame(b"read by the connection's own read");
     write_all(&accepted, &sent, Priority::Control);
-    assert_eq!(read(&dial, &accepted, sent.len()), sent);
+    assert_eq!(read(&mut dial, &mut accepted, sent.len()), sent);
     assert_eq!(
         wakes.0.load(Ordering::SeqCst),
         0,
@@ -959,7 +981,7 @@ fn a_dial_wakes_its_hosts_owner_for_input_a_write_took() {
         wakes.0.load(Ordering::SeqCst) > 0,
         "the dialling host's owner was woken"
     );
-    assert_eq!(read(&dial, &accepted, sent.len()), sent);
+    assert_eq!(read(&mut dial, &mut accepted, sent.len()), sent);
 }
 
 /// 4096-01-01T00:00:00Z, when a certificate [`Pki`] issues ends.

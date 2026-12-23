@@ -77,3 +77,65 @@ fn a_reader_up_between_the_close_mark_and_its_release_leaves_the_rows_to_the_clo
         );
     });
 }
+
+/// A close whose link's peer has not ended its stream leaves the peer to the reader another thread
+/// found in the seat, waits for that reader for the time it was given and no longer, and returns
+/// with the link held still: a reader in a callback of the program's bounds nothing. The reader,
+/// once it stands up, ends the link with no wait for the peer, whose time is spent. The close is
+/// made on the reader's own thread, which waits for no reader, and its wait is made after it on
+/// another, given 30 ms. CONTROL: the close left the link held. Turned red by a close that reads
+/// the link beside the reader or waits past its time (`Session::let_go_link_by`), or by a reader
+/// that waits for a peer whose time is spent (`CloseMark::expire`, `Session::read_out_links`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
+    let sim = Sim::new(super::sim::SEEDS[0]);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    sim.turns_to_rest();
+    sim.break_every_stream();
+    let mut waited = 0;
+    engine.sit_as_reader(|| {
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert_eq!(engine.links_held(), 1, "CONTROL: the close left the link");
+        waited = sim.waits_on_one_stream();
+        std::thread::scope(|threads| {
+            threads.spawn(|| engine.wait_for_the_reader(Some(30_000)));
+        });
+        assert_eq!(engine.links_held(), 1, "nothing is freed under the reader");
+        assert_eq!(
+            sim.waits_on_one_stream(),
+            waited,
+            "the close read nothing of the link"
+        );
+    });
+    assert_eq!(engine.links_held(), 0, "the reader let the link go");
+    assert_eq!(
+        sim.waits_on_one_stream(),
+        waited,
+        "with no wait for a peer whose time is spent"
+    );
+}
+
+/// A close that finds the seat free reads the peer out itself for as long as the peer is given: a
+/// link whose peer has not ended its stream is waited for there, by the thread that holds the
+/// rows' read slots. Turned red by a close that lets go of the link with its peer unread
+/// (`Session::read_out_links`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_close_that_sits_down_waits_for_its_peers_end() {
+    let sim = Sim::new(super::sim::SEEDS[0]);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    sim.turns_to_rest();
+    sim.break_every_stream();
+    let waited = sim.waits_on_one_stream();
+    wz_capi_port::SessionDrive::close(&*engine);
+    assert_eq!(engine.links_held(), 0, "the close let the link go");
+    assert_eq!(
+        (sim.waits_on_one_stream() - waited) as u64,
+        wz_session_core::caps::LINK_CLOSE_LINGER_US as u64
+            / wz_runtime_coop::session_drive::READ_OUT_TICK_US,
+        "a wait at each tick of the time the peer is given"
+    );
+}

@@ -30,6 +30,7 @@ use core::net::{IpAddr, SocketAddr};
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+use crate::read_right::ReadRight;
 use crate::session_drive::LinkProto;
 #[cfg(feature = "link-expiry")]
 use crate::stream_link::{ms_until_unix, WallClock};
@@ -219,6 +220,9 @@ pub enum TlsStreamError<E, C> {
 /// answered past the buffer it was handed, kept for the error the stream answers.
 struct Below<'a, S: StreamSocket, C: SealedChannel> {
     socket: &'a S,
+    /// The right to read the stream below, of a call that may: one made for a write reads nothing,
+    /// since the channel's reader may be reading the stream beside it.
+    right: Cell<Option<ReadRight<'a>>>,
     fault: Cell<Option<TlsStreamError<S::Error, C::Error>>>,
 }
 
@@ -242,7 +246,12 @@ impl<S: StreamSocket, C: SealedChannel> Transport for Below<'_, S, C> {
 
     fn recv(&self, buf: &mut [u8]) -> Io {
         let len = buf.len();
-        match self.socket.try_read(buf) {
+        let Some(mut right) = self.right.take() else {
+            return Io::WouldBlock;
+        };
+        let read = self.socket.try_read_by(right.lend(), buf);
+        self.right.set(Some(right));
+        match read {
             Ok(None) => Io::WouldBlock,
             Ok(Some(n)) if n <= len => Io::Done(n),
             Ok(Some(_)) => self.failed(TlsStreamError::Overlong),
@@ -351,10 +360,12 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
     /// answered past the buffer it was handed, is the stream's error and not the channel's.
     fn through<U>(
         &self,
+        right: Option<ReadRight<'_>>,
         call: impl FnOnce(&C, &dyn Transport) -> Result<U, C::Error>,
     ) -> Result<U, TlsStreamError<S::Error, C::Error>> {
         let below: Below<'_, S, C> = Below {
             socket: &self.socket,
+            right: Cell::new(right),
             fault: Cell::new(None),
         };
         let out = call(&self.channel, &below);
@@ -367,8 +378,10 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
 
     /// One turn of the handshake, as far as it goes without waiting: done once the session is and
     /// its last flight has reached the stream below; otherwise what the turn waits for.
-    fn open_turn(&self) -> Result<Step<()>, TlsStreamError<S::Error, C::Error>> {
-        self.through(|channel, io| channel.handshake(io))
+    fn open_turn(&mut self) -> Result<Step<()>, TlsStreamError<S::Error, C::Error>> {
+        // SAFETY: the stream is borrowed alone for the turn, and the one below it is its own.
+        let right = unsafe { ReadRight::of_one_socket() };
+        self.through(Some(right), |channel, io| channel.handshake(io))
     }
 
     /// Keep the peer the finished handshake names, and open: refused when it is not who the policy
@@ -473,7 +486,7 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     // A write's bytes are taken once the records they were sealed into have reached the stream
     // below, so the link keeps what it owes, and asks for room, as over a plain connection.
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error> {
-        self.through(|channel, io| channel.write(io, bytes))
+        self.through(None, |channel, io| channel.write(io, bytes))
     }
 
     // Bytes the session opened and the link has not read, and ciphertext the stream delivered
@@ -536,17 +549,23 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     }
 
     // The session reads the stream below without waiting: nothing until a whole record came.
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
-        Ok(match self.through(|channel, io| channel.read(io, buf))? {
-            Step::Done(n) => Some(n),
-            Step::Wait(_) => None,
-        })
+    fn try_read_by(
+        &self,
+        right: ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, Self::Error> {
+        Ok(
+            match self.through(Some(right), |channel, io| channel.read(io, buf))? {
+                Step::Done(n) => Some(n),
+                Step::Wait(_) => None,
+            },
+        )
     }
 
     // The notice is sealed as any record is and leaves as far as the stream below takes it now;
     // it is not waited for.
     fn shutdown(&self) {
-        let _ = self.through(|channel, io| {
+        let _ = self.through(None, |channel, io| {
             channel.close_notify(io);
             Ok(())
         });
@@ -1226,7 +1245,11 @@ mod tests {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Fault> {
+        fn try_read_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<usize>, Fault> {
             Ok(Some(buf.len().saturating_add(self.0)))
         }
 
@@ -1448,7 +1471,11 @@ mod tests {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Fault> {
+        fn try_read_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<usize>, Fault> {
             Ok(None)
         }
 
@@ -1693,7 +1720,11 @@ mod tests {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Fault> {
+        fn try_read_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<usize>, Fault> {
             Ok(None)
         }
 
