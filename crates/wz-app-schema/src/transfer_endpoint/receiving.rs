@@ -107,9 +107,9 @@ pub struct PlaceSlot {
     /// came to linger: no word of the transfer is on its way longer than the lease after it, by
     /// which the time a sender made again keeps quiet is reckoned.
     heard_ms: u64,
-    /// The transfer the place remembered there when it was given to another, and until when an
-    /// offer of it may still come: one sent before its first piece, late, which opens nothing.
-    former: Option<(Numbers, u64)>,
+    /// The transfer it named when it was given to another, by its name alone, while a word on it
+    /// may still come.
+    former: Option<Former>,
     /// Whether the program was told of what it holds.
     told: bool,
     /// Whether the program is still to be told of a transfer that opened with its first piece.
@@ -162,13 +162,35 @@ impl PlaceSlot {
         Some(self.numbers.or_zero(Role::LeaseMs)).filter(|ms| *ms != 0)
     }
 
-    /// How long it still names its transfer once that is over, since the last message of it heard:
-    /// what the transfer's lease holds its sender's asking and a message's way to, or the node's
-    /// own time where that is longer.
+    /// How long it still names its transfer once that is over, since the last message of it heard.
     #[inline]
     fn linger_ms(&self, options: &Options) -> u64 {
-        let quiet = self.numbers.or_zero(Role::LeaseMs).saturating_mul(2);
-        quiet.max(options.linger_ms)
+        linger_ms(&self.numbers, options)
+    }
+
+    /// Whether it may be given to another transfer: the one it names is over, and the one it
+    /// remembers from before is no failure whose end may still be asked, which only it answers.
+    fn gives_way(&self, now_ms: u64, options: &Options) -> bool {
+        let over = matches!(
+            self.state(),
+            ReceivingState::Returned | ReceivingState::Lost
+        );
+        let keeps = self.former.is_some_and(|former| {
+            former.word == EndWord::NotThere && former.remembers(now_ms, options)
+        });
+        over && !self.renamed && !keeps
+    }
+
+    /// What it remembers of the transfer it names once it is given to another.
+    fn remembered(&self) -> Option<Former> {
+        let word = end_word_of(self.state())?;
+        let mut numbers = self.numbers;
+        numbers.set(Role::Moved, self.arrived.bytes() as u64);
+        Some(Former {
+            numbers,
+            heard_ms: self.heard_ms,
+            word,
+        })
     }
 
     #[inline]
@@ -291,6 +313,40 @@ impl PlaceSlot {
             false => Joined::Part,
         }
     }
+}
+
+/// A transfer a place named before it was given to another, by its name alone: an offer of it is
+/// late and opens nothing, and its end is answered as it ended, while a word on it may still come.
+#[derive(Clone, Copy)]
+struct Former {
+    /// Its numbers as the place had them, with the bytes of it that had come (`moved`).
+    numbers: Numbers,
+    /// When a word of it was last heard.
+    heard_ms: u64,
+    /// Whether its message is there.
+    word: EndWord,
+}
+
+impl Former {
+    /// Whether a word on it may still come at `now_ms`. A failure is remembered as long as its
+    /// place would have lingered; a message there for a lease, by when its sender takes the id up
+    /// again and a late end is answered done by a stranger as by the place.
+    fn remembers(&self, now_ms: u64, options: &Options) -> bool {
+        let ms = match self.word {
+            EndWord::There => self.numbers.or_zero(Role::LeaseMs),
+            EndWord::NotThere => linger_ms(&self.numbers, options),
+        };
+        now_ms < self.heard_ms.saturating_add(ms)
+    }
+}
+
+/// How long a place still names the transfer `numbers` are of once that is over, since the last
+/// message of it heard: what the transfer's lease holds its sender's asking and a message's way to,
+/// or the node's own time where that is longer.
+#[inline]
+fn linger_ms(numbers: &Numbers, options: &Options) -> u64 {
+    let quiet = numbers.or_zero(Role::LeaseMs).saturating_mul(2);
+    quiet.max(options.linger_ms)
 }
 
 /// The largest message of `plan`'s protocol a place of `place_bytes` takes.
@@ -528,11 +584,15 @@ impl Endpoint<'_, '_> {
     /// A sender offers a transfer.
     pub(super) fn offered(&mut self, heard: &Heard<'_>) {
         let message = &heard.message;
-        let named = self.place_of(message, false);
-        let refused = match named.map(|at| self.offered_again(at, heard)) {
+        let again = self
+            .place_of(message, false)
+            .map(|at| self.offered_again(at, heard));
+        if again.is_none() && self.offered_late(heard) {
+            return;
+        }
+        let refused = match again {
             Some(Again::Same) => return,
             Some(Again::Other) => Err(Refusal::Busy),
-            None if self.offered_late(heard) => return,
             Some(Again::Over) | None => self.open(heard),
         };
         if let Err(refusal) = refused {
@@ -540,20 +600,45 @@ impl Endpoint<'_, '_> {
         }
     }
 
-    /// Whether what was `heard` offers a transfer a place remembered there when it was given to another,
-    /// within a lease of its last word heard: an offer of it sent before its first piece, late.
-    /// Given a place, it would open a message the program has had, and its end be answered not
-    /// there. A protocol with no id cannot tell it from the next message, and passes none over.
-    fn offered_late(&self, heard: &Heard<'_>) -> bool {
-        if self.plan.id_count.is_none() {
-            return false;
-        }
-        let late = |(former, until): &(Numbers, u64)| {
-            heard.now_ms < *until && former.same_transfer(&heard.message.numbers)
+    /// Whether what was `heard` offers a transfer a place remembers since it was given to another:
+    /// an offer of it sent before its first piece, late. Given a place, it would open a message
+    /// the program has had, or one its sender was told is not there. A protocol with no id cannot
+    /// tell it from the next message, and passes none over.
+    fn offered_late(&mut self, heard: &Heard<'_>) -> bool {
+        self.plan.id_count.is_some() && self.former_heard(heard).is_some()
+    }
+
+    /// The transfer what was `heard` is of, which a place remembers since it was given to
+    /// another, while a word on it may still come. A failure is remembered from the last word on
+    /// it heard, as its place lingered.
+    #[inline(never)]
+    fn former_heard(&mut self, heard: &Heard<'_>) -> Option<Former> {
+        let (now_ms, options) = (heard.now_ms, &self.options);
+        let of = |former: &&mut Former| {
+            former.remembers(now_ms, options)
+                && former.numbers.same_transfer(&heard.message.numbers)
         };
-        self.places
-            .iter()
-            .any(|place| place.former.as_ref().is_some_and(late))
+        let mut formers = self
+            .places
+            .iter_mut()
+            .filter_map(|place| place.former.as_mut());
+        let former = formers.find(of)?;
+        if former.word == EndWord::NotThere {
+            former.heard_ms = former.heard_ms.max(now_ms);
+        }
+        Some(*former)
+    }
+
+    /// Say `class` to what was `heard` of the transfer `former` is, as its place said of it, and
+    /// what this side `says`.
+    #[inline(never)]
+    fn say_of_former(&mut self, heard: &Heard<'_>, former: Former, class: Class, says: Says) {
+        let message = &heard.message;
+        let sender = message.numbers.or_zero(Role::Sender);
+        let mut numbers = former.numbers;
+        numbers.set(Role::Receiver, self.options.me);
+        numbers.set(Role::Initiator, given_up_by(message, sender));
+        self.reply(class, heard.from, numbers, says);
     }
 
     /// The transfer what was `heard` offers is named by the place at `at` already.
@@ -611,13 +696,12 @@ impl Endpoint<'_, '_> {
         if total.is_some_and(|total| !self.counts(total, piece_bytes)) {
             return Err(Refusal::InvalidSize);
         }
-        // A place that remembers a message there may be taken: a late end of it, once forgotten,
-        // is answered done as it was, and a late offer of it is passed over (`offered_late`).
-        // One that remembers a message not held is kept until it stops lingering, or that end
-        // would be answered done too.
-        let gives_way = |p: &PlaceSlot| p.state() == ReceivingState::Returned && !p.renamed;
+        // A place whose transfer is over may be taken, and keeps that one's name: a late offer of
+        // it is passed over (`offered_late`) and a late end answered as it ended.
+        let (now_ms, options) = (heard.now_ms, &self.options);
         let mut places = self.places.iter();
         let free = places.position(|place| place.state() == ReceivingState::Free);
+        let gives_way = |place: &PlaceSlot| place.gives_way(now_ms, options);
         let at = free.or_else(|| self.places.iter().position(gives_way));
         // What opens with its first piece is not answered, so there is nothing to judge.
         let offered = message.class == Class::Offer;
@@ -626,10 +710,9 @@ impl Endpoint<'_, '_> {
         let lease_ms = lease_ms.unwrap_or(self.options.lease_ms);
         let at = at.ok_or(Refusal::Busy)?;
         let place = self.places.get_mut(at).ok_or(Refusal::Busy)?;
-        place.former = free.is_none().then(|| {
-            let lease_ms = place.numbers.or_zero(Role::LeaseMs);
-            (place.numbers, place.heard_ms.saturating_add(lease_ms))
-        });
+        if free.is_none() {
+            place.former = place.remembered();
+        }
         place.numbers = message.numbers.of_transfer();
         place.numbers.set(Role::PieceBytes, piece_bytes);
         place.numbers.set(Role::LeaseMs, lease_ms);
@@ -783,7 +866,8 @@ impl Endpoint<'_, '_> {
             }
         }
         let Some((at, place)) = at.and_then(|at| Some((at, self.places.get_mut(at)?))) else {
-            return self.heard_renamed(heard);
+            self.heard_elsewhere(heard);
+            return;
         };
         place.heard(now_ms, &self.options);
         let room = self
@@ -831,12 +915,15 @@ impl Endpoint<'_, '_> {
         self.fail(at, ReceivingEvent::PieceWrong, why, reason, now_ms);
     }
 
-    /// What was `heard` is of a transfer whose place another message took, if it is one's.
+    /// What was `heard` is of no transfer a place names: of one whose place another message took,
+    /// or one a place remembers since it was given to another, if it is one's. That one, when a
+    /// place remembers it.
     #[inline(never)]
-    fn heard_renamed(&mut self, heard: &Heard<'_>) {
+    fn heard_elsewhere(&mut self, heard: &Heard<'_>) -> Option<Former> {
         if let Some(at) = self.place_of(&heard.message, true) {
             self.heard(at, heard.now_ms);
         }
+        self.former_heard(heard)
     }
 
     /// A sender says it has sent every piece, and asks whether the message is there.
@@ -862,9 +949,18 @@ impl Endpoint<'_, '_> {
                 self.heard(at, now_ms);
                 (Says::NotHeld, 0)
             }
-            // A transfer this side has let go of, or never held: there is nothing more to say of
-            // it, so its sender may end it as done.
-            None => (Says::Accepted, message.numbers.or_zero(Role::Moved)),
+            None => match self.former_heard(heard) {
+                Some(former) => {
+                    let says = match former.word {
+                        EndWord::There => Says::Accepted,
+                        EndWord::NotThere => Says::NotHeld,
+                    };
+                    return self.say_of_former(heard, former, Class::EndAnswer, says);
+                }
+                // A transfer this side has let go of, or never held: there is nothing more to say
+                // of it, so its sender may end it as done.
+                None => (Says::Accepted, message.numbers.or_zero(Role::Moved)),
+            },
         };
         self.say_to(heard, Class::EndAnswer, says, moved);
     }
@@ -883,11 +979,15 @@ impl Endpoint<'_, '_> {
     pub(super) fn sender_aborted(&mut self, heard: &Heard<'_>) {
         let message = &heard.message;
         let Some(at) = self.place_of(message, false) else {
-            self.heard_renamed(heard);
-            if self.is_addressed(message) {
-                self.say_to(heard, Class::AbortAnswer, Says::Accepted, 0);
+            let former = self.heard_elsewhere(heard);
+            if !self.is_addressed(message) {
+                return;
             }
-            return;
+            let (class, says) = (Class::AbortAnswer, Says::Accepted);
+            return match former {
+                Some(former) => self.say_of_former(heard, former, class, says),
+                None => self.say_to(heard, class, says, 0),
+            };
         };
         if let Some(place) = self.places.get_mut(at) {
             let sender = message.numbers.or_zero(Role::Sender);

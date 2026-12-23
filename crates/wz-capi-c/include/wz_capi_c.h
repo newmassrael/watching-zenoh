@@ -2376,12 +2376,14 @@ typedef struct wz_capi_c_transfer_endpoint_options_t {
                             sender states no time; 0 for ever. A message
                             of the transfer is taken to arrive within it,
                             or never */
-  uint32_t linger_ms;    /* how long a place still names a transfer that
-                            is over, at least: it does for twice the
+  uint32_t linger_ms;    /* how long a transfer that is over is still
+                            named, at least: it is for twice the
                             transfer's lease since the last message of it
-                            heard where that is longer, and one that
-                            remembers a message not held is not given to
-                            another transfer before then */
+                            heard where that is longer. Its place is given
+                            to the next transfer that needs one, and keeps
+                            its name alone; a place that keeps the name of
+                            a failed one still named is not given away
+                            again before then, the next told busy. */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. */
   uint32_t stall_ms;     /* how long a receiver may go with none of its puts

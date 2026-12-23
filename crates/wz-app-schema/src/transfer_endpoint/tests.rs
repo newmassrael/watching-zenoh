@@ -821,33 +821,95 @@ fn a_transfer_started_over_after_a_failure_is_another() {
     assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
 }
 
-/// A place that remembers a failed transfer is not given to another before it stops lingering, so
-/// the failure's late end is still answered: the other is told the receiver is busy for as long
-/// as its sender asks, and one sent once the place is free is taken. Turned red by `open` taking
-/// a place that remembers a message not held.
+/// The one place of a receiver whose transfer failed takes the next message at once: it keeps the
+/// failure's name, not its bytes. Turned red by `gives_way` in `receiving.rs` keeping a place
+/// that remembers a message not held, which tells the next transfer the receiver is busy.
 #[test]
-fn a_place_that_remembers_a_failure_is_kept_until_it_stops_lingering() {
+fn a_place_that_remembers_a_failure_takes_the_next_message_at_once() {
     let any = edited(ASKED, &[("strict", "any")]);
     let mut net = Net::of(any, 1);
     net.lost = vec![(1, Class::Piece, 2, 1)];
     net.send(60, &[2]);
     net.settle();
-    assert_eq!(net.now, 0);
     assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
     net.send(30, &[2]);
-    net.run(9_000);
-    assert!(
-        net.member(2).received.is_empty(),
-        "the place is still the first's"
-    );
-    assert_eq!(net.ends().len(), 2);
-    assert!(matches!(net.ends()[1], (2, End::Refused, _)), "busy");
-    // Twice the lease of 5000 after the failure the place is free.
-    net.run(2_000);
-    net.send(31, &[2]);
     net.settle();
-    assert_eq!(net.member(2).received, [whole(31)]);
-    assert_eq!(net.ends().last(), Some(&(2, End::Released, Some(1))));
+    assert_eq!(net.now, 0);
+    assert_eq!(net.member(2).received, [whole(30)]);
+    assert_eq!(
+        net.ends(),
+        [(2, End::Refused, Some(9)), (2, End::Released, Some(1))]
+    );
+}
+
+/// A place whose transfer failed is given to the next one and remembers the failure by its name:
+/// a late end of it is answered `not_held` and a late offer of it starts nothing, until twice its
+/// lease after the last word on it heard, when a stranger answers its end done. It remembers one
+/// failure so: while it does, the place is not given away again, and the next transfer is told
+/// the receiver is busy. Turned red by `former_heard` in `receiving.rs` not finding the name, or
+/// not counting its time again from a word heard, or by `gives_way` giving such a place away.
+#[test]
+fn a_failed_transfer_is_remembered_by_its_name_once_its_place_is_another_s() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let from = Some(node(1));
+    let end = |id: u64| {
+        let given = [
+            (Role::Id, id),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ];
+        said(&plan, Class::End, &given, &[])
+    };
+    let piece = |id: u64, index: u64| {
+        let given = [
+            (Role::Id, id),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        said(&plan, Class::Piece, &given, &whole(30)[at..at + 10])
+    };
+    let said_back = |receiver: &mut Endpoint<'static, 'static>| {
+        let answered = answers(&plan, receiver);
+        let class_and_result = |put: &(Class, Option<u64>, Option<u64>)| (put.0, put.1);
+        answered.iter().map(class_and_result).collect::<Vec<_>>()
+    };
+    // The first is offered, and its end comes before any piece: it fails, and the program is told.
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert_eq!(receiver.receive(0, &end(1), from, 0), Ok(()));
+    let failed = [(Class::Answer, Some(1)), (Class::EndAnswer, Some(9))];
+    assert_eq!(said_back(&mut receiver), failed);
+    while receiver.next_event().is_some() {}
+    // The next is taken at once into the one place, and received whole there.
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 10), Ok(()));
+    assert_eq!(said_back(&mut receiver), [(Class::Answer, Some(1))]);
+    for index in 0..3 {
+        assert_eq!(receiver.receive(1, &piece(2, index), from, 10), Ok(()));
+    }
+    assert_eq!(receiver.whole(0), Some(whole(30)));
+    // The first is still known: its end is not there, and its offer, late, is not answered.
+    assert_eq!(receiver.receive(0, &end(1), from, 4_000), Ok(()));
+    assert_eq!(said_back(&mut receiver), [(Class::EndAnswer, Some(9))]);
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 4_000), Ok(()));
+    assert_eq!(said_back(&mut receiver), []);
+    assert!(receiver.give_back(0, 4_000));
+    // REFUSED: the place remembers the failure, so it is not given to a third.
+    assert_eq!(
+        receiver.receive(0, &offered(&plan, 3), from, 13_999),
+        Ok(())
+    );
+    assert_eq!(said_back(&mut receiver), [(Class::Answer, Some(2))]);
+    // Twice the lease of 5000 after its last word, at 4000, the failure is forgotten: the place
+    // is the third's, and the first's end is a stranger's, answered done.
+    assert_eq!(
+        receiver.receive(0, &offered(&plan, 3), from, 14_000),
+        Ok(())
+    );
+    assert_eq!(said_back(&mut receiver), [(Class::Answer, Some(1))]);
+    assert_eq!(receiver.receive(0, &end(1), from, 14_000), Ok(()));
+    assert_eq!(said_back(&mut receiver), [(Class::EndAnswer, Some(1))]);
 }
 
 /// A protocol whose `not_held` names the value of another result answers the end of a failed
