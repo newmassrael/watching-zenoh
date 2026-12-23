@@ -142,11 +142,7 @@ impl Drop for Held<'_> {
 mod tests {
     use super::*;
 
-    #[cfg(not(feature = "one-thread"))]
-    use core::sync::atomic::AtomicUsize;
     use std::sync::Arc;
-    #[cfg(not(feature = "one-thread"))]
-    use std::vec::Vec;
 
     /// A set fills an empty cell and is refused, with its value handed back, once the cell holds
     /// one; a set made from a value of another type makes nothing when refused. Turned red by a set
@@ -187,36 +183,6 @@ mod tests {
         assert_eq!(cell.get(), Some(&7));
     }
 
-    /// Threads that find the cell empty at once make one value between them, and every one reads
-    /// that value. Turned red by a cell that lets two makers run, or hands out a value before it
-    /// is written.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn racing_callers_make_one_value() {
-        let cell = Arc::new(OnceLock::new());
-        let made = Arc::new(AtomicUsize::new(0));
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                let cell = Arc::clone(&cell);
-                let made = Arc::clone(&made);
-                std::thread::spawn(move || {
-                    *cell.get_or_init(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                        made.fetch_add(1, Ordering::SeqCst)
-                    })
-                })
-            })
-            .collect();
-        for thread in threads {
-            assert_eq!(
-                thread.join().expect("a caller"),
-                0,
-                "every caller read the one value"
-            );
-        }
-        assert_eq!(made.load(Ordering::SeqCst), 1, "one maker ran");
-    }
-
     /// A maker that panics leaves the cell empty and its lock free: the next caller makes the
     /// value. Turned red by a lock the unwinding maker kept, which makes the next caller wait.
     #[test]
@@ -244,5 +210,42 @@ mod tests {
             "the cell's value was dropped"
         );
         drop(OnceLock::<Arc<()>>::new());
+    }
+}
+
+/// The cell between threads, under every schedule of them the model checker searches.
+#[cfg(all(test, feature = "model", not(feature = "one-thread")))]
+mod models {
+    use super::*;
+
+    use core::sync::atomic::AtomicUsize;
+
+    use crate::model::{check, scope, switch_point};
+
+    /// Threads that find the cell empty at once make one value between them, and every one reads
+    /// that value. Turned red by a cell that lets two makers run, or hands out a value before it
+    /// is written.
+    #[test]
+    fn racing_callers_make_one_value() {
+        check(|| {
+            let cell = OnceLock::new();
+            let made = AtomicUsize::new(0);
+            let read = || {
+                *cell.get_or_init(|| {
+                    switch_point();
+                    made.fetch_add(1, Ordering::SeqCst) + 7
+                })
+            };
+            scope(|threads| {
+                let first = threads.spawn(read);
+                let second = threads.spawn(read);
+                assert_eq!(
+                    [read(), first.join(), second.join()],
+                    [7; 3],
+                    "every caller read the one value"
+                );
+            });
+            assert_eq!(made.load(Ordering::SeqCst), 1, "one maker ran");
+        });
     }
 }

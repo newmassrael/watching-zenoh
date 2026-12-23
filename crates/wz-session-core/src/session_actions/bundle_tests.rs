@@ -6087,11 +6087,6 @@ mod chain_cut_without_a_stop_fragment {
                 walked
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -9359,10 +9354,6 @@ mod link_stamps {
                 true
             }
 
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -9412,10 +9403,6 @@ mod link_stamps {
                     step.call();
                 }
                 !self.held
-            }
-
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -10383,6 +10370,117 @@ mod link_stamps {
         assert_eq!(written(), before + 2);
     }
 
+    /// The ticks end at whole intervals from the establishment however late each is judged, as the
+    /// peer's lease ends at whole windows from it: judged a millisecond late every time, the ticks
+    /// of two lease windows still end inside them. A judge a whole tick late begins the next where
+    /// it stands, so no tick is owed for the silence it slept through. Turned red by a tick that
+    /// begins where its judge came to it (`drive::take_keepalive_due` ending it at `now_ms`), whose
+    /// lateness adds up until the lease ends first.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn keepalive_ticks_judged_late_end_at_whole_intervals_still() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, _link, interval) = keeping_alive();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let deadline = || crate::drive::keepalive_wake_deadline(&*actions);
+        let lease = actions.adopted_lease_ms();
+        let ticks = 2 * lease / interval;
+        for tick in 1..=ticks {
+            assert_eq!(deadline(), Some(tick * interval), "tick {tick}");
+            assert_eq!(check(tick * interval + 1), K::Emitted, "tick {tick}");
+        }
+        assert!(
+            ticks * interval <= 2 * lease,
+            "CONTROL: the last of them ends inside the second window"
+        );
+        let slept = (ticks + 3) * interval + 1;
+        assert_eq!(check(slept), K::Emitted, "one for the ticks slept through");
+        assert_eq!(
+            deadline(),
+            Some(slept + interval),
+            "and the next from there"
+        );
+    }
+
+    /// Every lease window of a silent link holds as many KeepAlives as its lease is divided by,
+    /// however late in a tick the judge comes, over leases of several lengths and divisions: a
+    /// judge's lateness moves its own KeepAlive and none after it. The windows are counted from the
+    /// establishment, each up to its end, as the peer's `once-a-lease` counts them; the first, which
+    /// holds the opening tick's KeepAlive before it, is not counted. Judged a whole tick late each
+    /// time, every other tick is slept through, and a window still holds one. Turned red by a tick
+    /// that begins where its judge came to it (`drive::take_keepalive_due`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_lease_window_holds_its_keepalives_however_late_each_tick_is_judged() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use crate::session_init_params::{KeepAliveConf, LeaseBasis};
+        const WINDOWS: u64 = 12;
+        for per_lease in [3u8, 4] {
+            for lease in [100u64, 1_000, 10_000, 10_001, 30_000] {
+                let link = alloc::sync::Arc::new(super::CountingLink::default());
+                #[cfg(wz_ring_place)]
+                link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
+                let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> =
+                    link.clone();
+                let mut params = super::params();
+                params.lease_ms = lease;
+                params.keep_alive = KeepAliveConf {
+                    per_lease: per_lease.into(),
+                    basis: LeaseBasis::Own,
+                };
+                let interval = lease / u64::from(per_lease);
+                for late in (0..interval)
+                    .step_by((interval / 40).max(1) as usize)
+                    .chain([interval - 1, interval])
+                {
+                    let actions = super::SessionLinkActions::<
+                        super::PlainRuntime,
+                        super::StillClock,
+                    >::new_generic(
+                        sink.clone(), params.clone(), super::StillClock
+                    )
+                    .expect("the heap has room");
+                    actions.enter_established();
+                    actions.link.arm_keepalive();
+                    let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+                    assert_eq!(actions.keepalive_interval_ms(), interval, "CONTROL");
+                    assert_eq!(check(late), K::Emitted, "the opening tick");
+                    assert_eq!(
+                        crate::drive::keepalive_wake_deadline(&*actions),
+                        Some(if late < interval {
+                            interval
+                        } else {
+                            late + interval
+                        }),
+                        "the tick after the opening one begins at the establishment, or at a \
+                         judge a whole tick late"
+                    );
+                    let mut held = [0u64; WINDOWS as usize];
+                    loop {
+                        let due = crate::drive::keepalive_wake_deadline(&*actions)
+                            .expect("the worker runs");
+                        let now = due + late;
+                        let window = (now - 1) / lease;
+                        if window >= WINDOWS {
+                            break;
+                        }
+                        assert_eq!(check(now), K::Emitted, "the line is silent");
+                        held[window as usize] += 1;
+                    }
+                    let least = if late < interval {
+                        u64::from(per_lease)
+                    } else {
+                        1
+                    };
+                    assert!(
+                        held[1..].iter().all(|&held| held >= least),
+                        "lease {lease} by {per_lease}, judged {late} ms late: {held:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A frame the session sent once established, before its opening tick was judged, is speech
     /// in that tick: no KeepAlive goes with it, as the frame reset the peer's lease. Turned red by
     /// an opening tick that sends whatever the line said in it.
@@ -10422,7 +10520,7 @@ mod link_stamps {
         assert_eq!(
             actions.link.stamps().keepalive_tick_at,
             Some(interval),
-            "the next tick starts at the check"
+            "the next tick starts where it ended"
         );
         assert_eq!(
             check(2 * interval - 1),
@@ -12303,11 +12401,6 @@ mod unicast_transport {
                 false
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12403,11 +12496,6 @@ mod unicast_transport {
                 !self.closed
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12500,11 +12588,6 @@ mod unicast_transport {
 
             fn leaves_request(&mut self) -> bool {
                 self.leaves
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -12629,11 +12712,6 @@ mod unicast_transport {
 
             fn hands_requests_apart(&self) -> bool {
                 self.apart
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -12811,11 +12889,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 !self.closed
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

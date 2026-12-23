@@ -386,11 +386,31 @@ fn a_late_handshake_on_an_earlier_list_renumbers_without_folding_again() {
     );
 }
 
-/// A new STREAM flow is a new list in front of every datagram list, which moves
-/// the position a list is known by, so the fold begins again; a new DATAGRAM flow
-/// lands after the others and does not.
+/// A `flow` term no document's numbers were read for compares the place of a
+/// list, so the planes begin again when a flow comes to stand in front of one
+/// they judged by it, and go on when it comes behind.
 #[test]
-fn a_new_stream_flow_begins_again_and_a_new_datagram_flow_does_not() {
+fn a_flow_term_that_compares_places_begins_again_when_a_list_moves() {
+    let mut g = Growing::new(Dissection::new(), "flow == 0");
+    let put = |key| push(sender_space(0, Some(key)), &[1u8; 12]);
+    g.udp(true, 40000, 7447, &put("demo/a"));
+    g.ask("one datagram flow");
+    g.udp(true, 41000, 7447, &put("demo/b"));
+    let (before, after) = g.ask("another behind it");
+    assert_eq!(delta(before, after).restarts, 0);
+    let picked = census_json_where(&g.d, &g.filter);
+    g.raw(&tcp_packet_on(2222, 0, &framed_keepalive()));
+    let (before, after) = g.ask("a stream flow in front of both");
+    assert_eq!(delta(before, after).restarts, PLANES);
+    assert!(picked.contains("demo/a"), "{picked}");
+    assert!(!census_json_where(&g.d, &g.filter).contains("demo/a"));
+}
+
+/// A new flow of either kind is gone on across: a DATAGRAM flow lands after the
+/// others, and a STREAM flow in front of every datagram list, whose places move
+/// and whose messages the planes have already.
+#[test]
+fn a_new_flow_is_gone_on_across_wherever_its_list_lands() {
     let mut g = Growing::new(Dissection::new(), "");
     g.udp_wire(true, 40000, 7447, &init_wire(ZID_A));
     g.udp_wire(false, 40000, 7447, &init_wire(ZID_B));
@@ -416,11 +436,22 @@ fn a_new_stream_flow_begins_again_and_a_new_datagram_flow_does_not() {
 
     // A stream flow: in front of every datagram list.
     g.raw(&tcp_packet_on(2222, 0, &framed_keepalive()));
+    let nodes_before = g.memory.node_stats();
     let (before, after) = g.ask("a stream flow appeared");
+    let work = delta(before, after);
     assert_eq!(
-        delta(before, after).restarts,
-        PLANES,
-        "a stream flow moves the position of every datagram list"
+        (work.restarts, work.messages_folded),
+        (0, PLANES),
+        "the lists behind it are the lists they were: {work:?}"
+    );
+    let nodes_after = g.memory.node_stats();
+    assert_eq!(
+        (
+            nodes_after.restarts - nodes_before.restarts,
+            nodes_after.messages_folded - nodes_before.messages_folded,
+        ),
+        (0, 1),
+        "and the node census takes the one message too"
     );
     g.udp(true, 40000, 7447, &push(sender_space(7, None), &[3u8; 12]));
     let (before, after) = g.ask("after it");
@@ -751,9 +782,24 @@ fn the_walk_from_nothing_is_the_whole_walk_and_from_a_mark_is_its_tail() {
     assert_eq!(tail, whole[whole.len() - 2..]);
 
     // A second stream flow goes in front of every datagram list, which moves
-    // their positions: the mark taken before it is no longer a prefix.
+    // their positions: the mark names the lists and not where they stood, so the
+    // tail is the two messages and the new flow's, under the positions of now.
     g.raw(&tcp_packet_on(3333, 0, &framed_keepalive()));
-    assert!(g.d.capture_order_since(Some(&marks)).is_none());
+    let moved: Vec<(usize, usize)> =
+        g.d.message_frames_in_capture_order()
+            .into_iter()
+            .map(|(_, list, packet, _)| (list, packet))
+            .collect();
+    assert_eq!(moved[0].0, whole[0].0 + 1, "the datagram list moved");
+    let (tail, _) =
+        g.d.capture_order_since(Some(&marks))
+            .expect("the lists it names are held still");
+    let tail: Vec<(usize, usize)> = tail
+        .into_iter()
+        .map(|(_, list, packet, _)| (list, packet))
+        .collect();
+    assert_eq!(tail.len(), 3, "{tail:?}");
+    assert_eq!(tail, moved[moved.len() - 3..]);
 }
 
 /// A FLOW'S WORD THAT MOVES BEGINS A FOLD THAT READ IT, AND NO OTHER.

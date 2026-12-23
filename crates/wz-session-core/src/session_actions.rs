@@ -2039,18 +2039,18 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         (established, later_word(established, received))
     }
 
-    /// End the keepalive tick whose start the word `read` holds by starting the next at `now_ms`:
+    /// End the keepalive tick whose start the word `read` holds by starting the next at `began_ms`:
     /// `false`, and nothing written, when the tick running is no longer that one.
     #[cfg(feature = "transport-keepalive")]
-    fn end_tick(&self, read: u64, now_ms: u64) -> bool {
+    fn end_tick(&self, read: u64, began_ms: u64) -> bool {
         debug_assert!(
-            now_ms < FIRST_TICK,
+            began_ms < FIRST_TICK,
             "a clock does not reach the first tick's word"
         );
         self.keepalive_tick_at
             .compare_exchange(
                 read,
-                clock_word(now_ms),
+                clock_word(began_ms),
                 core::sync::atomic::Ordering::AcqRel,
                 core::sync::atomic::Ordering::Acquire,
             )
@@ -2118,12 +2118,12 @@ macro_rules! link_stamp_doors {
             }
 
             /// End the keepalive tick a judge read in the word `read`
-            /// ([`Self::keepalive_word`]), starting the next at `now_ms`: `false` when another
+            /// ([`Self::keepalive_word`]), starting the next at `began_ms`: `false` when another
             /// judge ended it first or the worker stopped since.
             #[cfg(feature = "transport-keepalive")]
             #[inline]
-            pub(crate) fn end_keepalive_tick(&self, read: u64, now_ms: u64) -> bool {
-                self.stamps.end_tick(read, now_ms)
+            pub(crate) fn end_keepalive_tick(&self, read: u64, began_ms: u64) -> bool {
+                self.stamps.end_tick(read, began_ms)
             }
         }
     };

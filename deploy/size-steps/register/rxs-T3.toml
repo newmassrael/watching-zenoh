@@ -1,0 +1,8 @@
+title = "a key with no wildcard is related to another such key by its length and bytes"
+design = "docs/size/steps/rx-session.md"
+section = "4.3"
+status = "withdrawn"
+reason = "the general relate already ends at the first byte two keys differ in; telling a received key has no wildcard reads it to its end"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
