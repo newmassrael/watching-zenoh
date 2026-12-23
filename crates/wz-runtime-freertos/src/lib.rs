@@ -44,8 +44,8 @@ use wz_runtime_coop::{ClockSource, CoopRuntime};
 
 /// Monotonic [`ClockSource`] reading the FreeRTOS kernel tick counter.
 ///
-/// Const-generic over `TICK_HZ` = the deploy's `configTICK_RATE_HZ` (the
-/// reference `freertos-sys/port/cross-test` config uses 1000). Mirrors the
+/// Const-generic over `TICK_HZ` = the kernel's `configTICK_RATE_HZ`, which an image names by
+/// `freertos_sys::tick_rate_hz!`; any other rate does not build. Mirrors the
 /// bare-metal `wz_mcu_clock::SystickClock<CYCLES_PER_US>` const-generic shape:
 /// the timebase parameter is a per-deploy compile-time constant, not a runtime
 /// field. Zero-sized + `Copy` (the tick counter is global kernel state).
@@ -54,6 +54,13 @@ pub struct FreertosClock<const TICK_HZ: u32>;
 
 impl<const TICK_HZ: u32> ClockSource for FreertosClock<TICK_HZ> {
     fn now_us(&self) -> u64 {
+        const {
+            assert!(
+                may_be_the_kernels(TICK_HZ),
+                "FreertosClock: TICK_HZ is not the kernel's configTICK_RATE_HZ; \
+                 take it from freertos_sys::tick_rate_hz!()"
+            )
+        };
         // The tick count alone returns to 0 every 2^32 ticks, 49.7 days at 1 kHz, and every
         // deadline set before that would never come. The kernel counts those returns itself, so
         // no state is kept here and a clock left unread for longer than one still reads right.
@@ -64,6 +71,15 @@ impl<const TICK_HZ: u32> ClockSource for FreertosClock<TICK_HZ> {
         // The kernel counts overflows in a signed word; its bits are the count.
         let ticks = (u64::from(now.xOverflowCount as u32) << 32) | u64::from(now.xTimeOnEntering);
         ticks_to_us::<TICK_HZ>(ticks)
+    }
+}
+
+/// Whether a kernel may tick at `hz`: the one this build knows does, and any may where it knows
+/// none, a build that links no image.
+const fn may_be_the_kernels(hz: u32) -> bool {
+    match freertos_sys::TICK_RATE_HZ {
+        Some(rate) => rate == hz,
+        None => true,
     }
 }
 
@@ -344,6 +360,33 @@ mod tests {
         }
     }
 
+    /// The time of a whole number of seconds is exact at every rate, however many ticks it took and
+    /// across the overflow: each reading is worked out of the whole count, so no tick's rounding is
+    /// added to the next one's. Turned red by a tick's length rounded and multiplied, which at
+    /// 1024 Hz is out by 49 s a day.
+    #[test]
+    fn no_error_gathers_over_the_ticks_of_a_rate_a_million_is_not_divided_by() {
+        fn whole_seconds<const HZ: u32>() {
+            let wrap_s = WRAP / u64::from(HZ);
+            for seconds in [1, 60, 86_400, wrap_s - 1, wrap_s, wrap_s + 1, 3 * wrap_s] {
+                let ticks = seconds * u64::from(HZ);
+                KERNEL_TICKS.set(ticks);
+                let whole = FreertosClock::<HZ>.now_us();
+                assert_eq!(whole, seconds * 1_000_000, "{seconds} s at {HZ} Hz");
+                KERNEL_TICKS.set(ticks - 1);
+                assert_eq!(
+                    whole - FreertosClock::<HZ>.now_us(),
+                    1_000_000_u64.div_ceil(u64::from(HZ)),
+                    "the tick before {seconds} s at {HZ} Hz"
+                );
+            }
+        }
+        whole_seconds::<100>();
+        whole_seconds::<300>();
+        whole_seconds::<1000>();
+        whole_seconds::<1024>();
+    }
+
     /// A link that takes whatever is sent.
     struct Null;
     impl BoxedLinkDriver for Null {
@@ -391,29 +434,45 @@ mod tests {
     /// deadline set before it: the node falls silent and never sees its peer gone.
     #[test]
     fn a_sessions_keepalive_and_lease_come_due_across_the_tick_counts_return() {
-        type Clock = FreertosClock<1000>;
-        // The session's time starts a second before the overflow; at 1 kHz a tick is a millisecond.
+        keepalive_and_lease_come_due_at::<1000>();
+    }
+
+    /// The same at a kernel's other rates, one whose tick is ten milliseconds and one whose tick is
+    /// no whole number of microseconds: each deadline comes at the first tick that reaches it.
+    /// Turned red by a clock that takes a tick for a millisecond.
+    #[test]
+    fn a_sessions_keepalive_and_lease_come_due_at_the_kernels_own_rate() {
+        keepalive_and_lease_come_due_at::<100>();
+        keepalive_and_lease_come_due_at::<1024>();
+    }
+
+    /// A session of a kernel at `HZ`, opened a second before its tick count returns to 0.
+    fn keepalive_and_lease_come_due_at<const HZ: u32>() {
+        /// The session's time at the overflow, in milliseconds.
         const BEFORE_WRAP: u64 = 1_000;
-        let at = |session_ms: u64| KERNEL_TICKS.set(WRAP - BEFORE_WRAP + session_ms);
-        at(0);
-        let runtime = FreertosRuntime::<1000>::try_new(FreertosClock).expect("the heap has room");
+        let hz = u64::from(HZ);
+        let at_tick = |ticks: u64| KERNEL_TICKS.set(WRAP - hz + ticks);
+        // The first tick at which `session_ms` have passed.
+        let tick_of = |session_ms: u64| (session_ms * hz).div_ceil(1_000);
+        at_tick(0);
+        let runtime = FreertosRuntime::<HZ>::try_new(FreertosClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let time = clock.clone();
-        let now_ms = || time.ms_at(FreertosClock::<1000>.now_us());
+        let now_ms = || time.ms_at(FreertosClock::<HZ>.now_us());
         let link = CellRc::try_boxed(Null).expect("the heap has room");
         let Ok(owner) = CellOwner::of_only(link) else {
             panic!("a cell made just now has one handle");
         };
         let (actions, _hold, _key) = wz_runtime_coop::owned_session::held_actions::<
-            Clock,
+            FreertosClock<HZ>,
             dyn BoxedLinkDriver,
             Shared,
         >(Null::owner_into_dyn_sink(owner), params(), clock)
         .expect("the heap has room");
         let entropy = SessionEntropy::try_new(Fixed).expect("the heap has room");
         let mut engine = new_session_engine::<
-            CoopRuntime<Clock, dyn BoxedLinkDriver, Shared>,
-            CoopTime<Clock>,
+            CoopRuntime<FreertosClock<HZ>, dyn BoxedLinkDriver, Shared>,
+            CoopTime<FreertosClock<HZ>>,
         >(&actions, entropy);
         engine.initialize().unwrap_or_else(|never| match never {});
         for event in [
@@ -439,12 +498,12 @@ mod tests {
             due > BEFORE_WRAP,
             "CONTROL: the tick ends past the overflow, at {due}"
         );
-        at(due - 1);
+        at_tick(tick_of(due) - 1);
         assert_eq!(
             check_keepalive_deadline(&actions, now_ms()),
             KeepAliveCheckOutcome::WithinInterval
         );
-        at(due);
+        at_tick(tick_of(due));
         assert_eq!(
             check_keepalive_deadline(&actions, now_ms()),
             KeepAliveCheckOutcome::Emitted,
@@ -456,12 +515,12 @@ mod tests {
             lost > BEFORE_WRAP,
             "CONTROL: the lease ends past the overflow"
         );
-        at(lost - 1);
+        at_tick(tick_of(lost) - 1);
         assert_eq!(
             check_lease_deadline(&actions, &mut engine, now_ms()),
             LeaseCheckOutcome::WithinLease
         );
-        at(lost);
+        at_tick(tick_of(lost));
         assert_eq!(
             check_lease_deadline(&actions, &mut engine, now_ms()),
             LeaseCheckOutcome::Expired,
