@@ -18520,12 +18520,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "push",
         feature = "listen",
-        feature = "threads",
-        any(
-            feature = "connectivity",
-            all(feature = "push", feature = "query", feature = "queryable")
-        )
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
     ))]
     pub(crate) fn sits_in_the_seat(&self) -> usize {
         self.seat.sits_made()

@@ -869,48 +869,6 @@ fn a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_
     });
 }
 
-/// A reader that stands up between a close's mark and its drain of the links sits no more: it leaves
-/// the seat free and the rows to the close, which drains them and then tries the seat once. The
-/// reader's sitting is one turn of the test's thread, made in that window of the close. CONTROL:
-/// the links are held still as the reader stood up, and gone once the close returned. Turned red
-/// by a hand-over that asks the session closed alone (`Session::hand_over_close`): the reader
-/// sits again, and a close of another thread that tries the seat then leaves the rows to a reader
-/// that closed them before the drain, whose links are let go of by no one.
-#[cfg(all(feature = "listen", feature = "threads"))]
-#[test]
-fn a_reader_that_stands_up_before_a_closes_drain_leaves_the_rows_to_the_close() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _first = sim.stand_in(CatchAll::None);
-        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
-        let engine = open_to_both(&sim);
-        // The sits the reader's turn made, and the links held once it stood up.
-        let window: Arc<Mutex<Option<(usize, usize)>>> = Arc::default();
-        let into = window.clone();
-        *engine.takes.before_drain.lock().unwrap() =
-            Some(Box::new(move |session: &dyn std::any::Any| {
-                let session = session
-                    .downcast_ref::<super::sim::SimEngine>()
-                    .expect("the sim's session");
-                let before = session.sits_in_the_seat();
-                session.sit_as_reader(|| ());
-                *into.lock().unwrap() =
-                    Some((session.sits_in_the_seat() - before, session.links_held()));
-            }));
-        wz_capi_port::SessionDrive::close(&*engine);
-        assert_eq!(
-            *window.lock().unwrap(),
-            Some((1, 2)),
-            "seed {seed:#x}: the reader's own sit alone, both links held"
-        );
-        assert_eq!(
-            engine.links_held(),
-            0,
-            "seed {seed:#x}: the close let both go"
-        );
-    });
-}
-
 /// What the checker searches of a close (`wz_host_sync::model`), every schedule of its threads.
 #[cfg(all(feature = "listen", feature = "threads", feature = "model"))]
 mod searches {

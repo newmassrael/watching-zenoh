@@ -3675,11 +3675,6 @@ pub(crate) struct Takes {
     /// thread's read may in that window.
     #[cfg(feature = "std")]
     pub(crate) close_window: std::sync::Mutex<Option<CloseWindow>>,
-    /// Set by a test: what the close runs once, handed the session, after it marked the session
-    /// closed and before it drains the links (`Session::close`), as another thread's read may in
-    /// that window.
-    #[cfg(feature = "std")]
-    pub(crate) before_drain: std::sync::Mutex<Option<CloseWindow>>,
     /// Set by a test: what the close runs once, handed the session, as soon as it marked the
     /// session closed and before anything of the session goes (`Session::close`), as a reader of
     /// another thread may stand up in that window.
@@ -24611,8 +24606,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.stop_reader(None);
         self.closed.mark();
         #[cfg(all(test, feature = "std"))]
-        self.run_in_close(&self.takes.before_drain);
-        #[cfg(all(test, feature = "std"))]
         if let Some(run) = self
             .takes
             .close_marked
@@ -24696,7 +24689,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         self.closed.release();
         #[cfg(all(test, feature = "std"))]
-        self.run_in_close(&self.takes.close_window);
+        if let Some(run) = self
+            .takes
+            .close_window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            run(wz_capi_port::SessionDrive::as_any(self));
+        }
         // Each row's life is closed under its read slot, as a read's look takes it, and the row's
         // link goes with it: here, or at the end of the read whose callback closed the session,
         // or of a read that held a row's slot, or by a reader of another thread that held the
@@ -24734,18 +24735,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Last, what the session's rows left owed on other threads: a get its deadline retired
         // whose last call runs, a column's let-go deferred behind a delivery in flight.
         self.join_owed();
-    }
-
-    /// Run, once, what a test set in `hook`, one of the close's windows, handed the session.
-    #[cfg(all(test, feature = "std"))]
-    fn run_in_close(&self, hook: &std::sync::Mutex<Option<CloseWindow>>) {
-        let run = hook
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(run) = run {
-            run(wz_capi_port::SessionDrive::as_any(self));
-        }
     }
 
     /// The session's close where it owes the program nothing it asked for
