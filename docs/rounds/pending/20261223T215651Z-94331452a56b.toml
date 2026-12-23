@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Rust half of the zenoh-pico comparison image is linted in C2 with the other board images. No lane built it before, and form_coverage_gaps.txt carried that as a known gap.
+'''
+changes = '''
+- scripts/run-ci.sh: C2's zephyr-images-clippy lints deploy/zephyr-pico-compare/rust with the other images
+- scripts/lib/form_coverage_gaps.txt: the row of deploy/zephyr-pico-compare/rust is gone
+'''
+verification = '''
+- clippy of zephyr-pico-compare for thumbv7m-none-eabi with -D warnings, on the merge with main at 399f0a003b8: rc 0; the lane's change came after it
+- fourteen static gates, zephyr_fault.py --selftest and four wz-verify checks on 94331452a56: rc 0
+- not run: lane C2 itself and form_coverage_gate, which judges the removed row
+'''
+carry = '''
+none
+'''
