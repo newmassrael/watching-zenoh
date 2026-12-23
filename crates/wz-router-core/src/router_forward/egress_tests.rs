@@ -1614,11 +1614,12 @@ fn a_put_waits_for_room_without_the_tables(congestion: CongestionControl) {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
-        // The publisher is waiting for room. The node must still be able to write its tables.
+        // The publisher is waiting for room. The node must still be able to write its tables: a
+        // write is taken here, as a tick takes one only where a tree is due.
         let (done, finished) = std::sync::mpsc::channel();
         let fwd = &rig.fwd;
         let node = scope.spawn(move || {
-            fwd.tick();
+            drop(fwd.tables.write());
             let _ = done.send(());
         });
         node_went_on = finished.recv_timeout(Duration::from_secs(2)).is_ok();
@@ -1632,7 +1633,7 @@ fn a_put_waits_for_room_without_the_tables(congestion: CongestionControl) {
     });
     assert!(
         node_went_on,
-        "the tick, which writes the tables, waited for a publisher that was waiting for room \
+        "a write of the tables waited for a publisher that was waiting for room \
          ({congestion:?})"
     );
     assert!(
