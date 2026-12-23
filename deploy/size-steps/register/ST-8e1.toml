@@ -1,0 +1,32 @@
+title = "a link's records made where its row keeps them"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-8e1"
+change = "I17d4da4ac2dece2c9feec73553fa95d794c231a9"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# The link branch at ST-8b4: place_link_session 3,792, of which dispatch (FaceRecords) 1,672 at
+# three offsets: the value wire_parts answered, WireBuilt's and PlacedWire's moves of it, and the
+# row's RowRecords::Link(dispatch). The records are now written at the row's place: wire_parts
+# writes them at a RecordsPlace the owner lends (RowRecords laid out by its tag, the Link field's
+# place), a refused making drops them there (RecordsWritten), and the row's tag is written once
+# the link is whole (hold_link). About -1,600 on the link branch.
+# Measured at 15a25effb5c against ST-8d1 (2a69f6a1a65): place_link_session 3,792 to 2,672
+# (-1,120); SessionState::look 3,056 to 3,408 (+352), where the records are now written, on
+# session 2's open chain (about 9,576 by estimate, under its peak); rows_of 288 to 256. s1 6,712
+# to 6,536 (-176), the peak the assemble branch again, the link branch 5,584 in its frames; the
+# ST-8 branch from 7,016 is -480, and s1 is 88 under the compared library's 6,624. s2 11,720
+# unchanged. MT .text -16 against ST-8d1, +1,360 against ST-8b4: paid by ST-8d (the parameters
+# read where they lie, and the handshake's 1,072 B copy on s2), then split again by nm.
+# The four images of the whole branch (ST-8b2 to ST-8e1, at aee8a287a1d against its merge-base
+# with main): nostd +803, pdef +839, api +727, ship +960, RAM 0. A step of the replacement, its
+# code paid back by ST-8d and judged at the replacement's end.
+estimate = [-1600, -1000]
+deletes = [
+    "the records as a value: wire_parts' answer, WireBuilt::dispatch and PlacedWire::dispatch",
+    "the row's write of RowRecords::Link(dispatch), a move of 1,672 B",
+]
+adds = ["RecordsPlace", "RecordsWritten", "RowRecords::link_place", "RowRecords::hold_link", "field_place", "write_tag", "TagLaid"]
+after = ["ST-8d1"]

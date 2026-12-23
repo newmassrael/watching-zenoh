@@ -575,7 +575,7 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 | **W0b** | the x86 leg: `windows-plan` plans an `i686-pc-windows-msvc` package as the platform `windows-x86` with a table of its own, `deploy/pico_perf_ceiling_windows_x86.json` (every row null); the runner builds arm P with CMake's `-A Win32` and the probe with the x86 compiler | `scripts/host-bench/perf_matrix.py` (`PLATFORMS`, `FOREIGN_LIMITS`, `windows_plan`), `scripts/host-bench/windows/perf_matrix.ps1`, the new table | none | none | this lane |
 | **W1** | the own datagram before the session: a group row's input the wait found is read once in the row's read slot (`GroupReceive::read_ready`, `HostGroupReceive::read_once`, the R1 and R2 of `docs/size/win-budget/ir-multicast.md` 7.12); an own datagram costs that receive and no take, a member's is stepped alone with no receive past it | `crates/wz-runtime-coop/src/group_transport.rs`, `crates/wz-runtime-posix/src/multicast.rs`, the read pass in `crates/wz-capi-coop/src/engine/direct.rs` | multicast pub: the transfer goes (2 entries and 2 switches a put), own datagram 5 to 2 (no would-block read, no reset past it); sub: 5 to 3 | none a member's datagram (Linux's kernel drops the own ones); the size of its earlier forms, +565 to +1,076 B on the api twin, is paid inside the step | the receive half here; the engine half is U1's pump (5.1) |
 | **W2** | the completion port as a host type, unwired: create, associate with the skips (the IFS check), post a wake, dequeue many | `crates/wz-runtime-posix/src/windows/completion.rs` (new), `windows/mod.rs` (the module line) | none yet | none | this lane |
-| **W3** | a group's datagram written through the group row's own send place, not under the session's lock | as U4 (b) lays it: each leg written from the operation's plan under its face's own send lock, the session's lock let go | multicast pub: no lock held across `sendto` | U4's | **U4 (b)** (`docs/design/u1-one-session-core.md` section 3.8.1): no code here |
+| **W3** | a group's datagram written through the group row's own send place, not under the session's lock | as U4 (b) lays it: each leg written from the operation's plan under its face's own send lock, the session's lock let go | multicast pub: no lock held across `sendto` | U4's | **U4 (b)** (`docs/design/one-session-core.md` section 3.8.1): no code here |
 | **W4** | the completion seam: a stack whose sockets complete into the link's buffer says so (`LinkWaits`), and a stream link takes completed bytes as a read of that length, a datagram link and a group a completed datagram as the stash a receive that waited keeps; a completion in place is held input (`input_held`) | `crates/wz-runtime-coop/src/session_drive.rs`, `stream_link.rs`, `udp_link.rs`, `group_transport.rs` | none yet | none: POSIX names no completion, a constant `false` arm | this lane; the seam is the stack's socket types (`StreamSocket`, `DatagramSocket`, `GroupReceive`), which every link core reads |
 | **W5** | the Windows host on the port: each socket's receive posted into its row's buffer, the dequeue fed to W4, the wake a packet; `SocketEvent`, `WSAEventSelect` and the event wake go | `crates/wz-runtime-posix/src/windows/mod.rs`, `stream.rs`, `net.rs`, `group.rs`, `links.rs` | tcp wake 3 to 2; datagram and group 5 (3 after W1) to 2; pong round trip 4 to 3 | none (Windows only) | this lane; **on the sweep lane's gate table and U4's seat**: the completion's generation is the link's gate in the per-session `GateTable` (`crates/wz-session-core/src/row_link.rs`), the buffer's place the link's row; the wait the port replaces is the one the reader's seat owns (`ReaderSeat`, `crates/wz-capi-coop/src/engine/seat.rs`), whose interface is agreed with U4 before W5 is written |
 | **W6** | read while ready: a row posts its receive again only after its records are handed out, and a post completed in place is held input the pass steps before any wait, up to the row's bound | the read pass (`engine/direct.rs`, or U1's pump) | datagrams, a wake of k: 2k+3 today (wait, a reset and a receive each, a reset and a receive that finds none) to k+1; pong: the own answer taken by the post, 4 not 5 | none: no POSIX post completes in place | **this lane, in U1's pump** (the engine half, `EngineHalf` of `crates/wz-capi-coop/src/engine.rs`, Core cut 2), with U1 |
@@ -594,13 +594,13 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 
 ### 5.1 What U1 and U3 change, so nothing is written twice
 
-- **U1, the one session core** (`u1-one-session-core.md`, lane U1's design on its branch): its pump
+- **U1, the one session core** (`one-session-core.md`, lane U1's design on its branch): its pump
   (L0, S1) is the read pass W1's engine half, W6 and W7 edit. If S1 has landed, those three are
   written in the pump; if not, W1's engine half is written in `engine/direct.rs` and S1 moves it,
   and W6 and W7 wait for S1. Its group as a face row (`FaceKind::Group`, B2 of
   `docs/c-abi-migration/group-face.md`) with its own send place is W3. Its face row's `due_us`
   column is what W7's dequeue is timed by.
-- **U3, the closed link set** (`docs/design/u3-closed-link-set.md`): TL1, the face row owning its
+- **U3, the closed link set** (`docs/design/closed-link-set.md`): TL1, the face row owning its
   link by value with a generational handle, is the soundness of W5. A posted receive writes the
   row's buffer after the call returns; the row holds the buffer and the `OVERLAPPED` where they lie
   for the session's life, and the completion's generation is TL1's, so a completion of a link
@@ -611,7 +611,7 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 
 ### 5.1a What U4, the gate table and U1's engine half change (2026-12-01)
 
-- **U4, one reader and planned legs** (`docs/design/u1-one-session-core.md` section 3.8.1). Its (a)
+- **U4, one reader and planned legs** (`docs/design/one-session-core.md` section 3.8.1). Its (a)
   is W7's premise: one reader's seat a session, held by the read task for its run, owning the buffer
   of waits, which it waits on with nothing held; `KeptWaits`, `HandBack`, `pass_on_kept` and the
   wait behind a read are deleted. On Windows the port is that wait: one port a seat, the dequeue the

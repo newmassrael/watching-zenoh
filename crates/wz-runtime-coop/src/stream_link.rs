@@ -2712,9 +2712,6 @@ const NO_WAIT: u64 = u64::MAX;
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
-    #[cfg(feature = "keeps-rest")]
-    use crate::atomic::AtomicBool;
-    #[cfg(not(feature = "keeps-rest"))]
     use crate::atomic::AtomicU8;
     use crate::atomic::Ordering;
     use crate::link_storage::TxRegion;
@@ -2737,9 +2734,13 @@ mod tx_half {
     /// the half keeps no mark of a hold. A debug build on `std` checks that every hold of it made
     /// since a second thread first held it was made under one lock in common (`crate::lockset`).
     pub(super) struct TxHalf<C: CellFlag> {
-        /// Whether a [`TxHold`] of the half stands.
+        /// Whether a [`TxHold`] of the half stands ([`HELD`]), and whether the ring owed its stream
+        /// a record as the last hold let go ([`OWED`]), and, while a hold stands, whether a step
+        /// under it moved the ring ([`MOVED`]): the ring is reached only under a hold, so
+        /// what a let-go read of it stands until the next hold, and a teller of what the link owes
+        /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
-        held: AtomicBool,
+        word: AtomicU8,
         /// The ring, and the memory it is laid over.
         region: TxRegion<C>,
         /// The locks every hold was made under since a second thread made one.
@@ -2774,6 +2775,19 @@ mod tx_half {
     #[cfg(not(feature = "keeps-rest"))]
     const WAIT_SPENT: u8 = 2;
 
+    /// A hold of the half stands (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const HELD: u8 = 1;
+
+    /// The ring owed its stream a record as the last hold of the half let go (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const OWED: u8 = 1 << 1;
+
+    /// A step under the standing hold moved the ring (`TxHold::ring_moves`): its let-go reads what
+    /// the ring owes again (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const MOVED: u8 = 1 << 2;
+
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
 
@@ -2785,7 +2799,7 @@ mod tx_half {
         pub(super) fn new(tx: TxRegion<C>) -> Self {
             Self {
                 #[cfg(feature = "keeps-rest")]
-                held: AtomicBool::new(false),
+                word: AtomicU8::new(0),
                 region: tx,
                 #[cfg(all(
                     debug_assertions,
@@ -2812,10 +2826,36 @@ mod tx_half {
         #[cfg(feature = "keeps-rest")]
         #[inline(never)]
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
-            self.held
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .ok()
-                .map(|_| TxHold { half: self })
+            let was = self.word.fetch_or(HELD, Ordering::Acquire);
+            // Made only where the take won: a hold made and dropped here would let go of another's.
+            (was & HELD == 0).then(|| TxHold { half: self })
+        }
+
+        /// Let go of the hold the caller has: the word kept with what the ring owes its stream,
+        /// read again where a step under the hold moved the ring ([`MOVED`]), else as the hold
+        /// found it. Under a hold only a try that fails touches the word besides its holder, and
+        /// it adds [`HELD`] alone. Out of line: every let-go is this one body.
+        #[cfg(feature = "keeps-rest")]
+        #[inline(never)]
+        fn let_go(&self) {
+            let word = self.word.load(Ordering::Relaxed);
+            let owed = if word & MOVED == 0 {
+                word & OWED
+            } else if self.region.owes() && !self.region.parked() {
+                OWED
+            } else {
+                0
+            };
+            self.word.store(owed, Ordering::Release);
+        }
+
+        /// Whether the ring owed its stream a record as the last hold of the half let go, read
+        /// with no hold of it; `None` while a hold stands, whose holder tells what it leaves as it
+        /// lets go.
+        #[cfg(feature = "keeps-rest")]
+        pub(super) fn owed_if_free(&self) -> Option<bool> {
+            let word = self.word.load(Ordering::Acquire);
+            (word & HELD == 0).then_some(word & OWED != 0)
         }
 
         /// The half, held, once a holder that has it now lets go ([`TxHalf`]). No reach of the
@@ -2905,8 +2945,17 @@ mod tx_half {
     }
 
     impl<C: CellFlag> TxHold<'_, C> {
-        /// The link's ring.
+        /// The link's ring, for a step that reads it or lends of it: neither changes what it owes.
         pub(super) fn region(&self) -> &TxRegion<C> {
+            &self.half.region
+        }
+
+        /// The link's ring, for a step that may change what it owes its stream (a publish, a
+        /// write, an abort, a park, a discard): the hold's let-go reads the ring again for it.
+        pub(super) fn ring_moves(&self) -> &TxRegion<C> {
+            // The holder's own word while it holds: a try beside it adds `HELD` alone.
+            #[cfg(feature = "keeps-rest")]
+            self.half.word.store(HELD | MOVED, Ordering::Relaxed);
             &self.half.region
         }
 
@@ -2929,7 +2978,7 @@ mod tx_half {
         // Where no hold is marked, a hold ends as it is let go of and has nothing to undo.
         fn drop(&mut self) {
             #[cfg(feature = "keeps-rest")]
-            self.half.held.store(false, Ordering::Release);
+            self.half.let_go();
         }
     }
 }
@@ -4049,7 +4098,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if !self.stream_socket().end_posted_write() {
             return;
         }
-        tx.region().discard();
+        tx.ring_moves().discard();
     }
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
@@ -4089,8 +4138,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 }
 
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
-// each call through them and is the one link type: each entry with more than a field to read is out
-// of line on the heap profile, so the body's tag test calls it and copies none of it in.
+// each call through them and is the one link type. An entry that is a branch and a call is inlined,
+// through the body's entry, in the session's ask, so a lend, a wait for room and a hand-over are each
+// one layer under that ask: the flow's own body. A body with one caller is inlined in it, and one
+// with more is out of line, called by each.
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
@@ -4101,10 +4152,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
-    // The room is the link's own answer (`Self::room_for`), waited for within `wait`. Out of
-    // line where the link is reached through its table, which the session asks through the
-    // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // The room is the link's own answer (`Self::room_for`), waited for within `wait`: a branch and
+    // a call, inlined in the body's entry and in `Self::wait_for_room_for`, its callers.
+    #[inline(always)]
     pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         if let Some(peer) = self.datagram() {
             return self.datagram_room(peer, wait);
@@ -4114,7 +4164,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The room and the slot are one take of the link's region, under its one hold: a slot of a
     // pool is not left free between the answer and the frame's acquire for another link to take.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // A branch and a call, inlined in the body's entry, its one caller.
+    #[inline(always)]
     pub(crate) fn wait_for_room_lent(
         &self,
         class: Reliability,
@@ -4133,9 +4184,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.room_for(true, TxLane::of(priority), wait)
     }
 
-    // A frame carried apart asks for the room of its own carriage, not the streams'.
+    // A frame carried apart asks for the room of its own carriage, not the streams'. Branches and a
+    // call, inlined in the body's entry, its one caller.
     #[cfg(feature = "quic")]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    #[inline(always)]
     pub(crate) fn wait_for_room_for(
         &self,
         class: Reliability,
@@ -4251,7 +4303,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// A frame that goes in `lane` lent as the ring has room for it, promised or not: a promise's
     /// own frame, and the Close, which goes behind every other and ends every promise with the link.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: those three lends call it, each through entries inlined in the session's ask.
+    #[inline(never)]
     fn lend_in(&self, want: usize, lane: TxLane) -> Option<TxLent> {
         let tx = self.tx.hold();
         self.lend_held(&tx, want, lane)
@@ -4275,8 +4328,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // A frame handed back is published in the ring, never refused: it leaves once every frame lent
     // before it has, whichever conduit each is of, so frames leave whole, one after another, in the
-    // order the session opened them.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // order the session opened them. A branch and a call, inlined in each entry that offers a frame
+    // (the body's, and the copying send's), so the offer is one layer under the link's entry.
+    #[inline(always)]
     pub(crate) fn tx_offer(
         &self,
         slot: TxSlot,
@@ -4297,8 +4351,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // over as bytes) is published as any frame is. Upstream's tx task writes a KeepAlive between
     // the batches it writes, at the control priority, outside the transmit pipeline
     // (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    // `let message: TransportMessage = KeepAlive.into();`).
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // `let message: TransportMessage = KeepAlive.into();`). A branch and a call, inlined in each entry
+    // that hands a frame over (the body's, and the copying send's `SlotLink`), so the hand-over is one
+    // layer under the link's entry.
+    #[inline(always)]
     pub(crate) fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -4328,7 +4384,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             not(any(feature = "quic", feature = "posted-writes"))
         )
     ))]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Inlined in the body's entry (`LinkBody::ring_park`), its one caller: the body moves there.
+    #[inline(always)]
     pub(crate) fn tx_slot_park(
         &self,
         slot: TxSlot,
@@ -4348,7 +4405,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             drop(tx);
             return self.hand_over(slot, start, len, reliability, priority);
         }
-        let ring = tx.region();
+        let ring = tx.ring_moves();
         let parked = ring.park(
             slot,
             start,
@@ -4431,7 +4488,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(not(feature = "quic"))]
         let _ = reliability;
         let tx = self.tx.hold();
-        let ring = tx.region();
+        let ring = tx.ring_moves();
         if self.unwritable() {
             ring.abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
@@ -4491,10 +4548,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the body's entry and the copying send's (`SlotLink`) call it.
+    #[inline(never)]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
         let tx = self.tx.hold();
-        tx.region().abort(slot);
+        tx.ring_moves().abort(slot);
         // A datagram link's ring holds no write of its socket's to lead.
         if self.datagram().is_some() {
             return;
@@ -4521,7 +4579,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // holds (`LOOKS_LINGERING`): a count the loop spends, where a flag it only read would have the
     // compiler write the loop twice. A link whose peer is gone has a wait of naught
     // (`Self::peer_gone`), so its first turn writes what the stream takes and ends the stream.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the loop of the close, whose entry the session's two callers inline.
+    #[inline(never)]
     pub(crate) fn close(&self, wait: CloseWait) {
         // A datagram link has no connection to close: the session's Close frame is its close.
         let Some(state) = self.stream() else {
@@ -4608,7 +4667,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of once delivered. A close that lets
     // go before its peer's end tells it as the link's loss (`LostCause::CloseExpired`), which a
     // face's departure carries, and in the library's log.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the close's loop and the driver's turn of a closing link call it.
+    #[inline(never)]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         // A datagram link has no stream to end, and its socket took each frame whole at its send.
         let Some(state) = self.stream() else {
@@ -4722,7 +4782,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         false
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Inlined in the body's entry, its one caller.
+    #[inline(always)]
     pub(crate) fn link_ends(&self) -> Option<LinkEnds<'_>> {
         if let Some(peer) = self.datagram() {
             return self.datagram_ends(peer);
@@ -4811,7 +4872,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // length's room out of the batch itself, `batch_envelope_bytes`), so the bound is the whole
     // slot. One that lends nothing builds no frame in its storage and takes any batch the session
     // hands it.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Out of line: the body's entry and `Self::link_mtu_for` call it.
+    #[inline(never)]
     pub(crate) fn link_mtu(&self) -> usize {
         if self.datagram().is_some() {
             return self.datagram_mtu();
@@ -4848,7 +4910,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
             self.tx
                 .hold()
-                .region()
+                .ring_moves()
                 .shape(&shape, Some(shape.batch_bytes));
             return;
         }
@@ -4871,7 +4933,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             } else {
                 frame
             };
-            self.tx.hold().region().shape(&shape, frame);
+            self.tx.hold().ring_moves().shape(&shape, frame);
         }
     }
 
@@ -4975,10 +5037,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn send_apart(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
         let tx = self.tx.hold();
         if self.unwritable() {
-            tx.region().abort(slot);
+            tx.ring_moves().abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
-        match tx.region().send_now(slot, start, len, |frame| {
+        match tx.ring_moves().send_now(slot, start, len, |frame| {
             self.stream_socket().send_apart(frame)
         }) {
             Some(Ok(true)) => LinkSendOutcome::Sent,
@@ -8857,6 +8919,43 @@ mod tests {
             (link.owes_write(), link.owes_write_if_free()),
             (false, Some(false)),
             "the half let go of"
+        );
+    }
+
+    /// What a holder of the send half leaves owed is recorded as it lets go, and a teller reads it
+    /// with no hold of the half: the rest of a frame the stream took part of is owed once its send
+    /// let go, owed still past a hold that changed nothing, and owed no more once a service wrote
+    /// it and let go. Turned red by a let-go that records nothing of the ring (`TxHold`'s drop),
+    /// whose teller then answers what the hold before it found, by one that forgets what the word
+    /// said as the hold took the half (`TxHalf::let_go`), or by a write that reads the ring by
+    /// `TxHold::region` and so leaves the let-go to answer what was owed before it.
+    #[cfg(feature = "keeps-rest")]
+    #[test]
+    fn a_teller_reads_what_the_last_holder_of_the_send_half_left_owed() {
+        let link = trying();
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "CONTROL: nothing sent"
+        );
+        assert_eq!(send_lent(&link, b"slow!", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(true),
+            "the rest is owed as the send let go"
+        );
+        drop(link.tx.hold());
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(true),
+            "a hold that changed nothing leaves what the one before it found"
+        );
+        link.pipe().takes.set(None);
+        link.service();
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "the service wrote the rest as it held the half"
         );
     }
 

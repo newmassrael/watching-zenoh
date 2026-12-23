@@ -13,9 +13,7 @@
 //! endpoint from once it is open.
 
 use wz_capi_port::group::GroupJoin;
-#[cfg(wz_on_use)]
-use wz_runtime_coop::faces::EndpointTextRefused;
-use wz_runtime_coop::faces::EndpointTexts;
+use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
 use wz_session_core::limit_binding::UnlentRows;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locator_directory::LocatorText;
@@ -182,8 +180,9 @@ impl OpenEndpoints<'_> {
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
         for endpoint in self.listen {
             // A text past a row's room has no row: the open refuses it when it admits the texts.
-            if let Some(text) = row_text(endpoint, &mut LocatorText::new()) {
-                read(text);
+            let mut row = LocatorText::new();
+            if row_text_into(endpoint, &mut row) {
+                read(&row);
             }
         }
     }
@@ -200,18 +199,17 @@ pub(crate) type Unwritten = core::convert::Infallible;
 #[cfg(wz_on_use)]
 pub(crate) type Unwritten = OpenError;
 
-/// Why `endpoint`'s row would not hold it as its row holds it ([`row_text`]): a text longer than a
+/// Why `endpoint`'s row would not hold it as its row holds it ([`row_text_into`]): a text longer than a
 /// row, or one that states a value its reader refuses; `None` for a text its row holds.
 fn text_refusal(
     endpoint: &str,
     #[cfg(feature = "link-settings")] batch: u16,
 ) -> Option<TextRefusal> {
-    let mut made = LocatorText::new();
-    let Some(kept) = row_text(endpoint, &mut made)
-        .filter(|kept| kept.len() <= wz_session_core::caps::MAX_LOCATOR_LEN)
-    else {
+    let mut row = LocatorText::new();
+    if !row_text_into(endpoint, &mut row) {
         return Some(TextRefusal::TooLong);
-    };
+    }
+    let kept = row.as_str();
     // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
     // that is no batch, or a word its key does not take, is a value of the text its reader
     // refuses, here before any link reads it (`LinkSettings::with_endpoint_config`).
@@ -277,18 +275,22 @@ fn past_the_rows(role: EndpointRole, asked: usize, room: usize) -> OpenError {
 }
 
 /// Write `endpoint`, an admitted text of `role`, into the next row of `role` in `rows` as its row
-/// holds it ([`row_text`]).
+/// holds it ([`row_text_into`]).
 fn write_text(
     rows: &mut EndpointTexts<crate::StatePolicy>,
     role: EndpointRole,
     endpoint: &str,
 ) -> Result<(), Unwritten> {
-    let mut made = LocatorText::new();
-    let Some(kept) = row_text(endpoint, &mut made) else {
-        debug_assert!(false, "an admitted text has a row");
-        return Ok(());
-    };
-    match rows.write(role, kept) {
+    let written = rows.write_made(role, &mut |row| {
+        if row_text_into(endpoint, row) {
+            Ok(())
+        } else {
+            Err(EndpointTextRefused::TooLong {
+                len: endpoint.len(),
+            })
+        }
+    });
+    match written {
         Ok(_) => Ok(()),
         #[cfg(wz_on_use)]
         Err(EndpointTextRefused::NoMemory { bytes }) => {
@@ -303,16 +305,21 @@ fn write_text(
     }
 }
 
-/// The text of `endpoint` its row holds, what its link is kept by and its material found by with
-/// its row (`wz_platform::tls_material`): as far as the driver's one reading of it reads
-/// (`wz_runtime_coop::locator_text::endpoint_extent`), whole where that reading refuses it, made
-/// into its row's as [`row_text_of`] says.
-pub fn row_text<'a>(endpoint: &'a str, made: &'a mut LocatorText) -> Option<&'a str> {
+/// Write into `row`, handed empty, the text of `endpoint` its row holds, what its link is kept by
+/// and its material found by with its row (`wz_platform::tls_material`): as far as the driver's one
+/// reading of it reads (`wz_runtime_coop::locator_text::endpoint_extent`), whole where that reading
+/// refuses it, made into the row as [`row_text_of`] says and copied there otherwise; `false` for a
+/// text past a row's room. A text made is never empty, its scheme heading it, so an empty `row`
+/// after the reading is a text read and not made.
+pub fn row_text_into(endpoint: &str, row: &mut LocatorText) -> bool {
     let read = wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint);
-    row_text_of(endpoint, read, made)
+    if row_text_of(endpoint, read, row).is_none() {
+        return false;
+    }
+    !row.is_empty() || wz_session_core::bounded::push_text(row, read).is_ok()
 }
 
-/// [`row_text`] of `endpoint`, of which the reading read `read`: for a `tls/` endpoint the text
+/// [`row_text_into`]'s text of `endpoint`, of which the reading read `read`: for a `tls/` endpoint the text
 /// without the keys of its material, which the open reads apart from it, and where its transport
 /// is `dtls` the `dtls/` locator of its address; any other `read` as it is. A text that is no
 /// slice of `endpoint` is made in `made`, handed empty; `None` for one made past a locator's
@@ -592,15 +599,17 @@ mod tests {
     #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
     #[test]
     fn a_tls_text_is_written_without_the_keys_of_its_material() {
-        use super::{row_text, LocatorText};
+        use super::{row_text_into, LocatorText};
         use wz_session_core::locator_grammar::{LinkKey, PairRule, UnknownKey};
 
         // A build that makes no link of an endpoint's own material reads none of its keys, so it
         // has none to leave out.
         if !LinkKey::EnableMtls.read_by_the_build() {
             let text = "tls/10.0.0.1:7447#enable_mtls=1";
+            let mut row = LocatorText::new();
+            assert!(row_text_into(text, &mut row));
             assert_eq!(
-                row_text(text, &mut LocatorText::new()),
+                Some(row.as_str()),
                 wz_runtime_coop::locator_text::endpoint_extent(text)
             );
             return;
@@ -649,14 +658,44 @@ mod tests {
         );
         // Under zenoh's rule a pair with no `=` is a key no link reads, refused as any other.
         let mut made = LocatorText::new();
-        let kept = row_text("tls/10.0.0.1:7447#enable_mtls=1;garbage", &mut made).expect("a text");
+        assert!(row_text_into(
+            "tls/10.0.0.1:7447#enable_mtls=1;garbage",
+            &mut made
+        ));
+        let kept = made.as_str();
         assert_eq!(kept, "tls/10.0.0.1:7447#garbage");
         if PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop {
             assert!(wz_runtime_coop::locator_text::endpoint_extent(kept).is_none());
         }
         let mut made = LocatorText::new();
-        let bare = row_text("tls/10.0.0.1:7447", &mut made).expect("a text");
+        assert!(row_text_into("tls/10.0.0.1:7447", &mut made));
+        let bare = made.as_str();
         assert_eq!(bare, "tls/10.0.0.1:7447", "CONTROL");
+    }
+
+    /// An endpoint's text is written into its row: as the driver's reading reads it, copied into
+    /// the row, and a text the reading makes, a `tls/` endpoint's less its material where the build
+    /// reads the material's keys, made in the row; a text past a row's room is refused. Turned red
+    /// by a reading copied over a text made in the row, or a text left out of its row.
+    #[test]
+    fn a_row_s_text_is_written_in_the_row_as_it_is_read() {
+        use super::{row_text_into, LocatorText};
+        use wz_session_core::locator_grammar::LinkKey;
+        let mut row = LocatorText::new();
+        assert!(row_text_into("tcp/10.0.0.1:7447", &mut row));
+        assert_eq!(row.as_str(), "tcp/10.0.0.1:7447");
+        let long = format!("tcp/{}:7447", "h".repeat(MAX_LOCATOR_LEN));
+        assert!(!row_text_into(&long, &mut LocatorText::new()));
+        if cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"))
+            && LinkKey::EnableMtls.read_by_the_build()
+        {
+            let mut row = LocatorText::new();
+            assert!(row_text_into(
+                "tls/10.0.0.1:7447?rel=1#enable_mtls=1",
+                &mut row
+            ));
+            assert_eq!(row.as_str(), "tls/10.0.0.1:7447?rel=1", "made in the row");
+        }
     }
 
     /// The texts to listen on are handed out as the open writes them into their rows: in their

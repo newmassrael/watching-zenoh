@@ -13,8 +13,9 @@
 //! several pieces. A reply's ([`ReplyRun`]), which a responder and a cache both keep in one
 //! slice, is its slice, and no reader of it holds a body for a rest none is lent.
 
-/// What hands the bytes of a run past its first slice ([`Rest::walked`]).
-pub use sce_forge_runtime::table::RunWalk;
+/// What hands the bytes of a run past its first slice ([`Rest::walked`]), and the callback it
+/// hands each of them to.
+pub use sce_forge_runtime::table::{OnBytes as WalkBytes, RunWalk};
 
 /// The words a put's run holds its rest in: one, as it can lie past its first slice in every
 /// build, across the pieces of a payload a program writes or appends, which only the memory bounds.
@@ -128,7 +129,7 @@ impl<'a, const R: usize> Run<'a, R> {
     fn slices(&self, mut f: impl FnMut(&[u8])) {
         f(self.first);
         if let Some(rest) = self.rest() {
-            rest.walk.each(&mut f);
+            rest.walk.each(WalkBytes::new(&mut f));
         }
     }
 
@@ -215,8 +216,11 @@ impl<const R: usize> sce_forge_runtime::table::RunWalk for Run<'_, R> {
         Run::len(self)
     }
 
-    fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.slices(f);
+    fn each(&self, mut f: WalkBytes<'_>) {
+        f.call(self.first);
+        if let Some(rest) = self.rest() {
+            rest.walk.each(f);
+        }
     }
 }
 
@@ -303,8 +307,8 @@ impl RunWalk for Pieces<'_> {
         self.0.iter().map(|piece| piece.len()).sum()
     }
 
-    fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.0.iter().for_each(|piece| f(piece));
+    fn each(&self, mut f: WalkBytes<'_>) {
+        self.0.iter().for_each(|piece| f.call(piece));
     }
 }
 
@@ -371,6 +375,29 @@ mod tests {
         assert_eq!(run, &b"abcde"[..]);
         assert_eq!(run, RunRef::of(b"abcde"));
         assert_ne!(run, RunRef::of(b"abcdx"));
+    }
+
+    /// A run lent as a walker hands what its own reader hands: its first slice and then its
+    /// rest's, in order, through the one callback it is given, so a run walked by another run is
+    /// read whole. Turned red by a walk that skips the first slice, hands the rest before it, or
+    /// does not hand the callback on to the rest.
+    #[test]
+    fn a_run_walked_as_a_rest_hands_its_first_slice_then_its_rest() {
+        let pieces = Pieces(&[&b"cd"[..], &b"e"[..]]);
+        let rest = Rest::walked(&pieces);
+        let Some(inner) = RunRef::along(b"ab", &rest) else {
+            return;
+        };
+        let mut handed = std::vec::Vec::new();
+        RunWalk::each(
+            &inner,
+            WalkBytes::new(&mut |slice: &[u8]| handed.push(slice.to_vec())),
+        );
+        assert_eq!(handed, [b"ab".to_vec(), b"cd".to_vec(), b"e".to_vec()]);
+        assert_eq!(RunWalk::len(&inner), 5);
+        let outer_rest = Rest::walked(&inner);
+        let outer = RunRef::along(b"_", &outer_rest).expect("a put's run holds a rest");
+        assert_eq!(outer, &b"_abcde"[..]);
     }
 
     /// A walker that hands no byte leaves the run its first slice, lent flat, in every build.

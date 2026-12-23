@@ -583,6 +583,14 @@ enum Command {
         wz_session_core::wire_id::RequestId,
         &'static str,
     ),
+    /// In one batch window, so that one frame carries all three: ask a query of request id `.0`
+    /// on the key `.1`, push on the key `.2`, and ask a query of request id `.0` + 1 on `.1`.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    PushBetweenQueries(
+        wz_session_core::wire_id::RequestId,
+        &'static str,
+        &'static str,
+    ),
     /// Ask a query of request id `.0` naming its key by id `.1` in the sender's space and the
     /// rest `.2`, which no declaration precedes: an id of the key ids both ends share. Sent only
     /// by the shared key ids' tests (`tests::shared_key_ids`), and compiled where they are.
@@ -2337,6 +2345,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_push_literal(pushed, b"after", true);
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(all(feature = "push", feature = "queryable"))]
+            Command::PushBetweenQueries(rid, asked, pushed) => {
+                let _ = self.actions.batch_start();
+                let _ = self.actions.send_request_query(rid, 0, Some(asked));
+                let _ = self.actions.send_push_literal(pushed, b"between", true);
+                let _ = self.actions.send_request_query(rid + 1, 0, Some(asked));
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(all(
                 feature = "queryable",
                 feature = "shared-key-ids",
@@ -3527,7 +3543,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
             &wz_capi_port::GetOrder::plain(
                 "demo/asked",
                 &WireKey::aliased(id, None),
-                wz_capi_port::GetOf::Query(&get::remote_get().ask()),
+                wz_capi_port::GetOf::Query(get::remote_get().ask()),
             ),
             None,
             wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),

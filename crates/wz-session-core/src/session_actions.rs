@@ -3789,52 +3789,6 @@ impl<R: SessionRuntime, T: TimeSource> LivelinessGetPrune for SessionLinkActions
     }
 }
 
-/// Writes the fields of a struct into the memory at a raw pointer, one statement for each, from
-/// the `name: expr` list a struct literal takes (attributes included).
-///
-/// A struct literal of this size is built as a value and then moved to where it is kept, and the
-/// value is a copy in the frame of whoever builds it; the fields made here are made one after the
-/// other, each in a block of its own, so no two of them are alive together and the compiler can
-/// give them one stack slot. The list is also destructured, without `..`, in a closure that is
-/// never called: a field left out of the list does not compile, as it would not in a literal.
-///
-/// A field whose value is itself large goes in the `in_place` list: it is given the address of
-/// its field and writes it there, in a function of its own (`name => |field| write(field)`), so
-/// that what it holds while it does is released before the next field is made. Two values made
-/// in one function were two slots of its frame, however the statements were cut.
-macro_rules! write_fields {
-    (
-        $at:expr, $ty:ident {
-            $( $(#[$m:meta])* $f:ident : $e:expr ),* $(,)?
-        } in_place {
-            $( $(#[$pm:meta])* $g:ident => $init:expr ),* $(,)?
-        }
-    ) => {{
-        let at = $at;
-        $(
-            $(#[$m])*
-            {
-                let value = $e;
-                // SAFETY: `at` is valid for writes of the whole struct and holds no live value
-                // (the caller's contract); each field is written once, and none is read.
-                unsafe { core::ptr::addr_of_mut!((*at).$f).write(value) };
-            }
-        )*
-        $(
-            $(#[$pm])*
-            {
-                // SAFETY: as above; the function is given the address of the field to write.
-                let field = unsafe { core::ptr::addr_of_mut!((*at).$g) };
-                ($init)(field);
-            }
-        )*
-        let _every_field_is_listed = || {
-            // SAFETY: never called; the pattern is only type-checked.
-            let $ty { $( $(#[$m])* $f: _, )* $( $(#[$pm])* $g: _, )* } = unsafe { &*at };
-        };
-    }};
-}
-
 /// What opening a link in the session's stats partition leaves for the two halves of the bundle:
 /// the partition's metrics for the kernel and the link's slot in them for the link, neither where
 /// the session's host keeps no registry ([`MadeIn::unregistered`]). Empty without
@@ -11090,7 +11044,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and advances THAT channel's counter by one — zenoh-pico
     /// `_z_sn_increment` parity, closing the R121e explicit-modulo carry.
     /// R311y214 — the reliable and best-effort channels are independent
-    /// rings ([`ConduitTxSn`](crate::transport_tx::ConduitTxSn)); `reliable` picks which.
+    /// rings ([`ConduitSn`](crate::sn::ConduitSn)); `reliable` picks which.
     ///
     /// The first call on each channel returns `params.initial_sn & sn_mask`
     /// (both channels are seeded by `new_session_actions`; a conforming
@@ -11725,7 +11679,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-lowlatency")]
                 lean,
             },
-            crate::transport_tx::FrameEmit {
+            &mut crate::transport_tx::FrameEmit {
                 class: crate::transport_tx::FrameClass::of(wire_reliability),
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
@@ -14669,7 +14623,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::send_put`]'s body, for a Push asked as `ask` says: a promised Push
     /// ([`Self::send_promised_push`]) is sent at its stage under the room it holds, its gate asked
     /// when the room was.
+    // Out of line: the one frame a Push its form is judged for passes before the dispatch, the
+    // tail it shares with a kept put inlined in it (`Self::put_written`).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
     fn put_by(
         &self,
         key: crate::named_key::NamedKey<'_>,
@@ -14748,8 +14705,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one tail of every Push's send, from a Push its form was judged for ([`Self::put_by`])
     /// or kept with ([`Self::send_kept`]): `write` sized and handed to the transport's one send
     /// of a network message, counted in `class`, at the stage `ask` names, as [`Self::put_by`]
-    /// says.
+    /// says. Inlined in each of the two, so a Push passes one frame of the session's between its
+    /// leg and the dispatch.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
     fn put_written(
         &self,
         write: &PushWire<'_>,
@@ -14839,7 +14798,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// asked as `how` says, as [`Self::send_put`] sends one: the head written as it was judged,
     /// its form not asked again. Where the link's egress gate may refuse the Put or give it
     /// another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
+    // Out of line: the one frame a kept put passes between its face's leg, which inlines its call
+    // in every pass that sends one, and the dispatch.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
     pub fn send_kept(
         &self,
         key: crate::named_key::NamedKey<'_>,

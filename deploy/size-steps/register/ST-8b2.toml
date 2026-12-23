@@ -1,0 +1,27 @@
+title = "the open's reading out of line, the input moved once"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-8b2"
+change = "If2b5b578a68e2583338622e6145fe0cd2b56464d"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# assemble_timed wrote the time base's word into the input's config, which moved the input
+# (816 B) into a slot of place_session's; the word now goes with the timed parts (LinksAt::word)
+# and the input is moved once. read_open is never inlined, so its iterators and the TLS
+# resolution leave place_session's frame. Measured at 383be4d6951 against 401462115c3:
+# place_session 4,064 to 3,584 (code 17,447 to 11,736), read_open a frame of 1,168 (code 6,631),
+# assemble_unpublished 2,448 unchanged (code 15,755 to 15,608); s1 7,016 to 6,840 (-176), s2
+# 11,720 unchanged. MT .text +784: read_open's own body +6,631 against place_session -5,711 and
+# assemble_unpublished -147 (+773, the outline's prologue and its answer's moves), the rest the
+# timed parts' word. The peak moved to the TLS branch: place_session 3,424 + read_open 1,168 +
+# GenericShunt::next 320 + own_endpoints' filter closure 1,808 + read_endpoint 112 + 8; the
+# assemble branch is 6,504. ST-8b4 takes the TLS branch.
+estimate = [-800, -500]
+deletes = [
+    "the input's second move in assemble_timed, which set its config's word",
+    "the reading's iterators and TLS resolution held in place_session's frame",
+]
+adds = ["TimedParts", "LinksAt::word"]
+after = ["ST-7d12"]

@@ -467,7 +467,10 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    the run checked current in full (`run_over`, the engine's word) after the row's slot is taken,
    and every one under the lock against the seat's runs in full. Its test: an owner blocked in a
    callback of run r, the session moved to run r+2^14 and the row given to that owner again, whose
-   next pass does not turn it as run r's.
+   next pass does not turn it as run r's. Both checks hold at 24 bits already, over the seat's
+   places: an owner's pass by `Session::owns_now`, the lock's side by `seat_run`, which places no
+   run the marks read as a placed one, and by `PoolSeat::holds`, which `leave` asks before it
+   releases a mark. The step narrows the mark under them.
 4. **The owners at the open.** The open of a session whose faces go to the pool makes the owners
    the width names that do not run, each with its set made by that session's stack (threads, or
    owners handed to the driver), and refuses a width past the capacity (the 2026-12-22 ruling). An

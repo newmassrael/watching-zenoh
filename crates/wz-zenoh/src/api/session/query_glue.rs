@@ -498,14 +498,14 @@ pub(super) fn ask(engine: &wz_capi_port::PortEngine, request: QueryRequest<'_>) 
     let issued = match shm_value {
         Some(value) => engine.get_shm_on_wire(key, &wire, &query, value, token, reply),
         None => engine.issue_get(
-            &wz_capi_port::GetOrder::plain(key, &wire, wz_capi_port::GetOf::Query(&query)),
+            &wz_capi_port::GetOrder::plain(key, &wire, wz_capi_port::GetOf::Query(query)),
             token,
             reply,
         ),
     };
     #[cfg(not(all(feature = "shared-memory", wz_engine)))]
     let issued = engine.issue_get(
-        &wz_capi_port::GetOrder::plain(key, &wire, wz_capi_port::GetOf::Query(&query)),
+        &wz_capi_port::GetOrder::plain(key, &wire, wz_capi_port::GetOf::Query(query)),
         token,
         reply,
     );

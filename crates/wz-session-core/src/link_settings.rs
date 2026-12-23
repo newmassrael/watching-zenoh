@@ -220,6 +220,13 @@ pub enum LinkMember {
 /// How many members a statement has.
 const MEMBERS: usize = LinkMember::ALL.len();
 
+/// How many keys of an endpoint's config a link's statement reads
+/// ([`LinkSettings::with_endpoint_config`]).
+const ENDPOINT_WORDS: usize = LinkSettings::ENDPOINT_KEYS.count();
+
+/// Those keys as the bits of their set, the form the words' type keeps it in.
+const ENDPOINT_BITS: u64 = LinkSettings::ENDPOINT_KEYS.bits();
+
 impl LinkMember {
     /// Every member, in the order of the table.
     const ALL: &'static [Self] = &[
@@ -598,7 +605,10 @@ impl LinkSettings {
     /// ([`Self::admit_endpoint_config`]). A statement that states any wait of its own keeps all
     /// of its own.
     #[cfg(feature = "link-times")]
-    fn with_endpoint_times(mut self, words: &crate::locator_grammar::LinkWords<'_>) -> Self {
+    fn with_endpoint_times(
+        mut self,
+        words: &crate::locator_grammar::PickedWords<'_, ENDPOINT_BITS, ENDPOINT_WORDS>,
+    ) -> Self {
         use crate::locator_grammar::LinkKey;
         let number = |key| words.get(key).and_then(|word| word.parse::<u64>().ok());
         if !self.retry_stated().states() {
@@ -730,18 +740,19 @@ impl LinkSettings {
     /// its endpoint; a member the statement made for the endpoint through the door states keeps
     /// the statement's value, and a value the open refused states nothing.
     pub fn with_endpoint_config(self, endpoint: &str) -> Self {
-        use crate::locator_grammar::{endpoint_config, read_link_config, PairRule};
-        let read = read_link_config(
+        use crate::locator_grammar::{endpoint_config, read_link_words, PairRule};
+        // The words of the keys read alone: the frame of a link's open holds no room for the
+        // reading of every key of the build.
+        let words = read_link_words::<ENDPOINT_BITS, ENDPOINT_WORDS>(
             endpoint_config(endpoint),
-            Self::ENDPOINT_KEYS,
             PairRule::OF_THE_BUILD,
         );
-        let written = read.row;
+        let (written, _) = words.rows();
         let read_batch = self
             .with_batch_size(self.batch_size().or(written.batch))
             .with_unbatched(self.unbatched() || written.unbatched);
         #[cfg(feature = "link-times")]
-        let read_batch = read_batch.with_endpoint_times(&read.words);
+        let read_batch = read_batch.with_endpoint_times(&words);
         read_batch
     }
 
