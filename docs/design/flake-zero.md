@@ -272,13 +272,14 @@ whose answer is not the verdict), `helper` (a call of a helper that keeps a dead
 test's own), `free-port` (picked, let go, bound again), `order` (the order of two threads read as
 the answer). A bench's clock is its subject and no site.
 
-The sites there were are in `docs/deterministic-tests/host-rules.tsv`, a count per module and rule.
-A count over its row is refused, and so is one under it: the commit that takes a site out lowers
-the row. A row raised by hand makes no room, since the commit hook asks history
-(`scripts/lib/change-gates.sh`): a commit that leaves a crate more sites of a rule than each of its
-parents is refused whatever the table says. The `wall-clock-lines.tsv` ratchet stays as it is, and
-ends when this table does. `--census` prints the layer table's rows by crate with the sites of
-each rule: what is left to move, and where.
+How many sites there are is no table's: the count is the code's, and a second record of it would
+make two changes that each take sites out contradict each other's rows. The gate counts two trees
+with one reader, this one and the commit it left main at (on main, its first parent), and refuses
+a crate that has more sites of a rule than before, naming the modules that grew. Fewer or as many
+pass, a module that moves within its crate is no new site, and a crate made later starts at none.
+A clone in which git has no such commit fails the gate, which says so. `--census` prints the layer
+table's rows by crate with the sites of each rule: what is left to move, and where. The
+`wall-clock-lines.tsv` ratchet stays as it is.
 
 What it does not see: it has no types and follows no value out of its function, so a clock handed
 in as an argument passes; and a stall bound shorter than the product's own bound still states a
@@ -295,7 +296,7 @@ that part of the rule is the review's.
 | F2a | atomics in the model checker (3.2): wz-host-sync's atomic types (`atomic.rs`), a switch point and a memory-order model in `model` held by the C11 litmus tests (`tests/model_atomics.rs`), taken by the atomic protocols under test: the pico sample marshal's views first, its two-thread test searched under `check` in place of 64 raced runs | first step done, with the fences and atomic pointers a seqlock needs; wz-session-core's `model` gives its lock-free words (`atomic.rs`: the write filters' verdicts and prepared puts, the rows' call latches) the checker's, and wz-runtime-coop's `model` its places, handles, facts and section; the other protocols of atomics alone follow as their rows come up |
 | F3 | a seed injected into every simulated world; the nightly Rust determinism lane (5.2). First step: `WZ_SIM_SEEDS` in the cooperative engine's simulation and Layer C1det; the rest is listed at the end of 5.2 | first step done |
 | F4 | repeated runs at one digest feeding the flaky standing (5.3) | with F3 |
-| F5 | the system-layer rules gate (5.4), on top of the test environment lane's network fixtures | the gate and its table are in; its rows fall as each crate's modules move |
+| F5 | the system-layer rules gate (5.4), on top of the test environment lane's network fixtures | the gate is in; its sites fall as each crate's modules move |
 | F6 | readiness by socket activation for zenohd, QEMU and the demo binaries, which ends the `log` rows and most `free-port` rows | after F5 |
 
 Overlapping lanes: the test environment lane (its network steps: a namespace per test, the

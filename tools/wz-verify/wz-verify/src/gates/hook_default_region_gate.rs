@@ -239,7 +239,7 @@ const REQUIRED: &[Required] = &[
         why: "a host test's deadline, sleep, written port or log line read as readiness is a red \
               that comes with the load of its host and not with the change that wrote it, so no run \
               before or after a landing names it; this refuses a landing to main whose tests hold \
-              more of them than their table",
+              more of them than main's",
         judges: true,
     },
     Required {

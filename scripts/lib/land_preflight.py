@@ -283,8 +283,7 @@ TIP_GATES = (
             clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
     TipGate("1m", WZ_VERIFY,
             ("bash", WZ_VERIFY, "host_test_rule_gate", "--check"),
-            clean=("crates", "docs/deterministic-tests"),
-            reads=("crates", "docs/deterministic-tests", "tools/wz-verify"), binary=True),
+            clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.

@@ -17,11 +17,12 @@
 //! no "it did not come": it returns what came, or fails the run as a stall. A test that waits through it
 //! alone cannot state a verdict that is a time.
 //!
-//! Each site has one of the rules of [`RULES`]. The table [`TABLE`] holds the sites there were, a count per
-//! module and rule; a count over its row is refused, and so is one under it, which lowers the row in
-//! the commit that takes the site out. The commit hook asks the same of history
-//! ([`Gate::change`]): a commit that leaves a crate more sites of a rule than each of its parents has
-//! is refused whatever the table says, so a row is not raised to make room.
+//! Each site has one of the rules of [`RULES`]. How many there may be is no table's: the count is
+//! the code's, and a second record of it would be edited beside it. The gate counts two trees with
+//! one reader, this one and the one it stands on ([`base_of`]), and refuses a crate that has more
+//! sites of a rule here than there. So a crate's sites only fall, a module that moves within its
+//! crate is no new site, and a crate made later starts at none. A base git does not have is a
+//! failure, said as one: a gate that compared with nothing would pass everything.
 //!
 //! # What it does not read
 //!
@@ -39,17 +40,17 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use wz_corpus::argparse::{Arg, Cli, Group};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Tracer};
 
 use super::deterministic_test_layer_gate as layer;
-use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
     paths: &[""],
     env: &[],
-    outside: &[],
+    outside: &["the location of the tree", "the tree this one stands on"],
 };
 
 /// What a run of the selftest alone reads (`Gate::selftest_reads`): its fixtures only.
@@ -60,10 +61,11 @@ pub const SELFTEST_READS: Reads = Reads {
     outside: &[],
 };
 
-/// The sites there are, a row per module and rule, from the root.
-pub const TABLE: &str = "docs/deterministic-tests/host-rules.tsv";
+/// What the base is read as ([`READS`]).
+const BASE: &str = "the tree this one stands on";
 
-const HEADER: [&str; 3] = ["path", "rule", "sites"];
+/// The branch a change lands on.
+const MAIN: &str = "origin/main";
 
 /// The file of the one function a test waits on the host through, and the name of that function.
 pub const GUARD: (&str, &str) = ("crates/wz-host-test-support/src/stall.rs", "until");
@@ -110,10 +112,6 @@ pub const RULES: [(&str, &str); 9] = [
     ),
 ];
 
-/// The rules one file's text is enough to judge, which the commit hook asks of the files a commit
-/// moves: the others ask what the rest of the crate says.
-const LOCAL: [&str; 6] = [VERDICT, CLOCK, SLEEP, WAIT, LOG, FREE_PORT];
-
 /// The rules whose site makes the function that holds it a keeper of a deadline of its own.
 const TIMED: [&str; 4] = [VERDICT, CLOCK, SLEEP, WAIT];
 
@@ -155,7 +153,7 @@ struct Call {
 }
 
 /// What the reader finds in one test module.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Read {
     sites: Vec<Site>,
     functions: Vec<Function>,
@@ -1154,7 +1152,7 @@ fn all_networked(items: &[syn::Item]) -> bool {
 }
 
 /// What a module may reach, as the layer gate reads it.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Reach {
     threads: bool,
     hosted: bool,
@@ -1315,6 +1313,10 @@ fn helper_sites(reads: &BTreeMap<String, Read>, crates: &[String]) -> Vec<(Strin
 /// The sites of each module, by rule, with the lines of each.
 type Sites = BTreeMap<(String, &'static str), Vec<usize>>;
 
+/// The test modules of each file read, with the text they were read from and what each may reach:
+/// a file two trees hold alike is parsed once.
+type Known<'t> = HashMap<String, (&'t str, bool, Vec<(String, Reach, Read)>)>;
+
 /// What a reading of the tree gives.
 #[derive(Default)]
 struct Census {
@@ -1329,10 +1331,11 @@ fn bench(module: &str) -> bool {
 }
 
 /// The sites of `files`, each a path, its text and whether the whole of it is test code.
-fn census(
-    files: &[(String, &str, bool)],
+fn census<'t>(
+    files: &[(String, &'t str, bool)],
     crates: &[String],
     reach: impl Fn(&str) -> Reach,
+    known: &mut Known<'t>,
 ) -> Census {
     let mut out = Census::default();
     let mut reads: BTreeMap<String, Read> = BTreeMap::new();
@@ -1340,8 +1343,22 @@ fn census(
         if path == GUARD.0 {
             continue;
         }
+        let held = known.get(path).filter(|(was, kind, modules)| {
+            let same = modules.iter().all(|(module, had, _)| reach(module) == *had);
+            was == text && kind == whole && same
+        });
+        if let Some((_, _, modules)) = held {
+            reads.extend(modules.iter().map(|(m, _, read)| (m.clone(), read.clone())));
+            continue;
+        }
         match read_file(path, text, *whole, &reach) {
-            Ok(found) => reads.extend(found),
+            Ok(found) => {
+                let kept = found
+                    .iter()
+                    .map(|(m, read)| (m.clone(), reach(m), read.clone()));
+                known.insert(path.clone(), (*text, *whole, kept.collect()));
+                reads.extend(found);
+            }
             Err(why) => out.unread.push(why),
         }
     }
@@ -1370,7 +1387,10 @@ fn census(
 }
 
 /// The test code of a tree: the layer gate's population and the sources of the support crates.
-fn census_of(corpus: &Corpus) -> Result<(Census, Vec<String>), String> {
+fn census_of<'t>(
+    corpus: &'t Corpus,
+    known: &mut Known<'t>,
+) -> Result<(Census, Vec<String>), String> {
     let tracked = layer::tracked(corpus)?;
     let reached = layer::reach_of(
         &tracked.files,
@@ -1409,7 +1429,7 @@ fn census_of(corpus: &Corpus) -> Result<(Census, Vec<String>), String> {
             hosted: true,
         },
     };
-    let mut found = census(&files, &tracked.crates, reach);
+    let mut found = census(&files, &tracked.crates, reach, known);
     // Every module of the layer gate is read here, or its sites would go unsaid.
     for module in tracked.files.keys() {
         // A support crate is read whole, its test modules in it.
@@ -1436,69 +1456,95 @@ fn listed(lines: &[usize]) -> String {
     }
 }
 
-/// Every finding of the sites against the table's text.
-fn judge(sites: &Sites, table: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rows: BTreeMap<(String, &'static str), usize> = BTreeMap::new();
-    let mut header = false;
-    for line in table.lines() {
-        if line.trim().is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let cells: Vec<&str> = line.split('\t').map(str::trim).collect();
-        if !header {
-            header = true;
-            if cells != HEADER {
-                found.push(format!(
-                    "the table's header is not {} (tab-separated): {line}",
-                    HEADER.join(" | ")
-                ));
-            }
-            continue;
-        }
-        let row = match cells.as_slice() {
-            [path, rule, count] => rule_of(rule)
-                .zip(count.parse::<usize>().ok().filter(|n| *n > 0))
-                .map(|((rule, _), count)| ((path.to_string(), rule), count)),
-            _ => None,
-        };
-        let Some((key, count)) = row else {
-            found.push(format!(
-                "a row not read as a path, a rule and a count over none: {line}"
-            ));
-            continue;
-        };
-        if rows.contains_key(&key) {
-            found.push(format!(
-                "`{}` has two rows of {}; give it one",
-                key.0, key.1
-            ));
-        }
-        rows.insert(key, count);
+/// The sites of a tree by crate and rule, each with its module.
+fn by_crate<'s>(
+    found: &'s Census,
+    crates: &[String],
+) -> BTreeMap<(String, &'static str), BTreeMap<&'s str, &'s [usize]>> {
+    let mut out: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for ((module, rule), lines) in &found.sites {
+        out.entry((layer::owner(module, crates), *rule))
+            .or_default()
+            .insert(module.as_str(), lines.as_slice());
     }
-    for ((path, rule), lines) in sites {
-        let held = rows.get(&(path.clone(), *rule)).copied().unwrap_or(0);
-        let has = lines.len();
+    out
+}
+
+/// Each crate and rule with more sites here than in the base, naming the modules that grew.
+fn grown(here: (&Census, &[String]), base: (&Census, &[String])) -> Vec<String> {
+    let had = by_crate(base.0, base.1);
+    let none = BTreeMap::new();
+    let mut out = Vec::new();
+    for ((krate, rule), modules) in by_crate(here.0, here.1) {
+        let before = had.get(&(krate.clone(), rule)).unwrap_or(&none);
+        let sum = |of: &BTreeMap<&str, &[usize]>| of.values().map(|lines| lines.len()).sum();
+        let (now, then): (usize, usize) = (sum(&modules), sum(before));
+        if now <= then {
+            continue;
+        }
         let what = rule_of(rule).map_or("", |(_, what)| what);
-        if has > held {
-            found.push(format!(
-                "`{path}` has {has} site(s) of {rule}, its row holds {held}: {what} (line {})",
-                listed(lines)
-            ));
-        } else if has < held {
-            found.push(format!(
-                "`{path}` has {has} site(s) of {rule}, under its row's {held}: lower the row to {has}"
-            ));
-        }
+        let places: Vec<String> = modules
+            .iter()
+            .filter_map(|(module, lines)| {
+                let had = before.get(module).map_or(0, |lines| lines.len());
+                (lines.len() > had).then(|| {
+                    format!(
+                        "`{module}` {} from {had}: line {}",
+                        lines.len(),
+                        listed(lines)
+                    )
+                })
+            })
+            .collect();
+        out.push(format!(
+            "{krate} has {now} site(s) of {rule}, {then} before: {what} ({})",
+            places.join("; ")
+        ));
     }
-    for (path, rule) in rows.keys() {
-        if !sites.contains_key(&(path.clone(), *rule)) {
-            found.push(format!(
-                "`{path}` has no site of {rule} any more: take its row out"
-            ));
-        }
+    out
+}
+
+/// The commit the tree at `root` stands on: where it left [`MAIN`], and on main itself its first
+/// parent, the main before it.
+fn base_of(root: &std::path::Path, tracer: &Tracer) -> Result<String, String> {
+    let git = tracer.outside(BASE);
+    let ask = |args: &[&str], owed: &str| {
+        git.git_line(root, args)
+            .map_err(|e| format!("git has no base to count against: {owed}: {e}"))
+    };
+    let commit = |of: &str| format!("{of}^{{commit}}");
+    let head = ask(&["rev-parse", "--verify", &commit("HEAD")], "no HEAD")?;
+    let main = ask(
+        &["rev-parse", "--verify", &commit(MAIN)],
+        "fetch origin's main",
+    )?;
+    let base = ask(
+        &["merge-base", &head, &main],
+        "HEAD and origin's main share no commit this clone has (fetch the whole history)",
+    )?;
+    if base != head {
+        return Ok(base);
     }
-    found
+    ask(
+        &["rev-parse", "--verify", &commit("HEAD^1")],
+        "HEAD is on main and this clone has no parent of it (fetch the whole history)",
+    )
+}
+
+/// The tree the one at `cx` stands on, its reads recorded as [`BASE`]'s.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one reader of the base, traced by the context's tracer"
+)]
+fn base_tree(cx: &Context) -> Result<(String, Corpus), String> {
+    let tracer = cx.tracer().beyond(BASE);
+    let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    let root = corpus
+        .root()
+        .ok_or("the tree is no checkout, so git has no base to count against")?;
+    let base = base_of(root, &tracer)?;
+    let tree = Corpus::commit(root, &base).map_err(|e| format!("base {base}: {e}"))?;
+    Ok((base, tree.traced(tracer)))
 }
 
 fn failed(message: impl std::fmt::Display) -> Report {
@@ -1506,8 +1552,8 @@ fn failed(message: impl std::fmt::Display) -> Report {
 }
 
 /// The reading of the tree, refused where it reads less than it was built to.
-fn whole(corpus: &Corpus) -> Result<(Census, Vec<String>), Report> {
-    let (found, crates) = census_of(corpus).map_err(failed)?;
+fn whole<'t>(corpus: &'t Corpus, known: &mut Known<'t>) -> Result<(Census, Vec<String>), Report> {
+    let (found, crates) = census_of(corpus, known).map_err(failed)?;
     if !found.unread.is_empty() {
         let mut report = failed(format!(
             "{} file(s) the grammar does not read, so no test of them is judged:",
@@ -1527,49 +1573,65 @@ fn whole(corpus: &Corpus) -> Result<(Census, Vec<String>), Report> {
     Ok((found, crates))
 }
 
-fn check(corpus: &Corpus) -> Report {
-    let (found, _) = match whole(corpus) {
+fn check(cx: &Context) -> Report {
+    let corpus = match cx.corpus() {
+        Ok(corpus) => corpus,
+        Err(e) => return failed(e),
+    };
+    let (commit, before) = match base_tree(cx) {
+        Ok(base) => base,
+        Err(e) => return failed(e),
+    };
+    let mut known = Known::new();
+    let (found, crates) = match whole(corpus, &mut known) {
         Ok(found) => found,
         Err(report) => return report,
     };
-    let table = match corpus.text(TABLE) {
-        Ok(Some(text)) => text,
-        Ok(None) => return failed(format!("{TABLE} is missing")),
-        Err(e) => return failed(e),
+    let (had, had_crates) = match census_of(&before, &mut known) {
+        Ok((had, _)) if !had.unread.is_empty() => {
+            return failed(format!(
+                "the base {commit} is not read whole: {}",
+                had.unread.join("; ")
+            ))
+        }
+        Ok(had) => had,
+        Err(e) => return failed(format!("the base {commit}: {e}")),
     };
-    let findings = judge(&found.sites, table);
+    let findings = grown((&found, &crates), (&had, &had_crates));
     let mut report = Report::default();
     if !findings.is_empty() {
         report.code = 1;
-        report.err("host-test-rule: FAIL -- a test on the host breaks the rule its table bounds:");
+        report.err(format!(
+            "host-test-rule: FAIL -- the tests wait on the host in more places than at {commit}:"
+        ));
         for finding in &findings {
             report.err(format!("  - {finding}"));
         }
         report.err(format!(
             "  A test waits on the host through `{}` of {} alone, for an event the code under test \
-             says; the rule is docs/design/flake-zero.md section 5.4, and a row of {TABLE} only falls.",
+             says; the rule is docs/design/flake-zero.md section 5.4.",
             GUARD.1, GUARD.0
         ));
         return report;
     }
-    let total: usize = found.sites.values().map(Vec::len).sum();
-    let held: BTreeSet<&String> = found.sites.keys().map(|(path, _)| path).collect();
+    let total = |of: &Census| of.sites.values().map(Vec::len).sum::<usize>();
     report.out(format!(
-        "host-test-rule: ok -- {} test module(s): {total} site(s) in {} module(s), each under its row",
+        "host-test-rule: ok -- {} test module(s): {} site(s), {} at {commit}; no crate has more of a rule",
         found.modules.len(),
-        held.len()
+        total(&found),
+        total(&had)
     ));
     report
 }
 
-/// The table's rows as the tree has them.
+/// The sites of each module and rule.
 fn print_rows(corpus: &Corpus) -> Report {
-    let (found, _) = match whole(corpus) {
+    let (found, _) = match whole(corpus, &mut Known::new()) {
         Ok(found) => found,
         Err(report) => return report,
     };
     let mut report = Report::default();
-    report.out(HEADER.join("\t"));
+    report.out("path\trule\tsites");
     for ((path, rule), lines) in &found.sites {
         report.out(format!("{path}\t{rule}\t{}", lines.len()));
     }
@@ -1579,7 +1641,7 @@ fn print_rows(corpus: &Corpus) -> Report {
 /// The layer table's rows by crate and kind, each with how many break no rule and the sites of each
 /// rule in the rest: what is left to move, and where.
 fn print_census(corpus: &Corpus) -> Report {
-    let (found, crates) = match whole(corpus) {
+    let (found, crates) = match whole(corpus, &mut Known::new()) {
         Ok(found) => found,
         Err(report) => return report,
     };
@@ -1637,70 +1699,10 @@ fn print_census(corpus: &Corpus) -> Report {
     report
 }
 
-/// The sites of the moved test files of a tree, each a finding keyed by its crate, its rule and its
-/// place in the count: a tree with more than its parent has the keys past the parent's.
-fn moved_sites(tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
-    let mut files = Vec::new();
-    let mut subject = false;
-    for path in &moved.paths {
-        if !path.starts_with("crates/") || !path.ends_with(".rs") {
-            continue;
-        }
-        let krate = layer::owner(path, &[]);
-        let below = path.get(krate.len() + 1..).unwrap_or("");
-        subject = true;
-        match tree.text(path) {
-            Ok(Some(text)) => {
-                let whole = krate.ends_with(SUPPORT) || layer::is_test_path(below);
-                if whole || text.contains("cfg(") {
-                    files.push((path.clone(), text, whole));
-                }
-            }
-            Ok(None) => {}
-            Err(why) => return Some(Err(why.to_string())),
-        }
-    }
-    if !subject {
-        return None;
-    }
-    let read = census(&files, &[], |_| Reach::default());
-    if let Some(why) = read.unread.first() {
-        return Some(Err(why.clone()));
-    }
-    let mut counted: BTreeMap<(String, &'static str), Vec<String>> = BTreeMap::new();
-    for ((path, rule), lines) in &read.sites {
-        if LOCAL.contains(rule) {
-            counted
-                .entry((layer::owner(path, &[]), *rule))
-                .or_default()
-                .extend(lines.iter().map(|line| format!("{path}:{line}")));
-        }
-    }
-    let mut out = Vec::new();
-    for ((krate, rule), places) in counted {
-        let what = rule_of(rule).map_or("", |(_, what)| what);
-        let text = format!(
-            "{krate}: the files moved hold {} site(s) of {rule}, more than before: {what}; wait through \
-             `{}` of {} ({})",
-            places.len(),
-            GUARD.1,
-            GUARD.0,
-            places.join(", ")
-        );
-        for n in 1..=places.len() {
-            out.push(Found {
-                key: format!("{krate} {rule} {n}"),
-                text: text.clone(),
-            });
-        }
-    }
-    Some(Ok(out))
-}
-
 const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check"),
     Arg::flag(&["--selftest"], "selftest"),
-    Arg::flag(&["--rows"], "rows").help("print the table the tree's sites are"),
+    Arg::flag(&["--rows"], "rows").help("print the sites of each module and rule"),
     Arg::flag(&["--census"], "census")
         .help("print the layer table's rows by crate and kind with the sites of each rule"),
 ])
@@ -1736,10 +1738,7 @@ impl Gate for HostTestRule {
     }
 
     fn check(&self, cx: &Context) -> Report {
-        match cx.corpus() {
-            Ok(corpus) => check(corpus),
-            Err(e) => failed(e),
-        }
+        check(cx)
     }
 
     fn selftest(&self, _cx: &Context) -> Report {
@@ -1757,10 +1756,6 @@ impl Gate for HostTestRule {
         report
     }
 
-    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
-        moved_sites(tree, moved)
-    }
-
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let args = match CLI.parse(prog(self), argv) {
             Ok(args) => args,
@@ -1774,7 +1769,7 @@ impl Gate for HostTestRule {
         } else if args.flag("census") {
             print_census
         } else {
-            check
+            return self.check(cx);
         };
         match cx.corpus() {
             Ok(corpus) => read(corpus),
@@ -2013,10 +2008,11 @@ fn fixture_census(files: &[(&str, &str)]) -> Census {
         .iter()
         .map(|(path, text)| (path.to_string(), *text, *path != "crates/a/src/lib.rs"))
         .collect();
-    census(&files, &crates, |_| Reach {
+    let reach = |_: &str| Reach {
         threads: true,
         hosted: true,
-    })
+    };
+    census(&files, &crates, reach, &mut Known::new())
 }
 
 /// What the fixture's comments say its sites are: a file, a line and a rule, each as often as it is.
@@ -2093,49 +2089,72 @@ fn selftest_failures() -> Vec<String> {
     {
         failures.push("selftest FAIL: a file the grammar refuses is not said unread".to_string());
     }
-    failures.extend(judge_failures());
+    failures.extend(grown_failures());
     failures
 }
 
-/// The table's judgement: the ratchet both ways and each row that does not read.
-fn judge_failures() -> Vec<String> {
-    let path = "crates/a/tests/t.rs";
-    let sites: Sites = [((path.to_string(), SLEEP), vec![3, 9])].into();
-    let header = HEADER.join("\t");
-    let of = |rows: &str| judge(&sites, &format!("# said\n{header}\n{rows}"));
+/// The comparison of two trees: a crate's sites of a rule only fall.
+fn grown_failures() -> Vec<String> {
+    const ONE: &str = "fn t() { std::thread::sleep(D); }";
+    const TWO: &str = "fn t() { std::thread::sleep(D); std::thread::sleep(D); }";
+    const CLOCKED: &str = "fn t() { let _ = Instant::now(); }";
+    let (a, b) = ("crates/a/tests/a.rs", "crates/a/tests/b.rs");
+    let shared = "crates/wz-shared-test-support/src/a.rs";
+    let crates = ["crates/a", "crates/wz-shared-test-support"].map(str::to_string);
+    let of = |before: &[(&str, &str)], after: &[(&str, &str)]| {
+        let (before, after) = (fixture_census(before), fixture_census(after));
+        grown((&after, &crates), (&before, &crates))
+    };
     let mut failures = Vec::new();
-    let held = format!("{path}\tsleep\t2\n");
-    if !of(&held).is_empty() {
-        failures.push(format!(
-            "selftest FAIL: a held row is a finding: {:?}",
-            of(&held)
-        ));
-    }
-    for (rows, says) in [
-        (String::new(), "has 2 site(s) of sleep, its row holds 0"),
-        (format!("{path}\tsleep\t1\n"), "its row holds 1"),
-        (format!("{path}\tsleep\t3\n"), "lower the row to 2"),
+    // Red when a tree with no more sites of a rule in any crate is refused.
+    for (what, before, after) in [
+        ("the same tree", vec![(a, TWO)], vec![(a, TWO)]),
+        ("a site taken out", vec![(a, TWO)], vec![(a, ONE)]),
         (
-            format!("{held}{path}\tclock\t1\n"),
-            "has no site of clock any more",
+            "a module moved in its crate",
+            vec![(a, ONE)],
+            vec![(b, ONE)],
         ),
-        (format!("{held}{held}"), "has two rows of sleep"),
-        (format!("{held}{path}\tnap\t1\n"), "a row not read as"),
-        (format!("{held}{path}\tclock\t0\n"), "a row not read as"),
-        (format!("{held}{path}\tclock\n"), "a row not read as"),
+        ("a module split", vec![(a, TWO)], vec![(a, ONE), (b, ONE)]),
     ] {
-        if !of(&rows).iter().any(|finding| finding.contains(says)) {
-            failures.push(format!(
-                "selftest FAIL: {rows:?} is not refused as {says:?}"
-            ));
+        let found = of(&before, &after);
+        if !found.is_empty() {
+            failures.push(format!("selftest FAIL: {what} is refused: {found:?}"));
         }
     }
-    let wrong = judge(&sites, &format!("path\tsites\n{held}"));
-    if !wrong
-        .iter()
-        .any(|finding| finding.contains("the table's header"))
-    {
-        failures.push("selftest FAIL: another header is read as the table's".to_string());
+    // Red when one with more passes, or the module that grew is not named.
+    for (what, before, after, says) in [
+        (
+            "a site added",
+            vec![(a, ONE)],
+            vec![(a, TWO)],
+            "crates/a has 2 site(s) of sleep, 1 before",
+        ),
+        (
+            "a new module",
+            vec![(a, ONE)],
+            vec![(a, ONE), (b, ONE)],
+            "(`crates/a/tests/b.rs` 1 from 0: line 1)",
+        ),
+        (
+            "another rule's site for one taken out",
+            vec![(a, ONE)],
+            vec![(a, CLOCKED)],
+            "crates/a has 1 site(s) of clock, 0 before",
+        ),
+        (
+            "a site moved to another crate",
+            vec![(a, ONE)],
+            vec![(shared, ONE)],
+            "crates/wz-shared-test-support has 1 site(s) of sleep, 0 before",
+        ),
+    ] {
+        let found = of(&before, &after);
+        if !matches!(found.as_slice(), [one] if one.contains(says)) {
+            failures.push(format!(
+                "selftest FAIL: {what} is not refused as {says:?} alone: {found:?}"
+            ));
+        }
     }
     failures
 }
@@ -2143,67 +2162,59 @@ fn judge_failures() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_corpus::scratch::Fixture;
 
     #[test]
     fn host_test_rule_finds_each_site_of_the_fixture_and_nothing_else() {
         assert_eq!(selftest_failures(), Vec::<String>::new());
     }
 
-    /// The findings of a change from `before` to `after`, as the commit hook asks them.
-    fn new_in(before: &[(&str, &str)], after: &[(&str, &str)]) -> Vec<String> {
-        let paths = before.iter().chain(after).map(|(path, _)| path.to_string());
-        let moved = Moved {
-            paths: paths.collect(),
-            added: BTreeSet::new(),
-        };
-        let of = |files: &[(&str, &str)]| {
-            let corpus = Corpus::in_memory(files.iter().copied());
-            moved_sites(&corpus, &moved).map_or(Vec::new(), |found| found.expect("it is read"))
-        };
-        let had: BTreeSet<String> = of(before).into_iter().map(|f| f.key).collect();
-        let new = of(after).into_iter().map(|f| f.key);
-        new.filter(|key| !had.contains(key)).collect()
+    /// Name `commit` origin's main in the fixture's repository.
+    fn main_is(fx: &Fixture, commit: &str) {
+        git(fx, &["update-ref", "refs/remotes/origin/main", commit]);
+    }
+
+    fn git(fx: &Fixture, args: &[&str]) -> String {
+        let tracer = Tracer::default();
+        let said = tracer.outside(BASE).git_line(fx.root(), args);
+        said.expect("git answers")
+    }
+
+    fn base(fx: &Fixture) -> Result<String, String> {
+        base_of(fx.root(), &Tracer::default())
     }
 
     #[test]
-    fn host_test_rule_refuses_a_change_that_leaves_more_sites_than_its_parent() {
-        const ONE: &str = "fn t() { std::thread::sleep(D); }";
-        const TWO: &str = "fn t() { std::thread::sleep(D); std::thread::sleep(D); }";
-        let (a, b) = ("crates/a/tests/a.rs", "crates/a/tests/b.rs");
-        assert_eq!(new_in(&[], &[(a, ONE)]), ["crates/a sleep 1"]);
-        assert_eq!(new_in(&[(a, ONE)], &[(a, TWO)]), ["crates/a sleep 2"]);
-        // A site that moves within its crate is not a new one, in another crate it is.
-        assert!(new_in(&[(a, TWO)], &[(a, ONE), (b, ONE)]).is_empty());
-        assert_eq!(
-            new_in(&[(a, ONE)], &[("crates/b/tests/a.rs", ONE)]),
-            ["crates/b sleep 1"]
-        );
-        // The product's own sleep is no test's.
-        assert!(new_in(&[], &[("crates/a/src/lib.rs", ONE)]).is_empty());
-        let moved = Moved {
-            paths: BTreeSet::from(["docs/a.md".to_string()]),
-            added: BTreeSet::new(),
-        };
-        let none = Corpus::in_memory(Vec::<(String, String)>::new());
-        assert!(moved_sites(&none, &moved).is_none());
+    fn host_test_rule_counts_against_where_the_tree_left_main_and_on_main_its_parent() {
+        let fx = Fixture::new();
+        let first = fx.commit(&[("a", Some("1"))], &[]);
+        let unnamed = base(&fx).expect_err("no main is known");
+        assert!(unnamed.contains("fetch origin's main"), "{unnamed}");
+        main_is(&fx, &first);
+        let rootless = base(&fx).expect_err("the first commit has no parent");
+        assert!(rootless.contains("no parent of it"), "{rootless}");
+        let second = fx.commit(&[("a", Some("2"))], &[]);
+        assert_eq!(base(&fx), Ok(first.clone()));
+        main_is(&fx, &second);
+        assert_eq!(base(&fx), Ok(first));
+        fx.commit(&[("a", Some("3"))], &[]);
+        fx.commit(&[("a", Some("4"))], &[]);
+        assert_eq!(base(&fx), Ok(second));
     }
 
-    /// The table is the tree's sites, row for row, and a failure says the table they are.
+    /// A clone with one commit of the history has no base, and the gate says so and fails.
     #[test]
-    #[ignore = "runs the gate over this repository: run it by name"]
-    fn host_test_rule_table_is_the_sites_of_this_repository() {
-        let cx = Context::new(crate::gate::this_repository());
-        let corpus = cx.corpus().expect("this repository is read");
-        let rows = print_rows(corpus);
-        assert_eq!(rows.code, 0, "{}", rows.stderr);
-        let table = corpus.text(TABLE).expect("it is read").unwrap_or("");
-        let held: Vec<&str> = table.lines().filter(|l| !l.starts_with('#')).collect();
-        assert!(
-            rows.stdout.lines().eq(held),
-            "the table of the sites there are:\n{}\n{}",
-            rows.stdout,
-            print_census(corpus).stdout
-        );
+    fn host_test_rule_fails_where_git_has_no_base() {
+        let fx = Fixture::new();
+        let first = fx.commit(&[("a", Some("1"))], &[]);
+        let second = fx.commit(&[("a", Some("2"))], &[]);
+        main_is(&fx, &second);
+        let shallow = git(&fx, &["rev-parse", "--git-path", "shallow"]);
+        std::fs::write(fx.root().join(shallow), format!("{second}\n")).expect("write");
+        let report = GATE.check(&Context::new(fx.root().to_path_buf()));
+        assert_eq!(report.code, 1);
+        assert!(report.stderr.contains("has no base"), "{}", report.stderr);
+        assert!(!report.stderr.contains(&first), "{}", report.stderr);
     }
 
     #[test]
