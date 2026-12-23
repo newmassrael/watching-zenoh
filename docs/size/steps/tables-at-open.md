@@ -542,6 +542,32 @@ Estimates, before any reading of this form; the readings go beside them:
 The first query may write one page more on one side, where the pools and the receive buffer it
 reads into no longer share the page they shared.
 
+### 6.7 What the steps after this layout keep to
+
+`AO-engine-tail` moves the rows of the engine's tables off the fields the open writes, and
+`AO-image-hot` joins the state's written bytes and the engine's in one run (section 8.15 of
+`docs/size/steps/listener-face-at-open.md`). Both lay rows in the block this note lays out, whose
+layout has one body, so each is read against four conditions before it lands:
+
+1. *A place of its own.* The periodic jobs' rows are the state's, not the application's half's, and
+   are no line of its description. In the build whose tables lie beside one another a line there
+   widens the step every table shares: each declaration writes further apart, and the request grows
+   by the jobs' slot at every place of the longest table. They lie apart, before the application's
+   rows. Where those rows end and the keys start does not move: a session's first declaration writes
+   one page, and it is that one.
+2. *One sum.* What the open takes past its arena is `past_arena`'s alone, which the open and the
+   layout of a static block both read, so a place added there is added in it. The place has a row of
+   its own in the memory report, as `places between tables` counts the application's lines and no
+   other. With `commit-rows` the place is committed at the open, whose walk knows the application's
+   lines alone.
+3. *The report counts what no plan does.* A report that lays the plan again in place of the copied
+   rows reads two things beside it: the keys' bytes, the limit's (`key_arena_bytes`), and, where the
+   memory gives each link of a program's transport its own queues, the queues apart and the table
+   left in the arena without them.
+4. *The head's length is read, not written down.* A step that changes it moves where in a page the
+   arena starts, and with that the pages a face's row and its link's buffers cross. `AO-link-page`
+   derives its places from the head, and the pages are read again after `AO-image-hot`.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
@@ -551,7 +577,9 @@ reads into no longer share the page they shared.
    together (6.3, 6.5), so that the memory of step 1 costs no process more than the form before it.
    The three land as one item.
 3. **AO-link-page**: a face's row and its link's buffers in one block (6.4, 6.5).
-4. **ALLOC-2**: section 4, after the reading of the release form.
+4. **AO-engine-tail** and **AO-image-hot**, steps of `docs/size/steps/listener-face-at-open.md`,
+   stand on step 3 and keep to 6.7.
+5. **ALLOC-2**: section 4, after the reading of the release form.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how
 the on-use form was built; it describes no form of the tree once step 2 has landed.
