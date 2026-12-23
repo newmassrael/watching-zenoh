@@ -17045,6 +17045,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Whether a face the session dials to a node its gossip named is still dialling or in its
+    /// handshake (`AddedFaces::told_pending`): what an open that waits for its start conditions
+    /// waits for beside its endpoints.
+    #[cfg(all(feature = "gossip", feature = "open-plan"))]
+    pub(crate) fn dials_the_told(&self) -> bool {
+        self.live().is_some_and(|core| core.0.told_pending())
+    }
+
     /// `read` handed the text of the endpoint the session listens on at `at`, as its config
     /// states it, under the session's lock; `None` past the last, and once the session is closed.
     pub fn read_listen<R>(&self, at: usize, read: impl FnOnce(&str) -> R) -> Option<R> {

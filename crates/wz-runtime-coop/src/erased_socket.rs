@@ -513,6 +513,8 @@ pub struct SocketOps {
     #[cfg(feature = "quic")]
     send_apart: unsafe fn(&SocketPlace, &[u8]) -> Result<bool, SocketFault>,
     #[cfg(feature = "quic")]
+    session_established: unsafe fn(&SocketPlace),
+    #[cfg(feature = "quic")]
     ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
     #[cfg(wz_link_steps)]
     step_due_ms: unsafe fn(&SocketPlace) -> Option<u64>,
@@ -684,6 +686,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "quic")]
             send_apart: stream_send_apart::<S>,
             #[cfg(feature = "quic")]
+            session_established: stream_session_established::<S>,
+            #[cfg(feature = "quic")]
             ms_since_apart: stream_ms_since_apart::<S>,
             #[cfg(wz_link_steps)]
             step_due_ms: stream_step_due_ms::<S>,
@@ -795,6 +799,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             apart_only: no_apart_only,
             #[cfg(feature = "quic")]
             send_apart: no_send_apart,
+            #[cfg(feature = "quic")]
+            session_established: no_session_established,
             #[cfg(feature = "quic")]
             ms_since_apart: no_ms,
             #[cfg(feature = "dtls")]
@@ -923,6 +929,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         apart_only: no_apart_only,
         #[cfg(feature = "quic")]
         send_apart: no_send_apart,
+        #[cfg(feature = "quic")]
+        session_established: no_session_established,
         #[cfg(feature = "quic")]
         ms_since_apart: no_ms,
         #[cfg(wz_link_steps)]
@@ -1344,6 +1352,13 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn send_apart(&self, frame: &[u8]) -> Result<bool, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.send_apart)(self.place(), frame) })
+    }
+
+    /// The session over the connection is established (`StreamSocket::session_established`).
+    #[cfg(feature = "quic")]
+    pub fn session_established(&self) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().session_established)(self.place()) }
     }
 
     /// How long ago the connection last took a frame apart (`StreamSocket::ms_since_apart`).
@@ -1825,6 +1840,12 @@ unsafe fn stream_send_apart<S: StreamSocket>(
 }
 
 #[cfg(feature = "quic")]
+unsafe fn stream_session_established<S: StreamSocket>(place: &SocketPlace) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.session_established()
+}
+
+#[cfg(feature = "quic")]
 unsafe fn stream_ms_since_apart<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.ms_since_apart()
@@ -2207,6 +2228,9 @@ unsafe fn no_write_lane(_: &SocketPlace, _: &[u8], _: Priority) -> Result<usize,
 unsafe fn no_apart_mtu(_: &SocketPlace) -> Option<usize> {
     None
 }
+
+#[cfg(feature = "quic")]
+unsafe fn no_session_established(_: &SocketPlace) {}
 
 #[cfg(feature = "quic")]
 unsafe fn no_apart_only(_: &SocketPlace) -> bool {
