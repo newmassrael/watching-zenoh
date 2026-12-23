@@ -3582,6 +3582,11 @@ pub(crate) struct Takes {
     /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     #[cfg(any(feature = "push", all(feature = "listen", wz_face_places)))]
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
+    /// The rows a publish's passes read to send a face its leg (`Session::walk_face_legs`) or to
+    /// judge a face past the first under `every-face` (`Session::held_past_first`): one a face
+    /// the set names, so a set of one face is read once.
+    #[cfg(wz_face_writes)]
+    pub(crate) rows_walked: core::sync::atomic::AtomicUsize,
     /// The reads of what a link kept of a send's chain before a pass sent to it again
     /// (`Session::kept_before`).
     #[cfg(all(

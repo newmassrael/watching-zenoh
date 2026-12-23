@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement LC-7 (kept put sent on its face's place): steps 7a to 7c-5b. A kept put of one face is judged whole with no walk; a pass's leg is a type sent in its pass's frame; a send place's frames are numbered from one type; a link's lend and hand-over are one layer by callers. Kind: structural replacement steps, landed as they are ready (owner 12-17); completion is judged at the finished replacement by cycles, stores and locked operations of the 8 B put.
+'''
+changes = '''
+crates/wz-capi-coop (push/put, send place passes), crates/wz-session-core (send place numbering, push deadline), crates/wz-runtime-coop (send half let-go), crates/wz-capi-pico (put door), and the LC-7 design and register rows.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib: 2280 passed, 8 failed, all in the known list, none new. Measured put Ir 8 B 1,513.8 -> 1,494.8 and cycles 527 -> 518 over 7a..7c-5b (d9); store-queue stall counts rose but are the same waiting re-attributed, not a time cost.
+'''
+carry = '''
+7c-3/4, 7c-3w, 7c-6 (conduit under the face place, option A with noted lent-batch move), 7c-7 and 7c-8 follow on the lane's branches.
+'''
