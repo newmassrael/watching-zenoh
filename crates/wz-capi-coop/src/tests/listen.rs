@@ -2420,11 +2420,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
         let session: &IpEngine = &listener;
         let (take, takes) = channel::<()>();
         let (held, holds) = channel::<()>();
-        *session
-            .takes
-            .judged_whole
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+        session.takes.judged_whole.set(Box::new(move || {
             let _ = take.send(());
             let _ = holds.recv();
         }));
@@ -2450,14 +2446,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
                     .with_congestion_control(CongestionControl::Drop),
             );
             // A judgement that never ran lets the holder go, untaken.
-            drop(
-                session
-                    .takes
-                    .judged_whole
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take(),
-            );
+            drop(session.takes.judged_whole.take());
             (answer, holder.join().expect("the holder"))
         });
         assert!(

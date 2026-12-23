@@ -505,6 +505,9 @@ compile_error!(
     "the `router` role needs the faces' own locks: a unix or windows host, with WZ_COOP_VALUE_LOCKS unset"
 );
 
+// What a test sets for a point of the engine to run once.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod once_call;
 mod transport;
 use transport::TransportState;
 
@@ -3672,29 +3675,29 @@ pub(crate) struct Takes {
     /// let go of the session's lock and before it closes the rows (`Session::close`), as another
     /// thread's read may in that window.
     #[cfg(feature = "std")]
-    pub(crate) close_window: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what the close runs once, handed the session, as soon as it marked the
     /// session closed and before anything of the session goes (`Session::close`), as a reader of
     /// another thread may stand up in that window.
     #[cfg(feature = "std")]
-    pub(crate) close_marked: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) close_marked: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what a let-go of the rows runs once in the reader's seat, handed the session,
     /// after it closed the rows and before it stands up (`direct::Session::let_go_link`), as the
     /// thread in the seat may still sit when the close tries it.
     #[cfg(feature = "std")]
-    pub(crate) seated_let_go: std::sync::Mutex<Option<CloseWindow>>,
+    pub(crate) seated_let_go: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
     /// gets out (`Session::hand_out_mid_issue`), with no lock held, as another thread may
     /// between two of the issue's holds.
     #[cfg(all(feature = "query", feature = "std"))]
-    pub(crate) mid_issue: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) mid_issue: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what the first pass of a droppable put judged on every face
     /// (`held-publish-drop = every-face`), every face past the first found to take the put
     /// (`Session::legs_unheld`), or a put to a set every face of which promised it room
     /// (`Session::nodes_on_faces`), runs once, with none sent the put yet and nothing held, as
     /// another thread's send may take a face's place then.
     #[cfg(all(feature = "std", wz_face_places, wz_drops_whole))]
-    pub(crate) judged_whole: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) judged_whole: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// The steps of a group's session that owe its beacon, each of which waited for the group's
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -4331,7 +4334,7 @@ mod link_ends_tests {
 
 /// A test's operation run between a link brought up and its first lap (`Takes::brought_up`).
 #[cfg(all(test, feature = "std"))]
-pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+pub(crate) type AfterBringUp = crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>;
 
 #[cfg(test)]
 impl Takes {
@@ -4412,11 +4415,7 @@ impl Takes {
     /// (`after_bring_up`); the hook is taken out before it runs, so nothing is held while it does.
     #[cfg(feature = "std")]
     fn brought_up(&self) {
-        let hook = self
-            .after_bring_up
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.after_bring_up.take();
         if let Some(hook) = hook {
             hook();
         }
@@ -4426,11 +4425,7 @@ impl Takes {
     /// (`before_session_wait`), taken out before it runs, as [`Self::brought_up`] does.
     #[cfg(all(feature = "std", wz_one_lock))]
     fn before_session_wait(&self) {
-        let hook = self
-            .before_session_wait
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.before_session_wait.take();
         if let Some(hook) = hook {
             hook();
         }
@@ -4450,11 +4445,7 @@ impl Takes {
     /// runs, as [`Self::brought_up`] does.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     fn held_next(&self) {
-        let hook = self
-            .at_next_hold
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        let hook = self.at_next_hold.take();
         if let Some(hook) = hook {
             hook();
         }
@@ -21235,13 +21226,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "query"))]
     fn hand_out_mid_issue(&self, ended: &core::cell::Cell<Option<EndedGets>>) {
         #[cfg(feature = "std")]
-        if let Some(run) = self
-            .takes
-            .mid_issue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.mid_issue.take() {
             run();
         }
         if self.takes.hands_out_mid_issue.load(Ordering::SeqCst) {
@@ -24551,13 +24536,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.stop_reader(None);
         self.closed.mark();
         #[cfg(all(test, feature = "std"))]
-        if let Some(run) = self
-            .takes
-            .close_marked
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.close_marked.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
         }
         #[cfg(wz_push_runs)]
@@ -24634,13 +24613,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         self.closed.release();
         #[cfg(all(test, feature = "std"))]
-        if let Some(run) = self
-            .takes
-            .close_window
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(run) = self.takes.close_window.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
         }
         // Each row's life is closed under its read slot, as a read's look takes it, and the row's

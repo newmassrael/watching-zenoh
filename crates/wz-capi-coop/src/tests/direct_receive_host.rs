@@ -69,7 +69,7 @@ fn a_put_beside_a_run_of_declarations_waits_for_no_more_than_one() {
                         return;
                     }
                     let engine = session.upgrade().expect("the session stands");
-                    *engine.takes.at_next_hold.lock().unwrap() = Some(Box::new({
+                    engine.takes.at_next_hold.set(Box::new({
                         let (ended, let_in) = (ended.clone(), let_in.clone());
                         move || {
                             let by = std::thread::current().id();

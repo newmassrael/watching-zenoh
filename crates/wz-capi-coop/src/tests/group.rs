@@ -3452,8 +3452,10 @@ mod asked {
 
             let token = CancellationToken::new().expect("a token place is free");
             let cancels = token.clone();
-            *first.takes.mid_issue.lock().unwrap() =
-                Some(Box::new(move || cancels.cancel_without_waiting()));
+            first
+                .takes
+                .mid_issue
+                .set(Box::new(move || cancels.cancel_without_waiting()));
             let (issued, seen) = ask_under(
                 &first,
                 "demo/group/cancelled",
@@ -3549,7 +3551,7 @@ mod asked {
 
             let handed = Arc::new(AtomicUsize::new(0));
             let counts = Arc::clone(&handed);
-            *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            first.takes.mid_issue.set(Box::new(move || {
                 counts.fetch_add(1, SeqCst);
             }));
             first.takes.hands_out_mid_issue.store(true, SeqCst);
@@ -3604,7 +3606,7 @@ mod asked {
 
         let left = Arc::new(AtomicBool::new(false));
         let (asker, tells) = (first.clone(), Arc::clone(&left));
-        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+        first.takes.mid_issue.set(Box::new(move || {
             SessionDrive::close(&*third);
             eventually("the asker to lose the third", || {
                 asker.group_member_zids() == [vec![2u8; 4]]
@@ -3715,7 +3717,7 @@ mod asked {
             Arc::clone(&joined),
         );
         let (hook_clock, entropy) = (sim.clock(), sim.entropy());
-        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+        first.takes.mid_issue.set(Box::new(move || {
             let third =
                 open_in_world(&stack, 3, hook_clock.clone(), entropy).expect("the third joins");
             third

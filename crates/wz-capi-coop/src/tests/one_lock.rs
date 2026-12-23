@@ -156,11 +156,7 @@ fn the_read_takes_the_session_before_a_faces_place() {
     let found = steps.map(|step| {
         let (waits, told) = std::sync::mpsc::channel();
         let ends = waits.clone();
-        *engine
-            .takes
-            .before_session_wait
-            .lock()
-            .expect("the hook's lock") = Some(Box::new(move || {
+        engine.takes.before_session_wait.set(Box::new(move || {
             let _ = waits.send(true);
         }));
         std::thread::scope(|scope| {
