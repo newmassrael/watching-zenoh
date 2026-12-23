@@ -10,4 +10,7 @@ owner = "fix-c-answers-1223"
 # A defect repaired: its bytes are kept small, not judged as a saving. The four images (nostd,
 # pdef, api, ship) over main 36bbdf6af4a, RAM 0 in each: the repair alone (13ce9663311) +48, +112,
 # +288, +336; with this step (c618978f63e) +48, -64, +48, +168.
+# Left to take back: ship 168, nostd 48, api 48. In ship the bodies that grew are the engine's
+# Session::reply_query 57, ReplyParts::stamped_by_no_clock 41, lent_push::lay_push 32,
+# pubsub::write_family 24, stamp_and_send 12 and WriteFilter::publish_stated 11.
 adds = ["ReplyParts::stamped_by_no_clock"]
