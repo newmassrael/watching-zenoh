@@ -15,6 +15,7 @@
 
 use alloc::string::String;
 use alloc::sync::Arc;
+use core::ops::Deref;
 use core::time::Duration;
 
 use wz_session_core::driver_loop::EventSink;
@@ -28,6 +29,31 @@ use crate::router_engine::RouterEngine;
 
 /// The wake of the engine an inbound router runs on.
 pub type WakeOf<R> = <<R as RouterInbound>::Engine as RouterEngine>::Wake;
+
+/// The gate of one face, held by the engine that waits at it: the engine's wake, in whatever the
+/// router keeps it in, which stands as long as the gate does whether or not the router still
+/// holds the face.
+pub struct FaceGate<W: ?Sized>(Arc<dyn AsRef<W> + Send + Sync>);
+
+impl<W: ?Sized> FaceGate<W> {
+    /// The gate whose wake `kept` holds.
+    pub fn new(kept: Arc<dyn AsRef<W> + Send + Sync>) -> Self {
+        Self(kept)
+    }
+
+    /// What holds the wake, for an engine whose own seam names no type of the router's.
+    pub fn into_kept(self) -> Arc<dyn AsRef<W> + Send + Sync> {
+        self.0
+    }
+}
+
+impl<W: ?Sized> Deref for FaceGate<W> {
+    type Target = W;
+
+    fn deref(&self) -> &W {
+        (*self.0).as_ref()
+    }
+}
 
 /// A router as the engine that holds its faces calls it.
 ///
@@ -80,9 +106,9 @@ pub trait RouterInbound {
     /// The router's time-driven work: the coalesced recomputes, the sweeps of what timed out.
     fn tick(&self);
 
-    /// The wake face `id` waits on while it must not read, or `None` when it may read on.
+    /// The gate face `id` waits at while it must not read, or `None` when it may read on.
     /// Asked after each event the face's read dispatched.
-    fn read_gate(&self, id: FaceId) -> Option<Arc<WakeOf<Self>>>;
+    fn read_gate(&self, id: FaceId) -> Option<FaceGate<WakeOf<Self>>>;
 
     /// The wake the router raises when a link it holds messages for has room; the engine calls
     /// [`woken`](Self::woken) when it is raised.
@@ -111,4 +137,33 @@ pub trait RouterInbound {
     /// How the node's south is partitioned, which every session the engine opens announces on its
     /// Open. Read once, when the engine starts.
     fn south_partition(&self) -> SouthPartition;
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    /// What a router keeps a face's wake in.
+    struct Kept(AtomicBool);
+
+    impl AsRef<AtomicBool> for Kept {
+        fn as_ref(&self) -> &AtomicBool {
+            &self.0
+        }
+    }
+
+    /// The gate an engine waits at is the wake the router rings, and stands after the router let
+    /// the face go. Turned red by a gate that copies the wake, or that borrows it.
+    #[test]
+    fn a_gate_is_the_routers_wake_and_outlives_the_face() {
+        let face = Arc::new(Kept(AtomicBool::new(false)));
+        let gate = FaceGate::new(Arc::clone(&face) as Arc<dyn AsRef<AtomicBool> + Send + Sync>);
+        face.0.store(true, Ordering::SeqCst);
+        drop(face);
+        assert!(gate.load(Ordering::SeqCst), "through the gate");
+        let kept = gate.into_kept();
+        assert!((*kept).as_ref().load(Ordering::SeqCst), "and what keeps it");
+    }
 }

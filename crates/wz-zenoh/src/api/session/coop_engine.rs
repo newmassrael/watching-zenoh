@@ -43,6 +43,7 @@ use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{
     EngineBuild, EngineCarries, OpenPlan, SessionReach, StatedEndpoints,
 };
+use wz_open_plan::secret_text::SecretText;
 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
 use wz_open_plan::session_defaults::ShmPromotion;
 use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
@@ -412,16 +413,15 @@ impl CoopSession {
         let zid = expanded.id();
         let role = open_document::role_of(mode);
         let stated = StatedEndpoints {
-            connect: open_document::connect_endpoints(&expanded, mode)?,
-            listen: Vec::new(),
+            connect: open_document::connect_endpoints(&expanded, mode)?.into(),
+            listen: Default::default(),
         };
         let document = open_document::document_of(&expanded, role, &zid)?;
         open_document::refuse_repeated_ids(&document)?;
+        let text = SecretText::of(&document);
         let mut plan =
-            OpenPlan::resolve_under::<ZenohCoop>(role, stated, Some(&document.to_string()), |_| {
-                snapshot
-            })
-            .map_err(open_document::refusal_error)?;
+            OpenPlan::resolve_under::<ZenohCoop>(role, stated, Some(text.expose()), |_| snapshot)
+                .map_err(open_document::refusal_error)?;
         // Refused after the document is read, so a router's document that no engine opens is
         // refused in upstream's words first, as upstream's runtime refuses it before it runs any
         // role.
@@ -444,7 +444,7 @@ impl CoopSession {
         let scope = OpenScope {
             dialled: (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
                 .then(|| open_document::peers_text(&expanded, mode)),
-            listen: plan.listen.clone(),
+            listen: plan.listen.to_vec(),
             listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
         };
         // What the session's scouting reads of the plan once the session is open: the nodes it
@@ -561,6 +561,7 @@ impl CoopSession {
             .collect();
         // The parts of the session's links, where the open keeps them until it makes the links.
         let mut parts = core::mem::MaybeUninit::uninit();
+        let mut input = core::mem::MaybeUninit::uninit();
         let engine = Session::assemble_timed(
             (TimedLinks {
                 time_base,
@@ -578,8 +579,9 @@ impl CoopSession {
             .clocked(&mut parts)?,
             host::entropy(),
             wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
-                .joining(&group_views),
-            policy,
+                .joining(&group_views)
+                .written_at(&mut input),
+            &policy,
             key_ids,
             wz_capi_coop::arena::OpenStorage {
                 memory: &wz_capi_coop::arena::HostPages,
@@ -1398,7 +1400,7 @@ pub(super) fn start_scout(
         open_document::role_of(WhatAmI::Peer),
         &expanded.id(),
     )?;
-    let node = ZenohNodeConfig::from_json5(&document.to_string())
+    let node = ZenohNodeConfig::from_json5(SecretText::of(&document).expose())
         .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
         .config;
     let asked = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
@@ -1544,7 +1546,10 @@ fn refuse_uncarried_by_the_transport(plan: &OpenPlan) -> ZResult<()> {
             kind,
             Some(AppLinkKind::StreamDial | AppLinkKind::StreamListen)
         ) {
-            bail!("`{locator}`: the program's transport carries streams alone, and this is none");
+            bail!(
+                "`{}`: the program's transport carries streams alone, and this is none",
+                wz_session_core::endpoint::ShownEndpoint(locator)
+            );
         }
     }
     Ok(())

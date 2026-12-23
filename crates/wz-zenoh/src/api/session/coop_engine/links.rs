@@ -41,6 +41,8 @@ use wz_capi_coop::tls::{HostTlsError, MaterialCause, MaterialError, MaterialPart
 use wz_open_plan::open_plan::OpenPlan;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_open_plan::open_plan::{EndpointMaterial, TlsUnread};
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+use wz_open_plan::zenoh_config::EndpointTexts;
 use wz_open_plan::zenoh_config::LinkSocketBuffers;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_platform::tls_material::CapiTlsConfig;
@@ -215,9 +217,9 @@ pub(super) struct HostPlan {
     endpoint_tls: Vec<EndpointMaterial>,
     /// The endpoints, by the rows the endpoints' own material names them at.
     #[cfg(feature = "transport_tls")]
-    connect: Vec<String>,
+    connect: EndpointTexts,
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    listen: Vec<String>,
+    listen: EndpointTexts,
 }
 
 impl HostPlan {

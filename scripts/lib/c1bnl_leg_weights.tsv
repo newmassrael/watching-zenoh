@@ -500,6 +500,7 @@ wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node
 wz-capi-pico:door_links:::731e8679 0  # wz-capi-pico --features <1> door_links::
 wz-capi-pico:door_links:::e51edeb8 0  # wz-capi-pico --features <2> door_links::
 wz-capi-pico:drive_mode::world_tests:::e4da4c78 0  # wz-capi-pico --features <6> drive_mode::world_tests::
+wz-capi-pico:e2e::handle_word:::6b804ccc 0  # wz-capi-pico --features <1> e2e::handle_word::
 wz-capi-pico:e2e_receiver::tests:::0a0584b7 0  # wz-capi-pico --features <1> e2e_receiver::tests::
 wz-capi-pico:e2e_sender:::9c88c362 0  # wz-capi-pico --features <3> e2e_sender::
 wz-capi-pico:encoding_parts:::24690ce7 0  # wz-capi-pico --features <1> encoding_parts::
@@ -640,8 +641,7 @@ wz-capi-pico:tls_memory::tests:::6780813d 0  # wz-capi-pico --features <7> tls_m
 wz-capi-pico:token_state:::f5cfddca 0  # wz-capi-pico --features <2> token_state::
 wz-capi-pico:token_state::tests::sessions:::b21f7880 0  # wz-capi-pico --features <9> token_state::tests::sessions::
 wz-capi-pico:transfer_endpoint:::6b804ccc 1  # wz-capi-pico --features <1> transfer_endpoint::
-wz-capi-pico:transfer_endpoint::binding:::e7e87092 0  # wz-capi-pico --features <10> transfer_endpoint::binding::
-wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 0  # wz-capi-pico --features <10> transfer_endpoint::binding::tests::
+wz-capi-pico:transfer_endpoint::binding:e7e87092 0  # carried from wz-capi-pico:transfer_endpoint::binding:::e7e87092 (the leg before it was renamed)
 wz-capi-pico:transfer_receiver:::89c4c275 0  # wz-capi-pico --features <2> transfer_receiver::
 wz-capi-pico:transfer_receiver:::fc6e5d0e 0  # wz-capi-pico --features <1> transfer_receiver::
 wz-capi-pico:transfer_sender:579e5483 0  # wz-capi-pico --features <1> transfer_sender

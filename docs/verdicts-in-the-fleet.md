@@ -254,7 +254,7 @@ the night takes is the second, hosted judgement on main.
 | `validate-codegen` | push | the store's integrity and the gates that read it (A to A5, C0i, U, C0b to C0g): a red there is a broken SSOT under every later landing |
 | `gate-provenance` | push | the static gates of Layer C0, this one with them |
 | `feature-gates-peel-2` | push | clippy `-D warnings` over the workspace (C2), with C1bo, C1cj |
-| `feature-gates-peel-4` | push | C4, C4b, C1i, peeled off `feature-gates-peel-2` at 97% of its budget; it waits for `nightly-verdict` and takes the runner that job leaves, so a push still holds six |
+| `feature-gates-peel-4` | push | C4, C4b, C1i, peeled off `feature-gates-peel-2` at 97% of its budget, and C1bv, C1ch, moved from `ci` at 97% of its own; it waits for `nightly-verdict` and takes the runner that job leaves, so a push still holds six |
 | `pico-dll-windows` | push | the x64 DLL packages of `host-peer-all` (every pico extension on) in both threading arms, built and given their regression test on Windows, and zenoh-pico's programs on them without the control; observed until two consecutive main runs read both packages green (owner, 2026-12-07: the Windows DLL's correctness comes before its size and speed); the night's package rows had stood red a week |
 | `nightly-verdict` | push | prints the nights' reds on the push run |
 | `capture-shard` | nightly | C1cap; the other crates' tests run in C1 (`ci`) |

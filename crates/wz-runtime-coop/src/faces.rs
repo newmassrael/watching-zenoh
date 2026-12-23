@@ -87,9 +87,8 @@ pub use wait::{
 pub type FaceId = u64;
 
 /// How long a read waits, at most, before it asks a dial under way again, in milliseconds: the
-/// stack gives no wait for a connection being made, so the dial is looked at on this tick. A dial
-/// answered between the session's steps is asked at each step instead
-/// ([`PendingDial::answered_between_steps`]).
+/// stack gives no wait for a connection being made, so the dial is looked at on this tick. The answer
+/// of a dial that names it ([`PendingDial::answer_wait`]) is read as it comes.
 pub const DIAL_LOOK_MS: u64 = 1;
 
 /// What the driver asks of the session's half of a link.
@@ -4638,16 +4637,6 @@ impl<
         at: usize,
     ) -> Option<&'a Dial<L::Dial>> {
         faces.face(at)?.dial.as_ref()
-    }
-
-    /// Whether the dial a face's row of the dials `dials` holds is answered between the session's
-    /// steps ([`PendingDial::answered_between_steps`]), so its face's life is looked at by the
-    /// next step rather than at the pace of a dial under way: `false` for a row that holds no
-    /// dial. Read off the place the look reached already.
-    pub fn answered_between_steps(&self, dials: &DialPlace<L::Dial>) -> bool {
-        dials
-            .as_ref()
-            .is_some_and(|dial| dial.pending.answered_between_steps())
     }
 
     /// Let go of the dial of the face at `at`, which is over: the endpoint it dialled, the

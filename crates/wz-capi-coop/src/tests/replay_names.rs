@@ -140,11 +140,7 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
         sim.reads_until(&client, "the link to be lost", || client.faces_up() == 0);
         let made = Arc::new(AtomicBool::new(false));
         let session = EngineHold::downgrade(&client);
-        *client
-            .takes
-            .after_bring_up
-            .lock()
-            .expect("no test hook panicked") = Some(Box::new({
+        client.takes.after_bring_up.set(Box::new({
             let made = Arc::clone(&made);
             move || {
                 if let Some(client) = session.upgrade() {
