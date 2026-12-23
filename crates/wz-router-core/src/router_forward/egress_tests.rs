@@ -37,9 +37,8 @@ pub(super) struct RoomLink {
     /// What the router asked to be called when the link makes room, as a real writer's queue
     /// keeps it.
     waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// Whether an ask that waits (a blocking message's, with a time to wait) blocks until
-    /// [`Self::release`], as a writer's queue blocks the sender of a message that may not be
-    /// dropped. An ask that does not wait is answered by `full`, as before.
+    /// Whether an ask that waits (one with a time to wait, of a message that may be dropped or
+    /// not) blocks until [`Self::release`], as a writer's queue blocks its sender. An ask that does not wait is answered by `full`, as before.
     stalls: AtomicBool,
     /// Whether an ask is blocked now.
     waiting: AtomicBool,
@@ -145,20 +144,18 @@ impl BoxedLinkDriver for RoomLink {
     }
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         if self.stalls.load(Ordering::SeqCst) {
-            if let RoomWait::Block { wait_us } = wait {
-                if wait_us > 0 {
-                    self.waiting.store(true, Ordering::SeqCst);
-                    let (released, signal) = &self.released;
-                    let mut released = released.lock().expect("released");
-                    while !*released {
-                        released = signal.wait(released).expect("released");
-                    }
-                    self.waiting.store(false, Ordering::SeqCst);
-                    return RoomAnswer {
-                        room: LinkRoom::Free,
-                        waited_us: 1,
-                    };
+            if wait.wait_us() > 0 {
+                self.waiting.store(true, Ordering::SeqCst);
+                let (released, signal) = &self.released;
+                let mut released = released.lock().expect("released");
+                while !*released {
+                    released = signal.wait(released).expect("released");
                 }
+                self.waiting.store(false, Ordering::SeqCst);
+                return RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us: 1,
+                };
             }
         }
         let control_has_room =
