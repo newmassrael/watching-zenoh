@@ -1877,6 +1877,16 @@ mod tests {
     mod queries;
     #[cfg(all(
         feature = "peer",
+        feature = "local-queryable",
+        feature = "local-subscriber",
+        feature = "switch-doors",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod switch_doors;
+    #[cfg(all(
+        feature = "peer",
         feature = "liveliness",
         feature = "app-transport",
         feature = "config-drive",

@@ -256,9 +256,12 @@
 "wz-capi-c:*:262a6fb0 time-base" = ""
 
 # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
-# a build made as the reference is compiles none of.
+# a build made as the reference is compiles none of. The program's transport, clock, drive and step
+# make the simulated world the switch doors' tests open their sessions in.
 "wz-capi-c:*:ad9df26f" = "wz-capi-c|hook||"
+"wz-capi-c:*:ad9df26f app-transport" = ""
 "wz-capi-c:*:ad9df26f clock-source" = ""
+"wz-capi-c:*:ad9df26f config-drive" = ""
 "wz-capi-c:*:ad9df26f config-surface" = ""
 "wz-capi-c:*:ad9df26f event-ring" = ""
 "wz-capi-c:*:ad9df26f identity-make" = ""
@@ -267,8 +270,10 @@
 "wz-capi-c:*:ad9df26f resource-snapshot" = ""
 "wz-capi-c:*:ad9df26f rx-callback-offload" = ""
 "wz-capi-c:*:ad9df26f segment-sender" = ""
+"wz-capi-c:*:ad9df26f session-step" = ""
 "wz-capi-c:*:ad9df26f supervision" = ""
 "wz-capi-c:*:ad9df26f switch-doors" = ""
+"wz-capi-c:*:ad9df26f time-base" = ""
 "wz-capi-c:*:ad9df26f transfer-endpoint" = ""
 
 # The node a `z_open` holds behind a session handle (`router-node`): the roles file's one test

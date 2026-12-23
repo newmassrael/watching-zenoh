@@ -36,6 +36,5 @@ mod scouting_ttl;
 mod segment_sender_roundtrip;
 mod session_roles;
 mod subscriber_offload;
-mod switch_doors;
 mod time_base_open;
 mod transport_events_roundtrip;
