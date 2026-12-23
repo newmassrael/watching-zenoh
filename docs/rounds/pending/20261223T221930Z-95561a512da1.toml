@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The packaged C library binds its imports as it is loaded and calls them with no table of jumps, and two of its last formatted lines and wakers keep no table of their own. These are steps RL-15 and RL-16 of the replacement RL, on top of the eight before them; by reading they take 144 bytes more of what the loader writes. The replacement is judged when it is finished.
+'''
+changes = '''
+- RL-15: a Close's log lines print the peer's id as zenoh prints it, by a type of their own, and a time base's watch is stopped by hand where its waker was replaced by an idle one
+- RL-16: the package is linked to bind at load on x86-64 Linux, and its C is compiled to call through the bound addresses; the size gate builds the reference library alike
+- the static archives, the MCU forms and the other platforms keep their flags
+- rows RL-15 and RL-16, and docs/size/steps/reloc-free.md 3.6.4 and 3.9
+'''
+verification = '''
+- at 95561a512da, on main 399f0a003b8: 8 named tests of wz-capi-coop on the time base passed, its clippy with every feature and target exit 0, wz-capi-pico checked with its tests exit 0
+- named tests before the last merges, every one passed: wz-session-core 6 of the log lines, wz-node-time 30, wz-cdylib-build 3, wz-tls-mbedtls 21, and their clippy exit 0
+- the selftests of the three build modules changed: 67, 263 and the package's, exit 0
+- size_register_gate --check exits 1 for rows of other items, ST-8d2 and l3-W2 beside one-read; the other 18 gates run exit 0
+- not measured: the library's bytes, its load time bound at load, the four images
+- the packaged form was not built here
+'''
+carry = '''
+- the time the library takes to load, bound at load, is measured before this step is counted as a gain
+- the C compiled to call through bound addresses is longer: 1,792 bytes of .text on the form it was first read on
+'''
