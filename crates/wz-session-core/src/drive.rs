@@ -2224,7 +2224,6 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         #[cfg(feature = "alloc")]
         has_ext: false,
         may_stop: false,
-        reads: RecordRead::Whole,
     };
     let walked = walk_records_in_place(
         actions.chain_rules(),
@@ -2309,7 +2308,7 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
     // Records stepped over are no records received: none is counted.
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
-    let walk = crate::driver_loop::LentWalk::new(
+    let mut walk = crate::driver_loop::LentWalk::new(
         rules,
         payload,
         true,
@@ -2320,7 +2319,7 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         &mut uncounted,
     )
     .unlent();
-    crate::driver_loop::walk_lending_requests(walk, on_event)
+    crate::driver_loop::walk_lending_requests(&mut walk, on_event)
         .map_or(payload.len(), |(read, _)| read)
 }
 
@@ -2392,7 +2391,6 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         #[cfg(feature = "alloc")]
         has_ext,
         may_stop,
-        reads: RecordRead::Turn { resumed },
     };
     let walked = walk_records_in_place(
         read_for.actions.chain_rules(),
@@ -2478,21 +2476,6 @@ pub(crate) struct RecordCarrier {
     /// Whether the walk may stop before a record the host has no room for (a link that keeps its
     /// datagram).
     may_stop: bool,
-    /// Whether the walk goes on to the records' end.
-    reads: RecordRead,
-}
-
-/// How far one read of a message's records goes where the sink hands Requests apart
-/// (`EventSink::hands_requests_apart`).
-#[derive(Clone, Copy)]
-pub(crate) enum RecordRead {
-    /// To the records' end (`driver_loop::walk_lending_requests`): a lean batch, a message rejoined
-    /// from its fragments.
-    #[cfg(any(test, feature = "transport-lowlatency"))]
-    Whole,
-    /// One turn (`driver_loop::walk_turn`), up to the next Request or, `resumed` at one, over it:
-    /// a `Frame`, whose walk of the datagram makes the turn after (`unit_walk::walk_units`).
-    Turn { resumed: bool },
 }
 
 /// The carrier of a rejoined message's records, where a link's fragments are staged alone
@@ -2528,7 +2511,6 @@ impl RecordCarrier {
             #[cfg(feature = "alloc")]
             has_ext: false,
             may_stop: false,
-            reads: RecordRead::Whole,
         }
     }
 }
@@ -2552,39 +2534,6 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     ingress: &mut dyn crate::lent_ingress::LentIngress,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    let walk = records_walk(
-        rules,
-        payload,
-        carrier,
-        frame,
-        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        count,
-        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        ingress,
-    );
-    match carrier.reads {
-        #[cfg(any(test, feature = "transport-lowlatency"))]
-        RecordRead::Whole => crate::driver_loop::walk_lending_requests(walk, on_event),
-        RecordRead::Turn { resumed } => crate::driver_loop::walk_turn(walk, resumed, on_event),
-    }
-}
-
-/// The walk of `payload`'s records as `carrier`, `frame`, `count` and `ingress` say
-/// ([`walk_records_in_place`]), which a `Frame`'s read ([`frame_in_place`]) and the walk of a whole
-/// batch both read the records by.
-#[cfg(feature = "codec-frame")]
-#[inline(always)]
-fn records_walk<'a>(
-    rules: crate::ext_admit::ChainRules,
-    payload: &'a [u8],
-    carrier: RecordCarrier,
-    frame: UnitFrame<'a>,
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &'a mut dyn FnMut(
-        &crate::network_message::RecordClass<'_>,
-    ),
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    ingress: &'a mut dyn crate::lent_ingress::LentIngress,
-) -> crate::driver_loop::LentWalk<'a> {
     let walk = crate::driver_loop::LentWalk::new(
         rules,
         payload,
@@ -2603,7 +2552,8 @@ fn records_walk<'a>(
     let walk = walk.with_frame(frame);
     #[cfg(not(feature = "rx-shared-bytes"))]
     let _ = frame;
-    walk
+    let mut walk = walk;
+    crate::driver_loop::walk_lending_requests(&mut walk, on_event)
 }
 
 /// Whether a fragment is left unread for the host, which takes no Request now: the last of its
@@ -4176,7 +4126,6 @@ mod mandatory_extension_seam_tests {
                     priority: crate::qos::Priority::DEFAULT,
                     has_ext: false,
                     may_stop: false,
-                    reads: super::RecordRead::Whole,
                 },
                 super::UnitFrame::default(),
                 #[cfg(feature = "transport-stats")]
@@ -4328,7 +4277,6 @@ mod walk_admission_tests {
             priority: crate::qos::Priority::DEFAULT,
             has_ext: false,
             may_stop: false,
-            reads: super::RecordRead::Whole,
         };
         super::walk_records_in_place(
             crate::ext_admit::ChainRules::BUILD,
@@ -4487,7 +4435,6 @@ mod walk_frame_tests {
             priority: crate::qos::Priority::DEFAULT,
             has_ext: false,
             may_stop: false,
-            reads: super::RecordRead::Whole,
         };
         super::walk_records_in_place(
             crate::ext_admit::ChainRules::BUILD,

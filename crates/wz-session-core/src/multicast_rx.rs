@@ -489,7 +489,6 @@ where
                 FrameWalk {
                     resume: None,
                     may_stop: false,
-                    apart: false,
                 },
                 on_event,
                 stats,
@@ -715,14 +714,11 @@ impl FrameRead {
 }
 
 /// How the walk of one group `Frame` goes: from where an earlier walk stopped in it, whether it
-/// may stop before a record, and whether it stops before each Request for its caller to lend
-/// apart, itself or, resumed there, by the walk's next turn (the walk of a kept datagram,
-/// [`walk_kept`]).
+/// may stop before a record.
 #[derive(Debug, Clone, Copy)]
 struct FrameWalk {
     resume: Option<usize>,
     may_stop: bool,
-    apart: bool,
 }
 
 /// The `Frame` arm of [`dispatch_multicast_message`]: the frame's head read where its datagram
@@ -806,11 +802,7 @@ where
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
-    let FrameWalk {
-        resume,
-        may_stop,
-        apart,
-    } = walk;
+    let FrameWalk { resume, may_stop } = walk;
     let (reliable, sn, priority) = (head.reliable, head.sn, head.priority());
     // The member is looked up once, for its head and for its records.
     let peer_idx = dispatcher.get(on_event.hold()).peer_index_by_src(src);
@@ -842,11 +834,7 @@ where
         peer_idx,
         bytes.get(records_at..).unwrap_or_default(),
         (reliable, sn, priority),
-        MemberLend {
-            may_stop,
-            apart,
-            resumed: resume.is_some(),
-        },
+        may_stop,
         on_event,
         stats,
     );
@@ -867,13 +855,14 @@ where
 /// for an address no member holds), each at the frame's place (`place`: its reliability, SN and
 /// band), through what the group keeps of that member (its scope, its declarations, aliases and
 /// namespace) and the host's admission gate, as the group's receive lends a frame it admitted.
-/// Answers what the walk answers ([`EventSink::walk_lent`]).
+/// Answers what the walk answers (`driver_loop::walk_lending_requests`), which may stop before a
+/// record the host takes no further where `may_stop`.
 pub(crate) fn lend_member_records<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     peer_idx: Option<usize>,
     records: &[u8],
     place: (bool, u64, crate::qos::Priority),
-    lend: MemberLend,
+    may_stop: bool,
     mut on_event: Held<'_, F>,
     stats: &R,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError>
@@ -882,11 +871,6 @@ where
     R: MulticastStatsRecorder + ?Sized,
 {
     let (reliable, sn, priority) = place;
-    let MemberLend {
-        may_stop,
-        apart,
-        resumed,
-    } = lend;
     #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
     let _ = stats;
     let member = peer_idx
@@ -950,22 +934,8 @@ where
     let mut gated = crate::multicast_dispatch::GatedSink::new(rows.ingress_gate(), on_event);
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
-    if apart {
-        crate::driver_loop::walk_turn(walk, resumed, on_event)
-    } else {
-        crate::driver_loop::walk_lending_requests(walk, on_event)
-    }
-}
-
-/// How [`lend_member_records`] lends the records of a member's frame: stopping before a record the
-/// host takes no further where `may_stop`; and, where `apart`, one turn of them
-/// (`driver_loop::walk_turn`), the walk of the datagram making the next, `resumed` where an earlier
-/// turn stopped.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct MemberLend {
-    pub(crate) may_stop: bool,
-    pub(crate) apart: bool,
-    pub(crate) resumed: bool,
+    let mut walk = walk;
+    crate::driver_loop::walk_lending_requests(&mut walk, on_event)
 }
 
 /// The reassembly-aware RX dispatch: [`dispatch_multicast_inbound`] PLUS the
@@ -1539,8 +1509,7 @@ where
 /// a link's datagram (`unit_walk::walk_units`) with each message's head read by a link's reader
 /// (`unit_walk::read_head`), whose `Frame` and `Fragment` arms read the member at `src` and
 /// whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused whole ends the
-/// walk: a member has no session to tell. A `Frame` is read a turn at a time (`FrameWalk::apart`),
-/// so a Request handed apart is lent once the walk that stopped before it has returned.
+/// walk: a member has no session to tell.
 #[cfg(feature = "reassembly")]
 fn walk_kept<const MAX_PEERS: usize, M: MemberChains<W::Chains>, F, R, Grow, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1578,7 +1547,6 @@ where
                     FrameWalk {
                         resume: record,
                         may_stop,
-                        apart: true,
                     },
                     held,
                     stats,
@@ -4789,10 +4757,8 @@ mod apart_request_tests {
         End,
     }
 
-    /// A host that hands Requests apart while `apart`, and leaves one where it lies while
-    /// `leaves`.
+    /// A host that leaves a Request where it lies while `leaves`.
     struct Host {
-        apart: bool,
         leaves: bool,
         seen: Vec<Seen>,
     }
@@ -4806,10 +4772,6 @@ mod apart_request_tests {
 
         fn leaves_request(&mut self) -> bool {
             self.leaves
-        }
-
-        fn hands_requests_apart(&self) -> bool {
-            self.apart
         }
 
         fn end_records(&mut self) {
@@ -4885,32 +4847,23 @@ mod apart_request_tests {
     /// A query and a put in one `Frame` of a member are handed in order, the query lent apart:
     /// its frame's records end once it is lent, before the put's walk, which ends them again. A
     /// datagram kept at a query its host leaves stops before it with nothing handed, and the next
-    /// walk lends it apart and reads on. The CONTROL, a host that hands no Request apart, is
-    /// handed the query within the walk, the records ended once. Turned red by a group walk that
-    /// hands the query within the walk where the host hands it apart (`FrameWalk::apart` false in
-    /// `walk_kept`), and by one that lends a query its host leaves.
+    /// walk lends it apart and reads on. Turned red by a walk that hands the query itself, its
+    /// records not ended behind it, and by one that lends a query its host leaves.
     #[test]
     fn a_members_request_is_lent_apart_from_the_walk_of_its_frame() {
         use RecordKind::{Push, Request};
         use Seen::{End, Record};
         let unit = datagram();
-        for (apart, handed) in [
-            (true, alloc::vec![Record(Request), End, Record(Push), End]),
-            (false, alloc::vec![Record(Request), Record(Push), End]),
-        ] {
-            let (mut d, mut r) = running();
-            let mut host = Host {
-                apart,
-                leaves: false,
-                seen: Vec::new(),
-            };
-            assert_eq!(walk(&mut d, &mut r, &unit, &mut host, None, false), None);
-            assert!(d.peer_index_by_src(PEER).is_some(), "CONTROL: admitted");
-            assert_eq!(host.seen, handed, "apart: {apart}");
-        }
         let (mut d, mut r) = running();
         let mut host = Host {
-            apart: true,
+            leaves: false,
+            seen: Vec::new(),
+        };
+        assert_eq!(walk(&mut d, &mut r, &unit, &mut host, None, false), None);
+        assert!(d.peer_index_by_src(PEER).is_some(), "CONTROL: admitted");
+        assert_eq!(host.seen, [Record(Request), End, Record(Push), End]);
+        let (mut d, mut r) = running();
+        let mut host = Host {
             leaves: true,
             seen: Vec::new(),
         };
