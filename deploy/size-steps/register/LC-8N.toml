@@ -1,0 +1,17 @@
+title = "a head's put laid in one run of its window"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc8-n-r-1223"
+change = "I8fa3bca53e3d472e33ed190779e6d59aa3f0f2eb"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# Step N of LC-8. The head, a payload length of one VLE byte and a flat payload go down in one run
+# whose room is asked for once: the head and the length as one eight-byte word, then the payload.
+# Any other put of a head is written by the layout's own stores after its whole room is asked for.
+# Stores of the kept 8 B put, counted by instruction in the client image's code (3fd6b042758), the
+# copy routine's own left out: the writer took 30 (two calls of Layout::bytes 16), it takes 5, so
+# -25; estimated -20. The processor's count on the measuring machine is not read yet.
+deletes = ["PutHead::write_front", "a kept put's two Layout::bytes calls and its front on the stack"]
+after = ["LC-6"]
