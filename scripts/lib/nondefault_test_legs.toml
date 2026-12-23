@@ -10486,12 +10486,14 @@
 # `engine-tokio` does not run, so the leg builds without the default features: the open, the
 # entities the engine carries, the refusals of what it does not, a blocking wait inside its
 # callback, the four wz-only doors it carries, and the sessions it opens for a driver of the
-# program's (`program-driver`), turned by its own driver. Without the default features no other leg
+# program's (`program-driver`), turned by its own driver, those of the simulated world among them
+# (`app-transport`, `time-base`). Without the default features no other leg
 # and no `--all-features` build compiles the module, so the census never counts it; the filter
 # is the module, so a test added there is run.
 "zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
 "zenoh:api::session::coop_engine:::72f83dc3 -default" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 admission-retry" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 app-transport" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 atomic-publish" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 engine-coop" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 link-restriction" = ""
@@ -10499,6 +10501,7 @@
 "zenoh:api::session::coop_engine:::72f83dc3 program-driver" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 shared-key-ids" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 targeted-query" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 time-base" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_tcp" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_udp" = ""
 

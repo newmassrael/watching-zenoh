@@ -4729,6 +4729,7 @@ dependencies = [
  "wz-heap",
  "wz-host-net",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-link-quic",
  "wz-node-time",
  "wz-open-plan",
