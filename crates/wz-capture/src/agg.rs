@@ -2909,6 +2909,10 @@ impl crate::ordered_fold::OrderedFold for AggFold {
         self.filter.moving_facts()
     }
 
+    fn regroups(&self) -> bool {
+        !self.filter.reads_zid()
+    }
+
     fn reads_tree(&self) -> bool {
         self.filter.reads_tree()
     }
