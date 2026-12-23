@@ -630,6 +630,21 @@ def gh_fetch(path: str, run: Callable[..., subprocess.CompletedProcess] = subpro
     raise AssertionError("unreachable: the last ask returns or raises")
 
 
+#: What GitHub answers of a log it holds no more, or never held (a job cancelled before a step).
+LOG_GONE = re.compile(r"\bHTTP (404|410)\b")
+
+
+def job_log(repo: str, job_id: int, fetch: Fetch = gh_fetch) -> str | None:
+    """A job's log, None where GitHub keeps none. Any other failure raises `Unreadable`: a caller
+    that took it for no log would say nothing of the job, as a job that said nothing does."""
+    try:
+        return fetch(f"repos/{repo}/actions/jobs/{job_id}/logs").decode("utf-8", "replace")
+    except Unreadable as why:
+        if LOG_GONE.search(str(why)):
+            return None
+        raise
+
+
 def _json(fetch: Fetch, path: str) -> dict:
     try:
         return json.loads(fetch(path))
@@ -1789,6 +1804,19 @@ def selftest() -> int:
         expect("a newer gh asked without the flag holds the log back", False, "returned")
     except Unreadable as err:
         expect("a newer gh asked without the flag holds the log back", "escape sequences" in str(err), str(err))
+
+    def refused(why: str) -> Fetch:
+        def fetch(_path: str) -> bytes:
+            raise Unreadable(f"gh api x: gh: {why}")
+        return fetch
+
+    expect("a log GitHub keeps no more is none", job_log("o/r", 7, refused("Not Found (HTTP 404)")) is None
+           and job_log("o/r", 7, refused("Gone (HTTP 410)")) is None and job_log("o/r", 7, lambda _p: b"a\n") == "a\n")
+    try:
+        job_log("o/r", 7, refused("the response contains escape sequences"))
+        expect("a log held back is no log that is not there", False, "returned")
+    except Unreadable:
+        expect("a log held back is no log that is not there", True)
 
     no_night = [k for k in kinds if k[0] != "CI night"]
     expect("a unit of a night the table does not name is a finding, and one it names is not",

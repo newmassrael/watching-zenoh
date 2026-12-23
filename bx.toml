@@ -1687,14 +1687,15 @@ when = ["deploy/size-steps/pending/*.toml"]
 # receipt names the row it was read below and counts against no other, so the result is the same in
 # whatever order the items that carry it land. A person writes only a first row and a raised one, in
 # the table, which the filing reads. Run only where a candidate carries a receipt, and only here
-# (`BX_ACTION`); the inputs are what it reads, the last three its reader of this file and the memory
-# it is held to.
+# (`BX_ACTION`); the inputs are what it reads and imports, the last three its reader of this file and the
+# memory it is held to.
 [actions.opcount-file]
 run = "python3 -I scripts/lib/opcount_lowered.py --file-pending"
 inputs = [
     "deploy/opcount_ratchet.json",
     "deploy/opcount-ratchet/**",
     "scripts/lib/opcount_lowered.py",
+    "scripts/lib/hosted_artifacts.py",
     "scripts/lib/opcount_ratchet.py",
     "scripts/host-bench/opcount_agree.py",
     "scripts/lib/wz_config.py",
