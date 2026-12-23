@@ -15,6 +15,9 @@ use std::sync::Mutex;
 // The one wait of a test on the host for an event of the code under test.
 pub mod stall;
 
+// A stock zenohd read as up from the dial it makes once its listeners are bound.
+pub mod dial_back;
+
 // A relay that keeps both byte streams of the connection it carries.
 pub mod stream_relay;
 
