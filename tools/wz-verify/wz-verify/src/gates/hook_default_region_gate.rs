@@ -1101,10 +1101,16 @@ mod tests {
                 "wz.land-integrator"
             )
         );
+        // Counted from the lines it prints: a number written here is one two changes that each add a
+        // row merge without a conflict and leave wrong.
+        let runs = lines.iter().filter(|l| l.starts_with("  RUNS ")).count();
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 18 check(s) run on every push through .githooks/pre-push, \
-             10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
+            format!(
+                "hook-default-region: OK -- {runs} check(s) run on every push through \
+                 .githooks/pre-push, 10 deferral(s) are still deferred, 12 check(s) left to hosted \
+                 lanes run there"
+            )
         );
         let refused = check(
             &fixture_hook(&every_required(), None),
