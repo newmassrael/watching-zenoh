@@ -537,31 +537,51 @@ fn a_subscriber_of_remote_samples_alone_is_handed_none_of_the_sessions_own() {
     });
 }
 
-/// The startup get names every matching queryable as its target on the wire, as upstream's does
+/// The startup get asks every matching queryable, as upstream's does
 /// (`zenoh-ext/src/advanced_subscriber.rs` @ `query_target: QueryTarget::All,`): a cache is one of
-/// many, and a get of the default target is answered by one. Turned red by a get whose target is
-/// left to the default, which the wire carries as no extension.
+/// many, and a get of the default target is answered by one. The Request says so where the
+/// session's `request-target` carries a target, and says nothing where it omits one. Turned red
+/// by a get whose target is left to the default.
 #[cfg(feature = "advanced")]
 #[test]
 fn the_startup_get_names_every_cache_as_its_target() {
+    use wz_session_core::policy::RequestTarget;
     use wz_session_core::query_mode::QueryTarget;
 
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let (_subscriber, _delivered) = subscribe(
-            &sim,
-            &engine,
-            &router,
-            AdvancedSubscriberOptions::default().with_history(HistoryConfig::new()),
-        );
-        sim.rest(&engine);
-        assert_eq!(
-            router.seen(|s| s.request_targets.clone()),
-            [Some(QueryTarget::All)]
-        );
-    });
+    let held = [RequestTarget::Omit, RequestTarget::Carry]
+        .into_iter()
+        .filter(|value| {
+            wz_session_core::policy::SessionPolicy::defaults()
+                .select_request_target(*value)
+                .is_ok()
+        });
+    let mut ran = 0;
+    for value in held {
+        ran += 1;
+        let expected = match value {
+            RequestTarget::Omit => None,
+            RequestTarget::Carry => Some(QueryTarget::All),
+        };
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config();
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_request_target(value)
+                .expect("the build holds the value");
+            let engine = sim.open_ip_under(config, policy);
+            let (_subscriber, _delivered) = subscribe(
+                &sim,
+                &engine,
+                &router,
+                AdvancedSubscriberOptions::default().with_history(HistoryConfig::new()),
+            );
+            sim.rest(&engine);
+            assert_eq!(router.seen(|s| s.request_targets.clone()), [expected]);
+        });
+    }
+    assert!(ran > 0, "the build holds a value of the policy");
 }
 
 /// A build without the advanced plane keeps no column for a subscriber's machine, so the host's
