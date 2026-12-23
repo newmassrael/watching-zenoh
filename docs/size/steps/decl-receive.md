@@ -434,8 +434,8 @@ each function takes at its entry with its return address, and tell what a step m
   stay (E): these steps do not bring the chain under by themselves.
 - **Above `walk_lent` 352 B more go (E)** with the walk's hand that stood three times in `walk_read`, which is
   the listener's lane's (`AO-rx-stack`). About 870 stay then, and about 60 with `walk_lent` at 256.
-- `dispatch_declare_record` holds no key of its own, 624 B in the pdef image: a plane's key is written where the
-  table keeps it.
+- `dispatch_declare_record`, 624 B in the pdef image, holds a key's room too, 264 B: where a key named by an
+  alias and a suffix is composed (`remote.rs`'s `composed`) before the row's block is made and it is copied in.
 - What more `declare` can give is chosen from its slots in the build that note reads, not from these images.
 - The page comes back only with the other four chains, so no step here is counted as RAM.
 
