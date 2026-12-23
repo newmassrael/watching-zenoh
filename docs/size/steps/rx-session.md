@@ -706,7 +706,7 @@ from listings or by hand, and no line of it is a result.
 | to go | 669 | 691 | 945 | |
 | no closing look (2.13, b) | -400 | -400 | -400 | estimate, off the 411 of its call |
 | the opening look off the marks (2.13, c) | -160 | -160 | -160 | estimate |
-| rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | estimate, another lane's |
+| rxs-L1, rxs-L3 (`decl-receive.md` 9) | -190 | -190 | -190 | estimate, another lane's |
 | rxs-R (2.10) | -29 | -29 | -132 | estimate, on top of rxs-L1 |
 | **every estimate whole** | **3,559** | **3,581** | **3,741** | -110, -88, **+63** |
 
@@ -821,7 +821,7 @@ The step was counted at -850 off the bodies and took 516.
 
 | step | 8 B | 64 B | 1,024 B | |
 |---|---:|---:|---:|---|
-| rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | estimate |
+| rxs-L1, rxs-L3 (`decl-receive.md` 9) | -190 | -190 | -190 | estimate |
 | rxs-R (2.10), on top of rxs-L1 | -29 | -29 | -132 | estimate |
 | rxs-S (2.16) | -82 | -82 | -82 | what main's `sample_of` added, measured |
 | `read_direct`, now 381 with what is folded in it | not read | | | the largest new body |
@@ -1118,6 +1118,7 @@ today.
   are (`one-read.md` section 8, question 1).
 - Estimate: 160 to 180 off receive/8's link read of 1,247: `take_into` 79, `RxRing::push` 37 and one
   copy of the bytes. The holds of the table and the framing stay. Not measured.
+- Taken over and counted again in `decl-receive.md` 9: 95 of an item of one record, 137 of one of two (E).
 
 ## 4. Axis 2: the declaration tables
 
