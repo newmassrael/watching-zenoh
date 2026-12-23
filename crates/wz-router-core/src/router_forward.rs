@@ -17076,7 +17076,16 @@ impl<
         true
     }
 
-    fn tick(&mut self)
+    /// Whether some net's recompute is pending: what a tick takes the tables for writing for.
+    fn trees_due(&self) -> bool {
+        self.tables
+            .hats
+            .iter()
+            .any(|(_, hat)| hat.mesh().is_some_and(|hat| hat.trees_dirty))
+    }
+
+    /// Recompute the trees of each net whose recompute is pending.
+    fn flush_trees(&mut self)
     where
         T: std::ops::DerefMut,
     {
@@ -17103,6 +17112,11 @@ impl<
         for region in dirty {
             self.recompute_and_advertise_tier(region);
         }
+    }
+
+    /// The rest of a tick, which writes no table: what it changes is each face's own, or behind a
+    /// lock of its own.
+    fn tick(&self) {
         // Reap pending queries whose ResponseFinal never arrived on a still-up
         // face (zenoh's per-query QueryCleanup timeout) on the same coalescing
         // cadence (C5c) — a cheap empty sweep when nothing timed out, exactly as
@@ -17994,7 +18008,16 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
     }
 
     fn tick(&self) {
-        self.on_tables_mut().tick()
+        // The tables are written only where a tree is due: a write publishes a version and has the
+        // node's own face look at the tables again, and a node at rest would do both every period.
+        // A tree made due after the look is the next tick's.
+        let due = self.on_tables().trees_due();
+        if due {
+            self.on_tables_mut().flush_trees();
+        }
+        self.on_tables().tick();
+        // Transitions a telling that unwound left queued are told with no write to wait for.
+        self.tell_face_events();
     }
 
     fn read_gate(&self, id: FaceId) -> Option<Arc<L::Wake>> {
@@ -20336,6 +20359,77 @@ mod tests {
         // An idle tick is a no-op poll.
         fwd.tick();
         assert_eq!(fwd.recomputes.get(), 2, "an idle window adds no recompute");
+    }
+
+    /// A tick with nothing due writes no table, so it publishes no version, has the node's own
+    /// face told of no change and rings no wake, however many run, under each value of the
+    /// `routing-table-sharing` policy; the face looks at the tables before each, as one told of a
+    /// change does, so a write would be told again. The CONTROL is the tick before them, which
+    /// recomputes the trees the faces made due: it publishes and is told. Turned red by a tick that
+    /// takes the tables for writing whether or not a tree is due.
+    #[test]
+    fn a_tick_with_nothing_due_publishes_and_tells_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const IDLE_TICKS: usize = 16;
+        for sharing in [RoutingTableSharing::Rwlock, RoutingTableSharing::Snapshot] {
+            let fwd = RouterForwarder::new(zid(0x01)).with_table_sharing(sharing);
+            let changes = Arc::new(AtomicUsize::new(0));
+            let told = Arc::clone(&changes);
+            fwd.attach_local_face(Arc::new(move |event: LocalFaceEvent| {
+                if matches!(event, LocalFaceEvent::Changed) {
+                    told.fetch_add(1, Ordering::SeqCst);
+                }
+            }));
+            fwd.watch_matching();
+            let rings = Arc::new(AtomicUsize::new(0));
+            let rung = Arc::clone(&rings);
+            assert!(fwd
+                .wake_signal()
+                .expect("a router has a wake")
+                .tell_also(move || {
+                    rung.fetch_add(1, Ordering::SeqCst);
+                }));
+            for (id, (peer, wire)) in [(0xAA, WIRE_ROUTER), (0xBB, WIRE_PEER), (0xCC, WIRE_CLIENT)]
+                .into_iter()
+                .enumerate()
+            {
+                fwd.register(FaceId(id as u64), &face(zid(peer), wire).0);
+            }
+            forward_one(&fwd, FaceId(2), declare_sub("demo/data"));
+
+            let counted = || {
+                (
+                    fwd.tables.writes_published(),
+                    changes.load(Ordering::SeqCst),
+                )
+            };
+            fwd.tables_looked_at();
+            let (published, changed) = counted();
+            fwd.tick();
+            assert_eq!(
+                counted(),
+                (published + 1, changed + 1),
+                "{sharing:?}: CONTROL: a tick with trees due publishes and tells the change"
+            );
+
+            let (published, changed) = counted();
+            let rang = rings.load(Ordering::SeqCst);
+            for _ in 0..IDLE_TICKS {
+                fwd.tables_looked_at();
+                fwd.tick();
+                fwd.woken();
+            }
+            assert_eq!(
+                counted(),
+                (published, changed),
+                "{sharing:?}: an idle tick publishes no version and tells no change"
+            );
+            assert_eq!(
+                rings.load(Ordering::SeqCst),
+                rang,
+                "{sharing:?}: an idle tick rings no wake"
+            );
+        }
     }
 
     fn link_weights(entries: &[(u8, u16)]) -> LinkWeights {

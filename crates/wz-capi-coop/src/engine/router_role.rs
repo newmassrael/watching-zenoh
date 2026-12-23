@@ -2094,6 +2094,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|router| router.egress_destinations_closed())
     }
 
+    /// How long the router's ticks lie apart, in milliseconds; `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_period_ms(&self) -> Option<u64> {
+        self.router.get().map(|role| role.period_us / 1_000)
+    }
+
     /// How many of the session's subscribers the router hosts (`Self::host_in_router`); `None`
     /// while no router is made.
     #[cfg(test)]
