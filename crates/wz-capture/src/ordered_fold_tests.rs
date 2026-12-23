@@ -782,9 +782,24 @@ fn the_walk_from_nothing_is_the_whole_walk_and_from_a_mark_is_its_tail() {
     assert_eq!(tail, whole[whole.len() - 2..]);
 
     // A second stream flow goes in front of every datagram list, which moves
-    // their positions: the mark taken before it is no longer a prefix.
+    // their positions: the mark names the lists and not where they stood, so the
+    // tail is the two messages and the new flow's, under the positions of now.
     g.raw(&tcp_packet_on(3333, 0, &framed_keepalive()));
-    assert!(g.d.capture_order_since(Some(&marks)).is_none());
+    let moved: Vec<(usize, usize)> =
+        g.d.message_frames_in_capture_order()
+            .into_iter()
+            .map(|(_, list, packet, _)| (list, packet))
+            .collect();
+    assert_eq!(moved[0].0, whole[0].0 + 1, "the datagram list moved");
+    let (tail, _) =
+        g.d.capture_order_since(Some(&marks))
+            .expect("the lists it names are held still");
+    let tail: Vec<(usize, usize)> = tail
+        .into_iter()
+        .map(|(_, list, packet, _)| (list, packet))
+        .collect();
+    assert_eq!(tail.len(), 3, "{tail:?}");
+    assert_eq!(tail, moved[moved.len() - 3..]);
 }
 
 /// A FLOW'S WORD THAT MOVES BEGINS A FOLD THAT READ IT, AND NO OTHER.

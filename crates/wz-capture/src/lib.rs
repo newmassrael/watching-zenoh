@@ -8633,9 +8633,10 @@ impl Dissection {
     ///   is a fold over a list that no longer exists.
     /// * **Nothing is held that was not produced.** `produced` only grows.
     /// * **Every new message sorts AFTER the last one folded**, by the key the walk
-    ///   sorts on (packet, list, position), the list being where it stands now. A message that sorts before it is one
-    ///   the fold would have met earlier, for instance a declaration decoded after
-    ///   a packet that followed it, and the fold's state has no place for it.
+    ///   sorts on (packet, list, position), the list being where it stands now. A
+    ///   message that sorts before it is one the fold would have met earlier, for
+    ///   instance a declaration decoded after a packet that followed it, and the
+    ///   fold's state has no place for it.
     ///
     /// The packet a message resolves to is a function of the message and of its
     /// flow's run map, and a run map only extends over bytes that have arrived in
@@ -8716,9 +8717,9 @@ impl Dissection {
     /// `marks` is where it stopped and `was` the session grouping it read the
     /// messages under, `now` the grouping as it is; `moving` and `regroups` say
     /// what it read of them ([`node::SessionGrouping::goes_on_as`]; the places of
-    /// the lists it took a message of are asked here, where the marks are), and `trims`
-    /// what a front trim is to it: under [`TrimPolicy::Continue`] the second
-    /// condition of [`Self::capture_order_since`] is lifted.
+    /// the lists it took a message of are asked here, where the marks are), and
+    /// `trims` what a front trim is to it: under [`TrimPolicy::Continue`] the
+    /// second condition of [`Self::capture_order_since`] is lifted.
     ///
     /// The answer names the lists and the sessions as they stand now, and what
     /// the memory keeps names them as they stood: a memory whose
