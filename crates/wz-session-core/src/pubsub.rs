@@ -2305,7 +2305,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
     /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
     /// it resolve through. Any other declaration binds nothing here, and the session's own key
-    /// space is not read for it. Whether the Declare was a key's, which no plane after it reads.
+    /// space is lent for a key declared under an id alone. Whether the Declare was a key's, which no plane after it reads.
     #[cfg(all(
         feature = "codec-declare",
         feature = "storage-profile",
@@ -2325,7 +2325,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
             V::CodecZenohDeclKexpr(_) | V::CodecZenohUndeclKexpr(_)
         );
         if of_key {
-            self.absorb_declare_view(keys, body, subs.own_space().as_ref(), declare.sender());
+            let own = if declare.declares_under_an_id() {
+                subs.own_space()
+            } else {
+                None
+            };
+            self.absorb_declare_view(keys, body, own.as_ref(), declare.sender());
         }
         of_key
     }

@@ -4878,6 +4878,15 @@ impl At {
         Self(offset | (self.0 & IN_BODY))
     }
 
+    /// The table of `bytes` whose span ends `end` bytes into the arena's body, for the last table a
+    /// plan laid out before that end: a plan keeps the body's end, so it need not keep where that
+    /// table starts. `end` is the sum of spans that holds the table's.
+    pub const fn ending_in_body(end: usize, bytes: usize) -> Self {
+        let span = bytes.wrapping_add(ARENA_ROUND_UP) & !ARENA_ROUND_UP;
+        debug_assert!(span <= end, "the table lies in the body its end is of");
+        Self((end.wrapping_sub(span) as u32) | IN_BODY)
+    }
+
     /// The table after `rows` rows of `stride` bytes from here, as [`Arena::stride_bytes`]
     /// counts them.
     pub const fn past_rows(self, rows: usize, stride: usize) -> Self {
@@ -6125,6 +6134,19 @@ mod tests {
         );
         assert_eq!(span.as_ptr() as usize, base + span_at.offset());
         assert_eq!(arena.high_water(), 0, "a laid arena moves no cursor");
+    }
+
+    /// The last table of the body lies where its plan laid it when its place is reckoned from the
+    /// end of its span, of a length on the alignment or off it. Turned red by a span not rounded, or
+    /// a place in the head.
+    #[test]
+    fn a_table_reckoned_from_the_bodys_end_lies_where_its_plan_laid_it() {
+        for bytes in [0, 1, ARENA_ALIGN, 3 * ARENA_ALIGN + 1] {
+            let laid = At::BODY.past(64);
+            let end = laid.past(bytes);
+            assert_eq!(At::ending_in_body(end.offset(), bytes), laid, "{bytes}");
+            assert!(At::ending_in_body(end.offset(), bytes).is_body());
+        }
     }
 
     /// A plan's offset is on the arena's alignment and within 32 bits, or none; the next table of a

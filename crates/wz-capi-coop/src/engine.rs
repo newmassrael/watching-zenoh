@@ -3749,8 +3749,8 @@ pub(crate) struct Takes {
     /// (`Session::way_of`).
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
-    /// The takes of input by the pump of the one link the read steps itself that read a unit
-    /// (`direct`).
+    /// The units of input the pumps of the links the read steps itself took (`direct`), however
+    /// many a take brought.
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
     /// The received samples a walk handed to its subscribers one row at a time (`pinned`), each
     /// counted once however many rows it reached.
@@ -3866,6 +3866,10 @@ pub(crate) struct Takes {
     /// them to, by kind as [`Self::record_hands`] counts them (`direct`): a Declare's and an
     /// Interest's, the kinds whose planes the session core reads.
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
+    /// The Declares handed to their entry with room to lend a peer's token in
+    /// (`DirectSink::declare`).
+    #[cfg(feature = "liveliness")]
+    pub(crate) token_rooms: core::sync::atomic::AtomicUsize,
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
     /// (`direct`): a stream that never lets the read wait, made without a peer that sends one.
     pub(crate) input_held: core::sync::atomic::AtomicBool,
@@ -7940,6 +7944,7 @@ impl BlockedOwner {
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         feature = "listen",
         feature = "query",
@@ -16985,7 +16990,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the session began to tell the peer of its first face whose link is up its
     /// declarations (`UpFacts::declared_to`), `None` while no link is.
-    #[cfg(all(test, feature = "link-loss-detail", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "link-loss-detail",
+        feature = "listen"
+    ))]
     pub(crate) fn declared_to_peer(&self) -> Option<bool> {
         let core = self.live()?;
         let declared_to = core
@@ -16999,7 +17009,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Put each face whose link is up back where its link came up and no turn of its declarations
     /// was made.
-    #[cfg(all(test, feature = "link-loss-detail", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "link-loss-detail",
+        feature = "listen"
+    ))]
     pub(crate) fn forget_declared_to(&self) {
         if let Some(mut core) = self.live() {
             let core = &mut core.0;
@@ -18624,26 +18639,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand out the gets `held` ended, the first taken out of the table under it, as zenoh-pico
     /// counts a Final and takes its query out in one hold (`vendor/zenoh-pico/src/session/query.c` @
-    /// `bool do_finalize = (pen_qry->_remaining_finals == 0);`), or let go of it where it ended none:
-    /// whether there was any.
+    /// `bool do_finalize = (pen_qry->_remaining_finals == 0);`), or let go of it where it ended none.
     // Out of line: a hold that ends with nothing else to do after it is let go of by this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn end_held<'a>(&'a self, mut held: LiveCore<'a, L, C, Abi>) -> bool {
+    fn end_held<'a>(&'a self, mut held: LiveCore<'a, L, C, Abi>) {
         let Some(ended) = self.ended_gets(&mut held.0) else {
             drop(held);
-            return false;
+            return;
         };
         self.hand_ended_gets(ended, Some(held.into_guard()));
-        true
     }
 
     /// See the build with gets: one without lets go of the hold alone.
     #[cfg(not(feature = "query"))]
     #[inline(always)]
-    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) -> bool {
+    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) {
         drop(held);
-        false
     }
 
     /// See the build with gets: one without hands none out.
@@ -22380,7 +22392,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Move the engine's run of read tasks to `run`, no task running in it: a test reaches a run
     /// as many runs on as a row's mark tells apart (`owners::RUN_MARKS`) at once.
-    #[cfg(all(test, feature = "group-host", wz_owners, target_os = "linux"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group-host",
+        wz_owners,
+        target_os = "linux"
+    ))]
     pub(crate) fn move_run_to(&self, run: usize) {
         self.reader_run.store(run << 1, Ordering::Release);
     }
@@ -24862,7 +24880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The system's number of the first thread of the session's read task, where the library's
     /// runs: what a test reads the thread's attributes by.
-    #[cfg(all(test, feature = "task-attributes"))]
+    #[cfg(all(test, feature = "std", feature = "task-attributes"))]
     pub(crate) fn read_task_thread(&self) -> Option<usize> {
         match lock(&self.reader).as_ref() {
             Some(ReadTask::Own { id, .. }) => Some(id.word()),
@@ -24875,6 +24893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owners,
         feature = "listen",
         feature = "query",
