@@ -686,10 +686,8 @@ impl<T> Drop for RwLockWriteGuard<'_, T> {
 mod tests {
     use super::*;
 
-    #[cfg(not(feature = "one-thread"))]
-    use std::sync::Arc;
-    #[cfg(not(feature = "one-thread"))]
-    use std::time::Instant;
+    use core::panic::AssertUnwindSafe;
+    use std::panic::catch_unwind;
 
     /// The raw lock lies at the mutex's own address over a value of every alignment and size, over
     /// the host's lock and over the flag, so a take and a release hand it the mutex's address with
@@ -761,59 +759,21 @@ mod tests {
         );
     }
 
-    /// A guard taken through `lock_called` holds the lock until it drops: a try is refused while it
-    /// lives, what was written through it is read after, and a thread that waited for it is woken
-    /// by its drop. Turned red by a called release that does not let the word go (the last try is
-    /// refused) or that wakes no waiter (the test does not end).
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_called_guard_holds_the_lock_until_it_drops_and_wakes_a_waiter() {
-        let mutex = Arc::new(Mutex::new(1_u32));
-        let mut held = mutex.lock_called();
-        assert!(mutex.try_lock().is_none(), "a held lock is not given");
-        *held = 2;
-        let waiter = {
-            let mutex = Arc::clone(&mutex);
-            std::thread::spawn(move || *mutex.lock_called() += 1)
-        };
-        let started = Instant::now();
-        while mutex.raw.state.load(Ordering::SeqCst) < crate::SLEEPER {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the waiter never counted itself on the lock"
-            );
-            std::thread::yield_now();
-        }
-        drop(held);
-        waiter.join().expect("the waiter ran");
-        assert_eq!(*mutex.try_lock().expect("the lock is free"), 3);
-        assert_eq!(
-            mutex.raw.state.load(Ordering::SeqCst),
-            crate::UNLOCKED,
-            "nothing holds it"
-        );
-    }
-
     /// A closure that panics under `with_called` lets the lock go, as a guard does, and the lock is
     /// taken again with what the closure wrote. Turned red by a called take that keeps the lock on
     /// an unwind.
-    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_called_take_whose_closure_panics_lets_the_lock_go() {
-        let mutex = Arc::new(Mutex::new(1_u32));
-        let holder = {
-            let mutex = Arc::clone(&mutex);
-            std::thread::spawn(move || {
-                mutex.with_called(|value| {
-                    *value = 3;
-                    if *value == 3 {
-                        panic!("the closure panics with the lock held");
-                    }
-                    *value
-                })
+        let mutex = Mutex::new(1_u32);
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            mutex.with_called(|value| {
+                *value = 3;
+                if *value == 3 {
+                    panic!("the closure panics with the lock held");
+                }
             })
-        };
-        assert!(holder.join().is_err(), "the closure panicked");
+        }));
+        assert!(unwound.is_err(), "the closure panicked");
         assert_eq!(*mutex.try_lock().expect("the lock is free"), 3);
     }
 
@@ -886,122 +846,6 @@ mod tests {
         unsafe { place.assume_init_drop() };
     }
 
-    /// A waiter on the condition variable sees what its notifier wrote under the mutex, by
-    /// `notify_one` and by `notify_all`, and a timed wait no notification ends runs out. Turned
-    /// red by a wait that misses a notification (the test does not end) or a timed wait that reads
-    /// the time running out as a notification.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_waiter_sees_what_its_notifier_wrote_and_a_timed_wait_runs_out() {
-        let shared = Arc::new((Mutex::new(false), Condvar::new()));
-        let (guard, timed_out) = shared.1.wait_timeout_ms(shared.0.lock(), 20);
-        assert!(timed_out, "nothing notified");
-        drop(guard);
-        for all in [false, true] {
-            *shared.0.lock() = false;
-            let notifier = Arc::clone(&shared);
-            let thread = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                *notifier.0.lock() = true;
-                if all {
-                    notifier.1.notify_all();
-                } else {
-                    notifier.1.notify_one();
-                }
-            });
-            let mut ready = shared.0.lock();
-            if all {
-                let mut ran_out = false;
-                while !*ready && !ran_out {
-                    (ready, ran_out) = shared.1.wait_timeout_ms(ready, 5_000);
-                }
-                assert!(!ran_out, "the notification ended the wait");
-            } else {
-                while !*ready {
-                    ready = shared.1.wait(ready);
-                }
-            }
-            assert!(*ready, "the wait ends once the flag is set");
-            drop(ready);
-            thread.join().expect("the notifier");
-        }
-    }
-
-    /// Two readers hold the lock at once; a writer waits for both to leave, and a reader that
-    /// comes while it waits waits behind it, so it reads what the writer wrote; once every guard
-    /// is gone the word is clear. Turned red by a lock that lets a writer in beside a reader (the
-    /// first read changes), a waiting writer that sets no mark (the late reader reads 1 or never
-    /// waits), or a release that loses a wake (the test does not end).
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn readers_share_and_a_waiting_writer_comes_before_a_later_reader() {
-        let lock = Arc::new(RwLock::new(1_u32));
-        let first = lock.read();
-        let second = lock.read();
-        assert_eq!(*first + *second, 2, "two readers at once");
-        let writer = {
-            let lock = Arc::clone(&lock);
-            std::thread::spawn(move || *lock.write() = 2)
-        };
-        let started = Instant::now();
-        while lock.raw.state.load(Ordering::SeqCst) & WRITER_WAITING == 0 {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the writer never waited"
-            );
-            std::thread::yield_now();
-        }
-        let late = {
-            let lock = Arc::clone(&lock);
-            std::thread::spawn(move || *lock.read())
-        };
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(
-            !late.is_finished(),
-            "a reader behind a waiting writer waits"
-        );
-        assert_eq!(*first, 1, "no write while readers hold the lock");
-        drop(first);
-        drop(second);
-        writer.join().expect("the writer");
-        assert_eq!(
-            late.join().expect("the late reader"),
-            2,
-            "read after the write"
-        );
-        assert_eq!(*lock.read(), 2);
-        assert_eq!(
-            lock.raw.state.load(Ordering::SeqCst),
-            0,
-            "nothing holds or waits"
-        );
-    }
-
-    /// A writer excludes another writer: eight threads add a thousand each, the read and the write
-    /// apart with a yield between, and no addition is lost.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn writers_exclude_each_other() {
-        let lock = Arc::new(RwLock::new(0_u32));
-        let threads: std::vec::Vec<_> = (0..8)
-            .map(|_| {
-                let lock = Arc::clone(&lock);
-                std::thread::spawn(move || {
-                    for _ in 0..1000 {
-                        let mut value = lock.write();
-                        let seen = *value;
-                        std::thread::yield_now();
-                        *value = seen + 1;
-                    }
-                })
-            })
-            .collect();
-        for thread in threads {
-            thread.join().expect("a writer");
-        }
-        assert_eq!(*lock.read(), 8000);
-    }
-
     /// Locks of two value types each count on their own word, though one body takes both: a
     /// writer of one is let in while the other is read, and each word is clear once its guards
     /// go. Turned red by a word the typed locks share (the write waits for good) or by a release
@@ -1024,70 +868,18 @@ mod tests {
         assert_eq!(large.read()[0], 9, "the write is read after it");
     }
 
-    /// A typed lock taken and let go with nobody waiting leaves its word free; a thread that
-    /// waits for its guard counts itself on the word, and the guard's drop that finds it counted
-    /// hands it the lock and wakes it. Turned red by a guard's drop that does not wake a counted
-    /// sleeper (the waiter never ends) or a take that leaves the word other than held (the control).
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_waiter_on_a_typed_lock_is_counted_and_the_guard_wakes_it() {
-        let mutex = Arc::new(Mutex::new(0_u32));
-        let guard = mutex.lock();
-        assert_eq!(
-            mutex.raw.state.load(Ordering::SeqCst),
-            crate::LOCKED,
-            "CONTROL: taken with no waiter"
-        );
-        drop(guard);
-        assert_eq!(mutex.raw.state.load(Ordering::SeqCst), crate::UNLOCKED);
-
-        let guard = mutex.lock();
-        let waiter = {
-            let mutex = Arc::clone(&mutex);
-            std::thread::spawn(move || *mutex.lock() += 1)
-        };
-        let started = Instant::now();
-        while mutex.raw.state.load(Ordering::SeqCst) < crate::SLEEPER {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the waiter never counted itself on the lock"
-            );
-            std::thread::yield_now();
-        }
-        drop(guard);
-        let started = Instant::now();
-        while !waiter.is_finished() {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the guard's drop never woke the waiter"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        waiter.join().expect("the waiter ran");
-        assert_eq!(*mutex.lock(), 1, "the waiter took the lock");
-        assert_eq!(
-            mutex.raw.state.load(Ordering::SeqCst),
-            crate::UNLOCKED,
-            "nothing holds it"
-        );
-    }
-
     /// A lock whose holder panicked is let go by the unwind and handed out again as the holder left
-    /// it, and a lock taken and let go during an unwind is free after it. Turned red by a guard whose
-    /// drop keeps the lock on an unwind (the try is refused).
-    #[cfg(not(feature = "one-thread"))]
+    /// it, with no poison, and a lock taken and let go during an unwind is free after it. Turned red
+    /// by a guard whose drop keeps the lock on an unwind (the try is refused).
     #[test]
     fn a_holder_that_panics_lets_the_in_place_lock_go() {
-        let mutex = Arc::new(Mutex::new(1_u32));
-        let holder = {
-            let mutex = Arc::clone(&mutex);
-            std::thread::spawn(move || {
-                let mut value = mutex.lock();
-                *value = 2;
-                panic!("the holder panics with the lock held");
-            })
-        };
-        assert!(holder.join().is_err(), "the holder panicked");
+        let mutex = Mutex::new(1_u32);
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let mut value = mutex.lock();
+            *value = 2;
+            panic!("the holder panics with the lock held");
+        }));
+        assert!(unwound.is_err(), "the holder panicked");
         assert_eq!(
             mutex.try_lock().map(|value| *value),
             Some(2),
@@ -1095,25 +887,198 @@ mod tests {
         );
 
         /// Takes and lets go of the lock while the thread unwinds.
-        struct TakesOnUnwind(Arc<Mutex<u32>>);
-        impl Drop for TakesOnUnwind {
+        struct TakesOnUnwind<'a>(&'a Mutex<u32>);
+        impl Drop for TakesOnUnwind<'_> {
             fn drop(&mut self) {
                 *self.0.lock() += 1;
             }
         }
-        let calm = Arc::new(Mutex::new(0_u32));
-        let unwinding = {
-            let calm = Arc::clone(&calm);
-            std::thread::spawn(move || {
-                let _takes = TakesOnUnwind(calm);
-                panic!("the thread unwinds before it takes the lock");
-            })
-        };
-        assert!(unwinding.join().is_err(), "the thread panicked");
+        let calm = Mutex::new(0_u32);
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _takes = TakesOnUnwind(&calm);
+            panic!("the thread unwinds before it takes the lock");
+        }));
+        assert!(unwound.is_err(), "the thread panicked");
         assert_eq!(
             calm.try_lock().map(|value| *value),
             Some(1),
             "the lock was taken during the unwind and let go"
         );
+    }
+}
+
+/// The typed locks and the condition variable between threads, under every schedule of them the
+/// model checker searches.
+#[cfg(all(
+    test,
+    any(unix, windows),
+    feature = "model",
+    not(feature = "one-thread")
+))]
+mod models {
+    use super::*;
+
+    use core::sync::atomic::AtomicBool;
+
+    use crate::model::{check, scope, switch_point};
+    use crate::until_the_others_sleep;
+
+    /// A thread that waits for a typed lock counts itself on the word, and the drop of the guard
+    /// hands it the lock with what was written through it: by a guard of `lock` and by one of
+    /// `lock_called`. Turned red by a release that does not let the word go or wakes no waiter (the
+    /// run is a deadlock).
+    #[test]
+    fn a_waiter_on_a_typed_lock_is_counted_and_the_guard_wakes_it() {
+        macro_rules! handed_over_by {
+            ($take:ident) => {
+                check(|| {
+                    let mutex = Mutex::new(1_u32);
+                    let mut held = mutex.$take();
+                    assert!(mutex.try_lock().is_none(), "a held lock is not given");
+                    *held = 2;
+                    assert_eq!(
+                        mutex.raw.state.load(Ordering::SeqCst),
+                        crate::LOCKED,
+                        "CONTROL: taken with no waiter"
+                    );
+                    scope(|threads| {
+                        threads.spawn(|| *mutex.$take() += 1);
+                        until_the_others_sleep();
+                        assert_eq!(
+                            mutex.raw.state.load(Ordering::SeqCst),
+                            crate::LOCKED + crate::SLEEPER,
+                            "the waiter counted itself"
+                        );
+                        drop(held);
+                    });
+                    assert_eq!(mutex.try_lock().map(|value| *value), Some(3));
+                    assert_eq!(
+                        mutex.raw.state.load(Ordering::SeqCst),
+                        crate::UNLOCKED,
+                        "nothing holds it"
+                    );
+                });
+            };
+        }
+        handed_over_by!(lock);
+        handed_over_by!(lock_called);
+    }
+
+    /// A waiter on the condition variable sees what its notifier wrote under the mutex, by
+    /// `notify_one` and by `notify_all`, and a wait with a deadline ends on the notification at
+    /// once: the clock, which moves only while every thread sleeps, has not moved. A wait nothing
+    /// notifies ends at its deadline and says so. Turned red by a wait that misses a notification
+    /// (the untimed one is a deadlock, the timed one runs out) or a timed wait that reads the time
+    /// running out as a notification.
+    #[test]
+    fn a_waiter_sees_what_its_notifier_wrote_and_a_timed_wait_runs_out() {
+        const WAIT: Duration = Duration::from_secs(5);
+        for (all, timed) in [(false, false), (false, true), (true, false), (true, true)] {
+            check(move || {
+                let ready = Mutex::new(false);
+                let changed = Condvar::new();
+                let from = monotonic_ns();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        *ready.lock() = true;
+                        if all {
+                            changed.notify_all();
+                        } else {
+                            changed.notify_one();
+                        }
+                    });
+                    let mut seen = ready.lock();
+                    if timed {
+                        let (held, ran_out) =
+                            changed.wait_timeout_while(seen, WAIT, |ready| !*ready);
+                        assert!(!ran_out, "the notification ended the wait");
+                        seen = held;
+                    } else {
+                        while !*seen {
+                            seen = changed.wait(seen);
+                        }
+                    }
+                    assert!(*seen, "the wait ends once the flag is set");
+                });
+                assert_eq!(monotonic_ns(), from, "no wait ran to a deadline");
+                let (still, ran_out) =
+                    changed.wait_timeout_while(ready.lock(), WAIT, |ready| *ready);
+                assert!(ran_out && *still, "nothing notified");
+                assert_eq!(monotonic_ns() - from, 5_000_000_000);
+            });
+        }
+    }
+
+    /// Two readers hold the lock at once; a writer waits for both to leave, and a reader that
+    /// comes while it waits waits behind it, so it reads what the writer wrote; once every guard
+    /// is gone the word is clear. Turned red by a lock that lets a writer in beside a reader (the
+    /// first read changes), a waiting writer that sets no mark (the late reader reads 1), or a
+    /// release that loses a wake (a deadlock).
+    #[test]
+    fn readers_share_and_a_waiting_writer_comes_before_a_later_reader() {
+        check(|| {
+            let lock = RwLock::new(1_u32);
+            let first = lock.read();
+            let second = lock.read();
+            assert_eq!(*first + *second, 2, "two readers at once");
+            let read_late = AtomicBool::new(false);
+            scope(|threads| {
+                threads.spawn(|| *lock.write() = 2);
+                until_the_others_sleep();
+                assert_ne!(
+                    lock.raw.state.load(Ordering::SeqCst) & WRITER_WAITING,
+                    0,
+                    "the writer marked its wait"
+                );
+                let late = threads.spawn(|| {
+                    let read = *lock.read();
+                    read_late.store(true, Ordering::SeqCst);
+                    read
+                });
+                until_the_others_sleep();
+                assert!(
+                    !read_late.load(Ordering::SeqCst),
+                    "a reader behind a waiting writer waits"
+                );
+                assert_eq!(*first, 1, "no write while readers hold the lock");
+                drop(first);
+                drop(second);
+                assert_eq!(late.join(), 2, "read after the write");
+            });
+            assert_eq!(*lock.read(), 2);
+            assert_eq!(
+                lock.raw.state.load(Ordering::SeqCst),
+                0,
+                "nothing holds or waits"
+            );
+        });
+    }
+
+    /// A writer excludes another writer and a reader: with a point between the read and the write
+    /// of each addition, none is lost, and a reader reads one value however long it holds the lock.
+    /// Turned red by a write let in beside a writer (an addition lost) or beside a reader (its two
+    /// reads differ).
+    #[test]
+    fn a_writer_excludes_every_other_holder() {
+        fn add(lock: &RwLock<u32>) {
+            let mut value = lock.write();
+            let seen = *value;
+            switch_point();
+            *value = seen + 1;
+        }
+        check(|| {
+            let lock = RwLock::new(0_u32);
+            scope(|threads| {
+                threads.spawn(|| add(&lock));
+                threads.spawn(|| {
+                    let value = lock.read();
+                    let seen = *value;
+                    switch_point();
+                    assert_eq!(seen, *value, "no write beside a reader");
+                });
+                add(&lock);
+            });
+            assert_eq!(*lock.read(), 2);
+        });
     }
 }
