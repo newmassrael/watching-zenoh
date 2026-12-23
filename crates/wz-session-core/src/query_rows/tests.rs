@@ -484,7 +484,7 @@ fn a_query_holds_its_row_until_its_final_left() {
     assert!(holds.has_row(1, 7), "dispatched now");
     assert!(!holds.has_row(1, 8) && !holds.has_row(2, 7));
     holds.owe(1, 7, QosLevel::DEFAULT);
-    let due = holds.keeping_finals(|holds| holds.end_arrival(1, 7));
+    let due = holds.keeping_finals(|holds| holds.release(1, 7));
     assert_eq!(due, Some(QosLevel::DEFAULT));
     assert_eq!(holds.place_of(1, 7), None, "CONTROL: answered no more");
     assert!(holds.has_row(1, 7), "its Final has not left");
