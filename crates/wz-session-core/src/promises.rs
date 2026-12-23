@@ -7,199 +7,37 @@
 //!
 //! A face's send state is the transport's (layer L2 of `docs/c-abi-architecture.md`), so it is kept
 //! here and not in an engine: the engine asks its links and makes the sends, and what a promise
-//! holds is its own (the type `Held` of the rows). The decision over the answers is
+//! holds is its own (the parameter `H`). The decision over the answers is
 //! [`crate::atomic_tx`]'s.
 
-use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
 use crate::handed::FaceSlots;
 use crate::session_actions::EgressAsk;
 
-/// Where a publish keeps its faces' promises, one at most at each face's place: rows the build
-/// reserves ([`PlacedRows`]) or takes on use ([`RowsOnUse`]). Every promise still held is given back
-/// as the rows drop.
-pub trait PromiseRows {
-    /// What a face's promise is, given back as it drops.
-    type Held;
-
-    /// The set of places the rows name the faces that promised by.
-    type Places;
-
-    /// No promise kept.
-    fn none() -> Self;
-
-    /// The places of the faces that promised since the last [`Self::give_back`].
-    fn places(&self) -> &Self::Places;
-
-    /// Keep `held` at place `at`, which holds none: whether it was kept. A place past the rows is
-    /// no face's, and its promise is given back.
-    fn keep(&mut self, at: usize, held: Self::Held) -> bool;
-
-    /// The promise at place `at`, taken out.
-    fn take(&mut self, at: usize) -> Option<Self::Held>;
-
-    /// The promise at place `at`, kept there.
-    fn held_mut(&mut self, at: usize) -> Option<&mut Self::Held>;
-
-    /// Whether place `at` holds a promise.
-    fn holds(&self, at: usize) -> bool;
-
-    /// Give every promise still held back.
-    fn give_back(&mut self);
-
-    /// Give the promise at place `at` back, where one is held.
-    // Out of line: every way a promise ends drops it here, so the image holds its drop once.
-    #[inline(never)]
-    fn give_back_at(&mut self, at: usize) {
-        drop(self.take(at));
-    }
-}
-
-/// A row for each of `N` faces, where the publish keeps them: on the publishing thread's stack, so
-/// a publish sent under promises takes nothing of the heap. `WORDS` is as many words as name `N`
-/// places.
-pub struct PlacedRows<H, const N: usize, const WORDS: usize> {
-    /// The places whose rows were written since the last [`PromiseRows::give_back`].
-    on: FaceSlots<WORDS>,
-    rows: [MaybeUninit<Option<H>>; N],
-}
-
-impl<H, const N: usize, const WORDS: usize> PromiseRows for PlacedRows<H, N, WORDS> {
-    type Held = H;
-    type Places = FaceSlots<WORDS>;
-
-    fn none() -> Self {
-        Self {
-            on: FaceSlots::none(0),
-            rows: [const { MaybeUninit::uninit() }; N],
-        }
-    }
-
-    fn places(&self) -> &FaceSlots<WORDS> {
-        &self.on
-    }
-
-    fn keep(&mut self, at: usize, held: H) -> bool {
-        let Some(row) = self.rows.get_mut(at) else {
-            return false;
-        };
-        row.write(Some(held));
-        self.on.insert(at);
-        true
-    }
-
-    fn take(&mut self, at: usize) -> Option<H> {
-        if !self.on.contains(at) {
-            return None;
-        }
-        let row = self.rows.get_mut(at)?;
-        // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
-        unsafe { row.assume_init_mut() }.take()
-    }
-
-    fn held_mut(&mut self, at: usize) -> Option<&mut H> {
-        if !self.on.contains(at) {
-            return None;
-        }
-        let row = self.rows.get_mut(at)?;
-        // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
-        unsafe { row.assume_init_mut() }.as_mut()
-    }
-
-    fn holds(&self, at: usize) -> bool {
-        // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
-        self.on.contains(at)
-            && self
-                .rows
-                .get(at)
-                .is_some_and(|row| unsafe { row.assume_init_ref() }.is_some())
-    }
-
-    fn give_back(&mut self) {
-        if let Some(last) = self.on.last() {
-            for at in 0..=last {
-                self.give_back_at(at);
-            }
-        }
-        self.on = FaceSlots::none(0);
-    }
-}
-
-impl<H, const N: usize, const WORDS: usize> Drop for PlacedRows<H, N, WORDS> {
-    fn drop(&mut self) {
-        self.give_back();
-    }
-}
-
-/// The rows of a build whose tables take their memory on use, whose bound on the faces is no size it
-/// reserves: those a publish uses, taken of the allocator.
-pub struct RowsOnUse<H, const WORDS: usize> {
-    /// The places kept since the last [`PromiseRows::give_back`].
-    on: FaceSlots<WORDS>,
-    rows: Vec<(usize, H)>,
-}
-
-impl<H, const WORDS: usize> PromiseRows for RowsOnUse<H, WORDS> {
-    type Held = H;
-    type Places = FaceSlots<WORDS>;
-
-    fn none() -> Self {
-        Self {
-            on: FaceSlots::none(0),
-            rows: Vec::new(),
-        }
-    }
-
-    fn places(&self) -> &FaceSlots<WORDS> {
-        &self.on
-    }
-
-    fn keep(&mut self, at: usize, held: H) -> bool {
-        self.rows.push((at, held));
-        self.on.insert(at);
-        true
-    }
-
-    fn take(&mut self, at: usize) -> Option<H> {
-        let row = self.rows.iter().position(|(place, _)| *place == at)?;
-        Some(self.rows.swap_remove(row).1)
-    }
-
-    fn held_mut(&mut self, at: usize) -> Option<&mut H> {
-        self.rows
-            .iter_mut()
-            .find(|(place, _)| *place == at)
-            .map(|(_, held)| held)
-    }
-
-    fn holds(&self, at: usize) -> bool {
-        self.rows.iter().any(|(place, _)| *place == at)
-    }
-
-    fn give_back(&mut self) {
-        self.rows.clear();
-        self.on = FaceSlots::none(0);
-    }
-}
-
-/// The promises a publish holds between asking its faces for room and sending to them, each at its
-/// face's place in the rows `R`: one for every pass of the publish, emptied by each pass that sends
-/// nothing ([`Self::give_back`]).
-pub struct Promises<R> {
+/// The promises a publish holds between asking its faces for room and sending to them, one at most
+/// at each face's place: one set for every pass of the publish, emptied by each pass that sends
+/// nothing ([`Self::give_back`]), every promise still held given back as it drops. A row for each
+/// of `N` faces lies where the publish keeps them, on the publishing thread's stack, in a build
+/// whose tables take their memory on use as in one that reserves it, so a publish sent under
+/// promises takes nothing of the heap. `WORDS` is as many words as name `N` places.
+pub struct Promises<H, const N: usize, const WORDS: usize> {
     /// The name the publish's promises are asked and its sends made under, zero for a publish that
     /// waits for no room: such a one cannot come back for the rest of a chain, and is promised
     /// every frame or none.
     sender: u64,
-    rows: R,
+    /// The places whose rows were written since the last [`Self::give_back`].
+    on: FaceSlots<WORDS>,
+    rows: [MaybeUninit<Option<H>>; N],
 }
 
-impl<R: PromiseRows> Promises<R> {
+impl<H, const N: usize, const WORDS: usize> Promises<H, N, WORDS> {
     /// No promise, of a publish whose sends are named `sender`.
     pub fn of_sender(sender: u64) -> Self {
         Self {
             sender,
-            rows: R::none(),
+            on: FaceSlots::none(0),
+            rows: [const { MaybeUninit::uninit() }; N],
         }
     }
 
@@ -209,43 +47,76 @@ impl<R: PromiseRows> Promises<R> {
     }
 
     /// The places of the faces that promised since the last [`Self::give_back`].
-    pub fn places(&self) -> &R::Places {
-        self.rows.places()
+    pub fn places(&self) -> &FaceSlots<WORDS> {
+        &self.on
     }
 
     /// Keep `held`, the promise of the face at place `at`, in place of one kept for it before:
     /// whether it was kept. A place past the build's faces is no face's, and its promise is given
     /// back.
-    pub fn keep(&mut self, at: usize, held: R::Held) -> bool {
-        self.rows.give_back_at(at);
-        self.rows.keep(at, held)
+    pub fn keep(&mut self, at: usize, held: H) -> bool {
+        self.give_back_at(at);
+        let Some(row) = self.rows.get_mut(at) else {
+            return false;
+        };
+        row.write(Some(held));
+        self.on.insert(at);
+        true
     }
 
     /// The promise of the face at place `at`, taken out: `None` for a face that made none, or
     /// whose promise was taken already.
-    pub fn take(&mut self, at: usize) -> Option<R::Held> {
-        self.rows.take(at)
+    pub fn take(&mut self, at: usize) -> Option<H> {
+        if !self.on.contains(at) {
+            return None;
+        }
+        let row = self.rows.get_mut(at)?;
+        // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
+        unsafe { row.assume_init_mut() }.take()
     }
 
     /// The promise of the face at place `at`, kept as the face's Push is sent under it: `None` for
     /// a face that made none, or whose promise was taken or given back.
-    pub fn held_mut(&mut self, at: usize) -> Option<&mut R::Held> {
-        self.rows.held_mut(at)
-    }
-
-    /// Give the promise of the face at place `at` back, where one is held.
-    pub fn give_back_at(&mut self, at: usize) {
-        self.rows.give_back_at(at);
+    pub fn held_mut(&mut self, at: usize) -> Option<&mut H> {
+        if !self.on.contains(at) {
+            return None;
+        }
+        let row = self.rows.get_mut(at)?;
+        // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
+        unsafe { row.assume_init_mut() }.as_mut()
     }
 
     /// Whether the face at place `at` has a promise still held: one it made that was not taken.
     pub fn holds(&self, at: usize) -> bool {
-        self.rows.holds(at)
+        // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
+        self.on.contains(at)
+            && self
+                .rows
+                .get(at)
+                .is_some_and(|row| unsafe { row.assume_init_ref() }.is_some())
+    }
+
+    /// Give the promise of the face at place `at` back, where one is held.
+    // Out of line: every way a promise ends drops it here, so the image holds its drop once.
+    #[inline(never)]
+    pub fn give_back_at(&mut self, at: usize) {
+        drop(self.take(at));
     }
 
     /// Give every promise still held back.
     pub fn give_back(&mut self) {
-        self.rows.give_back();
+        if let Some(last) = self.on.last() {
+            for at in 0..=last {
+                self.give_back_at(at);
+            }
+        }
+        self.on = FaceSlots::none(0);
+    }
+}
+
+impl<H, const N: usize, const WORDS: usize> Drop for Promises<H, N, WORDS> {
+    fn drop(&mut self) {
+        self.give_back();
     }
 }
 
@@ -321,8 +192,12 @@ mod tests {
     /// A face's promise is taken out once, at its place and no other; one kept again for a place
     /// gives the one before it back; and every promise not taken is given back as the pass gives
     /// its own back, or as the publish ends.
-    fn taken_once_and_given_back<'a, R: PromiseRows<Held = Held<'a>>>(count: &'a Cell<usize>) {
-        let mut promises = Promises::<R>::of_sender(0);
+    /// Turned red by a row dropped twice or never, by a promise handed to another face's send, or
+    /// by one taken that is still told as held.
+    #[test]
+    fn a_promise_is_taken_once_at_its_place_and_the_rest_are_given_back() {
+        let count = &Cell::new(0);
+        let mut promises = Promises::<Held<'_>, FACES, 1>::of_sender(0);
         assert!(!promises.holds(0), "no face promised");
         assert!(promises.take(0).is_none(), "no face promised");
         assert!(promises.keep(0, Held::new(count)));
@@ -343,20 +218,14 @@ mod tests {
         assert_eq!(count.get(), 0, "the publish ended");
     }
 
-    /// [`taken_once_and_given_back`] over each form of the rows. Turned red by a row dropped twice
-    /// or never, by a promise handed to another face's send, or by one taken that is still told as
-    /// held.
-    #[test]
-    fn a_promise_is_taken_once_at_its_place_and_the_rest_are_given_back() {
-        let count = Cell::new(0);
-        taken_once_and_given_back::<PlacedRows<Held<'_>, FACES, 1>>(&count);
-        taken_once_and_given_back::<RowsOnUse<Held<'_>, 1>>(&count);
-    }
-
     /// A promise a Push is sent under is reached at its face's place and no other, stays held for
     /// the rest of that Push, and is given back alone once the send is done with it.
-    fn held_until_given_back<'a, R: PromiseRows<Held = Held<'a>>>(count: &'a Cell<usize>) {
-        let mut promises = Promises::<R>::of_sender(0);
+    /// Turned red by a send that uses its face's promise up, which leaves a longer chain's second
+    /// send none, or by one that gives another face's back.
+    #[test]
+    fn a_promise_stays_held_as_it_is_sent_under_until_it_is_given_back() {
+        let count = &Cell::new(0);
+        let mut promises = Promises::<Held<'_>, FACES, 1>::of_sender(0);
         assert!(promises.held_mut(0).is_none(), "no face promised");
         assert!(promises.keep(0, Held::new(count)));
         assert!(promises.keep(2, Held::new(count)));
@@ -369,25 +238,15 @@ mod tests {
         assert!(promises.held_mut(2).is_some());
         promises.give_back_at(0);
         assert_eq!(count.get(), 1, "given back once");
-    }
-
-    /// [`held_until_given_back`] over each form of the rows. Turned red by a send that uses its
-    /// face's promise up, which leaves a longer chain's second send none, or by one that gives
-    /// another face's back.
-    #[test]
-    fn a_promise_stays_held_as_it_is_sent_under_until_it_is_given_back() {
-        let count = Cell::new(0);
-        held_until_given_back::<PlacedRows<Held<'_>, FACES, 1>>(&count);
-        assert_eq!(count.get(), 0, "the rows dropped the other");
-        held_until_given_back::<RowsOnUse<Held<'_>, 1>>(&count);
-        assert_eq!(count.get(), 0, "the rows dropped the other");
+        drop(promises);
+        assert_eq!(count.get(), 0, "the publish ended");
     }
 
     /// The places told are those of the faces that promised, until the pass gives its promises
     /// back. Turned red by a place told after that, or by a face that promised left out.
     #[test]
     fn the_places_told_are_those_kept_since_the_last_give_back() {
-        let mut promises = Promises::<PlacedRows<(), FACES, 1>>::of_sender(9);
+        let mut promises = Promises::<(), FACES, 1>::of_sender(9);
         assert_eq!(promises.sender(), 9);
         assert!(promises.places().is_empty());
         assert!(promises.keep(2, ()));
@@ -401,7 +260,7 @@ mod tests {
     #[test]
     fn a_place_past_the_rows_keeps_no_promise() {
         let count = Cell::new(0);
-        let mut promises = Promises::<PlacedRows<Held<'_>, FACES, 1>>::of_sender(0);
+        let mut promises = Promises::<Held<'_>, FACES, 1>::of_sender(0);
         assert!(promises.keep(FACES - 1, Held::new(&count)));
         assert!(!promises.keep(FACES, Held::new(&count)));
         assert_eq!(count.get(), 1, "the last face's alone");

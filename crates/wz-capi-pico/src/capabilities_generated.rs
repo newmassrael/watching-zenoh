@@ -188,6 +188,7 @@ capabilities! {
     187 "group-join-retry"
     188 "group-answer-resume"
     189 "zenoh-session-rules"
+    190 "listen-set"
 }
 
 retired_capabilities! {

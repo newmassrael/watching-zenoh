@@ -740,6 +740,42 @@ fn a_session_closed_before_its_router_is_made_makes_none() {
     });
 }
 
+/// A node at rest is turned once for each of its router's ticks and no more: the tick finds nothing
+/// due, so it wakes the session for nothing, and the session's next wait is the next tick's. A
+/// client is up and declared a subscriber, so the node holds what a tick looks at. The CONTROL is
+/// that every period turned the session. Turned red by a tick that writes the router's tables with
+/// nothing due (`RouterInbound::tick`), which has the session look at them again at once.
+#[test]
+fn a_node_at_rest_is_turned_once_a_tick() {
+    const PERIODS: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let client = client(&sim, 3, 0xb2, &hub_at);
+        let _heard = hearing(&client, KEY);
+        sim.turns_until("the hub to hold the client's subscriber", || {
+            hub.router_holds_remote_subscriber(KEY) == Some(true)
+        });
+        let period_ms = hub.router_period_ms().expect("a node has a router");
+        // The trees the client's face made due are the next tick's.
+        sim.advance_ms(period_ms);
+        sim.turns_to_rest();
+        let turns = || {
+            hub.takes
+                .session_turns
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let mut told = Vec::new();
+        for _ in 0..PERIODS {
+            let before = turns();
+            sim.advance_ms(period_ms);
+            sim.turns_to_rest();
+            told.push(turns() - before);
+        }
+        assert_eq!(told, [1; PERIODS], "seed {seed:#x}");
+    });
+}
+
 /// A routing session refuses a get that asks for a report of its sends link by link, by name, and
 /// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
 /// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
@@ -5136,6 +5172,52 @@ mod routed_aggregation {
                 "the subscriber on the put's key alone, once"
             );
             assert_eq!(after, [1, 0], "the aggregate goes with its last subscriber");
+        });
+    }
+
+    /// A sample the router hands an aggregate held by more subscribers than the room of one pin
+    /// reaches each of them once: the hand-out pins the aggregate's holders room after room. The
+    /// CONTROL is the aggregate hosted once for all of them. Turned red by a hand-out that puts
+    /// every holder in one room (`hand_routed_sample`), where those past the room hear nothing.
+    #[test]
+    fn a_routed_sample_reaches_every_subscriber_of_an_aggregate_past_one_room() {
+        use wz_session_core::session_tables::PINNED_ROWS;
+
+        const {
+            assert!(
+                PINNED_ROWS < wz_session_core::caps::MAX_SUBSCRIPTIONS,
+                "the subscribers the build holds pass a pin's room"
+            );
+        }
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let engine = sim.open_ip_on(hub_host(), node_config());
+            assert!(engine.set_declaration_aggregation(
+                DeclarationAggregation::new(vec!["demo/**".to_owned()], Vec::new())
+                    .expect("a key expression, in a build that matches inclusion")
+            ));
+            let (hub, hub_at) = handed_hub(&sim, engine);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let _c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            let holders = PINNED_ROWS + 1;
+            let heard_by: Vec<Heard> = (0..holders)
+                .map(|_| hearing_from(&hub, "demo/a", Locality::Any).0)
+                .collect();
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(1),
+                "CONTROL: the aggregate hosted for all of them"
+            );
+            sim.turns_to_rest();
+            put(&b, "demo/a", b"a");
+            sim.turns_until("every subscriber to hear the put", || {
+                heard_by.iter().all(|got| !heard(got).is_empty())
+            });
+            sim.turns_to_rest();
+            for (index, got) in heard_by.iter().enumerate() {
+                assert_eq!(heard(got), vec![b"a".to_vec()], "subscriber {index}, once");
+            }
         });
     }
 

@@ -2730,6 +2730,16 @@
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
 
+# The handshakes of a listener entry counted against its own budget or the session's, its
+# ports held apart while it is full or, under `accept-pending-close`, a link past it closed
+# (`listen-set`, `tests::listen_entries`).
+"wz-capi-coop:tests::listen_entries:::97b1c6db" = "wz-capi-coop|hook|tests::listen_entries::|"
+"wz-capi-coop:tests::listen_entries:::97b1c6db accept-pending-close" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db host-locators" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db listen-set" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db query" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db queryable" = ""
+
 # The whole of `tests::listen_host` in the team's form, as it is built in the zenoh-c preset: the
 # process's pool of owners holds the faces, so a round trip costs each side one wait of the
 # face's owner, an owned face keeps its KeepAlives' due, the stop and the close give every face
@@ -4701,6 +4711,10 @@
 "wz-capi-pico:config_members::tests:::8437c704 config-document" = ""
 "wz-capi-pico:config_members::tests:::8437c704 session-groups" = ""
 
+# The walker's table with `zext/listen-entries` (`listen-set`).
+"wz-capi-pico:config_members::tests:::cb16041a" = "wz-capi-pico|hook|config_members::tests::|"
+"wz-capi-pico:config_members::tests:::cb16041a listen-set" = ""
+
 # The table of a document's members a pico config's keys take (`config_members`).
 "wz-capi-pico:config_members::tests:::f5c1be69" = "wz-capi-pico|hook|config_members::tests::|"
 "wz-capi-pico:config_members::tests:::f5c1be69 config-document" = ""
@@ -4765,6 +4779,11 @@
 "wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff key-wire-forms" = ""
 "wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff session-groups" = ""
 
+# The listen list of a build with `listen-set`: its addresses and binds in order, each with its
+# entry's share, and what the door refuses (`config_policy::tests::listen_entries`).
+"wz-capi-pico:config_policy::tests::listen_entries:::cb16041a" = "wz-capi-pico|hook|config_policy::tests::listen_entries::|"
+"wz-capi-pico:config_policy::tests::listen_entries:::cb16041a listen-set" = ""
+
 # The document door reads `zext/e2e` and answers each refusal by its kind (`config-e2e`), and a
 # build without the capability refuses the member.
 "wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_e2e|"
@@ -4775,6 +4794,11 @@
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows|"
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 session-groups" = ""
+
+# The groups of a listen list beside its unicast addresses, in a build with `listen-set`.
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list:fd37e4fc" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list|"
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list:fd37e4fc listen-set" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list:fd37e4fc session-groups" = ""
 
 # The document door's sets of links (`config-document` with `entity-link-table`).
 "wz-capi-pico:config_policy::tests::the_document_door_reads_link_sets_as_the_lent_sets_are_judged:6693e228" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_link_sets_as_the_lent_sets_are_judged|"
@@ -4841,6 +4865,12 @@
 "wz-capi-pico:device_requires:::ee3ced12 scout" = ""
 "wz-capi-pico:device_requires:::ee3ced12 transport-link-tls" = ""
 "wz-capi-pico:device_requires:::ee3ced12 unstable-api" = ""
+
+# Each address of a listen list asks for what its socket needs (`listen-set`).
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13" = "wz-capi-pico|hook|device_requires::tests::each_address_of_a_listen_list_requires_its_socket|"
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13 device-requires" = ""
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13 listen-set" = ""
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13 udp-listen" = ""
 
 # A kind that writes its own handle, handed its door's node (`switch-doors`).
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03" = "wz-capi-pico|hook|door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node|"
@@ -5169,6 +5199,23 @@
 "wz-capi-pico:files::link_facts_doors:::37120f9b object-pool" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b session-step" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
+
+# A peer on each address of a listen list exchanges with the listener, in the simulated world
+# of `it` (`files::listen_set_peers::`, `listen-set`).
+"wz-capi-pico:files::listen_set_peers:::a2c0f848" = "wz-capi-pico|hook|files::listen_set_peers::|"
+"wz-capi-pico:files::listen_set_peers:::a2c0f848 app-transport" = ""
+"wz-capi-pico:files::listen_set_peers:::a2c0f848 config-drive" = ""
+"wz-capi-pico:files::listen_set_peers:::a2c0f848 listen-set" = ""
+"wz-capi-pico:files::listen_set_peers:::a2c0f848 object-pool" = ""
+"wz-capi-pico:files::listen_set_peers:::a2c0f848 session-step" = ""
+"wz-capi-pico:files::listen_set_peers:::a2c0f848 time-base" = ""
+
+# The same exchange over the host's sockets: a `tcp/` and a `udp/` address of one list, and an
+# entry of two `udp/` addresses (`files::listen_set_sockets::`, `listen-set`).
+"wz-capi-pico:files::listen_set_sockets:::091e8a33" = "wz-capi-pico|hook|files::listen_set_sockets::|"
+"wz-capi-pico:files::listen_set_sockets:::091e8a33 listen-set" = ""
+"wz-capi-pico:files::listen_set_sockets:::091e8a33 object-pool" = ""
+"wz-capi-pico:files::listen_set_sockets:::091e8a33 udp-listen" = ""
 
 # A publisher for its own session alone counted against a peer's subscriber, the listener and
 # its dialler driven by the program on its own time over streams of its transport: the option
@@ -5624,6 +5671,11 @@
 "wz-capi-pico:link_settings:::faf7b601 app-transport" = ""
 "wz-capi-pico:link_settings:::faf7b601 link-tasks" = ""
 "wz-capi-pico:link_settings:::faf7b601 object-pool" = ""
+
+# A link statement for any address of a listen list is admitted (`listen-set`).
+"wz-capi-pico:link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted:38a0a1f7" = "wz-capi-pico|hook|link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted|"
+"wz-capi-pico:link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted:38a0a1f7 link-settings" = ""
+"wz-capi-pico:link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted:38a0a1f7 listen-set" = ""
 "wz-capi-pico:link_table:::24185845" = "wz-capi-pico|hook|link_table::|"
 "wz-capi-pico:link_table:::24185845 entity-link-table" = ""
 "wz-capi-pico:link_table:::24185845 link-set-reads" = ""
@@ -5890,6 +5942,11 @@
 "wz-capi-pico:serde:::7a87c73a" = "wz-capi-pico|hook|serde::|"
 "wz-capi-pico:serde:::7a87c73a serialize-quota" = ""
 
+# The open reads a listen list of several addresses (`listen-set`): the session's
+# `MAX_LISTENS`, the listen key's own values, each address judged on its own.
+"wz-capi-pico:session::listen_set_open_tests:::cb16041a" = "wz-capi-pico|hook|session::listen_set_open_tests::|"
+"wz-capi-pico:session::listen_set_open_tests:::cb16041a listen-set" = ""
+
 # An open over the program's transport reading its own regions on the cooperative engine
 # (`session::preset_open_tests::`, its test behind `app-transport`), in the same build.
 "wz-capi-pico:session::preset_open_tests:::50997a15" = "wz-capi-pico|hook|session::preset_open_tests::|"
@@ -6030,6 +6087,11 @@
 "wz-capi-pico:tls_config::tests::dtls:::3b26d887" = "wz-capi-pico|hook|tls_config::tests::dtls::|"
 "wz-capi-pico:tls_config::tests::dtls:::3b26d887 device-requires" = ""
 "wz-capi-pico:tls_config::tests::dtls:::3b26d887 link-dtls" = ""
+
+# Each address of a listen list makes its TLS listener in its own row (`listen-set`).
+"wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:cfa3830e" = "wz-capi-pico|hook|tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row|"
+"wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:cfa3830e listen-set" = ""
+"wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:cfa3830e tls-mbedtls" = ""
 
 # A `tls/` endpoint's pre-shared key and identity (`link-tls-psk`): read from the locator alone,
 # at their bounds, and every combination no link is made of refused (`tls_config::tests::psk::`).
@@ -6825,6 +6887,12 @@
 "wz-runtime-coop:faces:::83785510 link-times" = ""
 "wz-runtime-coop:faces:::83785510 session-unicast" = ""
 
+# The readings of the ports with one held apart (`listen-set`, `faces::ports::tests`).
+"wz-runtime-coop:faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is:8a48d3d5" = "wz-runtime-coop|hook|faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is|"
+"wz-runtime-coop:faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is:8a48d3d5 alloc" = ""
+"wz-runtime-coop:faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is:8a48d3d5 listen-set" = ""
+"wz-runtime-coop:faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is:8a48d3d5 session-unicast" = ""
+
 # A port the open could not listen on, kept apart and listened on again at its pace
 # (`listen-in-background`): its time, its place and its end with the links (`faces::tests`).
 "wz-runtime-coop:faces::tests:::233372a0" = "wz-runtime-coop|hook|faces::tests::|"
@@ -6885,6 +6953,13 @@
 "wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b ws" = ""
 "wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0" = "wz-runtime-coop|hook|faces::tests::a_link_s_own_timer_bounds_the_read_s_wait|"
 "wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0 quic" = ""
+
+# A port held apart from the others while its listener entry is full (`listen-set`): asked
+# nothing while the other port is asked (`faces::tests`).
+"wz-runtime-coop:faces::tests::a_port_held_apart_is_not_asked_while_the_other_is:8a48d3d5" = "wz-runtime-coop|hook|faces::tests::a_port_held_apart_is_not_asked_while_the_other_is|"
+"wz-runtime-coop:faces::tests::a_port_held_apart_is_not_asked_while_the_other_is:8a48d3d5 alloc" = ""
+"wz-runtime-coop:faces::tests::a_port_held_apart_is_not_asked_while_the_other_is:8a48d3d5 listen-set" = ""
+"wz-runtime-coop:faces::tests::a_port_held_apart_is_not_asked_while_the_other_is:8a48d3d5 session-unicast" = ""
 
 # A listening QUIC port's own timer bounds the read's wait (`listen`, `quic`).
 "wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24" = "wz-runtime-coop|hook|faces::tests::a_port_s_own_timer_bounds_the_read_s_wait|"
@@ -8448,6 +8523,11 @@
 "wz-session-core:link_settings:::9102cf10 link-settings" = ""
 "wz-session-core:link_settings:::9102cf10 link-times" = ""
 "wz-session-core:link_settings:::9102cf10 session-unicast" = ""
+
+# The shares of a listen list's port rows, a listener entry's budget of handshakes or the
+# session's (`listen-set`, `listen_shares`).
+"wz-session-core:listen_shares::tests:::cb16041a" = "wz-session-core|hook|listen_shares::tests::|"
+"wz-session-core:listen_shares::tests:::cb16041a listen-set" = ""
 
 # The set of a program's listeners on one entity of a C ABI (`listener-sets`, which the
 # zenoh-c ABI's engine names): listeners that stand side by side and leave one at a time

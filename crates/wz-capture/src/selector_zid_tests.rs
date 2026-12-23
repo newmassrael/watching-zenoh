@@ -539,3 +539,29 @@ fn the_census_document_of_an_ambiguous_prefix_carries_the_refusal() {
         "every record the throughput plane saw is undecided: {doc}"
     );
 }
+
+/// WHO READS THE ZIDS is the same of a selector as typed and as resolved, a
+/// term under a negation or a disjunction included, and an ambiguous one reads
+/// them still: another node named changes what it is ambiguous between, and a
+/// fold kept under it must begin again to say so.
+#[test]
+fn an_ambiguous_selector_still_reads_the_zids() {
+    let named = [zid(TWIN_A), zid(TWIN_B), zid(LONE_A)];
+    for (selector, ambiguous, reads) in [
+        ("zid == 1234abcd", false, true),
+        ("zids == 1234abcd", false, true),
+        ("session == 1234abcd/fedcba98", false, true),
+        ("not (kind == put or zid == 1234abcd)", false, true),
+        ("zid == cbf383be", true, true),
+        ("kind == put and zid == cbf383be", true, true),
+        ("kind == put", false, false),
+        ("msg == Init or src == 10.0.0.1", false, false),
+        ("zenoh == yes", false, false),
+    ] {
+        let typed = Filter::parse(selector).expect("parses");
+        let resolved = typed.resolved_against(&named);
+        assert_eq!(resolved.is_ambiguous(), ambiguous, "{selector}");
+        assert_eq!(typed.reads_zid(), reads, "{selector}, as typed");
+        assert_eq!(resolved.filter().reads_zid(), reads, "{selector}, resolved");
+    }
+}

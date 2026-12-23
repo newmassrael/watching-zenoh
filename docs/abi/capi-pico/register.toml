@@ -2419,6 +2419,17 @@ ZEXT_TRANSFER_FAILURE_REJECTED; a value the abort's reason does not hold answers
 the message to be judged.
 '''
 
+[[revision]]
+revision = 133
+major = 1
+records = ["listen-set"]
+summary = '''
+A pico session that listens on several local addresses (the listen-set capability): the config
+document's listen/endpoints names up to MAX_ADMIN_LOCATORS unicast locators, each a listener
+entry, and its zext/listen-entries member gives an entry further addresses of its scheme (binds)
+and a handshake budget of its own (accept-pending).
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -4106,3 +4117,8 @@ since = 127
 id = 189
 name = "zenoh-session-rules"
 since = 129
+
+[[capability]]
+id = 190
+name = "listen-set"
+since = 133

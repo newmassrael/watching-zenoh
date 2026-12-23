@@ -25,9 +25,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::session_actions::{FramesRoom, PushRoom};
 use wz_session_core::session_tables::Presence;
 
-use crate::arena::FACE_SLOT_WORDS;
-#[cfg(not(wz_on_use))]
-use crate::arena::MAX_FACE_SETS;
+use crate::arena::{FACE_SLOT_WORDS, MAX_FACE_SETS};
 
 /// The puts this build sends a link as an owned message under a promise, as a kind: the descriptor
 /// of a buffer of shared memory, and a Push its link does not take from the put's parts. A build
@@ -100,15 +98,8 @@ impl HeldShm {
 
 /// The promises of a publish of this engine, what each holds being [`Promised`]: a row for each face
 /// a session holds at most, on the publishing thread's stack.
-#[cfg(not(wz_on_use))]
-pub(in crate::engine) type Promises<H = Promised> = wz_session_core::promises::Promises<
-    wz_session_core::promises::PlacedRows<H, MAX_FACE_SETS, FACE_SLOT_WORDS>,
->;
-/// See the form of a build that reserves its rows: a build whose bound on the faces is no size it
-/// reserves takes the rows it uses from the allocator.
-#[cfg(wz_on_use)]
 pub(in crate::engine) type Promises<H = Promised> =
-    wz_session_core::promises::Promises<wz_session_core::promises::RowsOnUse<H, FACE_SLOT_WORDS>>;
+    wz_session_core::promises::Promises<H, MAX_FACE_SETS, FACE_SLOT_WORDS>;
 
 /// What each face's egress gate answered of a publish's Push, over this engine's faces.
 pub(in crate::engine) type Verdicts = wz_session_core::promises::Verdicts<FACE_SLOT_WORDS>;

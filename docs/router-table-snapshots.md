@@ -21,8 +21,8 @@ each other:
   measured at about eight per cent of the starved router's throughput against the unbounded read, and which
   still lets a writer wait for every read already under way.
 - **Every write stops every face for its length.** A face coming up sends its replay and floods under the
-  write guard (`RouterForwarder::register`), and the tick takes the write guard every `trees_delay`
-  (100 ms by default) whether or not a tree is dirty.
+  write guard (`RouterForwarder::register`), and the tick takes the write guard where a tree is dirty,
+  looked at every `trees_delay` (100 ms by default).
 - **A user callback reached inside a read guard cannot declare.** The router queues hosted deliveries until
   the guard is gone (`local_publish::DeliveryScope`). When this note was written two paths still called a
   handler inside the guard: the multicast ingress, which opened no scope, and the inline fallback of
@@ -980,9 +980,9 @@ lookups by id of the same run: 0.5 to 0.8 ns a face, against 4.5 to 10.
   those routes now stops past one route in eight and the scan finishes the key (bounded at half,
   it was still 1.1 to 5.0 times the scan). The reading of the bound of one in eight, and where
   between one route and every route the break-even lies, are not taken.
-- **The tick.** Under B the tick that finds nothing dirty need not publish; whether to split it into a read
-  that decides and a write that acts is not decided, and turns on what it writes (queries and interests timed
-  out, egress swept: the last is per-face runtime and needs no version).
+- **The tick.** It is a read that decides and a write that acts only where a tree is dirty. What else it does
+  (queries and interests timed out, egress swept) writes no table and runs under the read. A version
+  replaced while a reader held it is therefore freed at the next write or grace period, not by the next tick.
 - **Sends under the writer.** `register` sends its replay while holding the write guard. Under B it holds
   only the writer mutex, so readers are not stopped, but other writers are; moving the sends after the
   publish is possible because a later version cannot lose what the replay was computed from, and is not

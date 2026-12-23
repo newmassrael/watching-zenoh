@@ -490,6 +490,7 @@ impl QueryPeer {
             #[cfg(feature = "carries-local-queryable")]
             own: false,
             next: 0,
+            fence: crate::wire_id::EntityId::MAX,
         }))
     }
 

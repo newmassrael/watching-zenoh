@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a session allocates when it listens on a port again after its open: nothing. The port the
+//! What a session allocates when it listens on a port again after its open: nothing, where its tables
+//! are placed at the open ([`ROWS_LIE_IN_THE_OPENS_MEMORY`]). The port the
 //! open could not bind is tried again behind it, at the pace of its persistence, and the port then
 //! made lies in the memory the open reserved, as every part of a session made after the open does.
 //! The allocations counted are the calling thread's, the thread a cooperative session's steps run
@@ -21,6 +22,11 @@ use super::sim::SimUdpSocket;
 use super::sim::{each_seed, Sim, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid};
 use crate::{CoopConfig, OpenPersistence};
+
+/// Whether a port listened on again after the open takes none of the heap: a build whose tables take
+/// their memory on use (`tables-on-use`) makes the port's record and the row of the face it accepts
+/// as they are first used, and is held to the CONTROLs alone ([`counted_relisten`]).
+const ROWS_LIE_IN_THE_OPENS_MEMORY: bool = cfg!(not(wz_on_use));
 
 /// The port the session listens on, which the test holds through the open.
 const PORT: u16 = 7447;
@@ -116,10 +122,12 @@ fn a_udp_port_listened_on_again_after_the_open_takes_nothing_of_the_heap() {
         let again = listened_on_again(seed, "udp", |at| {
             SimUdpSocket::bind(at).expect("the port is free")
         });
-        assert_eq!(
-            again, 0,
-            "a udp/ port listened on again after the open allocated {again} block(s) of the heap"
-        );
+        if ROWS_LIE_IN_THE_OPENS_MEMORY {
+            assert_eq!(
+                again, 0,
+                "a udp/ port listened on again after the open allocated {again} block(s) of the heap"
+            );
+        }
     });
 }
 
@@ -134,10 +142,12 @@ fn a_tcp_port_listened_on_again_after_the_open_takes_nothing_of_the_heap() {
                 .listen(at)
                 .unwrap_or_else(|_| panic!("the port is free"))
         });
-        assert_eq!(
-            again, 0,
-            "a tcp/ port listened on again after the open allocated {again} block(s) of the heap"
-        );
+        if ROWS_LIE_IN_THE_OPENS_MEMORY {
+            assert_eq!(
+                again, 0,
+                "a tcp/ port listened on again after the open allocated {again} block(s) of the heap"
+            );
+        }
     });
 }
 
@@ -311,11 +321,13 @@ mod app {
     fn a_tcp_port_of_the_programs_transport_listened_on_again_takes_nothing_of_the_heap() {
         each_seed(|seed| {
             let again = listened_on_again_over_the_program(seed, "tcp");
-            assert_eq!(
-                again, 0,
-                "a tcp/ port of the program's transport listened on again allocated {again} \
-                 block(s) of the heap"
-            );
+            if ROWS_LIE_IN_THE_OPENS_MEMORY {
+                assert_eq!(
+                    again, 0,
+                    "a tcp/ port of the program's transport listened on again allocated {again} \
+                     block(s) of the heap"
+                );
+            }
         });
     }
 
@@ -326,11 +338,13 @@ mod app {
     fn a_udp_port_of_the_programs_transport_listened_on_again_takes_nothing_of_the_heap() {
         each_seed(|seed| {
             let again = listened_on_again_over_the_program(seed, "udp");
-            assert_eq!(
-                again, 0,
-                "a udp/ port of the program's transport listened on again allocated {again} \
-                 block(s) of the heap"
-            );
+            if ROWS_LIE_IN_THE_OPENS_MEMORY {
+                assert_eq!(
+                    again, 0,
+                    "a udp/ port of the program's transport listened on again allocated {again} \
+                     block(s) of the heap"
+                );
+            }
         });
     }
 }

@@ -1336,7 +1336,7 @@ impl PlainQueryable {
         let (row, _) = crate::door::declare_by(
             &QUERYABLE_FACTS,
             session.engine(),
-            session.entity_keys(),
+            session.handle.ext.entity_keys(),
             Some(session.mode()),
             keyexpr,
             existing,

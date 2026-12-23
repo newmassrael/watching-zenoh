@@ -111,12 +111,6 @@ impl<'a> PicoSession<'a> {
     pub(crate) fn mode(self) -> WhatAmI {
         session_mode(self.handle)
     }
-
-    /// The session's `entity-key-declaration`, which an entity declared through it declares its
-    /// key by.
-    pub(crate) fn entity_keys(self) -> crate::session_ext::EntityKeys {
-        self.handle.ext.entity_keys()
-    }
 }
 
 /// What the session's declaration is asked of the write filter of a publisher or a querier of a

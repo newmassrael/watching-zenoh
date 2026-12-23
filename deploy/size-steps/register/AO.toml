@@ -10,6 +10,12 @@ owner = "ao-1222"
 # are built on branch ao-a8h-1222 with A7 (rss-C1), queued to land; each is filed as a step of its
 # own once main holds it. "not-started" is the register's word for a replacement not finished.
 #
+# Complete when the upper bound of the interval of VmHWM over the reference product's is at or
+# under 1.0 in all four roles on pc5 (section 8.13: fault-around 65,536 B, 30 runs, CPUs 6 and 7;
+# moved from 4,096 B on 2026-12-23, where one library read 130 KiB apart under one setting). Met
+# at 6a5fb28f9dd, with AO-pools: upper bounds pub 0.9363, sub 0.9708, ping 0.9553, pong 0.9574.
+# Closed by one more reading at the main that holds AO-head. AO-pools took 20 KiB off the engine
+# mapping of every role at both settings; AO-head is estimated at 8.
 # The target (section 8.11), KiB of anonymous memory, the four roles of d9's R4 (pub, sub, ping,
 # pong): the process under the reference product's 148, 168, 148, 168, where it is 276, 296,
 # 296, 316 (+128, +128, +148, +148). AO's cells, the receive thread's stack, the session's block
@@ -41,4 +47,4 @@ owner = "ao-1222"
 # AO-pools: the pools 6 pages to 1 at the open (release); images in its own row.
 # The estimate is of the four images, which compile no link pipeline (section 6).
 estimate = [-400, 200]
-deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "link_cells::OnHeap", "link_storage::HeapBuffers", "Tlsf::write_free tag of the block that ends the area", "arena record-then-entries span and the plan's one cursor (A7, rss C1)", "the prepared puts amid the engine's written fields and their marks after their slots (A8, rss C2)"]
+deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "Tlsf::write_free tag of the block that ends the area", "arena record-then-entries span and the plan's one cursor (A7, rss C1)", "the prepared puts amid the engine's written fields and their marks after their slots (A8, rss C2)"]

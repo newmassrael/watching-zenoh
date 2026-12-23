@@ -437,7 +437,8 @@ impl BesideTurns {
 pub trait DrivenOwner: Send + 'static {
     /// Step the owner's faces once with no wait, then write into `waits`, emptied first, what
     /// its next wait is on, and answer its bound (`0`: turn again at once).
-    /// [`DrivenTurn::Stopped`] once the owner ended: it held no face for its linger.
+    /// [`DrivenTurn::Stopped`] once the owner ended: it held no face and the last session that
+    /// started its read in the owner's pool closed.
     fn turn(&mut self, waits: &mut Vec<DriveHandle>) -> DrivenTurn;
 }
 

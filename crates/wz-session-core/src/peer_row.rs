@@ -597,6 +597,11 @@ pub struct PeerLocked<K: PeerParts> {
     pub ingress: K::Ingress,
     /// What the face's links lost in the lives that ended.
     pub lost: K::Lost,
+    /// The row of the port the face's link was taken on, by which the handshakes of its listener
+    /// entry are counted against a budget the entry states (`listen_shares`); none for a face
+    /// that dials.
+    #[cfg(feature = "listen-set")]
+    pub taken_on: Option<u8>,
 }
 
 #[cfg(feature = "session-unicast")]
@@ -676,6 +681,8 @@ impl<K: PeerParts> PeerLocked<K> {
                 facts: _,
                 ingress: _,
                 lost: _,
+                #[cfg(feature = "listen-set")]
+                    taken_on: _,
             } = row;
         };
         // SAFETY: the caller's contract; each part is written once through a pointer to it.
@@ -689,6 +696,8 @@ impl<K: PeerParts> PeerLocked<K> {
             addr_of_mut!((*at).facts).write(K::Facts::default());
             addr_of_mut!((*at).ingress).write(K::Ingress::default());
             addr_of_mut!((*at).lost).write(K::Lost::default());
+            #[cfg(feature = "listen-set")]
+            addr_of_mut!((*at).taken_on).write(None);
         }
     }
 }
@@ -754,9 +763,9 @@ mod tests {
     }
 
     /// A row's parts beside its face are written as a place is taken: held as the maker says, no
-    /// link, no dial, and the engine's parts as they are of no link. Turned red by a
-    /// `write_parts` that wrote `held` as anything but what it was handed, or left a link or a
-    /// dial in the row.
+    /// link, no dial, no port it was taken on, and the engine's parts as they are of no link.
+    /// Turned red by a `write_parts` that wrote `held` as anything but what it was handed, or
+    /// left a link, a dial or the port of the row's last face in the row.
     #[test]
     fn a_rows_parts_are_written_holding_no_link_and_no_dial() {
         for held in [false, true] {
@@ -765,7 +774,13 @@ mod tests {
             // SAFETY: the row is this test's alone and aligned; only its parts are written and
             // read, each through a pointer to it, and nothing of the row is dropped.
             let (written, idle, dial) = unsafe {
+                // The port a face before this one was taken on, which the place's new face holds
+                // none of.
+                #[cfg(feature = "listen-set")]
+                addr_of_mut!((*at).taken_on).write(Some(3));
                 PeerLocked::write_parts(at, held);
+                #[cfg(feature = "listen-set")]
+                assert_eq!(*addr_of_mut!((*at).taken_on), None, "no port");
                 (
                     *addr_of_mut!((*at).held),
                     matches!(*addr_of_mut!((*at).link), LinkStage::Idle),

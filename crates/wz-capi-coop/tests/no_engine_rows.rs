@@ -82,6 +82,7 @@ fn config() -> CoopConfig {
         idle_wait_ms: 10,
         listen: Counted::default(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
+        listen_shares: Default::default(),
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
         groups: 0,
         clock_moves: None,

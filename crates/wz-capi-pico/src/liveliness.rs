@@ -128,7 +128,7 @@ pub(crate) fn declare_token(
     crate::door::declare_by(
         &TOKEN_FACTS,
         session.engine(),
-        session.entity_keys(),
+        session.handle.ext.entity_keys(),
         Some(session.mode()),
         keyexpr,
         existing,

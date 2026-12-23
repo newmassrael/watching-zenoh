@@ -201,6 +201,7 @@ fn config() -> CoopConfig {
         listen: Counted::default(),
         accept_pending: admitted_handshakes(&SessionLimits::defaults())
             .expect("the build admits its own value"),
+        listen_shares: Default::default(),
         max_faces: admitted_faces(&SessionLimits::defaults())
             .expect("the build admits its own value"),
         groups: 0,

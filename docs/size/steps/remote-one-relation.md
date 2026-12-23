@@ -43,7 +43,7 @@ on the heap: a row it cannot allocate is not checked
 16 bodies, 8,367 B (sessions 5,453, language 1,957, codec 546, transport 325, keyexpr 67, driver
 19); over zenoh-pico by 5,425 B read as whole bodies. The sessions map read one area of them
 (5,374 against 2,044). `dispatch_declare_record` holds more than this job: the key declarations
-(`pubsub.rs` @ `absorb_declare_view`), the finals and the matching re-reads are dispatched by it.
+(`pubsub/alias_absorb.rs` @ `absorb_declare_view`), the finals and the matching re-reads are dispatched by it.
 
 | body | B |
 |---|---:|

@@ -23,6 +23,14 @@ use core::ptr::NonNull;
 
 use wz_session_core::link::{BoxedLinkDriver, LostCause};
 
+#[cfg(any(
+    feature = "unixpipe",
+    feature = "unixsock-stream",
+    feature = "vsock",
+    feature = "quic",
+    all(feature = "dtls", feature = "udp-listen")
+))]
+use crate::erased_socket::ErasedSocket;
 use crate::erased_socket::PlacedSockets;
 pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
@@ -38,7 +46,7 @@ use crate::stream_link::StreamFlow;
     feature = "vsock",
     feature = "quic"
 ))]
-use crate::stream_link::{link_over_in, stream_ends_fit, StreamSocket, STREAM_RX_CAPACITY};
+use crate::stream_link::{stream_ends_fit, StreamFraming, StreamSocket, STREAM_RX_CAPACITY};
 #[cfg(all(feature = "dtls", feature = "udp-listen"))]
 use crate::udp_link::{datagram_ends_fit, DatagramSocket};
 #[cfg(any(
@@ -285,8 +293,9 @@ impl<N: CountKind> WrappedShape<N> {
             .lent
             .buffers(STREAM_RX_CAPACITY, self.tx_slots, self.tx_capacity)?;
         let fits = stream_ends_fit(&stream);
+        let stream = ErasedSocket::stream(stream).ok_or(LinkOpenError::Unsupported)?;
         T::place(place, &self.cells, fits, |place| {
-            let link = link_over_in(place, stream, rx, tx);
+            let link = StreamFlow::erased_in(place, stream, rx, 0, tx, StreamFraming::LengthPrefix);
             if self.owner_waits {
                 link.wait_by_owner();
             }
@@ -318,8 +327,10 @@ impl<N: CountKind> WrappedShape<N> {
             .lent
             .buffers(S::LINK.mtu, self.tx_slots, self.tx_capacity)?;
         let fits = datagram_ends_fit(&socket, Some(peer));
+        let socket =
+            S::kept_by(socket, ErasedSocket::datagram).ok_or(LinkOpenError::Unsupported)?;
         T::place(place, &self.cells, fits, |place| {
-            let link = StreamFlow::with_peer_in(place, socket, Some(peer), rx, tx);
+            let link = StreamFlow::erased_datagram_in(place, socket, Some(peer), rx, tx);
             if self.owner_waits {
                 link.wait_by_owner();
             }

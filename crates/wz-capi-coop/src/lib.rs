@@ -398,6 +398,8 @@ pub mod open_plan;
 pub mod endpoint_tails;
 // What a session's `tls/` and `quic/` links are made of, read where each is made.
 pub mod open_source;
+// What the ports of a session's listen list share their budget of handshakes with.
+pub use wz_session_core::listen_shares::{ListenShare, ListenShares};
 // A session's clock, its word and its links, made together for the one engine they go to.
 #[cfg(feature = "quic")]
 pub mod quic;
@@ -436,9 +438,12 @@ pub mod program_port;
 /// opens this engine with, so the engine it reaches is one type (`either_links::EitherLinks`).
 #[cfg(feature = "app-transport")]
 pub use wz_runtime_coop::either_links;
-/// The place of one of two sockets, nested for more: what a composer states the place of its
-/// links' sockets with (`ComposedLinks::PlacedIn`).
-pub use wz_runtime_coop::erased_socket::OneOf;
+/// The place of one of two sockets, nested for more, and of each socket alone, its leaves: what a
+/// composer states the place of its links' sockets with (`ComposedLinks::PlacedIn`).
+pub use wz_runtime_coop::erased_socket::{OneDatagram, OneOf, OneStream};
+/// The sockets the links of a composer's stacks hold, and the ones of them its place gives no
+/// rank, by which a composer's test states that no link of its build is refused at its open.
+pub mod held_sockets;
 /// What an ABI composes the links of its system's sockets of, by the links its build carries: the
 /// IP stack's links over a datagram socket and a stream dial (`IpLinks`), the datagram socket of
 /// a build that links no `udp/` link (`NoDatagramOf`), the dial of one that links no stream

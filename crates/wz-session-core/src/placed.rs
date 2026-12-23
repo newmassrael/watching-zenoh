@@ -250,6 +250,7 @@ impl<'r, D> ValuePlace<'r, D> {
 /// A value written at its place ([`ValuePlace::write`]), owned by this one until the making it
 /// is part of is whole ([`Self::keep`]): a making refused after it was written drops it where it
 /// lies, so no place is left holding half of what was made.
+#[must_use = "dropped, it drops the value at its place: `keep` it, or hold it until the making is whole"]
 pub struct ValueWritten<'r, D>(&'r mut D);
 
 impl<D> ValueWritten<'_, D> {

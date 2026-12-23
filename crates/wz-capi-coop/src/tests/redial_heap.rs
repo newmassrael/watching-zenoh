@@ -236,7 +236,11 @@ pub(crate) fn longest_taken(f: impl FnOnce()) -> usize {
 /// The bytes of the heap this thread holds once `f` has run that it did not hold before: what the
 /// allocations `f` made on it and did not give back take, less what `f` gave back of blocks taken
 /// before it.
-#[cfg(any(feature = "host-pages", feature = "link-dispatch"))]
+#[cfg(any(
+    feature = "host-pages",
+    feature = "link-dispatch",
+    all(feature = "push", feature = "listen")
+))]
 pub(crate) fn held_after(f: impl FnOnce()) -> i64 {
     HELD_BYTES.with(|held| held.set(0));
     COUNTING.with(|on| on.set(true));

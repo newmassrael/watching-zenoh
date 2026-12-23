@@ -1,0 +1,22 @@
+title = "a Request's read that holds a Request's hand alone, and the rest of a payload made once"
+design = "docs/size/steps/session2-stack.md"
+section = "5"
+status = "branch"
+branch = "s2q1f-1223"
+change = "I2c2d5282bf4593f68dcfed1b4765261c57971f61"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Pays back more of what S2Q-1b to S2Q-2a and S2Q-5 added, of which S2Q-1e left nostd +800 B and pdef
+# +1,648 B of flash against cd00a9bd7de, and 4,480 B of .text in the shared library with every
+# feature on. S2's target is 0 or less in each of the four images and in that library; this step
+# does not reach it, and the design note (section 4, S2Q-1f) names what is left by body. The images
+# keep no Request, so what they lose here is the walk's second copy alone; the library loses the
+# hand of the other kinds in a Request's read, about 1,400 to 2,300 B.
+estimate = [-150, -40]
+deletes = [
+    "the hand of every kind of record in the read of a Request that may be kept (report_lent_record)",
+    "the second copy of what is left of a payload (walk_lending_requests)",
+]
+adds = []
+after = ["S2Q-1e"]

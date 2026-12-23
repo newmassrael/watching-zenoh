@@ -566,6 +566,10 @@ connect-joins-group = ["wz-session-core/carries-connect-joins-group"]
 # over the host's sockets keep each datagram by the address it was sent to whatever is named, so
 # the feature only carries the capability's name.
 group-shared-port = []
+# A pico session that listens on several local addresses (`wz-capi-pico/listen-set`): this engine
+# binds every endpoint of its listen list as zenoh does whatever is named, so the feature only
+# carries the capability's name.
+listen-set = ["peer", "config-document"]
 # One pico session in several groups (`wz-capi-pico/session-groups`): a door of the pico ABI's
 # config over the groups this engine already holds beside its links, so the feature only carries
 # the capability's name.

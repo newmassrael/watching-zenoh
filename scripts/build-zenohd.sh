@@ -288,7 +288,7 @@ if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" -ne 1 ]]; then
     else
         candidates=()
         [[ -f "$STORE_SRC/.oracle-key" ]] && candidates+=("$STORE_SRC")
-        for c in "$HOME"/.cargo/git/checkouts/zenoh-*/*/zenohd/Cargo.toml; do
+        for c in "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/zenoh-*/*/zenohd/Cargo.toml; do
             [[ -f "$c" ]] && candidates+=("$(cd "$(dirname "$c")/.." && pwd)")
         done
         for candidate in ${candidates[@]+"${candidates[@]}"}; do

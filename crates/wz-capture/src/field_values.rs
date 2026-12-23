@@ -303,6 +303,11 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
         self.plane.moving_facts()
     }
 
+    /// The payloads held are records', and the pieces are joined by their list.
+    fn regroups(&self) -> bool {
+        self.plane.regroups()
+    }
+
     fn reads_tree(&self) -> bool {
         self.plane.reads_tree()
     }
