@@ -10721,9 +10721,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Whether the wait found nothing, with nothing owed and nothing due by its end as it was
         // gathered. What came due since is the next read's, whose wait is then a look; what moved
-        // a due meanwhile rang the session's wake, an entry the wait found.
+        // a due meanwhile rang the session's wake, an entry the wait found. A look finds nothing
+        // in that wake alone, which a program that moves the clock rings at each move: the dues
+        // were read by that clock as the look was gathered, and what a ring leaves stands in the
+        // words the next gather reads. Only a wait that took time has them read again.
         #[cfg(any(feature = "listen", feature = "group"))]
-        let idle = quiet && waits && found == 0;
+        let idle = quiet && waits && (found == 0 || !waited && Self::rung_alone(&own.room, found));
         // Nothing to read, to write or to look at: the read ends where it waited, with no row
         // reached and nothing of the session held, as zenoh-pico's read returns at its socket's
         // timeout. The read task reads again.
@@ -11276,6 +11279,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .and_then(|mut core| tables_mut(&mut core.0.app).take_left_gets());
             self.end_gets(left);
         }
+    }
+
+    /// Whether the first `found` of `rows`, what a wait found ready, are the session's wake alone:
+    /// no entry `Self::mark_found` marks.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn rung_alone(rows: &WaitRows, found: usize) -> bool {
+        rows.iter().take(found).all(|entry| {
+            #[cfg(feature = "listen")]
+            if entry.port_row().is_some() {
+                return false;
+            }
+            entry.face_row().is_none() && !entry.owes_turn
+        })
     }
 
     /// Mark what the read's wait found, the first `found` of `own`'s rows, where the reader of each entry reads it, with

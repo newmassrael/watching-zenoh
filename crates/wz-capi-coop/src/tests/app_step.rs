@@ -310,6 +310,17 @@ struct World {
 
 impl World {
     fn new(peers: usize, limits: SessionLimits, policy: SessionPolicy, owner_waits: bool) -> Self {
+        Self::on_clock(peers, limits, policy, owner_waits, || None)
+    }
+
+    /// As [`Self::new`], each session with the word `moves` makes it that its clock moved on.
+    fn on_clock(
+        peers: usize,
+        limits: SessionLimits,
+        policy: SessionPolicy,
+        owner_waits: bool,
+        moves: impl Fn() -> Option<crate::ClockMovesWord>,
+    ) -> Self {
         let sim = Sim::new(SEED);
         let net = Arc::new(Net::default());
         let subject = Driven::open(
@@ -320,6 +331,7 @@ impl World {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
                     max_faces: peers + 1,
+                    clock_moves: moves(),
                     ..config
                 })
                 .under(limits)
@@ -339,6 +351,7 @@ impl World {
                 client_config()
                     .with(|config| CoopConfig {
                         zid: config_zid(0xc1 + peer as u8),
+                        clock_moves: moves(),
                         ..config
                     })
                     .dial([AT]),
@@ -614,14 +627,38 @@ fn a_face_waiting_for_a_chain_buffer_is_not_due_at_once_for_what_its_queue_holds
     }
 }
 
-/// A session whose links are up and quiet turns no row at a step, whatever its links carried last:
-/// after the open, after a put it sent, and after one it was sent. The CONTROLs are the link up
-/// and the sample handed. Turned red by a wait that finds nothing and still has the rows turned
-/// (`Session::face_entries`, `Session::pump_wait`).
+/// A program's time that stands still.
+#[cfg(feature = "time-base")]
+struct Stands;
+
+#[cfg(feature = "time-base")]
+impl wz_node_time::time_base::ProgramTime for Stands {
+    fn now_ns(&self) -> u64 {
+        0
+    }
+}
+
+/// A session whose links are up and quiet turns no row at a step, whatever its links carried last,
+/// though the program says before each that its clock moved on: after the open, after a put it
+/// sent, and after one it was sent. The CONTROLs are the link up and the sample handed. Turned red
+/// by a look that has the rows turned for the session's wake alone
+/// (`Session::pump_wait`).
+#[cfg(feature = "time-base")]
 #[test]
-fn a_step_of_a_quiet_session_turns_no_row_whatever_its_links_carried_last() {
+fn a_step_of_a_quiet_session_turns_no_row_though_its_clock_moved_on() {
     const STEPS: usize = 20;
-    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let time = wz_node_time::time_base::TimeBaseHold::new(
+        Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+        Box::new(Stands),
+    )
+    .expect("a storage of its own");
+    let world = World::on_clock(
+        1,
+        client_config().limits,
+        SessionPolicy::defaults(),
+        true,
+        || Some(time.clone()),
+    );
     let heard = world.subscribed();
     let mut turned = Vec::new();
     let mut quiet = |what: &'static str| {
@@ -629,14 +666,21 @@ fn a_step_of_a_quiet_session_turns_no_row_whatever_its_links_carried_last() {
             ("the subject", &world.subject),
             ("its peer", &world.peers[0]),
         ] {
-            let passes = &session.engine.takes.face_passes;
-            let before = passes.load(Ordering::SeqCst);
+            let takes = &session.engine.takes;
+            let read = || {
+                (
+                    takes.face_passes.load(Ordering::SeqCst),
+                    takes.core.load(Ordering::SeqCst),
+                )
+            };
+            let before = read();
             for _ in 0..STEPS {
+                time.advanced();
                 let _ = session.step();
             }
-            let passes = passes.load(Ordering::SeqCst) - before;
-            if passes != 0 {
-                turned.push((who, what, passes));
+            let after = read();
+            if after != before {
+                turned.push((who, what, after.0 - before.0, after.1 - before.1));
             }
         }
     };
@@ -647,6 +691,6 @@ fn a_step_of_a_quiet_session_turns_no_row_whatever_its_links_carried_last() {
     quiet("after a put of the peer's");
     assert!(
         turned.is_empty(),
-        "rows turned in {STEPS} steps: {turned:#?}"
+        "the passes over the rows and the holds in {STEPS} steps: {turned:?}"
     );
 }
