@@ -746,3 +746,46 @@ the mapping above, and its completion condition stays as section 8.13 states it.
 reference's reported peak is 108 to 152 KiB above the sample at its largest, taken in the last 11 ms
 of its run, after its session's unregister. So the reported ratios compare wz's peak just after the
 open against the reference's peak at its end.
+
+**The text and the mapping read again page by page** (d9, pc5, the twin at main `7d37a7fe347`,
+six processes a role, `/proc/self/pagemap` read twice in the program: before the session closes
+and after it). Two readings above do not hold:
+
+- The text cell is not reproduced. At a run's end the library's text holds 214 to 217 of its 327
+  pages for wz and 207 to 230 of 283 for the reference: wz less the reference -2, +10, -13 and -4
+  pages for pub, ping, sub and pong. No dialling role holds 100 KiB of text more, so the row
+  `AO-text` is withdrawn.
+- The one anonymous mapping splits, once the session is closed, into the thread's stack below and
+  the process pools above, the block unmapped between them, so its parts are measured, not
+  computed. The thread's stack holds 12 to 20 KiB (the reference's 8 to 12): the stack lane's
+  cell, a page or two. The session's block, 3,551,232 B dialling and 3,997,696 listening, holds 84
+  to 156 KiB. The mapping above it is 9,895,936 B and holds 32 KiB. It is the twin's process region
+  whole (the context's head, the pools and the instruments' tail after them,
+  `process_pool::region_bytes`), kept after the close as the region is. The 9,859,072 B it was
+  compared with is that region in the pico form of `region_pages`, which has no event log and no
+  clock registry and other limits, so the 9 pages are the twin's larger region, not a mapping
+  beside it.
+
+**The block's pages by step** (the completion proof of AO's block cell). The pages are d9's live
+reading of the twin (present pages, each 4 KiB). What a step takes is read in the pico form by
+`region_pages` in the release build: measured for `AO-head`, the design's count for the two
+steps not yet built.
+
+| pages of the session's block | pub | ping | sub | pong |
+|------------------------------|----:|-----:|----:|-----:|
+| present at main, the twin, live | 21 | 24 | 35 | 38-39 |
+| `AO-pools`: none of the block (the pools are the mapping above: 8 pages to about 3) | 0 | 0 | 0 | 0 |
+| `AO-head`: the head's pages 0, 2, 3, 4 to 0-1 (measured) | -2 | -2 | -2 | -2 |
+| `AO-block-rows`: the rows the open writes beside the state, 4 pages to 2 | -2 | -2 | -2 | -2 |
+| `AO-link-page`: a link's receive buffer and transmit slot, 2 pages to 1 | -1 | -1 | -1 | -1 |
+| after the four steps | 16 | 19 | 30 | 33-34 |
+| the block's target (section 8.11) | 5 | 6 | 6 | 7 |
+| pages of the run no step above touches | 11 | 13 | 24 | 26-27 |
+
+The four steps take 5 pages of every role's block, about 20 KiB, and the pools' 5 more. The rest
+are the pages the run writes after the open: the application rows a role declares (a page of each
+table), the pending gets of a querying role, the twin's rows the pico form has not (its block is
+697,696 B and 735,744 B larger), and for a listener the face places a face reads, which pagemap
+counts present where they are the kernel's zero page and `Rss` does not. Which page holds which
+row is read from d9's present pages of the block by its offset, against the twin's row layout (Q1
+of section 8.5). Each step the attribution names is filed as a row of its own.
