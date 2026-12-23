@@ -300,7 +300,19 @@ session that is a node from its open gains by each, and no step makes a session 
 first client, as memory is taken at the open alone.
 
 1. Faces: the face row in place of `RouterFaceState` and `FaceRuntime`; the four holders
-   outside a guard answered as section 5 says.
+   outside a guard answered as section 5 says. In parts, each read by
+   `what_the_tables_keep_of_the_heap_by_what_they_hold`:
+
+   | A client face after the first of its region | Blocks | Bytes |
+   |---|---:|---:|
+   | before | 8 | 624 |
+   | a. what outlives the face (its gate's wake, its chains, its room) in one block | 6 | 568 |
+   | b. its facts in the table's own entry, its tier a bit in a word for 64 ids | 4 | 512 |
+
+   The four left are the table's entry, `FaceRuntime`, its marks and `AliasRoutes`. A kept route
+   holds the runtime by `Arc`, and a face's alias routes hold other faces' runtimes, so neither can
+   move into the row before step 3 has routes name faces by place: moved now, two faces whose
+   aliases route to each other would keep each other.
 2. Declarations: the pools pass to the router, the index, the router's key arena; the old stores go.
 3. Routes, pending queries and the destinations' queues in rows, their sum settled first.
 4. Together: the reservation in the plan with the resident-page test, and the rule with its one
