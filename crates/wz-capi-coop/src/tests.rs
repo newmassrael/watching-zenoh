@@ -7772,6 +7772,9 @@ mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod listener_heap;
+// What a listening peer allocates as it becomes a node after its open.
+#[cfg(all(feature = "router", feature = "host-pages"))]
+mod node_heap;
 // What a put sent under promises of its faces' room allocates.
 #[cfg(wz_promises)]
 mod promised_put_heap;
