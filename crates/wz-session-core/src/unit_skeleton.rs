@@ -207,28 +207,43 @@ pub(crate) fn remainder(unread: Range<usize>, bodies: &mut Vec<Range<usize>>) {
 /// stay.
 #[cfg(feature = "dissect")]
 fn tree_bodies(field: &crate::dissect::Field, bodies: &mut Vec<Range<usize>>) {
-    use crate::dissect::FieldValue;
-    match &field.value {
-        FieldValue::Nested(children) => {
-            for child in children {
-                tree_bodies(child, bodies);
-            }
+    if let crate::dissect::FieldValue::Nested(children) = &field.value {
+        for child in children {
+            tree_bodies(child, bodies);
         }
-        FieldValue::Bytes(_) => match &*field.name {
-            "payload" | "bytes" | "body" => {
-                bodies.push(field.span.start..field.span.end);
-            }
-            // An extension's value: a short one is a fact of the message (who
-            // sent it, its instant), which readers of rows read.
-            "value" if field.span.end.saturating_sub(field.span.start) > REMAINDER_HEAD => {
-                bodies.push(field.span.start..field.span.end);
-            }
-            crate::dissect_schema::BATCH_REMAINDER => {
-                remainder(field.span.start..field.span.end, bodies);
-            }
-            _ => {}
-        },
-        _ => {}
+    } else if let Some(body) = content_of(field) {
+        bodies.push(body);
+    }
+}
+
+/// The part of a leaf that is content, and so cut out when the row's bodies are
+/// let go; `None` for a field that is a fact of the message.
+#[cfg(feature = "dissect")]
+fn content_of(field: &crate::dissect::Field) -> Option<Range<usize>> {
+    let crate::dissect::FieldValue::Bytes(_) = &field.value else {
+        return None;
+    };
+    let whole = field.span.start..field.span.end;
+    match &*field.name {
+        "payload" | "bytes" | "body" => Some(whole),
+        // An extension's value: a short one is a fact of the message (who sent
+        // it, its instant), which readers of rows read.
+        "value" if whole.len() > REMAINDER_HEAD => Some(whole),
+        crate::dissect_schema::BATCH_REMAINDER => {
+            let from = whole.start.saturating_add(REMAINDER_HEAD);
+            (from < whole.end).then_some(from..whole.end)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(feature = "dissect")]
+impl crate::dissect::Field {
+    /// Whether this leaf is one of the bodies let go with a row's content: in
+    /// the tree of a message whose [`Body`](crate::passive::Body) is
+    /// `LetGo`, its bytes are a stand-in and not what was sent.
+    pub fn goes_with_the_body(&self) -> bool {
+        content_of(self).is_some_and(|body| body.len() >= LEAST_BODY)
     }
 }
 
@@ -298,6 +313,67 @@ mod tests {
                 assert_eq!(*read, if body { filler } else { *sent }, "byte {at}");
             }
         }
+    }
+
+    /// The one rule says which leaves are cut and which leaves a reader is told
+    /// were: the bytes of a leaf it does not name are the wire's.
+    #[cfg(all(feature = "dissect", feature = "codec-push"))]
+    #[test]
+    fn the_leaves_said_to_be_let_go_are_the_ones_the_stand_in_reaches() {
+        use crate::dissect::{Field, FieldValue, Span};
+        fn leaves<'f>(field: &'f Field, out: &mut Vec<&'f Field>) {
+            match &field.value {
+                FieldValue::Nested(children) => {
+                    for child in children {
+                        leaves(child, out);
+                    }
+                }
+                _ => out.push(field),
+            }
+        }
+        let leaf = |name: &'static str, start: usize, len: usize| Field {
+            name: name.into(),
+            span: Span {
+                start,
+                end: start + len,
+            },
+            value: FieldValue::Bytes(alloc::vec![7u8; len]),
+        };
+        let mut at = 0usize;
+        let mut children = Vec::new();
+        for (name, len) in [
+            ("payload", LEAST_BODY),
+            ("payload", LEAST_BODY - 1),
+            ("value", REMAINDER_HEAD),
+            ("value", REMAINDER_HEAD + 1),
+            ("schema", 200),
+            (crate::dissect_schema::BATCH_REMAINDER, REMAINDER_HEAD + 1),
+            (
+                crate::dissect_schema::BATCH_REMAINDER,
+                REMAINDER_HEAD + LEAST_BODY,
+            ),
+        ] {
+            children.push(leaf(name, at, len));
+            at += len;
+        }
+        let tree = Field {
+            name: "Push".into(),
+            span: Span { start: 0, end: at },
+            value: FieldValue::Nested(children),
+        };
+        let whole = alloc::vec![7u8; at];
+        let mut bodies = Vec::new();
+        tree_bodies(&tree, &mut bodies);
+        let filled = Skeleton::cut(&whole, bodies, None).filled(0);
+        let mut found = Vec::new();
+        leaves(&tree, &mut found);
+        let told: Vec<bool> = found.iter().map(|leaf| leaf.goes_with_the_body()).collect();
+        let reached: Vec<bool> = found
+            .iter()
+            .map(|leaf| filled[leaf.span.start..leaf.span.end].contains(&0))
+            .collect();
+        assert_eq!(told, reached);
+        assert_eq!(told, [true, false, false, true, false, false, true]);
     }
 
     #[test]

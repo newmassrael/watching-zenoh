@@ -326,7 +326,7 @@ mod tests {
              \"segments\":0,\"segment_bytes\":0,\"records\":0,\"stream_bytes\":0,\
              \"plaintext_bytes\":0},\
              \"dropped_by_limits\":{\"frames\":0,\"stream_bytes\":0,\"skipped\":0,\"flows\":0,\
-             \"scouting\":0,\"scout_askers\":0,\"caps\":{\"frames_per_flow\":null,\
+             \"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\"caps\":{\"frames_per_flow\":null,\
              \"frames_total\":null,\"stream_bytes_per_direction\":null,\
              \"stream_bytes_total\":null,\"chain_bytes\":65536,\"skipped_packets\":null,\
              \"max_flows_per_table\":null,\"max_scout_askers\":null}}}"

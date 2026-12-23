@@ -2011,6 +2011,13 @@ impl Body {
 }
 
 impl PassiveFrame {
+    /// Whether a payload of `len` bytes this row carries was let go: its bytes
+    /// are then a stand-in and not what was sent. A payload too short to be
+    /// worth letting go stays, whatever became of the rest of the row.
+    pub fn payload_let_go(&self, len: usize) -> bool {
+        self.body.is_let_go() && len >= crate::unit_skeleton::LEAST_BODY
+    }
+
     /// Heap bytes the frame holds of what its message carried: the payload it
     /// was read from, the records read out of it (as long together as the bytes
     /// they were read from), and the copies it carries of either.

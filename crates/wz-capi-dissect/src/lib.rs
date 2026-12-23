@@ -9295,7 +9295,7 @@ mod tests {
     /// third class an over-inclusive name sweep claims, and splitting it is
     /// how this workspace keeps such a literal out of the population.
     const NO_CAPS_NO_BITE: &str = "\"dropped_by_limits\":{\"frames\":0,\
-         \"stream_bytes\":0,\"skipped\":0,\"flows\":0,\"scouting\":0,\"scout_askers\":0,\
+         \"stream_bytes\":0,\"skipped\":0,\"flows\":0,\"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\
          \"caps\":{\"frames_per_flow\":null,\"frames_total\":null,\
          \"stream_bytes_per_direction\":null,\"stream_bytes_total\":null,\
          \"chain_bytes\":65536,\
@@ -9309,7 +9309,7 @@ mod tests {
     /// `flows: 1` reads as `1 of 1024` and a reader can see which ceiling was
     /// nearest without one having to bite.
     const LIVE_TAP_ONE_FLOW_BIT: &str = "\"dropped_by_limits\":{\"frames\":0,\
-         \"stream_bytes\":0,\"skipped\":0,\"flows\":1,\"scouting\":0,\"scout_askers\":0,\
+         \"stream_bytes\":0,\"skipped\":0,\"flows\":1,\"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\
          \"caps\":{\"frames_per_flow\":10000,\"frames_total\":100000,\
          \"stream_bytes_per_direction\":4194304,\"stream_bytes_total\":83886080,\
          \"chain_bytes\":65536,\

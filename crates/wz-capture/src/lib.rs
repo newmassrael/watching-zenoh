@@ -5578,6 +5578,11 @@ fn unit_message_bytes(messages: messages::Messages<'_>, index: usize) -> Option<
     })
 }
 
+/// The reason a content was let go of has in every document: the `state` of a
+/// field-values record, the `declined_by` of a field document's row and the
+/// `undecided_by` of a selection's.
+pub(crate) const RETIRED: &str = "retired";
+
 /// Why a message whose content its list let go of has no bytes to hand back.
 const LET_GO: &str = "this message's content was let go of to stay inside the byte ceiling";
 
