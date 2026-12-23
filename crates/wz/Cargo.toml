@@ -152,7 +152,7 @@ wz-runtime-core = { path = "../wz-runtime-core", optional = true, default-featur
 wz-runtime-coop = { path = "../wz-runtime-coop", optional = true, default-features = false, features = ["keeps-rest"] }
 # R311y28 — wz-runtime-freertos enters the facade as an optional dep,
 # pulled in by the `platform-freertos` feature (the FreeRTOS cooperative
-# single-task profile seams: FreertosClock over xTaskGetTickCount +
+# single-task profile seams: FreertosClock over the kernel's ticks +
 # FreertosAllocator over heap_4 + FreertosRuntime = CoopRuntime<FreertosClock>).
 # Unlike wz-runtime-coop the runtime axis is orthogonal: this crate brings
 # only the FreeRTOS-specific seams, the deploy composes it with `runtime-coop`.

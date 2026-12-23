@@ -249,13 +249,6 @@ where
         }
     }
 
-    fn answered_between_steps(&self) -> bool {
-        match self {
-            Self::Links(dial) => dial.answered_between_steps(),
-            Self::Quic(dial) => dial.answered_between_steps(),
-        }
-    }
-
     fn answer_wait(&self) -> Option<WaitOn> {
         match self {
             Self::Links(dial) => dial.answer_wait(),

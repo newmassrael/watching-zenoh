@@ -44,6 +44,7 @@ pub mod caller_span;
 #[cfg(all(any(unix, windows), any(feature = "std", feature = "os-sys")))]
 pub mod file;
 pub mod os;
+pub mod secret_bytes;
 pub mod sync;
 pub mod tls_material;
 

@@ -1,6 +1,7 @@
 # The receiving session: the wake-up and the declaration tables
 
-Status: map, 2026-12-23. No step of it is made.
+Status: map, 2026-12-23. Three steps are made, on a branch: one-read 4a (2.2),
+rxs-W3 (2.4) and IDLE-1 (2.5).
 
 The cell is what a session pays to take in what its peer sent: a Push, and a declaration or an
 undeclaration of the peer's. It is split on two axes. The first is what every wake-up costs before
@@ -126,7 +127,13 @@ against 3,689 now. Section 5 of that note lists the bodies that go. Steps 1 and 
 wait that says what it found is `AppWaits::wait_ready` with `to_front` as they stand), and step 3
 was taken back. Two steps are left:
 
-- **one-read step 4**: the receive answers its unit; `OnUnit` and its closure go.
+- **one-read step 4**: the receive answers its unit; `OnUnit` and its closure go. Its first part,
+  4a (row `one-read-4a`), is made: a take reads on from every unit its link holds whole, whatever
+  the unit called, and `EventSink::runs_on`, `DirectSink::loud` and `AfterRecord` go. A
+  callback's time inside a take is paid as zenoh-pico pays it: its read handles what one receive
+  left with no reading of the clock between (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+  `zbuf = _z_zbuf_view(&ztu->_common._zbuf, to_read);`), and the run that holds the take is
+  bounded (`RUN_UNITS`).
 - **one-read step 5**: the turn in one loop. `seat_wait`, `row_turn`, `rows_due_us`,
   `step_due`, `step_owed`, `walk` and `walk_read` become the pump's one loop, which reads
   each row's word once.
@@ -149,6 +156,241 @@ gathers the entries once a pass, which is where this shrinks. It is not counted 
 
 `walk_lent` (391) is the hand-out of the message. `docs/design/rx-per-message.md` found it
 level with zenoh-pico's hand-out (925 against 918) and it is not this axis.
+
+### 2.3 Over sockets: the wait a full read leaves
+
+The simulator's figures have no socket wait. Over sockets, `docs/size/steps/rx-path.md` section
+4.2 (row `RX-2`) keeps a stream's `more` from a read that filled its room until the link is read
+again, so the turn reads the next frames before it waits, and one `poll` a pass goes. It is judged
+on the waits and the kernel cycles a message, not on this cell's instructions, and it is a step of
+this axis.
+
+### 2.4 The fixed share, covered body by body
+
+**A step, not a message.** A put of receive/8 is two steps of the receiving session, one that
+finds the batch and one that finds nothing, so each body of 2.2 runs twice in it: `seat_wait` is
+363 a step, `zext_session_step` 100. The fixed cost of section 1, 5,080 against the reference's
+3,120, is over both. zenoh-pico's is not solved, as it has no figure over a batch. Of the 1,960
+between them 1,521 is the measured difference of receive/8, and 435 is the message cost wz does
+not pay (111 against 546), as good as the two harnesses joined.
+
+**The cells these steps have to win.** Measured; the last column is what is to go.
+
+| cell | wz | reference | to go |
+|---|---:|---:|---:|
+| undecl/pub, once the declaration lane's first step is in | 5,588 | 3,541 | 2,047 |
+| warm open, second session | 34,712 | 32,533 | 2,179 |
+| recover, second session | 1,319,589 | 828,118 | 491,471 |
+| receive/8, instructions | 5,186 | 3,669 | 1,517 |
+| receive/8, L1 misses | 242.3 | 227.7 | 14.6 |
+
+The first estimates of one-read 4 and 5 and the link's steps take 1,535 of undecl/pub, which is 512
+short. An estimate is not a margin, so each step is given a target that leaves a fifth over what is
+to go. A put of receive/8, estimated and aimed at, not measured:
+
+| body | now | step | first estimate | target |
+|---|---:|---|---:|---:|
+| `seat_wait`, `row_turn`, `rows_due_us`, `pump`, `step_reported`, `zext_session_step` | 1,962 | one-read 5 | 700 | 450 |
+| `walk_read` | 119 | one-read 5 | 60 | 30 |
+| `OnUnit` take_input | 195 | one-read 4 | 60 | 0 |
+| the link read's layer | 1,247 | rxs-L1 | 1,070 | 1,070 |
+| `wait_ready`, `to_front` | 300 | rxs-L2 | 180 | 150 |
+| taken, of 3,823 | | | 1,753 | 2,123 |
+
+At the targets undecl/pub is about 3,465, 76 under the reference, if a declaration's wake-up falls
+by as much more as a put's. A step that comes out over its target says what of the rest it leaves to which row. In the
+warm open the six bodies and `wait_ready` are 9,637, so a cut of 23 % closes it; the target is 77 %.
+
+**A step that finds nothing.** The reference's usual one is 873 in the open's settle and 364 in the
+recover. wz's was 1,460 where the pass turned the rows, 1,168 where it ended at the wait, and 3,170
+while a lost link waited to be dialled again.
+
+**What rxs-W3 measured**, at `d93ec7c8d69` against main at `6a5fb28f9dd`, second session:
+
+| what | main | rxs-W3 | reference |
+|---|---:|---:|---:|
+| a step in the open's settle | 1,459 | 1,224 | 873 |
+| a step before the time to dial again | 3,169 | 1,050 | 364 |
+| a step after a message | 1,168 | 1,190 | 977 |
+| the recover | about 3,485,000 | 1,319,589 | 828,118 |
+| receive/8, instructions | 5,186 | 5,302 | 3,669 |
+| receive/8, L1 misses | 242.25 | 270.25 | 227.7 |
+| receive of 1,024 B, L1 misses | 260 | 285 | 246 |
+
+The recover's steps stay in number, 1,122, as the program makes one each millisecond, so it still
+loses; it breaks even at about 623 a step. **Receiving got worse**, by 116 instructions and by 28 and
+25 misses, in `pump` and `row_turn`, which grew. The lines are instructions, not
+data: of a put's first-level misses 3,978 are of instructions and 312 of data, and over a socket no
+data line is missed before or after. They are owed, and one-read is judged on giving them back, from
+main's 5,186 and 242.25 and not from the figures here. Its register row names the steps that do.
+
+- **Before the time to dial again.** The end of a lost link stood until the next link was placed,
+  and each pass that found it standing looked at the face's life. A row with no link was also owed
+  a turn in which nothing could be done. In 50 steps before that time the engine made 50 passes over
+  the rows, 50 looks, 50 turns of the session and 150 holds of its lock; with rxs-W3 it makes none
+  (`a_step_before_the_time_to_dial_again_turns_no_row_and_holds_nothing`). A row's next look is its
+  life's time, which its due holds alone.
+- **Links up.** A program that moves the clock rings the session's wake at each move. The step's
+  look found that wake ready and had the rows turned for it. With rxs-W3 a look of no time that
+  finds the wake alone ends there: the dues were read by the moved clock as the look was gathered.
+
+| what | step | from | to | how it is known |
+|---|---|---:|---:|---|
+| a look or a turn with nothing due | rxs-W3 | 3,169 and 1,459 | 1,050 and 1,224 | measured |
+| four passes over the wait's entries | rxs-L2 | 1,224 | ~1,110 | estimated |
+| the seat, the pump, the door and the report in one loop | one-read 5 | ~1,110 | 500 | target |
+
+**Tried and left out.** A dial's answer waited on by name cost +1 a settle step and +12 a dialling
+one; the due handed from the wait to the report cost +30 and +25 and saved 48 in the steps that end
+at the wait. Neither deletes an old body. The bookkeeping's own due rested on the settle's steps
+serving the session, and those take no lock.
+
+**Step rxs-L2.** A wait of the program's transport passes over its entries four times where one
+pass answers: `AppWaits::bound` asks whether any is another stack's, `Found::pending` whether
+any waits for room, `to_front` which are ready, and `AppWaits::wait_ready` again which are
+another stack's. The seat puts the entries, so it can say both facts as it puts them. An entry of
+another stack's is still answered ready, and still bounds the wait at a look.
+
+**Order.** rxs-W3, then one-read 4 and one-read 5, which needs 4. rxs-L1 and rxs-L2 are in the
+transport lane's files and wait for none. Over sockets there is no ring and no `AppWaits`, so
+those two take nothing there. The same bodies turn a declaration: decl/pub's `seat_wait` and
+`row_turn` cost what receive/8's do.
+
+### 2.5 A step that finds nothing asks the links and reads the dues once (IDLE-1)
+
+A program that steps its session calls the step each millisecond. The step that finds nothing cost
+1,050 to 1,224 with rxs-W3, for a wait gathered, an entry found or not, and the rows' dues walked
+again for the report. The step needs two answers, and each has its owner already:
+
+- **is there something to read**: the links' stack, asked of each link, port and opening the session
+  waits on (`LinkWaits::holds`);
+- **when is the earliest due**: the rows' due words and the session's (`SessionDue`), read where they
+  stand, in the one walk of the rows that asks the links.
+
+With no link holding anything, nothing owed and the earliest due later than now, the step ends: no
+wait is gathered, no row turned, no lock taken, and the walk hands its due to the report
+(`StepRead::left_us`). No copy is kept of either answer.
+
+**The stack answers in three ways** (`LinkHolds`): nothing, something, or that it keeps no word of
+the entry. A link of the program's transport has its mark, one bit of the transport's ready word. A
+socket of the system has none, and only a wait finds out. The third answer is not the second: a
+socket read as holding input had every step turn every row and make every receive call. So an entry
+its stack keeps no word of has the step gather its wait as before; and as the answer stands as long
+as the entry does, the reader keeps it (`ReaderOwn::untold`) and asks no more until the links move.
+
+**What a step does with the answer.**
+
+| found | the step |
+|---|---|
+| nothing held, owed or due | ends there |
+| a link holds something, a due came, or a row is owed a turn | turns the rows, the marked ones read, with no wait gathered |
+| an entry with no word, a row lent to another read, a port with a connection, a dial's answer, a link waiting for a buffer or for room | gathers its wait and looks, as before |
+
+**No input is lost between two steps that find nothing.** A link's mark is raised and lowered only
+under its transport's lock: raised in the hold that wrote the input, lowered in the hold whose read
+left the link with nothing. A look that came too early is answered by the next. No waker is kept for
+it. A read that sleeps does not rest on the mark: it keeps its waker under the same lock.
+
+**A due widened to one word was left out.** The first design kept the earliest due of the session,
+its rows and its links in one word, lowered by every write of a due. It puts a load and a compare in
+each such write, a mark and a fence for a build of threads, and it is a second copy of what the rows
+hold. The walk reads the originals. On the program's transport it costs about 300 instructions a face at each
+step, which a session of many faces pays: one-read is judged on that slope.
+
+**The clock.** A due is compared as an absolute time, so a clock that goes back leaves every due
+unserved until it catches up, with or without this step. `ClockSource` promises that it does not.
+
+**What goes, and when.** IDLE-1 takes the wait out of a step whose links tell, and the second walk of
+the dues out of every step whose look found nothing. The bodies a session over sockets still takes
+stay until one-read 5 writes the turn in one loop: `Session::rung_alone`, `Session::rows_due_us`,
+`ReaderOwn::kept_ms`, and `Session::step_asks` as a body apart from `Session::seat_wait`.
+
+**Measured on the program's transport**, session 2, the first form of the step against rxs-W3:
+
+| case | from | to | zenoh-pico |
+|---|---:|---:|---:|
+| recover | 1,322,024 | 805,507 | 828,118 |
+| settle | 135,119 | 81,410 | 97,711 |
+| warm | 34,731 | 30,317 | 31,651 |
+| receive/8 | 5,300 | 4,331 | 3,669 |
+
+The step wins the first three and not receive/8, whose rest is one-read 4 and 5 and rxs-L1.
+
+**Over sockets** the first form took a second answer for a third, and its idle step got worse. The
+form above, at `12b9af43127`, ends it. Instructions, listener with 1 and 8 faces:
+
+| case | main | rxs-W3 | first form | this form |
+|---|---:|---:|---:|---:|
+| idle step, a session that dialled | 1,102 | 1,124 | 2,020 | 1,022 |
+| idle step, a listener, 1 face | 1,303 | 1,326 | 1,385 | 1,179 |
+| idle step, a listener, 8 faces | 3,333 | 3,503 | 3,506 | 2,922 |
+| receive of 8 B, 1 face | 3,365 | 3,446 | 3,531 | 3,466 |
+| receive of 8 B, 8 faces | 6,616 | 6,844 | 6,873 | 6,808 |
+
+One-read is not done while any of the five stands above main's: the two receives do, by 101 and 192.
+
+**What it owes besides.** At `12b9af43127` against main, the C library's code is 4,288 bytes more, and
+a receive on the program's transport misses 25 first-level lines more at 8 B and 28 at 1,024 B (twenty
+orders of the link). The cause of the misses is open: they came with `554a5c0a4ab`, which added 32
+instructions and about 20 lines.
+
+**Tried and left out: one body of the wait.** The whole wait lies twice in the library, in
+`Session::pump` and in `Session::lead_read`. One body for both took 9 instructions of a receive on the
+program's transport and none of the misses, so the second body is not their cause. Measured from
+`12b9af43127` to that form, which is kept as commit `0b7d7f07230` on `wait-apart-1224`:
+
+| what | change |
+|---|---:|
+| code, bytes | -512 |
+| read-only data, bytes | -32 |
+| stack of two sessions, bytes | +16 |
+| put, instructions | -4 |
+| receive of 8 B, the program's transport | -9 |
+| query | -34 |
+| declaration | +24 |
+| idle step over sockets, dialler; listener of 1 and 8 faces | +9; +8, -6 |
+| receive of 8 B over sockets, 1 and 8 faces | +14, +7 |
+
+No cell turns by it, and a receive over sockets is already over main's, so it does not land alone. It
+lands with the change that mends the receive, if that change takes away what the call costs.
+
+### 2.6 What a step still reads twice
+
+A receive of 8 B is two steps, one that finds the batch and one that finds nothing, and each calls
+`step_asks` once, 284 instructions. The step that finds the batch reads these again:
+
+| fact | read by |
+|---|---|
+| the row's due word | `step_asks`, `row_turn` (`step_due`), `rows_due_us` for the report |
+| what the row owes unasked | `step_asks` (`look_unwaited`), `row_turn`'s look |
+| what the row's link waits for | `step_asks` (`row_wait`), `row_turn`'s look |
+| whether the link holds input | `step_asks` (`LinkWaits::holds`), the link's read under the table's lock |
+| the rows of the table | `step_asks`, `walk_rows`, `rows_due_us`, a walk each |
+
+**The walk that asks turns the row.** A step bounded at nothing walks the rows once. A row that owes
+nothing, with its due to come and its link empty, gives the walk its due. A row that owes a turn is
+turned where it is found, with the facts just read, and gives the walk the due its turn left. The
+walk's end has the session's own entry served and the report's due in hand. What goes: the marks a
+walk leaves for a second (`ReadyRows`) and `walk_rows` on this path, `rows_due_us`, and
+`row_turn`'s own reading of due and facts. No answer is kept past the step.
+
+Of undecl/pub, second session, measured now and estimated after:
+
+| body | now | after |
+|---|---:|---:|
+| `step_asks` | 568 | 330 |
+| `row_turn` | 326 | 230 |
+| `pump` | 253 | 130 |
+| `step_reported` | 183 | 130 |
+| `zext_session_step` | 200 | 170 |
+| `rows_due_us` | 78 | 0 |
+| `walk_read` | 119 | 100 |
+| sum | 1,727 | 1,090 |
+
+These estimates stand in place of one-read 5's in 2.2 and 2.4, which were made before IDLE-1.
+
+A receive over sockets is not this path. Its stack has no word of the input, so its step gathers a
+wait, and the 101 and 192 it owes lie in that wait and in the read after it.
 
 ## 3. Axis 1: the read of the link
 
@@ -194,7 +436,8 @@ today.
   path).
 - The files are the transport lane's (`app_link.rs`, `app_link_table.rs`), as one-read step 1's
   are (`one-read.md` section 8, question 1).
-- Estimate: receive/8 link read 1,247 to ~700. Not measured.
+- Estimate: 160 to 180 off receive/8's link read of 1,247: `take_into` 79, `RxRing::push` 37 and one
+  copy of the bytes. The holds of the table and the framing stay. Not measured.
 
 ## 4. Axis 2: the declaration tables
 
@@ -285,6 +528,12 @@ Estimate: decl/sub, decl/qbl and undecl/sub tables -1,200 to -1,500 each. That i
 `publish_verdicts_at`'s 1,713 to a write of the words met, and `relate`'s calls from the
 judgement. Not measured.
 
+**Step rxs-T3, withdrawn.** It was to relate two keys with no wildcard by their length and bytes, read
+off a bit kept with each key. The general relate already ends at the first byte in which two such
+keys differ. The bit of a received key is known only once that key is read to its end, so where the
+keys part early, as in the measured cases, the step may cost more than it takes. It was
+`decl-receive.md`'s DRX-3 as well, which holds the reading.
+
 **Step rxs-T2, to read first.** `from_utf8` costs 243.5 a declaration. The key is checked as text
 on receipt, which zenoh-pico does not do. Its call site is not in the measured lines, so the step
 is to find it before anything is claimed. The owner's ruling of 2026-12-19 checks a key's form
@@ -307,15 +556,57 @@ where it is made, and a received key is made by the peer.
 
 | step | axis | row | lands | judged on |
 |---|---|---|---|---|
+| one-read 4a | turn | `one-read-4a` | yes | bytes; `runs_on`, `loud`, `AfterRecord` gone |
 | one-read 4 | turn | `one-read` | yes | receive/8 dispatch |
 | one-read 5 | turn | `one-read` | yes | dispatch in every case; the bodies of `one-read.md` section 5 gone |
 | rxs-L1 | link | `rxs-L1` | yes | link read, receive/8 and decl/sub |
+| rxs-W3 | turn | `rxs-W3` | yes | a step that finds nothing, 1,459 and 3,169 to 1,224 and 1,050 |
+| rxs-L2 | link | `rxs-L2` | yes | the wait of the program's transport |
+| IDLE-1 | turn | `IDLE-1`, after rxs-W3 | yes | a step that finds nothing; no wait in the step that reads |
 | rxs-T1 | tables | `rxs-T1`, after `LG-2` | yes | tables, decl/sub, decl/qbl, undecl/sub |
+| rxs-T3 | tables | `rxs-T3` | withdrawn (4.3) | |
 | rxs-T2 | tables | none until read | | `from_utf8` a declaration |
+| RX-2 | turn, over sockets | `RX-2` | yes | waits and kernel cycles a message |
 
 Each step lands as it is ready, its deltas written in its row, with the tests of its area green.
 The cell is judged when they are done: the totals of section 1 against zenoh-pico's, no second
 path, no RAM grown.
+
+### 6.1 What the steps leave, decl/sub
+
+The reference is beaten at -3,880 (12,118.5 against 8,238). The steps above, with two not yet rows,
+come to about -3,300 to -4,000 (estimates, not measured). The sum counts rxs-L1, whose link read is paid
+by a declaration as by a Push:
+
+| layer | wz now | zenoh-pico | steps | after, estimated | left against zenoh-pico |
+|---|---:|---:|---|---:|---:|
+| link read | 1,784 | 145 | rxs-L1 -170 | ~1,614 | +1,469 |
+| batch and frame head | 453 | 474 | | 453 | -21 |
+| message decode | 1,032 | 652 | DEC's straight read of the Declare (section 5), -200 to -445 | 587 to 832 | -65 to +180 |
+| dispatch | 4,650 | 1,022 | one-read 4 and 5 -1,362; `dispatch_declare_record`'s path -150 to -300 | 2,988 to 3,138 | +1,966 to +2,116 |
+| tables | 3,593 | 732 | rxs-T1 -1,200 to -1,500; rxs-T2 -243 | 1,850 to 2,150 | +1,118 to +1,418 |
+| callback, memcpy, harness | 606 | 828 | | 606 | -222 |
+| total | 12,118.5 | 3,853 | | ~8,100 to ~8,800 | +4,245 to +4,940 |
+
+The two not yet rows: the Declare as a hot root of DEC waits for SCE's straight read, and
+`dispatch_declare_record`'s path (405 self, with `DirectSink::declare`'s 270) is not read line by
+line yet. rxs-T1 is narrowed in `decl-receive.md` (6), and what it takes from this case is that
+note's to say.
+
+After these steps decl/sub lies between 140 under the reference and 555 over it, so they do not
+settle it, and it stays 2.1 to 2.3 times zenoh-pico's. What is left is the next target of this map, not opened as rows:
+
+- **Dispatch, +2,000.** decl/sub's dispatch layer is 1,772 more than receive/8's. The layers are
+  cut by file, so `publish_verdicts_at` (`engine.rs`) may be counted there and not in the
+  tables, and then rxs-T1 and the turn's steps count one body twice. The measuring lane's split of
+  the bodies decides it, and the estimates of rxs-T1 and one-read are corrected on it. What stays
+  after that is read body by body against zenoh-pico's mutex, frame and handler (2.1).
+- **Link read, +1,500.** After rxs-L1 the application link's read keeps its table holds and its
+  framing (`received_meta` 112, `stream_try_read` 107, `StreamFlow::receive` 228 self).
+  zenoh-pico views the batch where its socket put it, and its harness's copy is counted as harness.
+- **Tables, +1,100 to +1,400.** The declaration's own entry, `dispatch_declare_record` and the
+  registry, against zenoh-pico's find or register in one list (`_z_interest_process_declares`,
+  1,014 with what it calls, 4.1).
 
 ## 7. Owners
 

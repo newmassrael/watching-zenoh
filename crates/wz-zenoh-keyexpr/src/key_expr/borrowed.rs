@@ -813,3 +813,37 @@ impl ToOwned for nonwild_keyexpr {
         OwnedNonWildKeyExpr::from(self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chunks_are_cut_from_both_ends() {
+        let mut chunks = keyexpr::new("a/b$*/**").unwrap().chunks_impl();
+        assert_eq!(chunks.peek().map(keyexpr::as_str), Some("a"));
+        assert_eq!(chunks.peek_back().map(keyexpr::as_str), Some("**"));
+        assert_eq!(chunks.next().map(keyexpr::as_str), Some("a"));
+        assert_eq!(chunks.as_keyexpr().map(keyexpr::as_str), Some("b$*/**"));
+        assert_eq!(chunks.next_back().map(keyexpr::as_str), Some("**"));
+        assert_eq!(chunks.next().map(keyexpr::as_str), Some("b$*"));
+        assert!(chunks.as_keyexpr().is_none());
+        assert!(chunks.peek().is_none() && chunks.peek_back().is_none());
+        assert!(chunks.next().is_none() && chunks.next_back().is_none());
+    }
+
+    #[test]
+    fn the_bytes_of_a_key_expression_are_that_key_expression() {
+        // SAFETY: the bytes are those of a canon key expression.
+        let from_bytes = unsafe { keyexpr::from_slice_unchecked(b"a/*/b") };
+        assert_eq!(from_bytes, keyexpr::new("a/*/b").unwrap());
+    }
+
+    #[test]
+    fn a_nonwild_view_is_of_the_same_text_and_no_wildcard_has_one() {
+        let ke = keyexpr::new("a/b").unwrap();
+        let nonwild = <&nonwild_keyexpr>::try_from(ke).unwrap();
+        assert!(core::ptr::eq(nonwild.as_str(), ke.as_str()));
+        assert!(<&nonwild_keyexpr>::try_from(keyexpr::new("a/$*b").unwrap()).is_err());
+    }
+}
