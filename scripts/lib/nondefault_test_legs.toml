@@ -304,9 +304,15 @@
 "wz-capi-c:app_transport::tests:::46149011 session-step" = ""
 
 # The config's `zext/key-ids` through this ABI's doors, read into what the open hands its
-# session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`).
+# session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`). The other
+# four are the simulated world's, which the leg of `tests::key_ids` below is built with, so that one
+# build runs both.
 "wz-capi-c:config::tests::wz_member:::821ad718" = "wz-capi-c|hook|config::tests::wz_member::|"
+"wz-capi-c:config::tests::wz_member:::821ad718 app-transport" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 config-drive" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 session-step" = ""
 "wz-capi-c:config::tests::wz_member:::821ad718 shared-key-ids" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 time-base" = ""
 
 # The application's drive (`config-drive`) and, with `session-step`, the step's refusals: a
 # close or a step off the drive thread, a step inside a step. The filter is the module.
@@ -316,11 +322,6 @@
 "wz-capi-c:drive_mode::tests:::46149011 config-drive" = ""
 "wz-capi-c:drive_mode::tests:::46149011 os-host" = ""
 "wz-capi-c:drive_mode::tests:::46149011 session-step" = ""
-
-# A put over a link that shares key ids and over one that does not (`tests/it/files/key_ids_put.rs`,
-# `shared-key-ids` beside the default `peer`).
-"wz-capi-c:files::key_ids_put:::821ad718" = "wz-capi-c|hook|files::key_ids_put::|"
-"wz-capi-c:files::key_ids_put:::821ad718 shared-key-ids" = ""
 
 # The router on the cooperative engine: a router asked to aggregate its session's declarations
 # opens through the C ABI and keeps them, as a peer does.
@@ -578,6 +579,15 @@
 "wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f session-step" = ""
 "wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f time-base" = ""
 "wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f zenoh-c-shared-memory" = ""
+
+# A put over a link that shares key ids and over one that does not (`shared-key-ids`), between two
+# sessions of the simulated world.
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33" = "wz-capi-c|hook|session::coop_engine::tests::key_ids::|"
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 session-step" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 shared-key-ids" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 time-base" = ""
 
 # A peer's expired lease on the cooperative engine with `lease-expiry-close` named: the session
 # tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the

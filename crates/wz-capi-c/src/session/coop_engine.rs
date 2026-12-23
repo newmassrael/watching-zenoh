@@ -1821,6 +1821,14 @@ mod tests {
     mod interceptors;
     #[cfg(all(
         feature = "peer",
+        feature = "shared-key-ids",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod key_ids;
+    #[cfg(all(
+        feature = "peer",
         feature = "local-queryable",
         feature = "local-subscriber",
         feature = "query",

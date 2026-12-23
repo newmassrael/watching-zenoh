@@ -46,7 +46,6 @@ wz-capi-c:*:ad9df26f 8  # wz-capi-c --features <9> <whole crate>
 wz-capi-c:--test=session_roles:3bd2a72b 13  # wz-capi-c --features <1> --test=session_roles
 wz-capi-c:advanced::tests::link_gates:::140143c2 0  # wz-capi-c --features <1> advanced::tests::link_gates::
 wz-capi-c:config::tests::wz_member:::821ad718 0  # wz-capi-c --features <1> config::tests::wz_member::
-wz-capi-c:files::key_ids_put:::821ad718 0  # wz-capi-c --features <1> files::key_ids_put::
 wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 1  # wz-capi-c --features <3> files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does
 wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa 0  # wz-capi-c --features <3> files::session_roles::a_router_is_refused_by_a_build_without_the_router_node
 wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 1  # wz-capi-c --features <3> files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients
