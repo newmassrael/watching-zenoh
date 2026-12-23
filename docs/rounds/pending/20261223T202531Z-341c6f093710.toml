@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four values the receive thread carried in its frames by value are made where they lie, or not made. A link's walk handed its hand back by value, so the hand stood three times in the frame every record is handed under; the log facade's record was built in the frame of each function that writes a diagnostic; a group's join made its records and its parameters in the look's frame and copied them to the row; a watch's event was copied whole, its key's room with it. This is a step of AO-rx-stack, which stays open: six chains reach the thread's third page, and it closes when all six are under two. The engine's fields an open writes are counted, group by group, and laid out for two pages where they take six; by estimate a further dialling session then ends at zenoh-pico's 36 KiB, and one candidate would take it a page under.
+'''
+changes = '''
+- crates/wz-session-core/src/face_read/walk.rs: walk_beside and walk_beside_through answer what the walk came to alone, and let the hand go where it was made
+- crates/wz-session-core/src/diag.rs: the write of a diagnostic's record is one cold body out of line
+- crates/wz-session-core/src/pubsub/repeated_push.rs and crates/wz-capi-coop/src/engine/push/repeats.rs: a kept Push's room is written as it is used, not zeroed
+- crates/wz-capi-coop/src/engine/group.rs, engine/direct.rs, engine.rs: a join writes its records and its parameters in the row, the parameters once for every join of the group; a face's records have one making, FaceRecords::new
+- crates/wz-capi-coop/src/engine/decl_watch.rs: a watch's event takes its key's own bytes
+- crates/wz-capi-coop/src/tests/arena.rs: the rows of a session's group stated in the order the plan lays them; the test was red on that order before this change, its bytes the same
+- deploy/size-steps/register/AO-rx-stack.toml and docs/size/steps/listener-face-at-open.md section 8.14: the send named apart from the watches' chain, and the bodies deleted
+- docs/size/steps/listener-face-at-open.md section 8.15 and deploy/size-steps/register: the design of AO-engine-tail, which AO builds, and of the new row AO-image-hot, the owner of the 4 to 8 KiB a further session held over zenoh-pico that no step took; AO-face-front says it is built on its lane's branch
+'''
+verification = '''
+- The submitted tip is 341c6f09371; its code is that of 77cbf9df31d, which stands on 621c80245a9, and three commits of documents and size rows follow it
+- At 77cbf9df31d, cargo test of wz-session-core with all features, face_read::walk and repeated_push by name: 27 passed
+- At 77cbf9df31d, cargo test of wz-capi-coop with all features, decl_watch, engine::group and tests::group by name: 215 passed, 2 ignored
+- At the tip, cargo test of wz-capi-coop with std, group-host and connectivity alone, the rows of a session's group and engine::group by name: 24 passed
+- At the tip, cargo check of wz-capi-coop with group alone for thumbv7em-none-eabihf, whose asserts hold a join's parameters to 264 B and its facts to 56: exit 0
+- clippy, all targets, warnings denied, exit 0: at 77cbf9df31d wz-session-core in its default form and wz-capi-coop with all features; at the tip wz-capi-coop in its default form
+- Fourteen static gates and four wz-verify checks at the tip: exit 0. size_register_gate --check exits 1: IDLE-1, which the item this one follows brought, and l3-W2 both delete Session::rows_due_us and neither follows the other; the corrected row is in another item of the queue. No row of this change is named
+- Not measured: the four images and the frames of the receive thread. The bytes section 8.14 gives for what was deleted are read from the machine code before the change
+- Section 8.15 is a design: its sizes are a test build's, what an open writes is read off the code, and its pages and KiB after each step are estimates
+- Not run: mutations; fact_owner_gate --entities
+'''
+carry = '''
+- AO-rx-stack stays open: a link's placing is the stack lane's, a Declare taken the declaration lane's, and the look, the watches told, a control record and a send are this row's.
+- The send that ends 568 B past two pages has a caller nobody has read: the words the stack keeps do not say it. It is read by walking the frames at the thread's first write of the third page.
+- The images and the frames are measured after the landing and written in the row.
+- AO-engine-tail starts on the landed tip of the lane that lays the block's rows, by that lane's one body, and that lane reads it before it is submitted. AO-image-hot follows it and AO-link-page.
+- The 36 KiB is an estimate. The page under it stands only if the arena's rows an open writes are at most 5,604 B in the comparison library's form, which nobody has read.
+'''
