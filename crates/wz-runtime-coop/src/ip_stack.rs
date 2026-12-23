@@ -853,7 +853,8 @@ where
         // The socket first and the buffers after it, as zenoh-pico opens its link before it makes the
         // transport's buffers (`vendor/zenoh-pico/src/transport/manager.c` @
         // `ret = _z_open_link(zl, locator, session_cfg);`), so a refused dial has none to give back.
-        let dialling = match ip.proto {
+        let mut ask = RxAsk::Own(STREAM_RX_CAPACITY);
+        let opened = match ip.proto {
             LinkProto::Udp => {
                 // Port 0 has the stack choose a free one, one per initiator session.
                 let socket = dial_socket::<U>(
@@ -863,23 +864,30 @@ where
                     peer.endpoint(),
                     self.shape.interface_bind,
                 )?;
-                let over = over_own::<U, N, P>(socket, Some(ip.at))?;
-                let (rx, tx) = self.shape.datagram_buffers::<U>()?;
-                return self
-                    .shape
-                    .place
-                    .link::<P, X>(over, rx, tx, place)
-                    .map(|()| DialBegun::Made);
+                ask = self.shape.datagram_rx_ask::<U>();
+                Opened::Link(over_own::<U, N, P>(socket, Some(ip.at))?)
             }
-            LinkProto::Tcp => Dialing::Tcp(PendingStream(Some(self.dial.dial_for(ip.at, peer)?))),
-            LinkProto::Tls => Dialing::Tls(PendingStream(Some(self.tls.dial_for(ip.at, peer)?))),
+            LinkProto::Tcp => Opened::Dial(Dialing::Tcp(PendingStream(Some(
+                self.dial.dial_for(ip.at, peer)?,
+            )))),
+            LinkProto::Tls => Opened::Dial(Dialing::Tls(PendingStream(Some(
+                self.tls.dial_for(ip.at, peer)?,
+            )))),
         };
-        let buffers = self.shape.buffers(STREAM_RX_CAPACITY)?;
-        Ok(DialBegun::Pending(LinkDial {
-            dialling,
-            buffers: Some(buffers),
-            place: self.shape.place,
-        }))
+        // One claim for either, so a build that only dials holds its body once.
+        let (rx, tx) = self.shape.claim(ask)?;
+        match opened {
+            Opened::Link(over) => self
+                .shape
+                .place
+                .link::<P, X>(over, rx, tx, place)
+                .map(|()| DialBegun::Made),
+            Opened::Dial(dialling) => Ok(DialBegun::Pending(LinkDial {
+                dialling,
+                buffers: Some((rx, tx)),
+                place: self.shape.place,
+            })),
+        }
     }
 }
 
@@ -1378,6 +1386,14 @@ where
 {
     Tcp(PendingStream<S>),
     Tls(PendingStream<T>),
+}
+
+/// What a dial opened of its address before its buffers are claimed (`IpLinks::begin_by`): a
+/// datagram link `L`, whose socket is all it needs, or a stream dial `D` under way.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+enum Opened<L, D> {
+    Link(L),
+    Dial(D),
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]

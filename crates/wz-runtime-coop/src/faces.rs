@@ -3026,41 +3026,35 @@ impl<D> Dial<D> {
         L: SessionLinks<N, Dial = D>,
         D: PendingDial<L::Body, N>,
     {
-        let pending = &mut self.pending;
-        let answer = match hold.open(&pending.link_cells(), |place| {
-            match pending.poll_in(place) {
-                None => Ok((false, ())),
-                Some(answer) => answer.map(|()| (true, ())),
-            }
-        }) {
-            Ok((made, ())) => made.map(Ok),
-            Err(why) => Some(Err(why)),
-        };
-        let answer = match answer {
-            None if late && self.walk.left() > 0 => Some(Err(LinkOpenError::Refused)),
-            answer => answer,
-        };
-        if let Some(Err(refused)) = answer {
-            let peer = dial_peer(&self.named, row, texts);
-            let (walk, earlier) = (&mut self.walk, &self.pending);
-            let passed = hold.open(&links.link_cells(), |place| {
-                let next = walk.pass_on::<N, L>(links, earlier, refused, peer, place);
-                Ok((matches!(next, Ok(DialBegun::Made)), next))
-            });
-            return match passed {
-                Ok((Some(made), Ok(DialBegun::Made))) => Some(Ok(made)),
-                // The refused dial has handed out all it held, so it is let go of as the next is
-                // put in its place.
-                Ok((_, Ok(DialBegun::Pending(next)))) => {
-                    self.pending = next;
-                    None
-                }
-                // A stack that answers a link made wrote it in the place it asked for.
-                Ok((None, Ok(DialBegun::Made))) => Some(Err(LinkOpenError::Exhausted)),
-                Ok((_, Err(last))) | Err(last) => Some(Err(last)),
+        let (named, pending, walk) = (&self.named, &mut self.pending, &mut self.walk);
+        // One place for the dial's own link and for one an address passed to makes at once: a
+        // refused dial wrote nothing in it.
+        let opened = hold.open(&pending.link_cells(), |place| {
+            let refused = match pending.poll_in(place) {
+                Some(Ok(())) => return Ok((true, true)),
+                Some(Err(why)) => why,
+                None if late && walk.left() > 0 => LinkOpenError::Refused,
+                None => return Ok((false, false)),
             };
+            let peer = dial_peer(named, row, texts);
+            Ok(
+                match walk.pass_on::<N, L>(links, pending, refused, peer, place)? {
+                    DialBegun::Made => (true, true),
+                    // The refused dial is let go of as the next is put in its place.
+                    DialBegun::Pending(next) => {
+                        *pending = next;
+                        (false, false)
+                    }
+                },
+            )
+        });
+        match opened {
+            Ok((Some(made), _)) => Some(Ok(made)),
+            // A stack that answers a link made wrote it in the place it asked for.
+            Ok((None, true)) => Some(Err(LinkOpenError::Exhausted)),
+            Ok((None, false)) => None,
+            Err(last) => Some(Err(last)),
         }
-        answer
     }
 
     /// The text of the endpoint the dial reaches: the one it names apart from the session's, or
