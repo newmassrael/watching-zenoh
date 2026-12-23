@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Eleven groups of tests that failed on hosted main asked rules the product had moved under them, or held the answer of one build form in every form. Each now states the rule its code follows, and where two build forms answer differently the test holds both answers.
+'''
+changes = '''
+- The two ends of the handshake tests take a zid each, since an acceptor refuses its own (1aac4eb70a3), and a test holds that refusal.
+- A blocking wait inside a call ends with the lease (97528377a00), and a test holds the shorter of the two waits.
+- A chain's admission is the view's to judge (aba3fa6fe38), so the refusal of a mandatory entry is asked of the view.
+- The group, close-scope and keep-alive tests ask the core which form it was built in (b55f78097f3, 21230dfbe29, 89020bcca39) through constants stated once in close_reason and stats_registry.
+- The cooperative engine's tests follow the key-wire forms, the kept batch, the table records and the look's place (1670c590747, c31c154973c, aa1c02391a3, 85809bbed80).
+- The congested fan-out records both forms of its Puts (31dd63a3bc9), and a Layer C1ay leg runs the form without the timestamp stack, which Layer C1 never builds.
+- The control of a given-up chunk reads the chunk's own header, since a put may take the chunk out of its Arc (ae669b21c6b).
+'''
+verification = '''
+- wz-runtime-tokio: 92 library tests, the congested fan-out and 18 integration tests by name in the default form with routing-router-hat; 4 more, the QoS band, the usrpwd challenge, the zid refusal and the only link's Close, with session-extqos, access-extauth-usrpwd and transport-multilink.
+- wz-capi-core with transport-shm: 2 passed. wz-capi-coop: 25 in the default form, 2 with runtime-plan, lookup-walk and scout-datagram.
+- clippy over all targets passed for the three crates, wz-capi-core and wz-capi-coop in the forms named above and wz-runtime-tokio in its default form.
+- The static gates passed on a tree of the same content.
+- Not run on this tip: the union of features that hosted Layer C1 builds, the tests of wz-codecs, wz-session-mcu and wz-conformance-build, the new Layer C1ay leg, and the images' sizes.
+'''
+carry = '''
+- two_sessions_that_stop_each_others_read in the cooperative engine still fails in the union of features, where the batch is 65535 bytes: both sessions go down at the fourth turn, cause unmeasured.
+- Run the changed tests once in the union form.
+'''
