@@ -1965,15 +1965,14 @@ tracing = "0.1.41"
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
-# The seeds the simulated world of the tests runs under (`tests::sim`).
+# The seeds the simulated world of the tests runs under (`tests::sim`), and the one wait of a test
+# whose subject is the host (`stall::until`).
 wz-host-test-support = { path = "../wz-host-test-support" }
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
 # The network a group test enters for itself (`enter_network`): the host's group tests
 # (`tests::host_group`) need a multicast route, which a network of their own gives them.
 wz-codegen-build = { path = "../wz-codegen-build" }
-# The one wait of a test whose subject is the host (`stall::until`).
-wz-host-test-support = { path = "../wz-host-test-support" }
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
 # runtime's critical sections need an implementation in the test binary: critical-section's std
 # one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A host build's sections

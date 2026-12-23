@@ -336,11 +336,6 @@ mod tests {
 
     use super::{new, WaitDeadlineError, WaitError, WaitTimeoutError};
 
-    /// A deadline reached already when a wait is given it, so no wait waits for it.
-    fn passed() -> Instant {
-        Instant::now()
-    }
-
     /// How many times a waiting task was woken.
     #[derive(Default)]
     struct Woken(AtomicUsize);
@@ -361,12 +356,14 @@ mod tests {
         wait.poll(&mut Context::from_waker(&Arc::clone(woken).into()))
     }
 
-    /// A notification that finds no waiter is kept for the next wait, and two are kept as one.
-    /// Turned red by a notification lost where nobody waits, or counted.
+    /// A notification that finds no waiter is kept for the next wait, and two are kept as one; a wait
+    /// until a deadline ends with an error once the last notifier is gone. Turned red by a
+    /// notification lost where nobody waits, or counted, or by a close read as the deadline.
     #[test]
     fn a_notification_is_kept_for_the_next_wait_and_two_as_one() {
         let (notifier, waiter) = new();
-        let passed = passed();
+        // Reached already when a wait is given it, so no wait waits for it.
+        let passed = Instant::now();
         notifier.notify().unwrap();
         waiter.wait().unwrap();
         for _ in 0..2 {
@@ -385,6 +382,11 @@ mod tests {
                 Err(WaitDeadlineError::Deadline)
             ));
         }
+        drop(notifier);
+        assert!(matches!(
+            waiter.wait_deadline(passed),
+            Err(WaitDeadlineError::WaitError)
+        ));
     }
 
     /// Every wait ends with an error once the last notifier is gone, a notification kept or not,
@@ -404,10 +406,6 @@ mod tests {
         assert!(matches!(
             waiter.wait_timeout(Duration::ZERO),
             Err(WaitTimeoutError::WaitError)
-        ));
-        assert!(matches!(
-            waiter.wait_deadline(passed()),
-            Err(WaitDeadlineError::WaitError)
         ));
         let mut wait = pin!(waiter.wait_async());
         assert!(matches!(
