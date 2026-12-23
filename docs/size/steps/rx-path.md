@@ -19,7 +19,7 @@ Figures: R is read off the code, M the measuring lane's reading, E an estimate. 
 
 | | |
 |---|---|
-| library | the multi-threaded pico C library of the release package's profile, core `48e09d74af`, its features those of `host-peer-ext-admin` (with `push-runs` and `concurrent-reads`), on Linux x86-64 |
+| library | the multi-threaded pico C library of the package's profile, core `48e09d74af`, its features those of `host-peer-ext-admin` (with `push-runs` and `concurrent-reads`), on Linux x86-64 |
 | reference | the package's reference build (multi-threaded, batching on, `-O3`) |
 | shape | one subscriber listening on TCP over loopback, one publisher, reliable and blocking, a batch of 2,048 B; payload 8 B (145.0 Pushes a frame) and 64 B (29.0 a frame) |
 
@@ -277,5 +277,5 @@ end every image is at or under its base and no RAM is added (no field, no buffer
 - A sender that writes a batch at a time slower than the reader drains still leaves the reader
   waiting once a batch: (a) saves the wait only while something is queued. That case is H2's: the
   wait is then idle time, not lost work.
-- The release form's repeat (`push-runs`) judges a frame's Pushes per frame: a walk of many frames
+- The package form's repeat (`push-runs`) judges a frame's Pushes per frame: a walk of many frames
   keeps its stretch per frame, as now.

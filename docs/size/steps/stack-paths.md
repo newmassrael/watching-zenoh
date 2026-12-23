@@ -7,7 +7,7 @@ completion (section 5). Figures are marked **M** where they are a reading of a m
 
 ## 0. The cell
 
-The main session's scoreboard of 2026-12-21 reads the stack of the release form, multi-threaded
+The main session's scoreboard of 2026-12-21 reads the stack of the package form, multi-threaded
 on both sides, x86_64, as lost. No lane held it. This note reads where the depth of the
 operations the DLL serves goes, put, get and the read of a link, against zenoh-pico's same paths
 (`_z_write` to `_z_send_n_msg`, `_zp_unicast_read` to `_z_handle_network_message`).

@@ -350,7 +350,7 @@ end is one body, and the drain that zenoh-pico does not do stays one body. Per m
 - **WW-E** (link-slots): the one transport chart (`docs/size/steps/ww-e-chart.md`); the dial bodies it
   names are not this note's.
 - **router-egress-one-form** (registered, this lane): the router's egress in one form
-  (`docs/size/steps/one-declaration-writer.md` section 5), a step of the release library judged against the
+  (`docs/size/steps/one-declaration-writer.md` section 5), a step of the all-doors library judged against the
   zenoh router; it reaches no byte of the three cases here.
 
 Order: PR-1, then WW-ROW (link-slots' own order), then PR-2, which ends the row WW-ROW makes and so

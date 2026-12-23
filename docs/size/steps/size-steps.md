@@ -14,7 +14,7 @@ this note's estimate and is marked so.
 
 Owner ruling applied (2026-11-28): the win target is zenoh-pico's own preset bundle
 (`configs/zenoh-pico_defconfig`) on Linux and on Windows: the client and peer cases,
-`pico-api-coop-nostd`, `pico-api-windows-x64` and `pico-api-windows-x86`. The release DLL rows and
+`pico-api-coop-nostd`, `pico-api-windows-x64` and `pico-api-windows-x86`. The all-doors DLL rows and
 the single-door rows are a ratchet (never grow) and a budget per door, not win targets (section 7).
 
 ## 1. The reading
@@ -36,7 +36,7 @@ The on-use twin differs from D12 mainly in `wz_session_core::on_use` (+9,846 B i
 per-type drops and counted constructors of the first-use columns), less `key_arena` (-2,941),
 `arena` (-663) and `region` (-350).
 
-Under the 2026-11-27 ruling the storage moment is a preset axis: at-open (D12) in the release, on
+Under the 2026-11-27 ruling the storage moment is a preset axis: at-open (D12) in the package, on
 use in the zenoh-pico preset. So the like-for-like case is the on-use twin. D12's lay-out at open
 (about 4,000 B of sessions, `docs/c-abi-migration/base-sessions.md` 2.1) is contract C28 of
 `docs/c-abi-migration/contract-switches.md` and is not charged against the twin.
@@ -178,7 +178,7 @@ by estimate.
 
 | case | areas | added structure | contract left |
 |---|---|---|---|
-| `pico-client-coop-nostd` and its on-use twin | sessions, doors, transport, driver | sections 3 to 6 (SS-0, SS-4, SS-7, SS-10, SS-11, OU-1 to OU-3, DS-5, TS-5, DR-4, DR-5), each landing under its job bound | D12: C28 (about 4,000, the release's storage moment); C30 (owner) |
+| `pico-client-coop-nostd` and its on-use twin | sessions, doors, transport, driver | sections 3 to 6 (SS-0, SS-4, SS-7, SS-10, SS-11, OU-1 to OU-3, DS-5, TS-5, DR-4, DR-5), each landing under its job bound | D12: C28 (about 4,000, the package's storage moment); C30 (owner) |
 | `pico-peer-coop` | sessions, doors, transport, driver | **PR-1 (new)**: the accepting face and the dialling face run one unicast session body, with the role a value of the face's row and not a second instance. Today the accept's handshake is a second set of step bodies (`docs/size/steps/peer-proportion.md` 6, about 10,000). **PR-2 (new)**: the face table's per-face transmit state (C27) is a row of the transport table (P1), so the peer adds rows, not a second session's code. **PR-3**: the client's steps above, shared code | C27 (each face its own sequence numbers and lease): what remains is its rows' bytes, not code. C22, C23, C25 off in the preset when ruled |
 | `pico-api-coop-nostd` | sessions, doors, transport | its features' switches, as ruled (C10 to C26, C66 to C72), and the client's steps | the switches' behaviours, off in the preset |
 | `pico-api-coop-nostd` | driver (144,627 against 26,087) | **AD-1 (new, a reading first)**: the twin's driver by body, as `docs/c-abi-migration/base-driver.md` 1 did (read 2026-12-09: `docs/c-abi-migration/arch-api-driver.md`, which also designs AD-6, landed at -284); **AD-2** and **AD-5**: withdrawn by the reading by line (AD-1b): the image holds one link stack, so a driver table that keeps a second stack's bodies out removes none; **AD-3**: the group's open, its parts read and its design open (`docs/c-abi-migration/arch-api-driver.md` 2); **AD-4**: under `multi-thread`, one lock a session at the façade (`c-abi-architecture.md` 4: "one session lock") in place of a lock per value, the per-value locks kept only where C26 is on | C26 (`face-send-places`) where ruled on; no estimate before AD-1 |
@@ -190,7 +190,7 @@ by estimate.
 |---|---|---|
 | `pico-api-windows-x64`, `pico-api-windows-x86` | win target | **WN-1 (new)**: an area reading of the DLL. The gate reads DWARF line tables; the same sources built for `x86_64-pc-windows-gnu` and `i686-pc-windows-gnu` give them, and the section 1 areas of the DLL are read against the MSVC build's total. **WN-2**: what is Windows-only in those areas (the `.pdata`/`.xdata` unwind entries are not `.text`; the CRT shims; `windows-sys` imports) becomes steps. The Linux twin's steps carry over at the DLL's scale |
 | `pico-api-coop-nostd` | win target | 7.1 |
-| `pico-default` | the crate's default build carries every `zext_*` door (814 exports), so it is not the preset bundle; ratchet only, like the release rows (owner-delegated ruling, 2026-11-28): it may not grow | ratchet |
+| `pico-default` | the crate's default build carries every `zext_*` door (814 exports), so it is not the preset bundle; ratchet only, like the all-doors rows (owner-delegated ruling, 2026-11-28): it may not grow | ratchet |
 | `pico-release-windows-x64`, `-x86` | ratchet, never grow | none needed |
 | the 32 single-door rows (16 doors, x64 and x86) | a budget per door, proposed with reasons, approved by the owner, then a gate row each | `docs/c-abi-migration/arch-win-ext.md` 7 (7.3 below) |
 
@@ -210,36 +210,36 @@ at all). Proposed row for `docs/c-abi-migration/contract-switches.md` section 3:
 
 | id | behaviour | absent in zenoh-pico | bytes (source) | switch | default per preset | off: what changes | depends on | breaks if off | recommendation | owner ruling |
 |---|---|---|---|---|---|---|---|---|---|---|
-| C73 (proposed) | a C library built over Rust `std` (its allocator, its threads and its I/O in place of the platform layer) | zenoh-pico has no std form: its platform layer is `src/system/` alone (`vendor/zenoh-pico/src/system/unix/system.c` @ `z_result_t _z_task_init(`) | 864,298 against 505,302 (`c-abi-architecture.md` 9.1, **stale**); the excess over the nostd form is `std-heap.md` 3.1's S1 to S3 | none; proposed axis `CONFIG_WZ_LIBRARY_RUNTIME` (`nostd`, `std`) | `nostd` in the zenoh-pico preset and the release; `std` only where a program links Rust's std beside the library | the parity preset is read on the nostd form | `std-heap.md` SH1 to SH3 | none of zenoh-pico's tests: they run on the nostd library | `nostd` everywhere the pico ABI ships; the std form, if kept, is not compared with zenoh-pico | |
+| C73 (proposed) | a C library built over Rust `std` (its allocator, its threads and its I/O in place of the platform layer) | zenoh-pico has no std form: its platform layer is `src/system/` alone (`vendor/zenoh-pico/src/system/unix/system.c` @ `z_result_t _z_task_init(`) | 864,298 against 505,302 (`c-abi-architecture.md` 9.1, **stale**); the excess over the nostd form is `std-heap.md` 3.1's S1 to S3 | none; proposed axis `CONFIG_WZ_LIBRARY_RUNTIME` (`nostd`, `std`) | `nostd` in the zenoh-pico preset and the package; `std` only where a program links Rust's std beside the library | the parity preset is read on the nostd form | `std-heap.md` SH1 to SH3 | none of zenoh-pico's tests: they run on the nostd library | `nostd` everywhere the pico ABI is built; the std form, if kept, is not compared with zenoh-pico | |
 
-### 7.5 The release DLL's growth under one build statement
+### 7.5 The all-doors DLL's growth under one build statement
 
-The release rows (`pico-release-windows-x64`, `-x86`) state the build they were read from, the
+The all-doors rows (`pico-release-windows-x64`, `-x86`) state the build they were read from, the
 digest of what the build statement says the DLL compiles (`wz_config.build_digest`: the
 capabilities and layout switches on, the limits and policies set apart), and the landing whose build
-they measure (`pico_host_ceiling.py`: a DLL of another build is another product, and its row is
+they measure (`pico_host_ceiling.py`: a DLL of another build is another library, and its row is
 locked again from it; an entry the catalogue gains off, at its default or at zenoh-pico's own value
 is no other build). Platform run 48121151063 at
 `04501dcc43` read x64 2,081,465 B against the row's 1,982,861 and x86 1,901,208 against 1,814,056.
 Between the green run 48069704321 (`e940ec1b2a`) and that run, the statement moved from 99
 capabilities on to 103: `a724fba5e0` (merge `4f1e2e40ac`) turned `config-e2e`, `log-sink` and
-`session-groups` on in the release profiles, as the ruling that the release carries every door asks.
+`session-groups` on in the host profiles, as the ruling that the all-doors DLL carries every door asks.
 The rows are locked again at that run's reading, naming that landing. What grew in the same run
-beside the doors is growth of one product, and these steps take it back. Bytes are function code
+beside the doors is growth of one library, and these steps take it back. Bytes are function code
 summed from the two runs' PDBs (`S_*PROC32` code size, names with their generic arguments and impl
 numbers removed, so a moved body nets out); the DLL text adds the read-only data and unwind entries
 beside them.
 
-The three doors `a724fba5e0` turned on are the release's own work and were locked into the rows
+The three doors `a724fba5e0` turned on are the all-doors DLL's own work and were locked into the rows
 (+29,110 B on x64, +23,342 on x86: `SessionE2e::make` 7,300, the send and receive rows' sort 4,376,
 `session_groups` 3,971, `read_groups` 2,846, the group bodies the doors bring into the DLL), held
 by the doors' own budgets (`docs/c-abi-migration/arch-win-ext.md` 7). The steps below are growth
 the rows owe. Their bytes at each width, their landing and the lane that takes each back are written
 in one place, the table-level `owed` of `deploy/pico_host_ceiling.json` (schema 2, read through
-`scripts/lib/pico_host_ceiling.py --view --json`), and each release row names the steps it owes by
+`scripts/lib/pico_host_ceiling.py --view --json`), and each all-doors row names the steps it owes by
 id in its `owes`; this table names the bodies.
 
-The bodies are read from three PDBs of the release DLL: run 48069704321 at `e940ec1b2a`, run
+The bodies are read from three PDBs of the all-doors DLL: run 48069704321 at `e940ec1b2a`, run
 48121151063 at `04501dcc43` and run 49127693343 at `e79d4bd392`. A body owes what it carries at
 `e79d4bd392` over `e940ec1b2a`, at most what it grew by at `04501dcc43`; the rest of its growth
 is paid. A body that was split or renamed is followed to its new names and read as their sum.
@@ -309,7 +309,7 @@ pico session +805 (`4280b1c118`, `dd482188e4`, `b455ed02d8`), `config_policy` +5
 +345 (`log-sink`), `group_transport` +334 (`4280b1c118`), `raw_vec` +321, the pico `config` +320
 (`4280b1c118`, `b455ed02d8`). A module no landing of the range changed grew by what it inlines.
 
-Each step lands with the release rows locked again lower from a reading of the same statement and
+Each step lands with the all-doors rows locked again lower from a reading of the same statement and
 its id taken out of `owed` and of the rows' `owes`; until then the rows' grade prints, beside the bound, the ratio each
 reads once every item is taken back. The x64 and x86 bytes are the same bodies compiled for each
 width.
@@ -326,7 +326,7 @@ less the compiler's move that `bdb818ed19` built by both compilers reads):
 | WR-4 | `message_catalog` 23,217 to 11,099; the engine's `declare_row` 8,905 to 3,894; drop glue 26,970 to 19,294; `resolve_rows`' module 889 to 867 | none: it left `owed` |
 
 WR-1's and WR-3's bytes in `owed` stay as read on Windows, as no x86 reading was made, and the
-release rows keep their ratio until a Windows reading of the same statement locks them lower.
+all-doors rows keep their ratio until a Windows reading of the same statement locks them lower.
 
 Read again at `b5c4cdd4ab` against `e940ec1b2a` built by the same compiler (rustc 1.100,
 `e940ec1b2a` with its denied lints as warnings, as `scripts/size-verdict.sh` builds a base under
@@ -348,9 +348,9 @@ name is gone and whose code went into a successor is read with that successor, e
 | the group's `open_group` bodies | 11,602 | 9,371 | 8,229 | -3,373 |
 
 The unnamed rests of WR-1 (930) and WR-3 (2,225) have no body to read and are judged whole: by the
-same reading, the release's code with the three doors off is 1,460,942 B at `b5c4cdd4ab` against
+same reading, the all-doors DLL's code with the three doors off is 1,460,942 B at `b5c4cdd4ab` against
 1,554,473 at `e940ec1b2a` (-93,531; 1,505,491 with the doors on). WR-1 and WR-3 are paid. Their ids
-leave `owed` and the rows' `owes` in the commit that locks the release rows lower from a Windows
+leave `owed` and the rows' `owes` in the commit that locks the all-doors rows lower from a Windows
 reading of this tree.
 
 ## 8. Order, and what needs no other lane

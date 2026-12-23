@@ -12,7 +12,7 @@ not have folds into one policy, off in the zenoh-pico preset, so that preset bui
 
 | what | source | how read |
 |---|---|---|
-| wz's step | the libraries the size ledger shipped on 2026-12-15 for `pico-peer-coop` and `pico-client-coop-nostd` | `nm -S -C`, text symbols, the two diffed by name: +49,004 B (+64,981 in 207 new and 97 grown bodies, -15,977 in 41 gone and 41 shrunk) |
+| wz's step | the libraries the size ledger recorded on 2026-12-15 for `pico-peer-coop` and `pico-client-coop-nostd` | `nm -S -C`, text symbols, the two diffed by name: +49,004 B (+64,981 in 207 new and 97 grown bodies, -15,977 in 41 gone and 41 shrunk) |
 | zenoh-pico's step | the reference libraries of the same two cases, the same run (pin `6a881c21dad1`), built apart only by `Z_FEATURE_UNICAST_PEER` and `Z_FEATURE_SCOUTING` | the same diff: +8,514 B text, 24 bodies (84 B of it in bodies under 16 B) |
 
 The body view counts code where it was inlined, on both sides, so a body's bytes include the
