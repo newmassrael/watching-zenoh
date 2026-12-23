@@ -5983,8 +5983,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub(crate) fn note_close_sent(&self, at: &str, reason: u8) {
         crate::diag_debug!(
             target: crate::diag::LINK_TARGET,
-            "close sent at {at} reason={reason} to {:02x?}",
-            self.peer_session_zid().as_deref()
+            "close sent at {at} reason={reason} to {}",
+            crate::diag::PeerId(self.peer_session_zid().as_deref())
         );
     }
 
