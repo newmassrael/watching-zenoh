@@ -116,7 +116,7 @@ impl Connecting {
                             engine: &engine,
                             clock: &clock,
                         };
-                        if admit(hello) && connect(&dials, hello, open_wait, &stop_now) {
+                        if connect_admitted(&dials, hello, &admit, open_wait, &stop_now) {
                             reaching.store(true, Ordering::Release);
                         }
                         true
@@ -216,6 +216,18 @@ where
     fn rest(&self, ms: u32) {
         wz_host_sync::sleep_ms(u64::from(ms));
     }
+}
+
+/// [`connect`] to the node `hello` names where `admit` admits it. A node it refuses is not
+/// dialled, and is not reached by this autoconnect even where the session holds it.
+pub(super) fn connect_admitted(
+    host: &impl DialHost,
+    hello: &ScoutedHello,
+    admit: &impl Fn(&ScoutedHello) -> bool,
+    open_wait: Duration,
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    admit(hello) && connect(host, hello, open_wait, stop)
 }
 
 /// Open a face of `host`'s session to the node `hello` names, unless the session reaches it

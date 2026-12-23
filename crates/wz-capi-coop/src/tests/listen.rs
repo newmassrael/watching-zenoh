@@ -1468,6 +1468,35 @@ fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
     });
 }
 
+/// A peer opens beside a connection whose handshake is under way and goes nowhere, with the clock
+/// standing still: the handshake holds one of the places `accept_pending` gives and neither the
+/// port nor the read, so the peer waits for no bound of it. The CONTROL is that the silent
+/// connection is held before and after with no face up of its own. Turned red by a read that waits
+/// on the link it took before it looks at its port again. Run under each seed of `SEEDS`.
+#[test]
+fn a_peer_opens_while_another_connections_handshake_goes_nowhere() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.accept_pending = 2);
+        let silent = raw_dial(&endpoint, 3);
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&silent) && listener.faces_up() == 0,
+            "CONTROL: the silent connection is held, no face up"
+        );
+        let since = sim.clock().now_us();
+        let client = world_client(&sim, &endpoint, 4, 0xc1);
+        sim.turns_until("the client's face", || {
+            listener.faces_up() == 1 && client.faces_up() == 1
+        });
+        assert_eq!(sim.clock().now_us(), since, "the peer waited for a bound");
+        assert!(
+            !closed_by_peer(&silent),
+            "CONTROL: the handshake under way is not disturbed"
+        );
+    });
+}
+
 /// A connection taken on a port is let go at the bound the port's statement names for the exchange
 /// of its handshake under way: the Init's where its InitSyn never comes, the Open's, counted from
 /// the InitAck, where its OpenSyn does not. The CONTROL is the session's other port, which states

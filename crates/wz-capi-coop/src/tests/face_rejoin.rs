@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::sim::{each_seed, Sim, SimEngine, StandIn};
+use super::sim::{each_seed, FragmentFault, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
 
@@ -153,6 +153,56 @@ fn a_links_messages_rejoin_in_its_own_buffers_each_whole_once() {
         "no fragment left unread for a buffer"
     );
     assert_eq!(engine.faces_up(), 1, "the link stays up");
+}
+
+/// A message of three fragments one of which is lost, arrives twice or arrives after the next
+/// takes nothing with it: the session stays up and hands on the message sent right after it, whole
+/// and once, whichever fragment the fault befell. The message it befell reaches the subscriber
+/// whole or not at all: whole where its fragments all came in order, its last one twice, and not
+/// where a fragment came out of its place, since the receiver takes a chain's numbers in order
+/// alone, as upstream's defragmentation does
+/// (`io/zenoh-transport/src/common/defragmentation.rs` @
+/// `pub(crate) fn push(&mut self, sn: TransportSn, zslice: ZSlice) -> ZResult<()> {`). The
+/// CONTROL is that the fault befell a fragment. Turned red by a chain left open past the fragment
+/// that broke it, which the next message's fragments are joined to, or by a stranded last
+/// fragment that opens one.
+#[test]
+fn a_fault_on_any_fragment_of_a_message_leaves_the_next_message_whole() {
+    each_seed(|seed| {
+        for fault in [
+            FragmentFault::Lost,
+            FragmentFault::Twice,
+            FragmentFault::AfterTheNext,
+        ] {
+            for before in 0..3 {
+                let sim = Sim::new(seed);
+                let first = sim.stand_in(CatchAll::None);
+                let (engine, rejoined) = subscribed(
+                    &sim,
+                    wz_session_core::limits::SessionLimits::defaults(),
+                    &[&first],
+                    &[],
+                );
+                sim.fault_fragment(STAND_IN_AT, before, fault);
+                first.send(Command::Push("demo/in", &FIRST_ONE));
+                first.send(Command::Push("demo/in", &FIRST_TWO));
+                sim.rest(&engine);
+                let at = format!("seed {seed:#x}, {fault:?} after {before} fragments");
+                assert!(sim.fragment_faulted(), "CONTROL {at}: no fragment met it");
+                let handed: &[u8] = match (fault, before) {
+                    (FragmentFault::Twice, 2) => &[0x11, 0x12],
+                    _ => &[0x12],
+                };
+                let rejoined = rejoined.lock().unwrap();
+                assert_eq!(
+                    (rejoined.whole.as_slice(), rejoined.torn),
+                    (handed, 0),
+                    "{at}: the messages handed on, and the torn ones"
+                );
+                assert_eq!(engine.faces_up(), 1, "{at}: the link stays up");
+            }
+        }
+    });
 }
 
 /// A session that states no chain buffer still rejoins each link's messages in the link's own
