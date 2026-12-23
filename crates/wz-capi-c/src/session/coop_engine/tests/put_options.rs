@@ -29,7 +29,10 @@ struct Said<T: 'static> {
     last: Mutex<Option<T>>,
 }
 
-unsafe extern "C" fn note<T>(sample: *const z_loaned_sample_t, context: *mut std::ffi::c_void) {
+unsafe extern "C" fn note<T: 'static>(
+    sample: *const z_loaned_sample_t,
+    context: *mut std::ffi::c_void,
+) {
     // SAFETY: the context is a leaked `Said` of the test's; the sample is live for the call.
     unsafe {
         let said = &*(context as *const Said<T>);
@@ -40,7 +43,7 @@ unsafe extern "C" fn note<T>(sample: *const z_loaned_sample_t, context: *mut std
 }
 
 /// A subscriber of [`KEY`] on `session` that notes what `read` reads of each sample.
-fn noting<T>(
+fn noting<T: 'static>(
     session: &z_owned_session_t,
     read: Read<T>,
 ) -> (z_owned_subscriber_t, &'static Said<T>) {
