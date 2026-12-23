@@ -1,7 +1,9 @@
 title = "a peer's key declaration and undeclaration mark no table a write filter reads"
 design = "docs/size/steps/decl-receive.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "decl-rx-1223"
+change = "I065105cb65019cbf567f38f98f12981d768a01a4"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
