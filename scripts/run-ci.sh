@@ -6757,11 +6757,12 @@ layer_c1mq_model_checked_doors() {
 # run under it too, as unit tests of the library behind the same feature.
 #
 # `hub-close` is the engine's own: the close of a routing hub beside a step that sends on its face
-# and its own read, in every schedule of one preemption. The landing's legs run the drawn sample of
-# the same scenario (`tests::router_role::searches::` of wz-capi-coop).
+# and its own read, in every schedule of one preemption, most of an hour in one test and the bound of
+# the nightly job that runs this lane. The landing's legs run the drawn sample of the same scenario
+# (`tests::router_role::searches::` of wz-capi-coop).
 #
 # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a test, or the few that take seconds,
-# whose run is a process of its own, so the lane's quarter of an hour is spread over parts. No leg
+# whose run is a process of its own, so the lane's time is spread over parts. No leg
 # reads what another wrote: each scenario opens its own sessions over its own streams, and the
 # warm-up run a search makes first is made in the process that searches.
 layer_c1mc_model_checked_sessions() {

@@ -192,8 +192,9 @@ build step joins them with `--after`, and they stay one part.
 
 Layer C1mc is the second, and it is parted for time rather than for what its parts read: its legs
 are the scenarios of the pico C ABI's sessions under the model checker, and one of the engine's
-own, each a search of minutes in a process of its own. Run whole it is a quarter
-of an hour on one test thread; parted, no part is longer than its slowest scenario.
+own, each a search of minutes in a process of its own. Run whole the first are a quarter
+of an hour on one test thread and the engine's is 48 minutes; parted, no part is longer
+than its slowest scenario.
 
 Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
