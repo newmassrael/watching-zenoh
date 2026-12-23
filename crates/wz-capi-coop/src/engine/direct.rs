@@ -4036,7 +4036,9 @@ impl PassReading {
 /// What a read leaves its caller to report by (`Session::report_read`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct StepRead {
-    /// The clock as the read last read it, 0 where it left no reading.
+    /// The clock as the read last read it, 0 where it left no reading. A report of the dial role's
+    /// face alone reads the clock in its own hold.
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) now_us: u64,
     /// How long from there nothing is due, where a step that found nothing read every due to know
     /// it (`Session::step_asks`): the report then reads none of them again.
