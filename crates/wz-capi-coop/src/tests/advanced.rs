@@ -24,6 +24,8 @@ use wz_ext_pubsub::advanced_subscriber::HostError;
 use wz_ext_pubsub::advanced_subscriber::{AdvancedSubscriberOptions, EngineSubscriber};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_subscriber::{HistoryConfig, RecoveryConfig};
+#[cfg(feature = "advanced")]
+use wz_runtime_coop::ClockSource as _;
 #[cfg(all(feature = "advanced", feature = "push"))]
 use wz_session_core::serde_codec::z_serialize;
 
@@ -256,6 +258,309 @@ fn a_late_publisher_is_detected_and_its_cache_is_recovered() {
 
         router.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/7/_"));
         wait_for(&sim, &engine, &router, &delivered, &[0, 1]);
+    });
+}
+
+/// A sample the publisher deleted and the subscriber missed is handed on as the delete it is, in
+/// its place among the puts around it. The CONTROL is the puts recovered beside it. Turned red by a
+/// recovered reply taken as a put of nothing, or let go of for carrying no payload.
+#[cfg(feature = "advanced")]
+#[test]
+fn a_recovered_delete_is_handed_on_as_a_delete_in_its_place() {
+    use wz_session_core::sample::SampleKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        type Handed = Arc<Mutex<Vec<(SampleKind, Vec<u8>)>>>;
+        let handed: Handed = Arc::default();
+        let into = handed.clone();
+        let before = router.seen(|s| s.declares);
+        let _subscriber = EngineSubscriber::declare(
+            &engine,
+            "demo/data",
+            AdvancedSubscriberOptions::default().with_recovery(RecoveryConfig::new()),
+            move |sample| {
+                into.lock()
+                    .unwrap()
+                    .push(sample.with_view(|view| (view.kind, view.payload.to_vec())));
+            },
+        )
+        .expect("the subscriber declares on the cooperative engine");
+        sim.reads_until(&engine, "the router to see the subscription", || {
+            router.seen(|s| s.declares) > before
+        });
+        router.send(Command::HoldCacheDeleting(&[1, 2, 3], 2));
+        router.send(Command::PushSequenced("demo/data", &[0], 0));
+        router.send(Command::PushSequenced("demo/data", &[4], 4));
+        sim.steps_with_time(&engine, 10, "the five samples", || {
+            handed.lock().unwrap().len() >= 5
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [
+                (SampleKind::Put, vec![0]),
+                (SampleKind::Put, vec![1]),
+                (SampleKind::Del, vec![]),
+                (SampleKind::Put, vec![3]),
+                (SampleKind::Put, vec![4]),
+            ],
+            "the router was asked {:?}",
+            router.seen(|s| s.selectors.clone())
+        );
+    });
+}
+
+/// A startup get nobody answers ends at its timeout on the session's clock and lets go of the live
+/// sample held behind it, which is held until then. Turned red by a history whose get has no
+/// deadline, or whose end by its deadline is not the end of the history: the sample is then
+/// never handed on.
+#[cfg(feature = "advanced")]
+#[test]
+fn a_history_nobody_answers_ends_at_its_timeout_and_hands_on_what_it_held() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        router.send(Command::Silence);
+        sim.reads_until(&engine, "the router to fall silent", || {
+            router.seen(|s| s.settled)
+        });
+        let (_subscriber, delivered) = subscribe(
+            &sim,
+            &engine,
+            &router,
+            AdvancedSubscriberOptions::default()
+                .with_recovery(RecoveryConfig::new())
+                .with_history(HistoryConfig::new())
+                .with_query_timeout(Duration::from_millis(500)),
+        );
+        let asked_us = sim.clock().now_us();
+        sim.reads_until(&engine, "the router to see the startup get", || {
+            router.seen(|s| s.queries >= 1)
+        });
+        router.send(Command::PushSequenced("demo/data", &[0], 0));
+        sim.rest(&engine);
+        sim.advance_ms(400);
+        sim.rest(&engine);
+        assert!(
+            delivered.lock().unwrap().is_empty(),
+            "the live sample is held while the history is owed"
+        );
+        wait_for(&sim, &engine, &router, &delivered, &[0]);
+        let waited_us = sim.clock().now_us() - asked_us;
+        assert!(
+            (500_000..=700_000).contains(&waited_us),
+            "handed on at the get's timeout: {waited_us} us"
+        );
+    });
+}
+
+/// A publisher that appears late and that the subscriber cannot name, its token's zid being no
+/// zid, still has its cache asked: by a get of the whole history, as upstream's subscriber
+/// falls back to (`zenoh-ext/src/advanced_subscriber.rs` @
+/// `} else if s.kind() == SampleKind::Put {`). The CONTROL is the cache held before the token,
+/// which nothing asks. Turned red by a token that names nobody taken for no token.
+#[cfg(feature = "advanced")]
+#[test]
+fn a_late_publisher_of_no_name_has_its_cache_recovered_by_the_whole_history() {
+    const UNNAMED: &str = "demo/data/@adv/pub/zz/7/_";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let options = AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let (_subscriber, delivered) = subscribe(&sim, &engine, &router, options);
+        sim.reads_until(
+            &engine,
+            "the router to see the startup get and the Interest",
+            || router.seen(|s| s.queries >= 1 && s.interests >= 1),
+        );
+        router.send(Command::HoldUnnumberedCache(UNNAMED, &[0, 1, 2]));
+        sim.rest(&engine);
+        assert!(
+            delivered.lock().unwrap().is_empty(),
+            "CONTROL: a cache nobody has announced is not asked"
+        );
+        router.send(Command::DeclareToken(1, UNNAMED));
+        wait_for(&sim, &engine, &router, &delivered, &[0, 1, 2]);
+    });
+}
+
+/// A publisher of another key that appears late is not this subscriber's: its token starts no
+/// get, though it differs from this key's publisher's in the key alone. The CONTROL is that
+/// publisher's token, told after it, which has its cache asked. Turned red by an Interest on every
+/// key's advanced publishers, or by a token taken without its key read.
+#[cfg(feature = "advanced")]
+#[test]
+fn a_late_publisher_of_another_key_is_asked_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let options = AdvancedSubscriberOptions::default()
+            .with_recovery(RecoveryConfig::new())
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let (_subscriber, delivered) = subscribe(&sim, &engine, &router, options);
+        sim.reads_until(
+            &engine,
+            "the router to see the startup get and the Interest",
+            || router.seen(|s| s.queries >= 1 && s.interests >= 1),
+        );
+        router.send(Command::HoldCache(&[0, 1]));
+        sim.rest(&engine);
+        let asked = router.seen(|s| s.queries);
+        router.send(Command::DeclareToken(1, "demo/other/@adv/pub/2/7/_"));
+        sim.rest(&engine);
+        assert_eq!(
+            (router.seen(|s| s.queries), delivered.lock().unwrap().len()),
+            (asked, 0),
+            "another key's publisher is asked nothing"
+        );
+        router.send(Command::DeclareToken(2, "demo/data/@adv/pub/2/7/_"));
+        wait_for(&sim, &engine, &router, &delivered, &[0, 1]);
+    });
+}
+
+/// Samples that carry a time and no number are told apart by the clock that stamped them: one no
+/// newer than the last its own clock stamped is dropped, whether the same or an older, and one of
+/// another clock is handed on however old it is beside the first's. Turned red by a repeat handed
+/// on, by one told by its equality alone, which hands on the older, or by one newest time held for
+/// every clock.
+#[cfg(all(feature = "advanced", feature = "push"))]
+#[test]
+fn timestamped_samples_are_kept_in_the_order_of_their_own_clock() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_subscriber, delivered) =
+            subscribe(&sim, &engine, &router, AdvancedSubscriberOptions::default());
+        for (payload, time, clock) in [
+            (&[0xA0][..], 100, 0xC3),
+            (&[0xA1], 200, 0xC3),
+            (&[0xA2], 200, 0xC3),
+            (&[0xA3], 150, 0xC3),
+            (&[0xB0], 50, 0xD4),
+        ] {
+            router.send(Command::PushStampedBy("demo/data", payload, time, clock));
+        }
+        sim.reads_until(&engine, "the other clock's sample", || {
+            delivered.lock().unwrap().contains(&0xB0)
+        });
+        assert_eq!(*delivered.lock().unwrap(), [0xA0, 0xA1, 0xB0]);
+    });
+}
+
+/// A subscriber left to run in the background goes on as it was: it drops a repeat of a number its
+/// handle saw, hands on what follows in order, and reports a hole to its miss listener, and
+/// letting its handle go sends the router nothing. Turned red by a handle whose letting go
+/// retracts, or by a subscription that outlives the state that orders it.
+#[cfg(feature = "advanced")]
+#[test]
+fn a_background_subscriber_orders_and_reports_after_its_handle_is_gone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (subscriber, delivered) =
+            subscribe(&sim, &engine, &router, AdvancedSubscriberOptions::default());
+        let missed: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let into = missed.clone();
+        subscriber
+            .sample_miss_listener(move |miss| into.lock().unwrap().push(miss.nb()))
+            .background();
+        router.send(Command::PushSequenced("demo/data", &[0], 0));
+        router.send(Command::PushSequenced("demo/data", &[1], 1));
+        wait_for(&sim, &engine, &router, &delivered, &[0, 1]);
+        sim.rest(&engine);
+        let addressed = sim.addressed_to(super::sim::STAND_IN_AT);
+        subscriber.background();
+        sim.rest(&engine);
+        assert_eq!(
+            sim.addressed_to(super::sim::STAND_IN_AT),
+            addressed,
+            "letting the handle go sends nothing"
+        );
+        router.send(Command::PushSequenced("demo/data", &[1], 1));
+        router.send(Command::PushSequenced("demo/data", &[2], 2));
+        router.send(Command::PushSequenced("demo/data", &[5], 5));
+        wait_for(&sim, &engine, &router, &delivered, &[0, 1, 2, 5]);
+        assert_eq!(*missed.lock().unwrap(), [2], "numbers 3 and 4 were missed");
+    });
+}
+
+/// A subscriber told to admit remote samples alone is handed none the session puts itself, and
+/// goes on being handed the router's. The CONTROL is the same subscriber told nothing, which is
+/// handed both. Turned red by a declaration that leaves the origin out.
+#[cfg(all(feature = "advanced", feature = "push", feature = "local-subscriber"))]
+#[test]
+fn a_subscriber_of_remote_samples_alone_is_handed_none_of_the_sessions_own() {
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+
+    each_seed(|seed| {
+        let handed = |options: AdvancedSubscriberOptions| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            let (_subscriber, delivered) = subscribe(&sim, &engine, &router, options);
+            engine
+                .publish_on_wire_all(
+                    "demo/data",
+                    &WireKey::literal(),
+                    &[0xEE],
+                    &PublishOptions::put().with_locality(Locality::SessionLocal),
+                )
+                .expect("the publish is accepted");
+            router.send(Command::PushSequenced("demo/data", &[0], 0));
+            sim.reads_until(&engine, "the router's sample", || {
+                delivered.lock().unwrap().contains(&0)
+            });
+            sim.rest(&engine);
+            let handed = delivered.lock().unwrap().clone();
+            handed
+        };
+        assert_eq!(
+            handed(AdvancedSubscriberOptions::default().with_allowed_origin(Locality::Remote)),
+            [0]
+        );
+        assert_eq!(
+            handed(AdvancedSubscriberOptions::default()),
+            [0xEE, 0],
+            "CONTROL: an origin of any admits both"
+        );
+    });
+}
+
+/// The startup get names every matching queryable as its target on the wire, as upstream's does
+/// (`zenoh-ext/src/advanced_subscriber.rs` @ `query_target: QueryTarget::All,`): a cache is one of
+/// many, and a get of the default target is answered by one. Turned red by a get whose target is
+/// left to the default, which the wire carries as no extension.
+#[cfg(feature = "advanced")]
+#[test]
+fn the_startup_get_names_every_cache_as_its_target() {
+    use wz_session_core::query_mode::QueryTarget;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_subscriber, _delivered) = subscribe(
+            &sim,
+            &engine,
+            &router,
+            AdvancedSubscriberOptions::default().with_history(HistoryConfig::new()),
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.request_targets.clone()),
+            [Some(QueryTarget::All)]
+        );
     });
 }
 
