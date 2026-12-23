@@ -26338,6 +26338,7 @@ mod tests {
         use wz_session_core::face_rejoin::{FaceFragment, FaceRejoin, Rejoin, Rejoined};
         use wz_session_core::inbound::{parse_inbound, InboundFrame};
         use wz_session_core::network_message::parse_frame_payload;
+        use wz_session_core::reassembly_dispatch::FirstAfterGap;
 
         /// The longest message the test's receiver stages at all.
         const STAGED: usize = 1_024;
@@ -26421,6 +26422,7 @@ mod tests {
                     more: *more,
                     priority: *priority,
                     markers: None,
+                    first_after_gap: FirstAfterGap::Drop,
                     payload,
                 };
                 last = Some(face.fragment(fragment, bound, |bytes| {
