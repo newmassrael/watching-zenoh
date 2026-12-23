@@ -36,6 +36,8 @@ use wz_capi_c::result::{Z_ENETWORK, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_host_test_support::free_port;
+#[cfg(target_os = "linux")]
+use wz_host_test_support::stall::until;
 
 const KEYEXPR: &str = "wz/connect-retry/demo";
 
@@ -571,6 +573,80 @@ fn a_peer_opens_at_once_and_connects_behind_the_open() {
         close_session(session);
         close_session(listen);
         drop(Box::from_raw(ctx));
+    }
+}
+
+/// A loopback port that neither takes nor refuses a connection: its backlog is full, so the
+/// connects past it are left unanswered. The one it holds keeps it so.
+#[cfg(target_os = "linux")]
+struct UnansweringPort {
+    listener: std::net::TcpListener,
+    _held: std::net::TcpStream,
+}
+
+#[cfg(target_os = "linux")]
+impl UnansweringPort {
+    fn new() -> Self {
+        use std::os::fd::AsRawFd;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
+        // SAFETY: the descriptor is the live listener's; a second `listen` sets its backlog anew.
+        let set = unsafe { libc::listen(listener.as_raw_fd(), 0) };
+        assert_eq!(set, 0, "the shortest backlog");
+        let address = listener.local_addr().expect("its address");
+        // Linux takes one connection past a backlog of nothing, and drops the SYN of each after it
+        // for as long as that one is not accepted.
+        let held = std::net::TcpStream::connect(address).expect("the one the backlog takes");
+        until("the held connection in the backlog", || {
+            let mut fd = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one descriptor of the live listener's, and no wait.
+            unsafe { libc::poll(&mut fd, 1, 0) == 1 }
+        });
+        Self {
+            listener,
+            _held: held,
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.listener.local_addr().expect("its address").port()
+    }
+}
+
+/// A peer's open returns over a connect the host leaves unanswered, with its start window and
+/// without one. Turned red, as a stall, by an open or a dial that waits for that connect to end. That
+/// the open takes no time of its own is the simulated world's to say
+/// (`wz-capi-coop`'s `a_session_that_dials_behind_its_open_opens_with_no_link`): how long it took
+/// here is the host's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peer_opens_while_its_endpoint_answers_no_connect() {
+    let silent = UnansweringPort::new();
+    for scouted in ["false", "true"] {
+        let entries = [
+            ("mode", String::from("\"peer\"")),
+            ("connect/endpoints", endpoint(silent.port())),
+            (
+                "open/return_conditions/connect_scouted",
+                String::from(scouted),
+            ),
+        ];
+        let opening = std::thread::spawn(move || {
+            // SAFETY: a fresh config and session, owned by this thread until returned.
+            let (rc, session) = unsafe { open_with(&entries) };
+            (rc, SendSession(session))
+        });
+        until(
+            format_args!("the open with connect_scouted {scouted}"),
+            || opening.is_finished(),
+        );
+        let (rc, SendSession(session)) = opening.join().expect("the opening thread");
+        assert_eq!(rc, Z_OK, "connect_scouted {scouted}");
+        // SAFETY: the session is live and owned here.
+        unsafe { close_session(session) };
     }
 }
 
