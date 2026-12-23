@@ -20,7 +20,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::wire_id::ExprId;
 
 use super::host_guard::until;
-use super::{config, open_with, CatchAll, Router};
+use super::{config, held_mapping, open_with, CatchAll, Router};
 
 /// The key expressions the ordered thread declares, each followed by a put on its id.
 const KEYS: usize = 8;
@@ -68,7 +68,7 @@ fn one_threads_declaration_reaches_the_wire_before_its_next_put_beside_another_t
                 let hold = engine
                     .acquire_keyexpr(key)
                     .expect("room for a key expression declaration");
-                let id = hold.mapping_id();
+                let id = held_mapping(&hold);
                 engine
                     .publish_on_wire_all(key, &WireKey::aliased(id, None), b"after", &blocking())
                     .expect("a blocking put the link carries");

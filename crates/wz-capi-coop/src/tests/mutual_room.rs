@@ -27,6 +27,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::host_guard::{until, STALL};
+use super::stated::{listened, Stated};
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
 
@@ -98,7 +99,7 @@ impl Side {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         if sample.payload.to_vec().first() != Some(&FILL) {
@@ -142,8 +143,8 @@ impl<F: Fn() -> String> Drop for Says<F> {
 
 /// A config whose blocking sends wait past [`STALL`] before their expiry settles them, and whose
 /// keepalives stay quiet for the run. A fill's put is a chain of the build's batches.
-fn tuned(config: CoopConfig) -> CoopConfig {
-    CoopConfig {
+fn tuned(config: Stated) -> Stated {
+    config.with(|config| CoopConfig {
         lease_ms: 120_000,
         tx_queue: TxQueueConf {
             wait_before_close_us: 60_000_000,
@@ -154,7 +155,7 @@ fn tuned(config: CoopConfig) -> CoopConfig {
             )
         },
         ..config
-    }
+    })
 }
 
 /// Probe `from` with puts on `key` until `to`'s subscriber heard one: its declaration reached
@@ -177,20 +178,24 @@ fn until_known(from: &Side, to: &Side, key: &str) {
 /// waits for room, and each read waits for that lock: both stall to the bound).
 #[test]
 fn two_sessions_whose_programs_fill_each_others_links_keep_reading_them() {
-    let listener = open_with(tuned(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        ..client_config()
-    }));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let listener = open_with(
+        tuned(client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        }))
+        .listen(["tcp/127.0.0.1:0"]),
+    );
+    let endpoint = listened(&*listener).pop().expect("one port is bound");
     let listener = Side::new(listener, "demo/mutual/l");
     let client = Side::new(
-        open_with(tuned(CoopConfig {
-            endpoints: vec![endpoint],
-            zid: config_zid(0xc1),
-            ..client_config()
-        })),
+        open_with(
+            tuned(client_config().with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                ..config
+            }))
+            .dial([endpoint]),
+        ),
         "demo/mutual/c",
     );
     until_known(&client, &listener, "demo/mutual/l");
@@ -259,13 +264,13 @@ fn two_sessions_whose_programs_fill_each_others_links_keep_reading_them() {
                             "demo/mutual/change",
                             WireKey::literal(),
                             None,
-                            wz_capi_port::EntityOrder::subscriber(
+                            wz_capi_port::ListenerAsk::subscriber(
                                 Locality::Any,
                                 SubscriberSink::shared(|_: &SampleRef<'_>| ()),
                             ),
                         )
                         .expect("the session declares the subscriber");
-                    side.engine.undeclare_entity(row.id);
+                    let _ = side.engine.undeclare_entity(row.id);
                     changed.fetch_add(1, Ordering::SeqCst);
                 }
             });
