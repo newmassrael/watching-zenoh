@@ -3399,7 +3399,7 @@ pub struct Session<
     ))]
     followers: AtomicBool,
     zid: SessionZid,
-    closed: AtomicBool,
+    closed: CloseMark,
     /// Whether the program's close has begun: a declaration or a get made from then on is refused
     /// as one on a closed session, while the close may still wait for the read task to stop
     /// before it marks the session closed (`closed`), which ends what the session reads.
@@ -3496,8 +3496,51 @@ pub(crate) mod seams {
     }
 }
 
-/// What a test runs in the close's window between its drain and its rows' closes, handed the
-/// session ([`Takes::close_window`]).
+/// How far the session's close came, in one word a reader reads whole: open, closed (what the
+/// session reads ends there), then released by the close (its rows close whole from there). A
+/// reader that stands up hands the rows' close over on the last alone
+/// (`direct::Session::hand_over_close`): one that read the session closed before the close
+/// released it would close no row whole, and the close could find it still in the seat. The mark
+/// only rises, whoever marks it closed first.
+struct CloseMark(crate::atomic::portable::AtomicU8);
+
+impl CloseMark {
+    const OPEN: u8 = 0;
+    const CLOSED: u8 = 1;
+    #[cfg(feature = "threads")]
+    const RELEASED: u8 = 2;
+
+    fn new() -> Self {
+        Self(crate::atomic::portable::AtomicU8::new(Self::OPEN))
+    }
+
+    /// Whether the session is closed: by its close, or ended by its links.
+    #[inline]
+    fn load(&self, order: Ordering) -> bool {
+        self.0.load(order) != Self::OPEN
+    }
+
+    /// Mark the session closed.
+    fn mark(&self) {
+        self.0.fetch_max(Self::CLOSED, Ordering::Release);
+    }
+
+    /// Mark the session released by its close, its lock let go of: a row closed from here closes
+    /// whole.
+    #[cfg(feature = "threads")]
+    fn release(&self) {
+        self.0.fetch_max(Self::RELEASED, Ordering::Release);
+    }
+
+    /// Whether the close released the session ([`Self::release`]).
+    #[cfg(feature = "threads")]
+    fn released(&self, order: Ordering) -> bool {
+        self.0.load(order) == Self::RELEASED
+    }
+}
+
+/// What a test runs at a point of the close, handed the session ([`Takes::close_window`],
+/// [`Takes::close_marked`], [`Takes::seated_let_go`]).
 #[cfg(all(test, feature = "std"))]
 pub(crate) type CloseWindow = Box<dyn FnOnce(&dyn core::any::Any) + Send>;
 
@@ -3621,6 +3664,16 @@ pub(crate) struct Takes {
     /// thread's read may in that window.
     #[cfg(feature = "std")]
     pub(crate) close_window: std::sync::Mutex<Option<CloseWindow>>,
+    /// Set by a test: what the close runs once, handed the session, as soon as it marked the
+    /// session closed and before anything of the session goes (`Session::close`), as a reader of
+    /// another thread may stand up in that window.
+    #[cfg(feature = "std")]
+    pub(crate) close_marked: std::sync::Mutex<Option<CloseWindow>>,
+    /// Set by a test: what a let-go of the rows runs once in the reader's seat, handed the session,
+    /// after it closed the rows and before it stands up (`direct::Session::let_go_link`), as the
+    /// thread in the seat may still sit when the close tries it.
+    #[cfg(feature = "std")]
+    pub(crate) seated_let_go: std::sync::Mutex<Option<CloseWindow>>,
     /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
     /// gets out (`Session::hand_out_mid_issue`), with no lock held, as another thread may
     /// between two of the issue's holds.
@@ -16123,7 +16176,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 node_clock,
             ));
             addr_of_mut!((*at).longest_key).write(longest_key);
-            addr_of_mut!((*at).closed).write(AtomicBool::new(false));
+            addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
@@ -16813,7 +16866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn end_with_links(&self) {
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
-        self.closed.store(true, Ordering::Release);
+        self.closed.mark();
         #[cfg(wz_push_runs)]
         self.cut_runs();
         #[cfg(wz_owners)]
@@ -24404,7 +24457,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The close waits as long as the task takes, what a stop that gave up left too.
         #[cfg(feature = "task-deadlines")]
         let _ = self.stop_reader(None);
-        self.closed.store(true, Ordering::Release);
+        self.closed.mark();
+        #[cfg(all(test, feature = "std"))]
+        if let Some(run) = self
+            .takes
+            .close_marked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            run(wz_capi_port::SessionDrive::as_any(self));
+        }
         #[cfg(wz_push_runs)]
         self.cut_runs();
         // The paths' tasks end before anything of the session goes, as the read task did: one the
@@ -24474,6 +24537,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(guard);
         #[cfg(all(wz_send_lock, wz_in_place))]
         drop(send);
+        // A reader that stands up from here closes the rows where this close finds the seat taken
+        // (`Self::let_go_link`): the session is released, so a row it closes closes whole.
+        #[cfg(feature = "threads")]
+        self.closed.release();
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self
             .takes
