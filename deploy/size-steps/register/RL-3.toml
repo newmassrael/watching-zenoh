@@ -2,7 +2,7 @@ title = "the socket a place holds called by its rank, with no table"
 design = "docs/size/steps/reloc-free.md"
 section = "3.3"
 status = "branch"
-branch = "rl3-1222"
+branch = "rl6f-1223"
 change = "Ia03143464f621e460a4b23c5d8569421f17893bd"
 # Step 1 at a1dc4b2e2e against the merge base 1c3666a103, RAM +0 in every image. At bb4fae7900,
 # before a hold of a type of no rank was refused at the open rather than asserted, it measured
