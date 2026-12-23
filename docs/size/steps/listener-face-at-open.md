@@ -713,3 +713,36 @@ estimates):
 | `AO-head-1` | the head's 1,505 written bytes on one page, and the records of page 534 right after it | -8 | -8 |
 | `AO-put-loop` | measure the pool pages a throughput publisher writes when it outruns the link (a put-loop case of `region_pages`), then keep the payload blocks it holds on one page | not measured | - |
 | after these, the AO steps above, and `ST`/`RL` | | about +15 | about 0 to +5 |
+
+**The split of each mapping on pc5** (d9, core `7d37a7fe347`, the twin, the sample of largest
+resident set; KiB, wz less the reference). The mapping d9's classifier names the second thread's
+stack (a writable anonymous mapping behind a guard page) is 21,324 KiB dialling and 21,760
+listening, where the thread's stack is the C library's default 8 MiB (`pthread_create` with no
+attributes, `crates/wz-capi-pico/src/os/unix.rs` @ `task_spawn`, as zenoh-pico's and the
+reference's 8,192 KiB). The rest of it is the process pools (9,859,072 B) and the session's block
+(2,859,008 B dialling, 3,260,416 listening, and the twin's 697,696 and 735,744 B more), mapped
+right above the stack with the same permissions, so the kernel keeps the three as one mapping:
+8,192 + 9,628 + 2,792 + 681 = 21,293 dialling, 8,192 + 9,628 + 3,184 + 719 = 21,723 listening. Its
+resident 128, 152, 144 and 172 KiB are AO's three cells together, and they agree with R4's
+(section 8.6: 136, 156, 148, 176). No deep frame of the thread is behind them, and the stack lane's
+cell is only the stack's own 8 to 12 KiB in it.
+
+| part | pub | sub | ping | pong | owner |
+|------|----:|----:|-----:|-----:|-------|
+| all of the sample | +288 | +200 | +288 | +184 | |
+| stack, block and pools (one mapping) | +120 | +140 | +132 | +160 | AO |
+| the rest of the anonymous pages | -8 | -20 | -8 | -20 | |
+| the library's text | +108 | +24 | +100 | +28 | the text a role's path touches |
+| the library's read-only pages | +76 | +72 | +76 | +72 | `RL` |
+| other files (libc, ld.so, program) | -8 | -16 | -12 | -56 | |
+| AO's mapping at its target (section 8.11, 28, 36, 28, 40 against 8, 12, 12, 12) | +20 | +24 | +16 | +28 | |
+| so AO's mapping removes | -100 | -116 | -116 | -132 | AO |
+| left once AO is done | +188 | +84 | +172 | +52 | text and `RL` |
+
+The dialling roles lose by their text. The library's text that pub and ping make resident exceeds
+the reference's by 100 to 108 KiB, where sub and pong exceed it by 24 to 28. That is the cell of the
+text a dialling role's path touches, not AO's. The read-only pages are `RL`'s cell. AO's share is
+the mapping above, and its completion condition stays as section 8.13 states it. The
+reference's reported peak is 108 to 152 KiB above the sample at its largest, taken in the last 11 ms
+of its run, after its session's unregister. So the reported ratios compare wz's peak just after the
+open against the reference's peak at its end.
