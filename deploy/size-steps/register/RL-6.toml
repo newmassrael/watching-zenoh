@@ -52,6 +52,9 @@ owner = "one-owner"
 # Step 4b measured at 666b05ac6e5 against its merge base 1c3666a103: nostd -48, pdef +8, api -8,
 # ship +100 (text +144, rodata -44), RAM +0 in all four, none of which links wz_owners; the
 # symbols that grew are PushWire::write_wire, place_group_link and an anonymous constant.
+# The whole branch (RL-3 step 1, RL-6 to 4b) at 3d38e838819 against its merge base 28cedd45878:
+# nostd +112 (text +128, data.rel.ro -16), pdef -40 (text -24, data.rel.ro -16), RAM +0 in both;
+# api and ship not read at that tip.
 # Step 4b gives back main's look of an owner holding no face (IDLE_LOOK_MS, 1 s): step 4's wait
 # until told (u32::MAX) was wrong, as an owner holding no face must still take over the faces of
 # another owner's turn that sticks after its look.
