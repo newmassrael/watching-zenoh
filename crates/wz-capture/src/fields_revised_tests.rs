@@ -18,7 +18,8 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use crate::datagram_tests::{
-    frame_carrying, push, sender_space, tcp_packet_on, tcp_packet_reverse, udp_packet,
+    frame_carrying, push, sender_space, tcp_packet_on, tcp_packet_reverse, tcp_packet_reverse_on,
+    udp_packet,
 };
 use crate::exchange::tests::{declare_kexpr, request_query, response_final, response_reply};
 use crate::fields_json::{
@@ -635,5 +636,50 @@ fn a_trimmed_list_goes_on_and_the_history_reads_what_the_plain_door_cannot() {
         (stats.restarted, stats.compared, stats.revised_rows),
         (1, 0, 0),
         "{stats:?}"
+    );
+}
+
+/// A PEER THAT RECONNECTS COSTS WHAT ARRIVED WITH IT. Five connections, each of a
+/// new zid from a new port, asked after every packet: every document is the
+/// plain since document, no held row is compared, the walk and the pairing of
+/// requests begin once, and each message is visited and folded once.
+#[test]
+fn a_session_that_opens_moves_no_row_and_the_walk_goes_on() {
+    let mut r = Run::new();
+    let mut held = 0u64;
+    for n in 0..5u8 {
+        let port = 40_000 + u16::from(n);
+        let (mut low, mut high) = (0u32, 0u32);
+        let handshake = [
+            (true, init_wire(&[n + 1, 0xA1, 0xA1, 0xA1])),
+            (false, init_wire(ZID_B)),
+            (true, frame_carrying(&declare_kexpr(7, "demo/temp"))),
+        ];
+        let records = (0..8u64).map(|i| (matches!(i % 4, 0 | 1), frame_carrying(&record_at(i))));
+        for (i, (from_low, message)) in handshake.into_iter().chain(records).enumerate() {
+            let wire = framed(&message);
+            if from_low {
+                r.raw(tcp_packet_on(port, low, &wire));
+                low += wire.len() as u32;
+            } else {
+                r.raw(tcp_packet_reverse_on(port, high, &wire));
+                high += wire.len() as u32;
+            }
+            let doc = r.remembering("", held);
+            assert_eq!(doc, r.plain(held), "connection {n}, message {i}");
+            held = r.numbering.through();
+        }
+    }
+    let stats = r.memory.stats();
+    assert_eq!(
+        (stats.restarted, stats.compared, stats.messages_walked),
+        (1, 0, r.messages()),
+        "{stats:?}"
+    );
+    let pairing = r.memory.pairing_work();
+    assert_eq!(
+        (pairing.restarts, pairing.messages_folded),
+        (1, r.messages()),
+        "{pairing:?}"
     );
 }
