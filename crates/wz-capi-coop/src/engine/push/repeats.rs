@@ -360,7 +360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// delivery of this thread's, `left` moved past each as it is handed: `None` where the read
     /// goes on with no repeat. What the stretch stands on is asked once, before its first Push: the
     /// session open, no link joined, the rows unmoved, which Push they repeat on this frame, their
-    /// subscriber's row, the receive buffer their payloads lie in and whether a let-go is owed.
+    /// subscriber's row, the pool their payloads lie in and whether a let-go is owed.
     /// Between two Pushes one count is asked, which whatever changes those moves
     /// ([`Self::runs_cut`]).
     #[inline(always)]
@@ -385,13 +385,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             repeats.forget();
             return None;
         }
-        let front = *left;
         let Found {
             kept,
             frame,
             payload,
             mut after,
-        } = repeats.find(front, reliable, priority)?;
+        } = repeats.find(left, reliable, priority)?;
         let call = run.on(kept.row?, reached_at)?;
         // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
         // returns; nothing writes a row's record after it is declared.
@@ -399,20 +398,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Listener::Samples(row) = entity.callback() else {
             return None;
         };
-        // One buffer holds every record of `rest`. Whether the pool keeps another free is asked once
-        // for them: another thread's link may take the last one while a callback keeps its share,
-        // whenever it is asked.
-        #[cfg(wz_links_lent)]
-        let cell = repeats
-            .rx_shares
-            .as_ref()
-            .and_then(|pool| super::payload_cell_in(pool, front));
         // A let-go owed already waits for this delivery's end, which a second Push would put off.
         let alone = self.deliveries.owes();
         let mut sample = kept.push.sample(payload);
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = cell.filter(|_| !payload.is_empty());
+            sample.payload_cell = repeats
+                .rx_shares
+                .as_ref()
+                .and_then(|pool| pool.payload_cell());
         }
         // A side subscription, and a row whose callbacks share a machine, are handed each sample
         // by its own walk; any other row's callback is handed the stretch in one call of its own.
@@ -453,10 +447,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 after = behind;
                 sample.payload = payload;
-                #[cfg(wz_links_lent)]
-                {
-                    sample.payload_cell = cell.filter(|_| !payload.is_empty());
-                }
                 #[cfg(test)]
                 counted();
                 true

@@ -749,7 +749,10 @@ impl SampleParts {
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
-        let shared = sample.payload_cell.and_then(Block::share_of_cell);
+        let shared = sample
+            .payload_cell
+            .filter(|_| !sample.payload.is_empty())
+            .and_then(|cell| Block::share_of_cell(cell, sample.payload.as_ptr()));
         let unlaid = ByteBuf::new();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
         let [key, attachment, schema, zid] = [
@@ -790,7 +793,7 @@ impl SampleParts {
             // copied over whole.
             core::ptr::addr_of_mut!((*parts_at).sample).write(SampleRef {
                 qos: sample.qos,
-                payload_cell: shared.as_ref().and(sample.payload_cell),
+                payload_cell: shared.as_ref().map(Block::payload_cell),
                 attachment: sample
                     .attachment
                     .map(|_| at(attachment_at, attachment.len())),
@@ -7827,11 +7830,8 @@ mod tests {
             SampleKind::Put,
             Reliability::Reliable,
         );
-        sample.payload_cell = pool.payload_cell(at);
-        assert!(
-            sample.payload_cell.is_some(),
-            "the payload lies in the pool"
-        );
+        sample.payload_cell = pool.payload_cell();
+        assert!(sample.payload_cell.is_some(), "the pool's count is atomic");
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let mut kept = core::mem::ManuallyDrop::new(
@@ -7842,7 +7842,11 @@ mod tests {
             at,
             "read where the link lent it"
         );
-        assert_eq!(kept.sample.payload_cell, sample.payload_cell);
+        assert_eq!(
+            kept.sample.payload_cell.map(|cell| cell.word()),
+            Some(link.head().cast::<u8>()),
+            "its clones share the buffer it holds"
+        );
         assert_eq!(kept.sample.keyexpr, "demo/counted");
         assert_ne!(
             kept.sample.keyexpr.as_ptr(),

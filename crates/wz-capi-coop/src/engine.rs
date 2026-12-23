@@ -8285,7 +8285,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     #[cfg(wz_on_use)]
     rooms: OwnPlaced<LinkRooms<L::Waits>>,
     /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
-    /// so a subscriber that keeps its payload takes a share of the buffer (`FaceWires::payload_cell`).
+    /// so a subscriber that keeps its payload takes a share of the buffer (`SampleRef::payload_cell`).
     /// Held only where the session lends its links the pool: a link whose buffers are its own
     /// shares none.
     #[cfg(wz_links_lent)]
@@ -8471,20 +8471,6 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
         return None;
     }
     FaceRec::facts(place)?.peer
-}
-
-/// The head of the buffer of the links' receive pool `pool` that `payload` lies in, as
-/// [`FaceWires::payload_cell`] names it: one body for a read under the session's hold and for one that
-/// keeps the pool's handle apart from it.
-#[cfg(all(feature = "push", wz_links_lent))]
-fn payload_cell_in(
-    pool: &wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
-    payload: &[u8],
-) -> Option<wz_session_core::byte_cells::PayloadCell> {
-    if payload.is_empty() || pool.in_use() >= pool.capacity() {
-        return None;
-    }
-    pool.payload_cell(payload.as_ptr())
 }
 
 /// The parts of the coop engine's session state, each `()` where the build leaves it out, the
@@ -12560,13 +12546,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// A face's wire as the session reads it: the links up, established or answering, and the Router a
 /// face's fragments rejoin in.
 trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The head of the receive buffer `payload` lies in, for a subscriber that keeps the payload to
-    /// take a share of the buffer rather than copy it: named only while the pool keeps another
-    /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
-    /// payload or one that lies in no buffer of the pool.
-    #[cfg(all(feature = "push", wz_links_lent))]
-    fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell>;
-
     /// Whether `reach`, which asks the peer (`Reach::asks_peer`), takes its write to the node at the
     /// far end of `face`, whose row is `row`: one it names, behind no gate closed as the write was
     /// decided. The one reading of a face's node for a write or a get, which every walk of the
@@ -12649,11 +12628,6 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     FaceWires<L, C, Abi> for EngineState<L, C, Abi>
 {
-    #[cfg(all(feature = "push", wz_links_lent))]
-    fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
-        payload_cell_in(&self.engine.rx_shares, payload)
-    }
-
     // Compiled where a walk of every face reads it; the duties of each link walk every link that
     // is established (`Self::established_wires_at`).
     #[cfg(any(all(test, feature = "std"), wz_walks_up_wires))]

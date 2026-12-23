@@ -23,7 +23,9 @@
 use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
-use core::sync::atomic::{fence, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
+
+use wz_session_core::byte_cells::{CellHead, PayloadCell};
 
 use crate::prelude::*;
 
@@ -566,15 +568,28 @@ impl Block {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.contents().add(at), bytes.len());
     }
 
-    /// A holder of the receive buffer `cell` heads, which a payload lent from it is read in by a
-    /// holder that keeps it rather than copy it; `None` as [`Self::share`] answers it.
-    pub(crate) fn share_of_cell(cell: wz_session_core::byte_cells::PayloadCell) -> Option<Self> {
+    /// A holder of the receive buffer the payload at `at` lies in, which `cell` names, read there by
+    /// a holder that keeps it rather than copy it; `None` where the buffer is not to be shared
+    /// ([`PayloadCell::head`]) and as [`Self::share`] answers it: the holder copies.
+    pub(crate) fn share_of_cell(cell: PayloadCell<'_>, at: *const u8) -> Option<Self> {
+        // SAFETY: a table that names itself counts by the core's atomic, as `AtomicBool` does.
+        let head = unsafe { cell.head::<AtomicBool>(at) }?;
         // The cell is named while the read that lent it holds a count of the buffer, so the
         // borrowed head counts one more holder and is not let go of here.
-        core::mem::ManuallyDrop::new(Self {
-            head: cell.head().cast::<BlockHead>(),
-        })
-        .share()
+        core::mem::ManuallyDrop::new(Self { head: head.cast() }).share()
+    }
+
+    /// The receive buffer this holds a share of, as a sample that keeps the share names it.
+    pub(crate) fn payload_cell(&self) -> PayloadCell<'static> {
+        PayloadCell::of_head(self.head.cast::<CellHead<AtomicUsize>>())
+    }
+
+    /// The table this names a receive buffer by, where it is the word of a lent payload's cell and
+    /// no head ([`ByteBuf::lent_in`]).
+    fn by_table(&self) -> Option<PayloadCell<'_>> {
+        // SAFETY: a head is aligned to 16, so a word with a low bit set is a lent payload's cell,
+        // whose table stands while the payload is lent.
+        unsafe { PayloadCell::by_table(self.head.cast::<u8>()) }
     }
 
     /// Another holder of the block; `None` when its holders are past half the address space, a
@@ -909,23 +924,24 @@ impl ByteBuf {
         }
     }
 
-    /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` heads, when one
+    /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` names, when one
     /// is named: its clone takes a share of that buffer ([`Self::try_clone`]) and copies no byte.
     /// The payload counts no share of its own, so it is never dropped: it is read where its marshal
-    /// holds it, as every lent payload is.
+    /// holds it, as every lent payload is. Its block word is the cell's, which is no head where it
+    /// names a table: only a clone reads it. An empty payload names none.
     ///
     /// # Safety
-    /// As [`Self::lent`]; and the bytes lie in the buffer `cell` heads, which the read that lent
-    /// them holds until the payload is let go.
+    /// As [`Self::lent`]; and the bytes lie in the buffer `cell` names, which the read that lent
+    /// them holds until the payload is let go, with the table the cell names in its place.
     pub(crate) unsafe fn lent_in(
         bytes: &[u8],
-        cell: Option<wz_session_core::byte_cells::PayloadCell>,
+        cell: Option<PayloadCell<'_>>,
     ) -> core::mem::ManuallyDrop<Self> {
         core::mem::ManuallyDrop::new(Self {
             start: NonNull::from(bytes).cast::<u8>(),
             extent: bytes.len(),
-            block: cell.map(|cell| Block {
-                head: cell.head().cast::<BlockHead>(),
+            block: cell.filter(|_| !bytes.is_empty()).map(|cell| Block {
+                head: cell.word().cast::<BlockHead>(),
             }),
         })
     }
@@ -1112,15 +1128,21 @@ impl ByteBuf {
 
     /// Another holder of the payload: one that SHARES its block, a chain's table and with it its
     /// pieces, as pico's `z_bytes_clone` shares the storage, the receive buffer of a lent payload
-    /// read where a link lent it among them ([`Self::lent_in`]), one that reads the bytes of a
-    /// standing payload where they lie ([`Self::standing`]), or for any other lent payload, whose
-    /// lender's bytes a clone may outlive, a copy.
+    /// read where a link lent it among them while its links have another ([`Self::lent_in`]), one
+    /// that reads the bytes of a standing payload where they lie ([`Self::standing`]), or for any
+    /// other lent payload, whose lender's bytes a clone may outlive, a copy.
     // Out of line in the builds the size cases measure (`query`): the door that clones a payload
     // and a chain's table made its own and its append each call it.
     #[cfg_attr(feature = "query", inline(never))]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         let block = match &self.block {
-            Some(block) => Some(block.share().ok_or(NoRoom)?),
+            Some(block) => match block.by_table() {
+                None => Some(block.share().ok_or(NoRoom)?),
+                Some(cell) => match Block::share_of_cell(cell, self.start.as_ptr()) {
+                    Some(share) => Some(share),
+                    None => return self.copied(),
+                },
+            },
             None if self.stands() => None,
             None => return self.copied(),
         };
@@ -3284,9 +3306,12 @@ pub(crate) mod block_tests {
     /// A lent payload read where a link lent it from a session's receive buffer clones as a share
     /// of that buffer: the clone reads the bytes where they lie, copying none, the buffer stays out
     /// of its pool after its link lets it go, and the clone's drop gives it back. CONTROL: the same
-    /// payload lent with no buffer named clones as a copy. Turned red by a clone that copies a
-    /// payload whose buffer is named (`ByteBuf::lent_in` keeping no block), or a drop that gives a
-    /// receive buffer to the process pool instead (`Block`'s drop not reading `RECEIVE`).
+    /// payload lent with no buffer named clones as a copy. While the pool has no other buffer for its
+    /// links to read into, a clone copies, and one of no bytes takes no share. Turned red by a clone
+    /// that copies a payload whose buffer is named (`ByteBuf::lent_in` keeping no block), by one that
+    /// shares the pool's last buffer (`ByteBuf::try_clone` not copying where none is to be shared),
+    /// or a drop that gives a receive buffer to the process pool instead (`Block`'s drop not reading
+    /// `RECEIVE`).
     #[cfg(target_has_atomic = "8")]
     #[test]
     fn a_clone_of_a_lent_payload_shares_its_receive_buffer_and_copies_no_byte() {
@@ -3311,8 +3336,8 @@ pub(crate) mod block_tests {
         link.as_mut_slice()[10..17].copy_from_slice(b"payload");
         let payload = &link.as_slice()[10..17];
         let at = payload.as_ptr();
-        let cell = pool.payload_cell(at);
-        assert!(cell.is_some(), "the payload lies in the pool");
+        let cell = pool.payload_cell();
+        assert!(cell.is_some(), "the pool's count is atomic");
 
         // SAFETY: `link` holds the buffer the bytes lie in while the lent payloads live.
         let control = unsafe { ByteBuf::lent_in(payload, None) };
@@ -3321,6 +3346,14 @@ pub(crate) mod block_tests {
 
         // SAFETY: as above.
         let lent = unsafe { ByteBuf::lent_in(payload, cell) };
+        let other = pool.claim().expect("the pool's other buffer");
+        let last = lent.try_clone().expect("room for a copy");
+        assert_ne!(start_of(&last), at, "the links have no buffer beside it");
+        assert_eq!(last.as_slice(), b"payload");
+        drop(other);
+        // SAFETY: as above.
+        let empty = unsafe { ByteBuf::lent_in(&payload[..0], cell) };
+        assert!(empty.block.is_none(), "no bytes lie in no buffer");
         let clone = lent.try_clone().expect("a share takes no room");
         assert_eq!(start_of(&clone), at, "read where the link lent it");
         assert_eq!(clone.as_slice(), b"payload");

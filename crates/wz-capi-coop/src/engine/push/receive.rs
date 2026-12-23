@@ -124,6 +124,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
+        // The pool the payload lies in, named to a subscriber past the session's hold.
+        #[cfg(wz_links_lent)]
+        let rx_shares = held.0.engine.rx_shares;
         let mut room = PeerRoom::default();
         let mut key = KeyexprRow::new_static();
         let mut came = (
@@ -166,7 +169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // share of that buffer.
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = held.0.payload_cell(sample.payload);
+            sample.payload_cell = rx_shares.payload_cell();
         }
         #[cfg(feature = "stamp-received")]
         if !self.stamp_received(sample, &mut stamp) {
@@ -381,7 +384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = super::payload_cell_in(&face.rx_shares, sample.payload);
+            sample.payload_cell = face.rx_shares.payload_cell();
         }
         // As the hand with the session held stamps it, before any subscriber is handed it.
         #[cfg(feature = "stamp-received")]
