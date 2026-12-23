@@ -1894,10 +1894,9 @@ pub trait EventSink {
         feature = "codec-request",
         feature = "rx-request"
     ))]
-    // Out of line, one body for each sink, as `Self::walk_lent`: every walk that reaches a
-    // Request, and the store of kept ones, calls it, where its records, its namespace's wrapper and
-    // its reader's call inlined were one copy in each.
-    #[inline(never)]
+    // Inlined: the loop over a walk's records ([`walk_lending_requests`]), out of line, is its one
+    // caller.
+    #[inline(always)]
     fn lend_request(
         &mut self,
         walk: &mut LentWalk<'_>,
