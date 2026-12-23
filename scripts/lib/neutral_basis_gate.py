@@ -350,6 +350,20 @@ def basis_findings(basis: str) -> list[str]:
     return ["a basis starts with `upstream: ` or `use: `"]
 
 
+def basis_place(item: Item) -> str:
+    """Where the basis of `item` is written, and how: what a refusal tells the writer of a new
+    value."""
+    kind, *name = item.key.split(" ")
+    if kind == "feature":
+        at = f'the table [package.metadata.wz.basis] of {item.where}, as `{name[-1]} = "..."`'
+    elif kind == "policy":
+        at = f'the table [policy.basis] of its row in {DECL}, as `{name[-1]} = "..."`'
+    else:
+        at = f"the key `basis` of its row in {DECL}"
+    return (f"{at}: `upstream: ` and a text with an anchored citation of the pin, or `use: ` and "
+            "one sentence")
+
+
 def judge(items: list[Item], owed: dict[str, str]) -> list[str]:
     """The findings of the items against the owed table: each basis in its form, none a copy of a
     derived one, a policy's default an original's, and the rows exactly the items with none."""
@@ -366,8 +380,9 @@ def judge(items: list[Item], owed: dict[str, str]) -> list[str]:
             out += [f"{item.where}: `{item.key}`: {f}" for f in basis_findings(item.basis)]
         grounded = item.basis is not None or item.derived is not None
         if not grounded and item.key not in owed:
-            out.append(f"{item.where}: `{item.key}` has no basis. Write one beside it "
-                       "(docs/design/neutral-basis.md), or make the value in a package")
+            out.append(f"{item.where}: `{item.key}` has no basis. Write it in "
+                       f"{basis_place(item)} (docs/design/neutral-basis.md); or make the value in "
+                       "a package")
         if grounded and item.key in owed:
             out.append(f"{OWED}: `{item.key}` has a basis now: remove its row in this commit")
     for key in sorted(set(owed) - seen):
@@ -500,6 +515,13 @@ def selftest() -> int:
            any("\x60capability new-door\x60 has no basis" in f for f in judge(
                decl_items({**base, "capability": base["capability"] + [{"id": "new-door"}]}),
                owed_now)))
+    expect("a refusal names the place its item's basis is written in",
+           all(place in judge([Item(key, where)], {})[0] for key, where, place in (
+               ("feature wz-x own-door", "crates/wz-x/Cargo.toml",
+                "[package.metadata.wz.basis] of crates/wz-x/Cargo.toml, as `own-door = "),
+               ("policy keep on", "[[policy]] keep",
+                f"[policy.basis] of its row in {DECL}, as `on = "),
+               ("limit ROWS", "[[limit]] ROWS", f"the key `basis` of its row in {DECL}: "))))
     expect("a row whose item now has a basis is refused until it is removed",
            any("has a basis now" in f for f in judge(decl_items({**base, "capability": [
                {"id": "own-door", "basis": "use: answer a peer that asks."},
