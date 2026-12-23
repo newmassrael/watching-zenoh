@@ -8133,7 +8133,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // session too (`io/zenoh-transport/src/unicast/universal/transport.rs` @
         // `async fn close(&self, reason: u8) -> ZResult<()> {`): its peer deletes the link, and
         // with the last one the transport, telling the link's going.
-        if cfg!(feature = "close-scope-link") {
+        if crate::close_reason::CLOSES_NAME_THE_LINK {
             return false;
         }
         // R2389 — PHASE first. A Close is sent on `Closing`'s entry, after the machine has left
