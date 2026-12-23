@@ -175,5 +175,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-wildcard-double",
 ] }
 
+# What each feature that no upstream has is for (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+replay-cache = "use: A publisher that answers a late subscriber with what it last sent has its engine tell it when the answer has gone out, so that its live samples follow."
+
 [lints]
 workspace = true
