@@ -80,15 +80,15 @@ namespace	unsurveyed	-	-	-	-	-
 queries_default_timeout	wz-effect	crates/wz-integration-tests/tests/it/files/wz_ap_demo_query_timeout_from_a_config_file.rs::wz_ap_demo_query_timeout_from_a_config_file_fires_final_callback	demo	-	delivery	-
 routing/interests/timeout	foreign	crates/wz-integration-tests/tests/it/files/wz_peer_interest_pending_gc_pico_interop_from_a_config_file.rs::wz_peer_gc_terminates_a_pico_liveliness_get_at_the_timeout_a_config_file_states	peer	zenoh-pico	delivery	-
 routing/router/linkstate/transport_weights	wz-effect	crates/wz-integration-tests/tests/it/files/wz_router_link_weight_from_a_config_file.rs::wz_router_hat_link_weight_from_a_config_file_rides_the_flooded_linkstate	router-hat	-	wire	-
-low_pass_filter	wz-effect	crates/wz-capi-c/tests/it/files/interceptors.rs::a_low_pass_filter_drops_a_payload_past_its_limit_on_both_paths	capi-c	-	delivery	-
-downsampling	wz-effect	crates/wz-capi-c/tests/it/files/interceptors.rs::a_downsampling_rule_thins_a_burst_on_both_paths	capi-c	-	delivery	-
+low_pass_filter	wz-effect	crates/wz-capi-c/src/session/coop_engine/tests/interceptors.rs::a_low_pass_filter_drops_a_payload_past_its_limit_on_both_paths	capi-c	-	delivery	-
+downsampling	wz-effect	crates/wz-capi-c/src/session/coop_engine/tests/interceptors.rs::a_downsampling_rule_thins_a_burst_on_both_paths	capi-c	-	delivery	-
 qos/network	unsurveyed	-	-	-	-	-
 stats/filters	differential	crates/wz-integration-tests/tests/it/files/wz_router_stats_filters_match_zenohd.rs::a_router_counts_payloads_under_the_stats_filters_they_meet_as_zenohd_does	router-hat	zenohd	delivery	the per-key family's count series off each router's metrics after the same puts; the zenohd is the one built with zenoh's stats feature
-access_control/default_permission	wz-effect	crates/wz-capi-c/tests/it/files/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
-access_control/enabled	wz-effect	crates/wz-capi-c/tests/it/files/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
-access_control/policies	wz-effect	crates/wz-capi-c/tests/it/files/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
-access_control/rules	wz-effect	crates/wz-capi-c/tests/it/files/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
-access_control/subjects	wz-effect	crates/wz-capi-c/tests/it/files/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
+access_control/default_permission	wz-effect	crates/wz-capi-c/src/session/coop_engine/tests/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
+access_control/enabled	wz-effect	crates/wz-capi-c/src/session/coop_engine/tests/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
+access_control/policies	wz-effect	crates/wz-capi-c/src/session/coop_engine/tests/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
+access_control/rules	wz-effect	crates/wz-capi-c/src/session/coop_engine/tests/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
+access_control/subjects	wz-effect	crates/wz-capi-c/src/session/coop_engine/tests/interceptors.rs::an_ingress_deny_rule_drops_the_governed_put_before_the_subscriber_on_both_paths	capi-c	-	delivery	-
 scouting/timeout	differential	crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs::a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc	capi-c	zenoh-c	delivery	a lone client fails its open after the stated 1000 ms on both
 scouting/delay	differential	crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs::a_node_that_scouts_and_finds_nobody_opens_or_fails_identically_on_wz_and_libzenohc	capi-c	zenoh-c	delivery	a lone peer opens after the stated 300 ms on both
 open/return_conditions/connect_scouted	wz-effect	crates/wz-ap-demo/tests/it/files/peer_start_window_binary_from_a_config_file.rs::a_config_file_saying_connect_scouted_false_starts_the_application_without_a_window	demo	-	delivery	-

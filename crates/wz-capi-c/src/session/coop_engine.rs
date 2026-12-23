@@ -1793,6 +1793,14 @@ mod tests {
     mod advanced;
     #[cfg(all(
         feature = "peer",
+        feature = "interceptors",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod interceptors;
+    #[cfg(all(
+        feature = "peer",
         feature = "app-transport",
         feature = "config-drive",
         feature = "session-step"

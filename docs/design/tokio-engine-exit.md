@@ -747,7 +747,7 @@ document (`access_control`, `downsampling`, `low_pass_filter`, `qos/network`):
 without it (`crates/wz-open-plan/src/open_plan.rs:871`). Tests:
 `a_low_pass_filter_drops_a_payload_past_its_limit_on_both_paths` and
 `a_downsampling_rule_thins_a_burst_on_both_paths`
-(`crates/wz-capi-c/tests/it/files/interceptors.rs:359`, `:425`),
+(`crates/wz-capi-c/src/session/coop_engine/tests/interceptors.rs`, in the simulated world),
 `a_put_the_overwrite_rules_govern_is_heard_on_the_band_they_give_both_ways`
 (`crates/wz-capi-coop/src/tests/traffic_rules.rs:416`). What follows is where the chains sit and why.
 

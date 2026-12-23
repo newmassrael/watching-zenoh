@@ -132,10 +132,6 @@ crates/wz-capi-c/tests/it/files/e2e_sender_roundtrip.rs	system	thread	one sender
 crates/wz-capi-c/tests/it/files/fragmentation_roundtrip.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/gossip_introduces.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-capi-c/tests/it/files/group_roundtrip.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
-crates/wz-capi-c/tests/it/files/interceptors.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capi-c/tests/it/files/interceptors_declare.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capi-c/tests/it/files/interceptors_query.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capi-c/tests/it/files/interceptors_subject.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/key_ids_put.rs	pending	clock,socket	two peer sessions opened through the C doors over host TCP, each put named on the link as the link's key-wire form says; waits on or reads the wall clock; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-capi-c/tests/it/files/link_kinds_roundtrip.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-capi-c/tests/it/files/listen_set.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
