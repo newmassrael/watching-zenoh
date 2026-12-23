@@ -14,7 +14,7 @@ use wz_session_core::session_tables::PinnedFanOut;
 use wz_session_core::wireexpr_resolve::KeyexprRow;
 
 use super::super::pinned::Walk;
-use super::super::registry::PeerRoom;
+use super::super::registry::{OnFace, PeerRoom};
 
 /// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
 /// past the row a face composes keys in, refused where it lay.
@@ -22,9 +22,9 @@ pub(in crate::engine) fn in_place_fallbacks(
     faces: &dyn FaceSets,
 ) -> wz_session_core::pubsub::InPlaceFallbacks {
     let mut sum = wz_session_core::pubsub::InPlaceFallbacks::default();
-    faces.each(&mut |_, face| {
+    faces.each(OnFace::new(&mut |_, face| {
         sum = core::mem::take(&mut sum).plus(face.peer.subscribers().in_place_fallbacks());
-    });
+    }));
     sum
 }
 
