@@ -271,13 +271,13 @@ impl EntityFacts {
 pub(crate) enum WrittenKind {
     /// A transport listener.
     #[cfg(feature = "connectivity")]
-    TransportListener,
+    Transport,
     /// A link listener.
     #[cfg(feature = "connectivity")]
-    LinkListener,
+    Link,
     /// A link listener lent wz's link event.
     #[cfg(all(feature = "connectivity", feature = "link-event-cause"))]
-    ZextLinkListener,
+    LinkWithCause,
     /// A kind of a test.
     #[cfg(test)]
     Test(DeclareInto),
@@ -307,15 +307,15 @@ impl WrittenKind {
         unsafe {
             match self {
                 #[cfg(feature = "connectivity")]
-                Self::TransportListener => crate::connectivity::declare_transport_listener_row(
+                Self::Transport => crate::connectivity::declare_transport_listener_row(
                     zs, keyexpr, callback, options, out, stated,
                 ),
                 #[cfg(feature = "connectivity")]
-                Self::LinkListener => crate::connectivity::declare_link_listener_row(
+                Self::Link => crate::connectivity::declare_link_listener_row(
                     zs, keyexpr, callback, options, out, stated,
                 ),
                 #[cfg(all(feature = "connectivity", feature = "link-event-cause"))]
-                Self::ZextLinkListener => crate::connectivity::declare_zext_link_listener_row(
+                Self::LinkWithCause => crate::connectivity::declare_zext_link_listener_row(
                     zs, keyexpr, callback, options, out, stated,
                 ),
                 #[cfg(test)]

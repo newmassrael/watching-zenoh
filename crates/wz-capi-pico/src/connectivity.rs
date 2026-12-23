@@ -2496,7 +2496,7 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: crate::door::Declare::Written(crate::door::WrittenKind::TransportListener),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::Transport),
     background: false,
 };
 
@@ -2504,7 +2504,7 @@ static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: crate::door::Declare::Written(crate::door::WrittenKind::TransportListener),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::Transport),
     background: true,
 };
 
@@ -2513,7 +2513,7 @@ static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::Dec
 static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(crate::door::WrittenKind::ZextLinkListener),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::LinkWithCause),
     background: false,
 };
 
@@ -2554,7 +2554,7 @@ pub unsafe extern "C" fn zext_declare_link_events_listener(
 static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(crate::door::WrittenKind::LinkListener),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::Link),
     background: false,
 };
 
@@ -2562,7 +2562,7 @@ static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(crate::door::WrittenKind::LinkListener),
+    declare: crate::door::Declare::Written(crate::door::WrittenKind::Link),
     background: true,
 };
 
