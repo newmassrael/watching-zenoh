@@ -11,6 +11,7 @@ use crate::datagram_tests::{frame_carrying, udp_packet};
 use crate::field_values::{field_values_since, read_paths, ValuesAsk, ValuesMemory, ValuesRefusal};
 use crate::fields_json::RowCoordinates;
 use crate::link::{FlowKey, LINKTYPE_ETHERNET};
+use crate::node::tests::init_wire;
 use crate::payload::tests_support::push_declaring;
 use crate::proto_schema::ProtoFile;
 use crate::Dissection;
@@ -343,6 +344,66 @@ fn pose_on(d: &mut Dissection, i: usize, port: u16, x: i64) {
     let wire = frame_carrying(&push_declaring("demo/pose", 0, &pose(x, 0.5)));
     let pkt = udp_packet([10, 0, 0, 1], port, [10, 0, 0, 2], 7447, &wire);
     d.push_packet_at(LINKTYPE_ETHERNET, i, Some(i as u64), &pkt);
+}
+
+/// Flows that open one after another, each between two nodes no flow named
+/// before, do not begin the values walk again: every document is the one a
+/// memory that folded nothing writes, and each message is folded once. Under a
+/// selector that reads the zids the walk does begin again, to the same end.
+#[test]
+fn a_session_that_opens_does_not_begin_the_values_walk_again() {
+    let text = declarations();
+    for (selector, goes_on) in [("kind == put", true), ("zid != a1a1a103", false)] {
+        let filter = crate::filter::Filter::parse(selector).expect("parses");
+        let mut d = Dissection::new();
+        let mut memory = ValuesMemory::new();
+        let mut packets = 0usize;
+        for n in 0..5u8 {
+            let port = 43_000 + u16::from(n);
+            for step in 0..4u8 {
+                match step {
+                    0 | 1 => {
+                        let (end, zid) =
+                            ([[10, 0, 0, 1], [10, 0, 0, 2]], [n + 1, 0xA1, 0xA1, 0xA1]);
+                        let pkt = if step == 0 {
+                            udp_packet(end[0], port, end[1], 7447, &init_wire(&zid))
+                        } else {
+                            udp_packet(end[1], 7447, end[0], port, &init_wire(&[n + 1, 0xB2, 0xB2]))
+                        };
+                        d.push_packet_at(LINKTYPE_ETHERNET, packets, Some(packets as u64), &pkt);
+                    }
+                    _ => pose_on(&mut d, packets, port, i64::from(n) * 10 + i64::from(step)),
+                }
+                packets += 1;
+                let write = |memory: &mut ValuesMemory| {
+                    field_values_since(
+                        &d,
+                        &Spread,
+                        ask(&text, selector, &filter, "1", 0, 9000),
+                        memory,
+                        &mut crate::E2eMemory::new(),
+                        None,
+                    )
+                    .expect("a document")
+                };
+                assert_eq!(
+                    write(&mut memory),
+                    write(&mut ValuesMemory::new()),
+                    "{selector}: flow {n}, step {step}"
+                );
+            }
+        }
+        let stats = memory.stats();
+        if goes_on {
+            assert_eq!(
+                (stats.restarts, stats.messages_folded),
+                (1, packets as u64),
+                "{selector}: {stats:?}"
+            );
+        } else {
+            assert!(stats.restarts >= 5, "{selector}: {stats:?}");
+        }
+    }
 }
 
 /// The values of path `1` the document wrote, in its order.
