@@ -1060,7 +1060,8 @@ mod tests {
             Some(CodecError::LengthOutOfRange)
         );
         #[cfg(feature = "pubsub-timestamp")]
-        for zid in [&[][..], &[0; 16][..]] {
+        for len in [0, 1, 15, 16] {
+            let zid = &[0; 16][..len];
             assert_eq!(
                 refused("demo/a", None, Some(TimestampParts { time: 1, zid })),
                 Some(CodecError::LengthOutOfRange),

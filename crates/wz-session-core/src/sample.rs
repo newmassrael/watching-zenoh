@@ -86,6 +86,8 @@ use wz_codecs::lent::{ExtEntry, ExtEntryVariant};
 /// `_Z_DEBUG("Attempted to encode invalid ID 0");`), and a zenoh peer cannot read one
 /// (`commons/zenoh-codec/src/core/timestamp.rs` @
 /// `let id = uhlc::ID::try_from(&id[..size]).map_err(|_| DidntRead)?;`).
+// Out of line: each door that refuses such a timestamp inlined the walk of its id's bytes.
+#[inline(never)]
 pub fn names_a_clock(zid: &[u8]) -> bool {
     zid.iter().any(|byte| *byte != 0)
 }
@@ -138,9 +140,9 @@ impl TimestampZid {
     }
 
     /// Whether the id names a clock, as [`names_a_clock`] judges its bytes: those past its length
-    /// are zero, so the sixteen are read as one word.
+    /// are zero, so all sixteen are judged.
     pub fn names_a_clock(&self) -> bool {
-        u128::from_ne_bytes(self.bytes) != 0
+        names_a_clock(&self.bytes)
     }
 
     /// The entity `eid` of the session this id names; `None` for the empty id, which names none.
@@ -1688,18 +1690,20 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_timestamp_of_no_clock_is_not_written() {
-        let mut last = [0_u8; 16];
-        last[15] = 1;
-        for (zid, names) in [
-            (&[][..], false),
-            (&[0; 16][..], false),
-            (&[7][..], true),
-            (&last[..], true),
-        ] {
+        let judged = |zid: &[u8], names: bool| {
             assert_eq!(names_a_clock(zid), names, "{zid:?}");
             let hint = TimestampHint::new(1, zid).expect("at most sixteen bytes");
             assert_eq!(hint.zid.names_a_clock(), names, "{zid:?}");
             assert_eq!(hint.to_codec().is_ok(), names, "{zid:?}");
+        };
+        judged(&[], false);
+        for len in [1, 15, 16] {
+            judged(&[0; 16][..len], false);
+            for set in 0..len {
+                let mut zid = [0_u8; 16];
+                zid[set] = 1;
+                judged(&zid[..len], true);
+            }
         }
     }
 

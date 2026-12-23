@@ -591,7 +591,7 @@ mod tests {
     /// a reply over a field it leaves out.
     #[test]
     fn a_reply_is_stamped_by_no_clock_where_its_id_has_no_set_bit() {
-        let stamped = |zid: Option<&'static [u8]>| {
+        let stamped = |zid: Option<&[u8]>| {
             ReplyParts::new(
                 1,
                 "a/b",
@@ -608,13 +608,17 @@ mod tests {
             .stamped_by_no_clock()
         };
         assert!(!stamped(None));
-        assert!(!stamped(Some(&[0, 1])));
-        for zid in [&[][..], &[0; 16][..]] {
+        for len in [0, 1, 15, 16] {
+            let mut zid = [0_u8; 16];
             assert_eq!(
-                stamped(Some(zid)),
+                stamped(Some(&zid[..len])),
                 cfg!(feature = "pubsub-timestamp"),
-                "{zid:?}"
+                "an id of {len} zero bytes"
             );
+            if let Some(last) = zid[..len].last_mut() {
+                *last = 1;
+                assert!(!stamped(Some(&zid[..len])), "{len} bytes, the last set");
+            }
         }
     }
 
