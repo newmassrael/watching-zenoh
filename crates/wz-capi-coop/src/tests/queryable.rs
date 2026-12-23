@@ -1776,7 +1776,12 @@ fn an_owed_final_goes_on_the_link_its_query_came_on_until_that_link_is_lost() {
             "the link's own Final goes on it, another link's does not"
         );
         router.send(Command::Close);
-        sim.steps_until(&engine, 0, "the link to be lost", || engine.faces_up() == 0);
+        sim.steps_until_closed(&engine, "the link's end to end the session");
+        assert_eq!(
+            engine.faces_up(),
+            0,
+            "CONTROL: the session ended with its link"
+        );
         assert_eq!(
             engine.answers_on_link(0, [link, LOCAL_QUERY]),
             (LOCAL_QUERY, [false, false]),
