@@ -2166,11 +2166,6 @@ impl wz_session_core::driver_loop::EventSink for PumpedSink<'_> {
             })
     }
 
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
-    }
-
     fn takes_units(&mut self, _begun: bool) {}
 }
 

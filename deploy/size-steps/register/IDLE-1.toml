@@ -1,0 +1,15 @@
+title = "a step that finds nothing ends at the links' ready bits and the session's one due, and a step that reads gathers no wait"
+design = "docs/size/steps/rx-session.md"
+section = "2.5"
+status = "not-started"
+families = ["read-turn", "open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions, estimated (note 2.5): a step that finds nothing 1,224 to about 325, the
+# recover 1,319,589 to about 498,000 against 828,118 and the settle 135,104 to about 45,200 against
+# 97,711. The bytes are not counted: a door for each write of a due comes in, a walk goes.
+# Owes back first what rxs-W3 cost a receive, by the wait the step that reads gathers no more: 116
+# instructions and 28 L1 misses of receive/8, 25 of a receive of 1,024 B. Judged from 5,186 and 242.25.
+estimate = [-600, 200]
+deletes = ["Session::rung_alone", "Session::rows_due_us", "ReaderOwn::kept_ms for a session that ends at the two words", "the wait of a step whose link holds input", "SessionDue::leave's store that raises the due"]
+after = ["rxs-W3"]

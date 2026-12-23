@@ -69,11 +69,6 @@ impl EventSink for AcceptorSink {
         self.run.borrow_mut().event(event, &mut self.hook);
     }
 
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
-    }
-
     fn takes_units(&mut self, _begun: bool) {}
 }
 

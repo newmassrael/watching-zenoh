@@ -1328,8 +1328,9 @@ where
         }
     }
 
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
-        self.take_run(sink)
+    // A datagram a take, bounded by the step's own reads (`Self::takes_on`).
+    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
+        usize::from(self.take_run(sink))
     }
 
     // The members are judged once a step, where its time came, and nothing is served between two
@@ -1701,11 +1702,6 @@ mod tests {
             self.takes()
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -1887,11 +1883,6 @@ mod tests {
 
         fn owes_turn(&mut self, now_us: u64) -> bool {
             now_us >= self.owed_at
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -2352,11 +2343,6 @@ mod tests {
                 has > 0
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -2433,11 +2419,6 @@ mod tests {
         impl EventSink for Heard<'_> {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {
                 self.0.borrow_mut().push("record");
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

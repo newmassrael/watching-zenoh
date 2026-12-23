@@ -1775,16 +1775,15 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     });
 }
 
-/// A unit of the link that called nothing of the program is read on from (the peer's declarations,
-/// its keep-alives), so the next one its link holds whole comes in the same take, and one that
-/// handed something out is not: a sample, or the token a liveliness subscriber is told of. The
-/// CONTROL is that every declaration was read. Turned red by a sink that never reads on
-/// (`DirectSink::runs_on`), one that reads on from a unit it called the program for, its next
-/// handed at a clock read before the call, or a receive that does not ask its link to
-/// (`LinkSession::take_input`).
+/// Every unit of the link is read on from, so the next one its link holds whole comes in the same
+/// take: one that called nothing of the program (the peer's declarations, its keep-alives) and one
+/// that handed something out (a sample, or the token a liveliness subscriber is told of) alike, with
+/// no clock read between. The CONTROL is that every declaration was read. Turned red by a sink that
+/// does not read on from a unit it called the program for (`DirectSink::reads_on`), or a receive
+/// that does not ask its link to (`LinkSession::take_input`).
 #[test]
 #[cfg(feature = "push")]
-fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
+fn every_unit_is_read_on_from_whatever_it_called() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -1854,9 +1853,9 @@ fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
         sim.rest(&engine);
         let loud = read();
         assert_eq!(
-            (loud.0 - quiet.0) - (loud.1 - quiet.1),
-            told,
-            "a unit that called the program was read on from"
+            loud.1 - quiet.1,
+            loud.0 - quiet.0,
+            "each unit that called the program was read on from"
         );
     });
 }
@@ -1874,8 +1873,9 @@ pub(super) fn declares_backed_up(sim: &Sim, router: &super::sim::StandIn, first:
 
 /// A run of a peer's declarations is read under one take of the session's lock: each leaves its
 /// hold to the one after it in the same take of the link's input (`DirectSink::end_declare`). The
-/// CONTROL is that every declaration was read, in fewer takes of the link than there are units.
-/// With the run over nothing is held: the test's own calls take the lock. Turned red by a Declare
+/// CONTROL is that every declaration was read, each a unit of its own, in fewer turns of the face
+/// than there are units. With the run over nothing is held: the test's own calls take the lock.
+/// Turned red by a Declare
 /// that lets go of its hold with no thread waiting, or a receive that does not tell its sink where
 /// a take begins (`LinkSession::take_input`).
 #[test]
@@ -1906,6 +1906,7 @@ fn a_run_of_declarations_is_read_under_one_hold() {
             (
                 takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst),
                 takes.pump_reads.load(Ordering::SeqCst),
+                takes.quiet_steps.load(Ordering::SeqCst),
                 takes.core.load(Ordering::SeqCst),
             )
         };
@@ -1915,14 +1916,18 @@ fn a_run_of_declarations_is_read_under_one_hold() {
             read().0 - before.0 == UNITS as usize
         });
         let after = read();
-        let (takes, holds) = (after.1 - before.1, after.2 - before.2);
+        let (units, turns, holds) = (after.1 - before.1, after.2 - before.2, after.3 - before.3);
+        assert_eq!(
+            units, UNITS as usize,
+            "CONTROL: each declaration is a unit of its own"
+        );
         assert!(
-            takes < UNITS as usize / 2,
-            "CONTROL: {takes} takes of the link read the {UNITS} units"
+            turns < UNITS as usize / 2,
+            "CONTROL: {turns} turns of the face read the {UNITS} units"
         );
         assert!(
             holds < UNITS as usize / 2,
-            "the run's {UNITS} declarations took the session {holds} times in {takes} takes"
+            "the run's {UNITS} declarations took the session {holds} times in {turns} turns"
         );
         assert_eq!(engine.faces_up(), 1, "the session is free after the run");
     });
