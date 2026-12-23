@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The value that names a member's Request is there exactly where the function that makes it is: in a build that reassembles frames.
+'''
+changes = '''
+- crates/wz-session-core/src/multicast_rx.rs: MemberLend::Request and its two arms carry the reassembly condition lend_member_request already carried
+'''
+verification = '''
+- main at 4b5e47a8740 refuses cargo clippy -p wz-session-mcu --features client-core,codec-push,transport-multicast --all-targets with a variant that is never constructed; the landing queue read it judging one item alone
+- the same command at this change exits 0
+'''
+carry = '''
+- How the landing that brought the variant passed without this form being linted is not known yet
+'''
