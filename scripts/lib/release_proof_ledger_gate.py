@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4618 (no register item) -- the release proof of the pico C ABI Windows DLL, held to zenoh-pico's
+"""R4618 (no register item) -- the pico Windows proof of the C ABI Windows DLL, held to zenoh-pico's
 own surface and to the lanes it cites.
 
     release_proof_ledger_gate.py --check
@@ -9,13 +9,13 @@ own surface and to the lanes it cites.
 
 ## What it holds
 
-The owner's release criteria of 2026-11-23 for the Windows DLL (no_std, no heap after open,
+The owner's criteria of 2026-11-23 for the Windows DLL (no_std, no heap after open,
 os-host, the one library of the package profile host-peer-ext-admin, and its single-threaded arm
-host-peer-ext-admin-st, the release's second library) ask for a run of every zenoh-pico
+host-peer-ext-admin-st, the package's second library) ask for a run of every zenoh-pico
 feature on that DLL and production evidence for every door zenoh-pico does not have.
 `docs/pico-windows-proof.md` is the ledger of that evidence: for every public function,
 build switch, example and test of zenoh-pico at the pin, and every `zext_*` door, the lanes that
-run it and whether one of them runs the release form. This gate keeps the ledger from saying more
+run it and whether one of them runs the package form. This gate keeps the ledger from saying more
 than the tree does:
 
 * POPULATIONS. The API rows claim every function zenoh-pico's header declares whose name starts
@@ -27,26 +27,26 @@ than the tree does:
   with the C++ programs of `tests/cpp`). The door rows
   claim every `zext_*` function `zext.h` declares through the `zext/` headers it includes, and
   `zext_spi.h` beside it (`EXT_APART`), every `#if` arm kept. The test doors of `zext_testing.h`
-  are no door of a release (rule H4 of docs/design/zext-conventions.md) and claim no row.
+  are no door of the package (rule H4 of docs/design/zext-conventions.md) and claim no row.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
   file, and `release form` is `yes` exactly when the host is Windows, the form `nostd`, the
-  profile a release library's (`host-peer-ext-admin` or `host-peer-ext-admin-st`), the library
+  profile one of the package's (`host-peer-ext-admin` or `host-peer-ext-admin-st`), the library
   `single` and the build `whole` (`RELEASE`). The
-  library is what the lane's programs run against: `single`, the one library a release ships;
+  library is what the lane's programs run against: `single`, the one library of the package;
   `split`, the core and the additional library built apart; `crate`, the Rust crate linked into a
   Rust program (its tests, a fuzz target), which is no C library. The build is how the profile
   reaches it: `whole`, its features with its limits and policies, as `wz_config.py
   --resolve-build` resolves them; `features`, its features alone over the build's default limits
   and policies. Each is a column of its own, so the profile cell names a profile and nothing else.
 * STATUSES. `proven`, `observed`, `unproven` and `none` are derived from the cited lanes (a gated
-  lane of the release form, one that is not gated, lanes of other forms only, no lane) and a row
-  stating another is refused. An instrumented lane (build `instrumented`) is of the release form
-  only as the release library's twin: every other column the release form's, and the digest its run
+  lane of the package form, one that is not gated, lanes of other forms only, no lane) and a row
+  stating another is refused. An instrumented lane (build `instrumented`) is of the package form
+  only as the package library's twin: every other column the package form's, and the digest its run
   recorded of its resolved build (`deploy/release_proof_builds.json`) that of the profile's resolved
-  build in this tree, so a release build that moved leaves the lane no proof until it runs again.
+  build in this tree, so a package build that moved leaves the lane no proof until it runs again.
 * PARITY. A criterion of like-for-like parity (the `parity` table) is read against the ceiling rows it
-  names, and against lanes of the like-for-like form (`LIKE`: the release's twin or zenoh-pico's
-  preset, without std on Windows), never the release form's: it is proven only by a gated lane of that
+  names, and against lanes of the like-for-like form (`LIKE`: the package's twin or zenoh-pico's
+  preset, without std on Windows), never the package form's: it is proven only by a gated lane of that
   form while every row it names is a WIN, so a lane cited over a loss proves nothing. A lane whose
   `gated` is `declared` (its host, conditions and command written, no runner running it yet) proves
   and observes nothing. A lane cited on an API row names one of the row's names in its
@@ -79,10 +79,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "docs" / "pico-windows-proof.md"
 PICO = ROOT / "vendor" / "zenoh-pico"
 EXT = ROOT / "crates" / "wz-capi-core" / "include" / "zext.h"
-# The headers beside zext.h that declare doors a release library exports too, which zext.h does not
-# include: the interface the additional doors read the core through (rule H3 of
+# The headers beside zext.h that declare doors the package library exports too, which zext.h does
+# not include: the interface the additional doors read the core through (rule H3 of
 # docs/design/zext-conventions.md). `zext_testing.h` is not one: its doors are wz's test hooks, which
-# no release profile builds and no package ships (rule H4), so the ledger of a release has no row of
+# no host profile builds and no package carries (rule H4), so the ledger has no row of
 # them.
 EXT_APART = ("zext_spi.h",)
 
@@ -127,20 +127,20 @@ BUILDS = ("whole", "features", "instrumented")
 # `declared`: a lane written with its host, its conditions and its command that no runner runs yet; it
 # proves and observes nothing until it runs.
 GATED = ("gate", "observed", "manual", "declared")
-# The lane columns that make the release form, each with the one value it reads there.
-# A lane runs the release form when every column reads one of its values there: the profile is either
-# library a release ships, the release library of each of zenoh-pico's threading arms
+# The lane columns that make the package form, each with the one value it reads there.
+# A lane runs the package form when every column reads one of its values there: the profile is either
+# library of the package, the package library of each of zenoh-pico's threading arms
 # (pico_windows_package.RELEASE_PROFILES, which the selftest holds this to).
 RELEASE = {"host": ("windows",), "form": ("nostd",), "profile": ("host-peer-ext-admin", "host-peer-ext-admin-st"),
            "library": ("single",), "build": ("whole",)}
-# The lane columns of the like-for-like form a parity row is proven in: the release's twin (zenoh-pico's
-# preset with the switches the release turns on, pico_windows_package.LIKE_PROFILE) or zenoh-pico's
-# preset itself, built whole without std on Windows as the one library. The release DLL is not like for
-# like, so a lane of the release form proves no parity row.
+# The lane columns of the like-for-like form a parity row is proven in: the package's twin (zenoh-pico's
+# preset with the switches the package turns on, pico_windows_package.LIKE_PROFILE) or zenoh-pico's
+# preset itself, built whole without std on Windows as the one library. The all-doors DLL is not like for
+# like, so a lane of the package form proves no parity row.
 LIKE = {"host": ("windows",), "form": ("nostd",), "profile": ("host-peer-admin", "zenoh-pico"),
         "library": ("single",), "build": ("whole",)}
-# An instrumented lane is of the release form when it is the release form in every column but the
-# build, and its build is the release library's own but for the instrumentation: the record its run
+# An instrumented lane is of the package form when it is the package form in every column but the
+# build, and its build is the package library's own but for the instrumentation: the record its run
 # wrote of the digest of its resolved build (pico_windows_package.build_digest) is the digest of that
 # profile's resolved build in this tree. A record that no longer is leaves the lane no proof.
 BUILD_RECORDS = pathlib.Path("deploy") / "release_proof_builds.json"
@@ -148,11 +148,11 @@ BUILD_RECORDS = pathlib.Path("deploy") / "release_proof_builds.json"
 CEILING_FILE = re.compile(r"(?:^|/)pico_(?:host|perf)_ceiling\w*\.json$")
 BUILD_RECORDS_SCHEMA = "wz-release-proof-builds/1"
 DERIVED = ("proven", "observed", "unproven", "none")
-# A criterion that a release's own refusal proves names the refusal in its reading:
+# A criterion that the package's own refusal proves names the refusal in its reading:
 # `release judgement \x60<name>\x60`, each name one of the judgements `pico_windows_package.py --release`
 # holds every package to (`RELEASE_JUDGEMENTS`). A name that is not one proves nothing, so its row's
-# lanes are read as none, and a judgement no criterion names is a finding: the release proof is red
-# the moment its release stops running what a criterion says it runs.
+# lanes are read as none, and a judgement no criterion names is a finding: the pico Windows proof is
+# red the moment its packager stops running what a criterion says it runs.
 JUDGEMENT = re.compile(r"release judgement \x60([a-z][a-z-]*)\x60")
 STATED = ("absent", "n/a")
 TEST_KINDS = ("api", "program", "internal", "script")
@@ -292,7 +292,7 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
             if row["release form"] == "yes" and why is not None:
                 findings.append(f"{where}: release form 'yes', but {why}")
             elif row["release form"] == "no" and why is None:
-                findings.append(f"{where}: release form 'no', but its build is the release library's own "
+                findings.append(f"{where}: release form 'no', but its build is the package library's own "
                                 "but for the instrumentation")
         elif (row["release form"] == "yes") != release:
             stated = ", ".join(f"{column} {row[column]}" for column in RELEASE)
@@ -615,7 +615,7 @@ def ext_headers(ext: pathlib.Path, findings: list[str]) -> list[pathlib.Path]:
     includes, and each header of `EXT_APART` beside it; one of those missing is a finding, not a
     header with no doors."""
     apart = [ext.parent / name for name in EXT_APART]
-    findings += [f"{path}: a header of doors a release library exports is missing"
+    findings += [f"{path}: a header of doors the package library exports is missing"
                  for path in apart if not path.is_file()]
     return [*dig.ext_headers(ext), *(path for path in apart if path.is_file())]
 
@@ -842,7 +842,7 @@ def cmd_selftest() -> int:
         clean = run()
         expect("the fixture holds", clean == [], clean)
         import pico_windows_package
-        expect("the release form's profiles are the libraries a release ships",
+        expect("the package form's profiles are the libraries of the package",
                RELEASE["profile"] == pico_windows_package.RELEASE_PROFILES,
                (RELEASE["profile"], pico_windows_package.RELEASE_PROFILES))
         expect("the judgements read are the ones the packager's --release runs",
@@ -853,12 +853,12 @@ def cmd_selftest() -> int:
             pops["judgements"] = set()
 
         dropped = run(pops_change=unrun)
-        expect("a criterion that names a judgement the release no longer runs is red, and says why",
+        expect("a criterion that names a judgement the packager no longer runs is red, saying why",
                has(dropped, "criterion C02: release judgement j-one is not one")
                and has(dropped, "criterion C02: status proven, but its lanes make it none"), dropped)
         honest = run(lambda t: t["criteria"][1].__setitem__(slice(4, 6), ["none", "W01"]), pops_change=unrun)
         expect("that criterion holds once it says none and names its work item", honest == [], honest)
-        expect("a judgement the release runs that no criterion names",
+        expect("a judgement the packager runs that no criterion names",
                has(run(pops_change=lambda p: p["judgements"].add("j-two")),
                    "release judgement j-two, which"))
 
@@ -886,7 +886,7 @@ def cmd_selftest() -> int:
         expect("a declared lane of the like-for-like form, its ceiling all WIN, proves nothing",
                has(declared, "criterion C03: status proven, but its lanes make it unproven"), declared)
         cited_alone = run(set_cell("parity", 0, "lanes", "L02"))
-        expect("a lane of the release form proves no parity row, its ceiling all WIN or not",
+        expect("a lane of the package form proves no parity row, its ceiling all WIN or not",
                has(cited_alone, "criterion C03: status proven, but its lanes make it unproven"), cited_alone)
         expect("a parity ceiling pattern that matches no row",
                has(run(set_cell("parity", 0, "ceiling", "\x60c/host.json\x60 \x60z-*\x60")),
@@ -905,14 +905,14 @@ def cmd_selftest() -> int:
             pops["build_digest"] = lambda profile: "digest-of-another-build"
 
         stale = run(pops_change=moved)
-        expect("an instrumented lane whose recorded build is not the release build now proves nothing",
+        expect("an instrumented lane whose recorded build is not the package build now proves nothing",
                has(stale, "lane L07: release form 'yes', but its build's digest")
                and has(stale, "criterion C04: status proven, but its lanes make it unproven"), stale)
         unrecorded = run(set_cell("lanes", 4, "profile", "host-peer-ext-admin-st"))
         expect("an instrumented lane of another profile than its record's",
                has(unrecorded, "lane L07: release form 'yes', but its build's record is of host-peer-ext-admin"),
                unrecorded)
-        expect("an instrumented lane of another form than the release's is no release form, and says no",
+        expect("an instrumented lane of another form than the package's is no package form, and says no",
                run(lambda t: (set_cell("lanes", 4, "host", "linux")(t), set_cell("lanes", 4, "release form", "no")(t),
                               t["criteria"][2].__setitem__(slice(4, 6), ["unproven", "W01"]))) == [])
         records = root / BUILD_RECORDS
@@ -943,25 +943,25 @@ def cmd_selftest() -> int:
                    "pattern z_open* claims no name"))
         expect("a stated status its lanes do not make",
                has(run(set_cell("api", 1, "status", "observed")), "its lanes make it unproven"))
-        expect("a release lane that is not gated makes a row observed, not proven",
+        expect("a package-form lane that is not gated makes a row observed, not proven",
                has(run(set_cell("lanes", 1, "gated", "observed")), "but its lanes make it observed"))
-        expect("a lane of the release's single-threaded library is of the release form too",
+        expect("a lane of the package's single-threaded library is of the package form too",
                not has(run(set_cell("lanes", 1, "profile", "host-peer-ext-admin-st")), "release form"))
-        expect("a lane of a profile no release ships is not of the release form",
+        expect("a lane of a profile the package does not carry is not of the package form",
                has(run(set_cell("lanes", 1, "profile", "host-peer-ext")),
                    "L02: release form 'yes', but host windows, form nostd, profile host-peer-ext, "
                    "library single, build whole make it no"))
-        expect("a release form the lane's columns do not make",
+        expect("a `release form` the lane's columns do not make",
                has(run(set_cell("lanes", 0, "release form", "yes")), "make it no"))
-        expect("the split form is not the release form, whatever else it shares with it",
+        expect("the split form is not the package form, whatever else it shares with it",
                has(run(set_cell("lanes", 1, "library", "split")),
                    "L02: release form 'yes', but host windows, form nostd, profile host-peer-ext-admin, "
                    "library split, build whole make it no"))
-        expect("the crate linked into a Rust program is not the release form either",
+        expect("the crate linked into a Rust program is not the package form either",
                has(run(set_cell("lanes", 1, "library", "crate")), "library crate, build whole make it no"))
-        expect("the profile's features over the build's default limits and policies are not the release form",
+        expect("the profile's features over the build's default limits and policies are not the package form",
                has(run(set_cell("lanes", 1, "build", "features")), "library single, build features make it no"))
-        expect("the release form's own columns make it yes, and a lane of them stating no is refused",
+        expect("the package form's own columns make it yes, and a lane of them stating no is refused",
                has(run(set_cell("lanes", 1, "release form", "no")),
                    "L02: release form 'no', but host windows, form nostd, profile host-peer-ext-admin, "
                    "library single, build whole make it yes"))
