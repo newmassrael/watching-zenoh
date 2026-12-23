@@ -4585,7 +4585,7 @@ pub(super) struct DirectParts<
 pub(super) type GroupTxOf<L, C> = super::group::GroupTx<SinkOf<L>, C>;
 
 /// A hold of a group's row's send place, as a get's leg to the group holds it before the
-/// session's lock (`Session::ask_legs`): the group's send part, held until the hold drops.
+/// session's lock (`Session::issue_order`): the group's send part, held until the hold drops.
 #[cfg(feature = "group")]
 pub(super) struct GroupRowHold<
     'a,
