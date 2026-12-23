@@ -979,9 +979,12 @@ mod tests {
         }
     }
 
+    /// What a tap was told, one piece at a time.
+    type Told = Vec<(TappedLink, Direction, Duration, Vec<u8>)>;
+
     /// A tap that keeps what it is told.
     #[derive(Clone, Default)]
-    struct Kept(Arc<Mutex<Vec<(TappedLink, Direction, Duration, Vec<u8>)>>>);
+    struct Kept(Arc<Mutex<Told>>);
 
     impl Tap for Kept {
         fn octets(&self, link: &TappedLink, direction: Direction, at: Duration, octets: &[u8]) {

@@ -528,7 +528,7 @@ mod tests {
             .iter()
             .filter(|(direction, _)| *direction == Direction::FromImplementation)
             .map(|(_, at)| *at)
-            .last()
+            .next_back()
             .expect("a read was told");
         assert_eq!(arrival.at, last_read, "{told:?}");
         let written: Vec<Duration> = told
