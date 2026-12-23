@@ -1462,6 +1462,7 @@ impl<'cfg> OpenReading<'cfg> {
     /// refuses is passed over, as pico's open goes on past a locator it cannot open. A build
     /// without `peer` is a client build: [`read_open`] refused it a listen locator, so it has none
     /// here.
+    #[cfg(not(feature = "listen-set"))]
     fn listens_on(&self) -> Option<&'cfg str> {
         self.open
             .listen
@@ -5703,6 +5704,7 @@ enum OpenShort {
 /// takes. Filled by the stage that makes the input ([`state_input`]).
 struct OpenBeside<'t> {
     /// The unicast endpoint the open listens on.
+    #[cfg(not(feature = "listen-set"))]
     listen: Option<&'t str>,
     /// The group the listen key names.
     #[cfg(feature = "multicast-transport")]
@@ -5715,6 +5717,7 @@ struct OpenBeside<'t> {
 impl<'t> OpenBeside<'t> {
     /// Nothing named yet.
     const NONE: Self = Self {
+        #[cfg(not(feature = "listen-set"))]
         listen: None,
         #[cfg(feature = "multicast-transport")]
         keyed: None,
@@ -5760,6 +5763,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     ask: InputAsk<'t, 'cfg>,
     #[cfg(feature = "link-settings")] link_settings: wz_session_core::link_settings::LinkStatements,
     beside: &'a mut OpenBeside<'t>,
+    #[cfg(feature = "listen-set")] listens: &'a mut ListenViews<'t>,
     #[cfg(feature = "session-groups")] listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
     place: ValuePlace<'p, wz_capi_coop::open_source::OpenInput<'a>>,
 ) -> Result<ValueWritten<'p, wz_capi_coop::open_source::OpenInput<'a>>, ZResult> {
@@ -5790,7 +5794,6 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     let dial_from = wz_capi_coop::DialFrom::Listed;
     let dial_whatami = reading.open.dial_whatami;
     let group = reading.group;
-    let listen = reading.listens_on();
     // The table of the config's `zext/e2e`, made from the statement the document door judged,
     // before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
@@ -5805,6 +5808,22 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
+    // Of a listen list, each address kept, in the list's order and with its entry's share: the
+    // rows the engine binds, the first of them the one a build without `listen-set` reads. A group
+    // is the session's one transport, and none is bound beside it.
+    #[cfg(feature = "listen-set")]
+    let listen_shares = {
+        let kept = listened_endpoints(&reading.open, policy.listen_port_zero())
+            .filter(|_| reading.listening && !joins_a_group)
+            .inspect(|&(_, endpoint)| {
+                // `read_open` refused a list of more rows than the views have.
+                let _ = listens.push(endpoint);
+            })
+            .map(|(row, _)| row);
+        cfg.listen_shares
+            .kept(kept)
+            .ok_or(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)?
+    };
     let (tx_queue, sn_resolution) = pico_link_policy(policy, limits);
     let link_rx = pico_link_rx(policy, limits);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
@@ -5837,8 +5856,14 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // The unicast endpoints: none beside a group, and otherwise those the reading left to dial,
     // which a lookup's walk writes in their place where it states none, and the one it states to
     // listen on.
-    beside.listen = listen.filter(|_| !joins_a_group);
+    #[cfg(not(feature = "listen-set"))]
+    {
+        beside.listen = reading.listens_on().filter(|_| !joins_a_group);
+    }
+    #[cfg(not(feature = "listen-set"))]
     let listen_list = wz_capi_coop::open_source::Counted::of(beside.listen);
+    #[cfg(feature = "listen-set")]
+    let listen_list = wz_capi_coop::open_source::Counted::of(listens.iter().copied());
     let (dial_views, dial_list) = &reading.dials;
     let dial_set = dial_set(dial_whatami, dial_list.count != 0);
     // A datagram link reads into a buffer of the batch the session advertises, as pico's UDP link
@@ -5880,7 +5905,11 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         #[cfg(feature = "session-groups")]
         listed,
     );
-    let endpoints = unicast_endpoints(dial_views, &beside.listen, groups);
+    #[cfg(not(feature = "listen-set"))]
+    let listen_texts = beside.listen.as_slice();
+    #[cfg(feature = "listen-set")]
+    let listen_texts: &'a [&'t str] = listens;
+    let endpoints = unicast_endpoints(dial_views, listen_texts, groups);
     let judged = endpoints.judge(
         #[cfg(feature = "link-settings")]
         pico_unicast_batch(limits),
@@ -5922,6 +5951,10 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             // the pico preset pico's own, ten peers and one handshake at a time.
             listen: listen_list,
             accept_pending,
+            #[cfg(feature = "listen-set")]
+            listen_shares,
+            #[cfg(not(feature = "listen-set"))]
+            listen_shares: Default::default(),
             max_faces,
             // The group the listen endpoint names, when it names one.
             groups: groups.len(),
@@ -6128,6 +6161,9 @@ unsafe fn place_session(
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let app_driven = drive == crate::drive_mode::Drive::Application;
     let mut beside = OpenBeside::NONE;
+    // Of a listen list, each address the open listens on, in the list's order.
+    #[cfg(feature = "listen-set")]
+    let mut listens = ListenViews::new_static();
     #[cfg(feature = "session-groups")]
     let mut listed = Vec::new();
     let mut input = core::mem::MaybeUninit::uninit();
@@ -6144,6 +6180,8 @@ unsafe fn place_session(
         #[cfg(feature = "link-settings")]
         link_settings,
         &mut beside,
+        #[cfg(feature = "listen-set")]
+        &mut listens,
         #[cfg(feature = "session-groups")]
         &mut listed,
         ValuePlace::new(&mut input),
@@ -6370,7 +6408,10 @@ unsafe fn place_session(
                     #[cfg(feature = "admin-space")]
                     transport: crate::admin_space::TransportEnd::of(
                         reading.group,
+                        #[cfg(not(feature = "listen-set"))]
                         reading.listens_on(),
+                        #[cfg(feature = "listen-set")]
+                        listens.first().copied(),
                     ),
                 },
                 #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
