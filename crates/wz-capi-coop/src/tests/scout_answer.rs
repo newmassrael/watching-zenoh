@@ -237,7 +237,7 @@ fn a_scout_asked_once_is_answered_with_a_clients_face_up() {
 }
 
 /// The answering that begins owes the session's turn, so a reader that waited before it names the
-/// group at its next wait and not the entries it kept (`ReaderOwn::kept_ms`): the open's own reads
+/// group at its next wait and not the entries it kept (`SessionWaits::KEPT`): the open's own reads
 /// run before the answering begins, and a read may wait as it does. The begin is made again once
 /// the session is quiet, as no read is made between the open's and its own. CONTROL: a read of the
 /// quiet session makes no turn. Turned red by a begin that only wakes the reader

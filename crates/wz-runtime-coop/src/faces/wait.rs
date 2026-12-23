@@ -84,9 +84,10 @@ impl WaitRows {
     }
 
     /// The entries that name a face's row let go, the others kept: what a read's next wait puts
-    /// anew and what it finds as it left it, in whatever order the wait between them left both.
+    /// anew ([`gather_faces`]) and what it finds as it left it, in whatever order the wait between
+    /// them left both.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub fn keep_beside_faces(&mut self) {
+    fn keep_beside_faces(&mut self) {
         let mut kept = 0usize;
         for at in 0..self.len() {
             let Some(entry) = self.get(at).copied().filter(|entry| entry.face == 0) else {
@@ -309,6 +310,19 @@ pub enum FaceEntry {
     },
 }
 
+/// What a walk that puts the faces' entries reads of a row ([`super::read_row`]).
+#[cfg(any(feature = "listen", feature = "group"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowRead {
+    /// The row's place in the face table.
+    pub at: usize,
+    /// How often the row had told what its link waits on before its entry was read, where that alone
+    /// is its entry (`RowLook::told`).
+    pub told: Option<u32>,
+    /// What the row gives the wait.
+    pub entry: Option<FaceEntry>,
+}
+
 impl FaceEntry {
     /// The time left on a timer the link's stack keeps of its own, in microseconds: what bounds
     /// a wait on the entry beside its input. `None` for an entry that names none, and in a build
@@ -397,6 +411,196 @@ pub fn put_face_entries(
         }
     }
     Some((look, stack_us))
+}
+
+/// What the faces' entries of a read's wait were read from: how often the rows walked had told
+/// what their links wait on ([`super::SiteFacts::look_row`]), and how far the walk reached. Two walks
+/// that read the same read the same entries. Each row's count only grows, and a row once made stays
+/// a row of its table, one whose count is still 0 naming nothing: so where the walks reach
+/// equally far no row's count can fall to make up for another's that rose. The sum alone does not
+/// say it, since a row the walk no longer reaches takes its count with it. A sum comes back to a
+/// value it had only past 2^31 tells between two walks one after the other.
+///
+/// Packed to the alignment of its reach, so what holds one keeps a flag or two in the room left.
+#[cfg(any(feature = "listen", feature = "group"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C, packed(2))]
+pub struct FacesNamed {
+    told: u32,
+    rows: u16,
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl FacesNamed {
+    /// A walk that has reached no row yet.
+    pub const NO_ROW: Self = Self { told: 0, rows: 0 };
+    /// A walk whose entries its counts do not tell: one that passed a row over, or met one whose
+    /// entry is more than what its link waits on.
+    pub const UNTOLD: Self = Self {
+        told: 0,
+        rows: u16::MAX,
+    };
+
+    /// The walk once it reached the row `at`, whose entry its count `told` tells, or does not.
+    #[inline(always)]
+    #[must_use]
+    pub fn and(self, at: usize, told: Option<u32>) -> Self {
+        match told {
+            Some(told) if self.is_told() => Self {
+                told: self.told.wrapping_add(told),
+                rows: u16::try_from(at).unwrap_or(u16::MAX).saturating_add(1),
+            },
+            _ => Self::UNTOLD,
+        }
+    }
+
+    /// Whether the walk's counts tell its entries.
+    #[inline(always)]
+    pub fn is_told(self) -> bool {
+        self.rows != u16::MAX
+    }
+}
+
+/// The faces' entries of a read's wait in `rows`, beside the session's where they are kept from the
+/// wait before (`look`), and what [`put_face_entries`] answers of them. `look` is what a look at the
+/// rows read of them, `None` where the session's entries are put anew too, and `kept` what the
+/// entries in `rows` were read after: where the two are the same, `rows` holds the wait as it is, and
+/// no entry is read. Elsewhere one walk of `faces` reads them, each with the count it was read after
+/// ([`super::read_row`]), so a link told anew meanwhile leaves a count the next look does not find.
+#[cfg(any(feature = "listen", feature = "group"))]
+#[inline(always)]
+pub fn gather_faces<I: IntoIterator<Item = RowRead>>(
+    rows: &mut WaitRows,
+    kept: &mut FacesNamed,
+    look: Option<FacesNamed>,
+    faces: impl FnOnce() -> I,
+) -> Option<(bool, u64)> {
+    const PLAIN: (bool, u64) = (false, u64::MAX);
+    if look.is_some_and(|named| named.is_told() && named == *kept) {
+        return Some(PLAIN);
+    }
+    *kept = FacesNamed::UNTOLD;
+    if look.is_some() {
+        rows.keep_beside_faces();
+    } else {
+        rows.clear();
+    }
+    let mut named = FacesNamed::NO_ROW;
+    let entries = faces().into_iter().filter_map(|row| {
+        named = named.and(row.at, row.told);
+        row.entry
+    });
+    let put = put_face_entries(rows, entries);
+    if put == Some(PLAIN) {
+        *kept = named;
+    }
+    put
+}
+
+/// Whether something a look at a session's rows reads was moved since the last look that asked
+/// everything and found nothing, by a writer beside the reader's seat: a step that finds it clear,
+/// with nothing in its links' marks and nothing due, ends without a walk.
+///
+/// A writer writes what it moves, then says so ([`Self::stir`]); a look clears it before it reads
+/// anything ([`Self::begin_look`]). Both are exchanges of the one word, so one of them is first: the
+/// writer's, and the look reads what it wrote; or the look's, and the word stands for the next.
+#[cfg(any(feature = "listen", feature = "group"))]
+pub struct Stirred(crate::atomic::AtomicBool);
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl Stirred {
+    /// Stirred: nothing was asked yet.
+    pub fn new() -> Self {
+        Self(crate::atomic::AtomicBool::new(true))
+    }
+
+    /// Something a look reads was moved, its write made before this call.
+    // An exchange whatever the word holds: one read as set may be the word before a look cleared
+    // it, by a look that read what was moved as it was.
+    #[inline(always)]
+    pub fn stir(&self) {
+        self.0.swap(true, Ordering::AcqRel);
+    }
+
+    /// A look begins: what was moved before is read by it.
+    #[inline(always)]
+    pub fn begin_look(&self) {
+        self.0.swap(false, Ordering::AcqRel);
+    }
+
+    /// Whether something moved since the last look began.
+    #[inline(always)]
+    pub fn is_stirred(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl Default for Stirred {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What a look that asked everything a step asks and found nothing leaves for the steps after it:
+/// the earliest due it read and the bits of what the session waits on in its links' marks. A step
+/// reads it with no seat taken, so what only the seat's reader moves is not in it: that reader
+/// clears it first.
+///
+/// A step takes the due and the bits ([`Self::kept`]), reads what was moved since, then asks whether
+/// the look still stands ([`Self::stands`]). A reader clears it ([`Self::clear`]) before it clears
+/// [`Stirred`] or moves anything of the rows, so a step that read any of that reader's writes finds
+/// the look gone, or finds the one that reader left, which read what the step did not. Every access is
+/// ordered for that: the word a step reads between the two reads of the due is acquired.
+#[cfg(any(feature = "listen", feature = "group"))]
+pub struct QuietKept<W> {
+    /// The earliest due, 0 for no look kept.
+    due_us: W,
+    marks: crate::atomic::AtomicU32,
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl<W: wz_session_core::runtime_cell::WordCell> QuietKept<W> {
+    /// No look kept: the next step asks.
+    pub fn none() -> Self {
+        Self {
+            due_us: W::new(0),
+            marks: crate::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// Let the look go, before anything it read is moved by the one who holds the seat.
+    #[inline(always)]
+    pub fn clear(&self) {
+        self.due_us.store(0, Ordering::Release);
+    }
+
+    /// Keep what a look that found nothing read, with none kept since that look began.
+    #[inline(always)]
+    pub fn keep(&self, due_us: u64, marks: u32) {
+        self.marks.store(marks, Ordering::Release);
+        self.due_us.store(due_us, Ordering::Release);
+    }
+
+    /// The due and the bits of the look kept, `None` where there is none.
+    #[inline(always)]
+    pub fn kept(&self) -> Option<(u64, u32)> {
+        let due_us = self.due_us.load(Ordering::Acquire);
+        (due_us != 0).then(|| (due_us, self.marks.load(Ordering::Acquire)))
+    }
+
+    /// The bits of the last look kept, which stand past [`Self::clear`]: who holds the seat knows
+    /// whether they are still those of what the session waits on.
+    #[inline(always)]
+    pub fn marks(&self) -> u32 {
+        self.marks.load(Ordering::Relaxed)
+    }
+
+    /// Whether a look of the due `due_us` is kept still, asked after everything else was read.
+    #[inline(always)]
+    pub fn stands(&self, due_us: u64) -> bool {
+        self.due_us.load(Ordering::Acquire) == due_us
+    }
 }
 
 /// The bound of a read's wait over `rows`, the session's half put after the faces'
@@ -735,6 +939,75 @@ mod tests {
         assert!(rows.put(face(1)));
         rows.keep_beside_faces();
         assert!(rows.is_empty(), "CONTROL: no entry beside the faces'");
+    }
+
+    /// A wait whose rows told what they told before is the one the reader has: no entry is read, and
+    /// the entries stand in whatever order the wait before left them. One whose rows told more, or
+    /// whose walk reached less far with the same sum, reads each face's entry anew beside the
+    /// session's; one whose session's entries are not kept reads them too. Entries that bound the
+    /// wait at a look, and a walk its counts do not tell, are read at each wait. CONTROL: the first
+    /// wait reads the faces. Turned red by a gather that keeps entries of another count, or that
+    /// compares the counts alone and not how far the walk reached (`FacesNamed`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_wait_whose_rows_told_the_same_reads_no_entry() {
+        let entry = |row| FaceEntry::Wait {
+            on: LinkWait::input(WaitOn::Socket(row)).of_face(row),
+            #[cfg(wz_link_steps)]
+            left_ms: None,
+        };
+        let face = |row| LinkWait::input(WaitOn::Socket(row)).of_face(row);
+        let wake = LinkWait::input(WaitOn::Wake(1));
+        let two = FacesNamed::NO_ROW.and(0, Some(2)).and(1, Some(4));
+        let mut kept = FacesNamed::UNTOLD;
+        let mut rows = WaitRows::reserved(4).expect("the test's heap");
+        let reads = core::cell::Cell::new(0);
+        let row = |at, told, entry| RowRead {
+            at,
+            told,
+            entry: Some(entry),
+        };
+        let mut gather = |rows: &mut WaitRows, look, faces: &[RowRead]| {
+            gather_faces(rows, &mut kept, look, || {
+                reads.set(reads.get() + 1);
+                faces.to_vec()
+            })
+        };
+        let plain = Some((false, u64::MAX));
+        let (first, second) = (row(0, Some(2), entry(0)), row(1, Some(4), entry(1)));
+        assert_eq!(gather(&mut rows, None, &[first, second]), plain);
+        assert_eq!(reads.get(), 1, "CONTROL: the first wait reads them");
+        assert!(rows.put(wake));
+        rows.swap(0, 1);
+        assert_eq!(gather(&mut rows, Some(two), &[]), plain);
+        assert_eq!(reads.get(), 1, "the same counts: none read");
+        assert_eq!(rows, [face(1), face(0), wake], "as the wait left them");
+        let reached_one = FacesNamed::NO_ROW.and(0, Some(6));
+        let alone = [row(0, Some(6), entry(0))];
+        assert_eq!(gather(&mut rows, Some(reached_one), &alone), plain);
+        assert_eq!(reads.get(), 2, "the same sum over fewer rows");
+        assert_eq!(rows, [wake, face(0)]);
+        assert_eq!(gather(&mut rows, None, &alone), plain);
+        assert_eq!(reads.get(), 3, "the session's entries not kept");
+        assert_eq!(rows, [face(0)]);
+        let looked = Some((true, u64::MAX));
+        let more = FacesNamed::NO_ROW.and(0, Some(8));
+        for _ in 0..2 {
+            let put = gather(
+                &mut rows,
+                Some(more),
+                &[row(0, Some(8), FaceEntry::OwnLoop)],
+            );
+            assert_eq!(put, looked);
+        }
+        assert_eq!(reads.get(), 5, "a wait bounded at a look is read each time");
+        let untold = more.and(1, None);
+        assert!(!untold.is_told() && !untold.and(2, Some(2)).is_told());
+        for _ in 0..2 {
+            let faces = [row(0, Some(8), entry(0)), row(1, None, entry(1))];
+            assert_eq!(gather(&mut rows, Some(untold), &faces), plain);
+        }
+        assert_eq!(reads.get(), 7, "and so is one the counts do not tell");
     }
 
     /// Rows over a place are that place's: written and cleared there, with nothing of the heap

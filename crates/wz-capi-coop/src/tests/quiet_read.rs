@@ -313,6 +313,51 @@ fn a_pass_reads_the_faces_dues_once() {
     });
 }
 
+/// A listener's read task reads its faces' entries once and waits on them from then on: a run of
+/// puts of two clients, which moves neither what the links wait on nor how many stand, reads none.
+/// A client that goes moves it, and the wait after its end reads them. CONTROL: each put heard by
+/// the rest after it, and the run waited past a look once for every two puts at least. Turned red
+/// by a wait that reads the entries at each gather (`wz_runtime_coop::faces::gather_faces`), which a
+/// received message paid in an entry a face, or one that keeps those of a link that went.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`). A stack that keeps timers of its own has them read at each wait.
+#[cfg(not(any(wz_owners, feature = "quic")))]
+#[test]
+fn a_quiet_reads_waits_keep_the_faces_entries() {
+    fn waits_and_entries(session: &IpEngine) -> [usize; 2] {
+        [
+            load(&session.takes.waits_past_look),
+            load(&session.takes.faces_entries_read),
+        ]
+    }
+    each_seed(|seed| {
+        let (heard_at, first, last) = quiet_puts(seed, "tcp", 2, waits_and_entries);
+        each_heard(seed, &heard_at);
+        let [seat, entries] = since(last, first);
+        assert!(
+            seat * 2 >= RUN,
+            "CONTROL: seed {seed:#x}: {seat} waits past a look for {RUN} batches"
+        );
+        assert_eq!(
+            entries, 0,
+            "seed {seed:#x}: the entries read again for {RUN} batches"
+        );
+        let sim = Sim::new(seed);
+        let (listener, peers, _handed, _heard) = listener_of(&sim, "tcp", 2, 1_000);
+        sim.spend_idle_waits();
+        read_until_quiet(&listener, 2);
+        let before = load(&listener.takes.faces_entries_read);
+        peers[1].close();
+        read_until_quiet(&listener, 1);
+        // The read above ended on the step that took the close, with no wait after it.
+        listener.read_as_task().expect("the session is open");
+        assert!(
+            load(&listener.takes.faces_entries_read) > before,
+            "seed {seed:#x}: a link that went leaves the wait"
+        );
+    });
+}
+
 /// What a listener's read made of a run of gets: each get's end and replies as the next rest found
 /// them, and its faces' turns at the first rest and at the last.
 type GetsRun = (Vec<(bool, usize)>, Option<Arc<Mutex<Leg>>>, [usize; 2]);
@@ -544,7 +589,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 
 /// No quiet wait of `ends` ([`quiet_ends`]) was spent on a link's due word only to read it, and
 /// none was bounded at nothing: a word to be read anew is read where it lies (`LinkRecord::due_ms`)
-/// as the wait is bounded (`DirectFace::hold_word`); the deadlines a link's establishment moved,
+/// as the wait is bounded (`DirectFace::held_word_due_us`); the deadlines a link's establishment moved,
 /// its opening keep-alive tick ending at it, are served in the walk that took the establishing
 /// unit; and a pass whose rows brought the second face up binds its read anew where they end it,
 /// so no step after a wait finds a word to be read anew and no wait is a poll. Turned red by a
