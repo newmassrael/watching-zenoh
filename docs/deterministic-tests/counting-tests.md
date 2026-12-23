@@ -62,7 +62,7 @@ test first.
 | `tests/app_step.rs` | 3 | 3 | 0 | none |
 | `tests/gap_after_sync.rs` | 3 | 0 | 3 | system |
 | `tests/host_group.rs` | 3 | 3 | 1 | system |
-| `tests/one_lock.rs` | 3 | 3 | 1 | pending |
+| `tests/one_lock.rs` | 3 | 3 | 0 | system |
 | `tests/replay.rs` | 3 | 1 | 3 | pending |
 | `tests/router_group.rs` | 3 | 3 | 3 | none |
 | `tests/driven_host.rs` | 2 | 2 | 2 | system |

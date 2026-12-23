@@ -56,7 +56,6 @@ crates/wz-capi-coop/src/tests/link_facts_host.rs	4
 crates/wz-capi-coop/src/tests/listen_host.rs	80
 crates/wz-capi-coop/src/tests/multilink_join.rs	2
 crates/wz-capi-coop/src/tests/on_use_listen.rs	2
-crates/wz-capi-coop/src/tests/one_lock.rs	4
 crates/wz-capi-coop/src/tests/one_thread.rs	5
 crates/wz-capi-coop/src/tests/open_walk_time.rs	1
 crates/wz-capi-coop/src/tests/reader_room.rs	4

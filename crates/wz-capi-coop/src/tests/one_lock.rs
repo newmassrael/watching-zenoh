@@ -5,129 +5,152 @@
 //! to hold a link's values under. The read holds the session's lock for each step of a link and
 //! lets it go only while it hands a record out, so a step waits for whoever holds the session, and
 //! a callback finds the session free.
+//!
+//! The sessions are of the simulated world (`tests::sim`), under each seed of its list. Where a
+//! test needs the session held by one thread as another comes to it, the second thread tells that it
+//! came to wait (`Takes::before_session_wait`) or that it ended without waiting, and the holder
+//! waits for that word, not for a time.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{mpsc, Arc, Mutex};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::{open, until, CatchAll, Command, Engine, Router};
-use crate::{EngineHandle, EngineHold};
+use super::sim::{each_seed, Sim, SimEngine};
+use super::CatchAll;
+use crate::EngineHold;
 
-/// Wait on the test's thread, with the read task stepping the session, until `done`, for at
-/// most five seconds.
-fn until_seen(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+/// The reads the second thread makes at most to hand the Push out.
+const READS: usize = 64;
+
+/// Have `engine` run `run` once, on the thread that next comes to wait for its session's lock.
+fn at_the_next_wait(engine: &SimEngine, run: impl FnOnce() + Send + 'static) {
+    *engine
+        .takes
+        .before_session_wait
+        .lock()
+        .expect("the hook's lock") = Some(Box::new(run));
 }
 
-/// A Push the router sends while the test's thread holds the session's lock is not read: the read
-/// task's step of the link waits for the session, and takes the Push once the lock is let go.
-/// The CONTROL is the same Push reaching the subscriber after. Turned red by a step of the link
-/// in this form that reads its input without the session's lock (`Session::walk`).
-#[test]
-fn a_links_step_in_the_one_lock_form_waits_for_the_session() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let got = Arc::new(AtomicUsize::new(0));
-    let into = got.clone();
+/// Declare a subscriber of `keyexpr` on `engine`, which hands what it hears to `sink`.
+fn subscribe(engine: &SimEngine, keyexpr: &str, sink: SubscriberSink) {
     engine
         .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    into.fetch_add(1, Ordering::SeqCst);
-                }),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares >= 1)
-    });
-    SessionDrive::start_read_task(&*engine).expect("a read task");
-    let reads = || engine.takes.pump_reads.load(Ordering::SeqCst);
-    let before = engine.with_session_held(|| {
-        let before = reads();
-        router.send(Command::Push("demo/held", b"v"));
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(
-            reads(),
-            before,
-            "no step read the link while the session was held"
-        );
-        assert_eq!(got.load(Ordering::SeqCst), 0, "nothing was handed out");
-        before
-    });
-    until_seen("CONTROL: the push once the session is let go", || {
-        got.load(Ordering::SeqCst) == 1
-    });
-    assert!(
-        reads() > before,
-        "the step that handed it out read the link"
-    );
-    router.send(Command::Close);
-    SessionDrive::close(&*engine);
-}
-
-/// A subscriber's callback on the read task puts on its own session, and the put is sent: the read
-/// lets the session's lock go while it hands a record out, and takes it again once the callback
-/// returns. The CONTROL is the router receiving the put. Turned red by a read that holds the
-/// session's lock across a record's callbacks (`DirectSink::let_go`), where the put would wait
-/// for the lock its own thread holds.
-#[test]
-fn a_callback_in_the_one_lock_form_finds_the_session_free() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    let watched: Arc<OnceLock<EngineHandle<Engine>>> = Arc::default();
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let sink = {
-        let (watched, sent) = (watched.clone(), sent.clone());
-        SubscriberSink::shared(move |_: &SampleRef<'_>| {
-            let Some(engine) = watched.get().and_then(EngineHandle::upgrade) else {
-                return;
-            };
-            let put = engine.publish_on_wire_all(
-                "demo/out",
-                &WireKey::literal(),
-                b"out",
-                &PublishOptions::put().with_locality(Locality::Remote),
-            );
-            sent.lock().unwrap().push(put.is_ok());
-        })
-    };
-    let _ = watched.set(EngineHold::downgrade(&engine));
-    engine
-        .declare_entity_on_wire(
-            "demo/in/**",
+            keyexpr,
             WireKey::literal(),
             None,
             wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
         )
         .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares >= 1)
+}
+
+/// A read made while another thread holds the session's lock comes to wait for it and has taken
+/// nothing of the link's input by then, though a Push lies at the link's end; it takes the Push
+/// once the lock is let go. The CONTROL is that Push reaching the subscriber by the same reads.
+/// Turned red by a read in this form that goes to a link without the session's lock: it ends, or
+/// counts the Push as taken, while the session is held (`Session::walk`).
+#[test]
+fn a_links_step_in_the_one_lock_form_waits_for_the_session() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let got = Arc::new(AtomicUsize::new(0));
+        let into = got.clone();
+        subscribe(
+            &engine,
+            "demo/**",
+            SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                into.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        sim.rest(&engine);
+        router.push("demo/held", b"v");
+        router.turn_alone();
+
+        let session: &SimEngine = &engine;
+        let heard = &got;
+        let reads = || session.takes.pump_reads.load(Ordering::SeqCst);
+        let before = reads();
+        let (waits, told) = mpsc::channel();
+        let ends = waits.clone();
+        std::thread::scope(|scope| {
+            session.with_session_held(|| {
+                at_the_next_wait(session, move || {
+                    let _ = waits.send(true);
+                });
+                scope.spawn(move || {
+                    for _ in 0..READS {
+                        let _ = SessionDrive::read(session, false);
+                        if heard.load(Ordering::SeqCst) > 0 {
+                            break;
+                        }
+                    }
+                    let _ = ends.send(false);
+                });
+                assert_eq!(told.recv(), Ok(true), "the read waits for the session");
+                assert_eq!(
+                    (reads(), heard.load(Ordering::SeqCst)),
+                    (before, 0),
+                    "nothing read of the link, and nothing handed out, while it is held"
+                );
+            });
+        });
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the Push once the session is let go"
+        );
+        assert!(reads() > before, "the read that handed it out is counted");
     });
-    SessionDrive::start_read_task(&*engine).expect("a read task");
-    router.send(Command::Push("demo/in/a", b"in"));
-    until_seen("the callback's put to return", || {
-        !sent.lock().unwrap().is_empty()
+}
+
+/// A subscriber's callback puts on its own session as the read hands it a record, and the put is
+/// sent: the read lets the session's lock go while it hands a record out, and takes it again once
+/// the callback returns. The CONTROL is the router receiving the put. One thread makes every call,
+/// so nothing holds the session but the read. Turned red by a read that holds the session's lock
+/// across a record's callbacks (`DirectSink::let_go`): the put comes to wait for the lock its own
+/// thread holds.
+#[test]
+fn a_callback_in_the_one_lock_form_finds_the_session_free() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open(sim.config());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (into, session) = (sent.clone(), EngineHold::downgrade(&engine));
+        subscribe(
+            &engine,
+            "demo/in/**",
+            SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                let Some(engine) = session.upgrade() else {
+                    return;
+                };
+                let put = engine.publish_on_wire_all(
+                    "demo/out",
+                    &WireKey::literal(),
+                    b"out",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                into.lock().unwrap().push(put.is_ok());
+            }),
+        );
+        sim.rest(&engine);
+        at_the_next_wait(&engine, || {
+            panic!("a call waits for the session on the one thread there is")
+        });
+        router.push("demo/in/a", b"in");
+        sim.reads_until(&engine, "the callback's put to return", || {
+            !sent.lock().unwrap().is_empty()
+        });
+        assert_eq!(*sent.lock().unwrap(), [true], "the put was taken");
+        sim.reads_until(&engine, "CONTROL: the router to receive the put", || {
+            router.seen(|s| s.samples.iter().any(|(k, _)| k == "demo/out"))
+        });
     });
-    assert_eq!(*sent.lock().unwrap(), [true], "the put was taken");
-    until_seen("CONTROL: the router to receive the put", || {
-        router.seen(|s| s.samples.iter().any(|(k, _)| k == "demo/out"))
-    });
-    router.send(Command::Close);
-    SessionDrive::close(&*engine);
 }
 
 /// The read keeps the Final of a Request it refused in its face's mark, with no lock and no wait,
@@ -141,47 +164,46 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
 #[cfg(feature = "queryable")]
 #[test]
 fn the_read_takes_the_session_before_a_faces_place() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
     let refused = wz_session_core::query_plane::UnsentFinal::of(
         0,
         7,
         0,
         wz_session_core::sample::QosLevel::DEFAULT,
     );
-    // In the read's order: the Final is kept, then sent as what its face is owed.
-    let steps: [&(dyn Fn() + Sync); 2] = [&|| engine.keeps_refused(refused), &|| {
-        engine.sends_owed_at(0)
-    }];
-    let found = steps.map(|step| {
-        let (waits, told) = std::sync::mpsc::channel();
-        let ends = waits.clone();
-        *engine
-            .takes
-            .before_session_wait
-            .lock()
-            .expect("the hook's lock") = Some(Box::new(move || {
-            let _ = waits.send(true);
-        }));
-        std::thread::scope(|scope| {
-            let mut waited = None;
-            let places = engine.places_under_the_session(|| {
-                scope.spawn(move || {
-                    step();
-                    let _ = ends.send(false);
-                });
-                waited = told.recv().ok();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let session: &SimEngine = &engine;
+        // In the read's order: the Final is kept, then sent as what its face is owed.
+        let steps: [&(dyn Fn() + Sync); 2] = [&|| session.keeps_refused(refused), &|| {
+            session.sends_owed_at(0)
+        }];
+        let found = steps.map(|step| {
+            let (waits, told) = mpsc::channel();
+            let ends = waits.clone();
+            at_the_next_wait(session, move || {
+                let _ = waits.send(true);
             });
-            (waited, places)
-        })
+            std::thread::scope(|scope| {
+                let mut waited = None;
+                let places = session.places_under_the_session(|| {
+                    scope.spawn(move || {
+                        step();
+                        let _ = ends.send(false);
+                    });
+                    waited = told.recv().ok();
+                });
+                (waited, places)
+            })
+        });
+        assert_eq!(
+            found,
+            [(Some(false), (0, 1)), (Some(true), (0, 1))],
+            "whether each waited for the session, and the places found held and free under it"
+        );
     });
-    assert_eq!(
-        found,
-        [(Some(false), (0, 1)), (Some(true), (0, 1))],
-        "whether each waited for the session, and the places found held and free under it"
-    );
-    router.send(Command::Close);
-    SessionDrive::close(&*engine);
 }
 
 /// A subscriber's row handed a record as the one-lock read hands it out: every part as it was
