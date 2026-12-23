@@ -3,13 +3,14 @@ design = "docs/design/put-link-choice.md"
 section = "12.6"
 status = "branch"
 branch = "lc8-n-r-1223"
-change = "I8fa3bca53e3d472e33ed190779e6d59aa3f0f2eb"
+change = "Ia129ea33a23239c4653637ba6429d802846ba56a"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "lc8-n-r-1223"
-# Step N of LC-8. The head, a payload length of one VLE byte and a flat payload go down in one run
-# whose room is asked for once: the head and the length as one eight-byte word, then the payload.
-# Any other put of a head is written by the layout's own stores after its whole room is asked for.
+# Step N of LC-8. The head, a payload length of one or two VLE bytes and a flat payload go down in
+# one run whose room is asked for once: the head and the length as one eight-byte word, then the
+# payload. Any other put of a head (of pieces, of 16,384 bytes or more, shorter than the word) is
+# written by write_plain_put after its whole room is asked for.
 # Stores of the kept 8 B put, counted by instruction in the client image's code (3fd6b042758), the
 # copy routine's own left out: the writer took 30 (two calls of Layout::bytes 16), it takes 5, so
 # -25; estimated -20. The processor's count on the measuring machine is not read yet.
