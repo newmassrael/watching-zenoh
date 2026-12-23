@@ -697,7 +697,29 @@ is of 30 runs):
 The mapping lost 20 KiB in every role, the pools' five pages, and the same at a fault-around of
 4,096 B. The upper bounds of the ratios' intervals at `6a5fb28f9dd` and 65,536 B, 30 runs, are
 0.9363, 0.9708, 0.9553 and 0.9574, so the condition is met at that commit. It is read once more at
-the main that holds `AO-head` before this replacement is closed.
+a main that holds `AO-head` (`4b5e47a8740` is the first) before this replacement is closed.
+
+**What a further session of one process adds.** The condition above is of one session a process.
+`region_pages` (release, the twin's features and limits, one run) reads a second, dialling session
+at 19 pages, 76 KiB: 16 of its block (0-1, 8-13, 629-633, 642-643, 864) and 3 of its thread's
+stack, none of the process pools. zenoh-pico's round trip holds 28 KiB of heap and 8 of stack, 36
+(`docs/design/rss-parity.md` 1). No reading of several sessions of the two side by side exists, so
+the comparison is of two harnesses. The steps that take the difference, KiB, every figure below
+the first row an estimate:
+
+| cell | takes | owner |
+|------|------:|-------|
+| a further dialling session now (read) | 76 | |
+| the engine's fields the open leaves zero gathered at its end (pages 8-13, `AO-engine-tail`) | -12 to -16 | proposed to the open's lane |
+| `AO-block-rows` (pages 629-631 and 864) | -8 | the open's lane |
+| `AO-link-page` (pages 642 and 643) | -4 | the open's lane |
+| `AO-rx-stack`, 3 pages to 2 | -4 | AO |
+| the written fields of the face's row gathered (`AO-face-front`) | -4 | proposed to the open's lane |
+| left after them | 40 to 44 | |
+| over zenoh-pico's 36, taken by no step | 4 to 8 | none |
+
+A listener's private memory after its declarations is a cell of its own: d9 read 208 KiB at
+`a6e2a7ef28c`, where `8a91d32cad9` held 180. The rows a declaration writes make it, not the open.
 
 The rest of this section reasons from the first table's 4,096 B ratios, and holds as far as they
 do. By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
@@ -833,3 +855,28 @@ other memory. d9's pages 11 to 36 lie among the head and the application rows. I
 and 645 to 646 were read before `AO-head`, which moves the arena's start, so they are placed in the
 arena only as an estimate. The table gives the parts and not the rows: which row wrote a page stays
 open.
+
+### 8.14 The receive thread's chains past two pages, read frame by frame (`AO-rx-stack`)
+
+The row was written from one chain, a link's placing, and asked 184 B of it beside the stack
+lane's parameters. Read again at `a8cac6893a1` (`region_pages`, release, the twin's features and
+limits, one run on one machine), the thread's third page is reached by five chains, not one. The
+figures are the return addresses the thread's stack held after the open and with ten faces up,
+each with the frame its function takes in the machine code; a depth is counted from the top of
+the stack's mapping, and 4,360 B of it lie above the thread's own entry (the C library's
+descriptor, the static thread-locals and its start). Two pages are 8,192 B.
+
+| chain, below the read's turn | frames, B | deepest | past two pages |
+|---|---|---:|---:|
+| a link's placing | `place_link_session` 2,552 > `with_endpoint_config` 392 > its callees | 9,816 or less | 1,624 or less |
+| a Declare taken | `walk_lent` 1,064 > `lend_view` 616 > `DirectSink::declare` 1,208 > `snapshot_get` 56 > 8 | 9,816 | 1,624 |
+| a life's look | `look` 3,112 > `forget_told` 184 | 9,192 and its callee | 1,000 |
+| the declaration watches told | `tell_decl_watches`, then the push and the socket's write | 8,760 and its callee | 568 |
+| a control record that is no declaration | `read_control_in_place` 424 > `read_control` 712 | 8,344 and its callee | 152 |
+
+The page comes back only when all five are under 8,192 B: a step on one of them takes no page, so
+the 4 KiB a session is the gain of the five together. What the row names to delete, the stage
+handed back by value (136 B) and `WireBuilt` (224 B), lies in the first chain alone and does not
+bring that chain under either; `WireBuilt` with `WireMaking` and `PlacedWire` is also what the
+stack lane keeps for the rest of `ST-8e` (`open-in-place.md` 4.2). The largest slots of the first
+chain's frame are one of 784 B and four of 112 to 288 B, not yet named by the value each holds.
