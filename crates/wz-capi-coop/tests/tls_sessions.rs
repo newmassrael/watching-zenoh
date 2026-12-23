@@ -61,7 +61,7 @@ fn bytes(pem: std::ffi::CString) -> Vec<u8> {
 fn listen_config(server: &End) -> CapiTlsConfig {
     CapiTlsConfig {
         listen_cert_pem: Some(bytes(server.chain_pem())),
-        listen_key_pem: Some(bytes(server.key_pem())),
+        listen_key_pem: Some(bytes(server.key_pem()).into()),
         ..CapiTlsConfig::default()
     }
 }

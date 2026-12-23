@@ -5511,6 +5511,7 @@ version = "0.1.0"
 name = "wz-runtime-freertos"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "freertos-sys",
  "wz-runtime-coop",
  "wz-session-core",

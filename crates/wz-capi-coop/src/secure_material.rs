@@ -349,7 +349,7 @@ mod tests {
         let pem = || Some(b"PEM".to_vec());
         let half = |cert: Option<Vec<u8>>, key: Option<Vec<u8>>| CapiTlsConfig {
             listen_cert_pem: cert,
-            listen_key_pem: key,
+            listen_key_pem: key.map(Into::into),
             ..CapiTlsConfig::default()
         };
         let failed = || Some(TlsFileUnread::Failed(String::from(HOST)));
@@ -527,7 +527,7 @@ mod tests {
             ["tls/127.0.0.1:7448#listen_certificate_file=c;listen_private_key_file=k".to_owned()];
         let whole_listener = CapiTlsConfig {
             listen_cert_pem: Some(b"PEM".to_vec()),
-            listen_key_pem: Some(b"KEY".to_vec()),
+            listen_key_pem: Some(b"KEY".to_vec().into()),
             ..CapiTlsConfig::default()
         };
         let failed_roots = TlsUnread {

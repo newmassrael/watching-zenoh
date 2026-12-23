@@ -99,6 +99,15 @@ impl<K: Ord + Clone, V: Clone + Default> OverlayMap<K, V> {
                 .sum::<usize>()
     }
 
+    /// Rewrite every entry in place, its key included, in both layers, the new
+    /// keys in the order of the old ones
+    /// ([`SortedChunks::rewrite_in_order`]). The shared layer is copied first
+    /// when a copy of the map holds it, for the reason [`Self::retain`] does.
+    pub(crate) fn rewrite_in_order(&mut self, mut rewrite: impl FnMut(&mut K, &mut V)) {
+        Arc::make_mut(&mut self.base).rewrite_in_order(&mut rewrite);
+        self.delta.rewrite_in_order(rewrite);
+    }
+
     /// Keep the keys `keep` says yes to, in both layers. The shared layer is
     /// written in place when nothing else holds it and copied once when a copy
     /// does, so a reading that is alive still reads what it was given.
@@ -178,6 +187,28 @@ mod tests {
     #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     fn plain_sum(key: u32) -> u32 {
         (0..3000u32).filter(|step| (step * 7919) % 900 == key).sum()
+    }
+
+    /// Every entry of either layer is rewritten, key and value, and a copy taken
+    /// before it still reads what it was given.
+    #[test]
+    fn rewrite_in_order_reaches_both_layers_and_spares_a_copy() {
+        let mut overlay: OverlayMap<u32, u32> = OverlayMap::default();
+        for key in 0..300u32 {
+            *overlay.entry_or_default(key) += key;
+        }
+        assert!(!overlay.base.is_empty() && !overlay.delta.is_empty());
+        let reading = overlay.clone();
+        overlay.rewrite_in_order(|key, value| {
+            *key += 1000;
+            *value += 1;
+        });
+        assert_eq!(overlay.len(), 300);
+        for key in 0..300u32 {
+            assert_eq!(overlay.get(&(key + 1000)), Some(&(key + 1)), "{key}");
+            assert_eq!(overlay.get(&key), None, "{key}");
+            assert_eq!(reading.get(&key), Some(&key), "{key}");
+        }
     }
 
     /// The point of it: a copy shares the shared layer and does not copy it.

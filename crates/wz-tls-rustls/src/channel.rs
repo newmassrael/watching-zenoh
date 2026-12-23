@@ -17,13 +17,14 @@ use alloc::vec::Vec;
 use core::mem;
 use core::net::IpAddr;
 
-use rustls::client::UnbufferedClientConnection;
+use rustls::client::{ResolvesClientCert, UnbufferedClientConnection};
 use rustls::pki_types::{self, ServerName};
 use rustls::server::danger::ClientCertVerifier;
-use rustls::server::UnbufferedServerConnection;
+use rustls::server::{ClientHello, ResolvesServerCert, UnbufferedServerConnection};
+use rustls::sign::CertifiedKey;
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, InsufficientSizeError};
-use rustls::{ClientConfig, CommonState, ServerConfig};
+use rustls::{ClientConfig, CommonState, ServerConfig, SignatureScheme};
 use wz_host_sync::in_place::Mutex;
 use wz_runtime_coop::tls_stream::{
     ChannelPolicy, DialName, Io, Refused, Role, SealedChannel, Step, Transport, Want, Zid,
@@ -31,7 +32,7 @@ use wz_runtime_coop::tls_stream::{
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::expiry::chain_expiry;
-use crate::trust::{provider, zid_of, Clock, Identity, Roots, RustlsTrust};
+use crate::trust::{provider, zid_of, Clock, Identity, Roots, RustlsTrust, SharedIdentity};
 use crate::verify::AnyServerName;
 use crate::RustlsError;
 
@@ -606,7 +607,7 @@ impl RustlsPolicy {
     /// silently would be a quiet downgrade. Roots that name no certificate of their own to verify a
     /// client by (the public authorities alone, [`Roots::for_dial`] of none) make the dial alone.
     pub fn chain(trust: RustlsTrust) -> Result<Self, RustlsError> {
-        let (client, server) = configs(trust, rustls::DEFAULT_VERSIONS)?;
+        let (client, server) = configs(&trust, rustls::DEFAULT_VERSIONS)?;
         Ok(Self {
             client: client.map(Arc::new),
             server: server.map(Arc::new),
@@ -633,7 +634,7 @@ impl QuicTls {
     /// that gives no time is [`RustlsError::NoClock`], and mutual TLS without the identity or the
     /// roots makes neither config.
     pub fn chain(trust: RustlsTrust) -> Result<Self, RustlsError> {
-        let (client, server) = configs(trust, &[&rustls::version::TLS13])?;
+        let (client, server) = configs(&trust, &[&rustls::version::TLS13])?;
         Ok(Self {
             client,
             server,
@@ -645,8 +646,8 @@ impl QuicTls {
     /// config gives each role its own pair (`connect_*` and `listen_*`): the client config of
     /// `dial` and the server config of `listen`, each refused as [`Self::chain`] refuses it.
     pub fn of_roles(dial: RustlsTrust, listen: RustlsTrust) -> Result<Self, RustlsError> {
-        let (client, _) = configs(dial, &[&rustls::version::TLS13])?;
-        let (_, server) = configs(listen, &[&rustls::version::TLS13])?;
+        let (client, _) = configs(&dial, &[&rustls::version::TLS13])?;
+        let (_, server) = configs(&listen, &[&rustls::version::TLS13])?;
         Ok(Self {
             client,
             server,
@@ -662,9 +663,9 @@ impl QuicTls {
         dial: Option<RustlsTrust>,
         listen: RustlsTrust,
     ) -> Result<Self, RustlsError> {
-        let (_, server) = configs(listen, &[&rustls::version::TLS13])?;
+        let (_, server) = configs(&listen, &[&rustls::version::TLS13])?;
         let client = dial
-            .and_then(|dial| configs(dial, &[&rustls::version::TLS13]).ok())
+            .and_then(|dial| configs(&dial, &[&rustls::version::TLS13]).ok())
             .and_then(|(client, _)| client);
         Ok(Self {
             client,
@@ -700,11 +701,47 @@ impl QuicTls {
     }
 }
 
+/// An identity as a config presents it, to every peer the same: the config holds a count of it.
+struct Presented(SharedIdentity);
+
+impl Presented {
+    fn certified(&self) -> Arc<CertifiedKey> {
+        let identity: &Identity = (*self.0).as_ref();
+        identity.certified()
+    }
+}
+
+impl core::fmt::Debug for Presented {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Presented")
+    }
+}
+
+impl ResolvesClientCert for Presented {
+    fn resolve(
+        &self,
+        _root_hint_subjects: &[&[u8]],
+        _sigschemes: &[SignatureScheme],
+    ) -> Option<Arc<CertifiedKey>> {
+        Some(self.certified())
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+impl ResolvesServerCert for Presented {
+    fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.certified())
+    }
+}
+
 /// The client and the server config of `trust` offering `versions`, each there when the trust
 /// holds what that end needs, refused as [`RustlsPolicy::chain`] says: neither under mutual TLS
 /// that misses a half.
 fn configs(
-    trust: RustlsTrust,
+    trust: &RustlsTrust,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<(Option<ClientConfig>, Option<ServerConfig>), RustlsError> {
     if trust.clock.now().is_none() {
@@ -717,14 +754,14 @@ fn configs(
     let client = trust
         .roots
         .map(|roots| {
-            let own = trust.identity.filter(|_| trust.mutual);
+            let own = trust.identity.as_ref().filter(|_| trust.mutual);
             client_config(&time, versions, roots, own, trust.verify_name)
         })
         .transpose()?;
     // Under mutual TLS the listener verifies a client by the roots' own certificates; roots that
     // name none (the public authorities, or a dial's roots that hold no certificate) make the dial
     // alone, as a trust missing a half makes neither.
-    let server = match (trust.identity, trust.mutual) {
+    let server = match (&trust.identity, trust.mutual) {
         (Some(identity), false) => Some(server_config(&time, versions, identity, None)?),
         (Some(identity), true) => trust
             .roots
@@ -742,7 +779,7 @@ fn client_config(
     time: &Arc<dyn TimeProvider>,
     versions: &[&'static rustls::SupportedProtocolVersion],
     roots: &Roots,
-    own: Option<&Identity>,
+    own: Option<&SharedIdentity>,
     verify_name: bool,
 ) -> Result<ClientConfig, RustlsError> {
     let provider = provider();
@@ -761,9 +798,9 @@ fn client_config(
             )))
     };
     let config = match own {
-        Some(identity) => builder
-            .with_client_auth_cert(identity.chain(), identity.key())
-            .map_err(|_| RustlsError::NoTrust)?,
+        Some(identity) => {
+            builder.with_client_cert_resolver(Arc::new(Presented(Arc::clone(identity))))
+        }
         None => builder.with_no_client_auth(),
     };
     Ok(config)
@@ -774,7 +811,7 @@ fn client_config(
 fn server_config(
     time: &Arc<dyn TimeProvider>,
     versions: &[&'static rustls::SupportedProtocolVersion],
-    identity: &Identity,
+    identity: &SharedIdentity,
     clients: Option<Arc<dyn ClientCertVerifier>>,
 ) -> Result<ServerConfig, RustlsError> {
     let builder = ServerConfig::builder_with_details(provider(), Arc::clone(time))
@@ -784,9 +821,7 @@ fn server_config(
         Some(verifier) => builder.with_client_cert_verifier(verifier),
         None => builder.with_no_client_auth(),
     };
-    let mut config = builder
-        .with_single_cert(identity.chain(), identity.key())
-        .map_err(|_| RustlsError::NoTrust)?;
+    let mut config = builder.with_cert_resolver(Arc::new(Presented(Arc::clone(identity))));
     // Nothing resumes a session (a build without `std` keeps no ticket store), so none is sent.
     config.send_tls13_tickets = 0;
     Ok(config)

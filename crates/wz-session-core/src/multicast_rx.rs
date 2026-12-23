@@ -857,7 +857,11 @@ where
     let (reliable, sn, priority) = place;
     let may_stop = match lend {
         MemberLend::Records { may_stop, .. } => may_stop,
-        #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+        #[cfg(all(
+            feature = "reassembly",
+            feature = "codec-request",
+            feature = "rx-request"
+        ))]
         MemberLend::Request => false,
     };
     #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
@@ -928,7 +932,11 @@ where
         MemberLend::Records { apart: false, .. } => {
             crate::driver_loop::walk_lending_requests(walk, on_event)
         }
-        #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+        #[cfg(all(
+            feature = "reassembly",
+            feature = "codec-request",
+            feature = "rx-request"
+        ))]
         MemberLend::Request => {
             let lent = on_event.lend_request(walk);
             on_event.end_records();
@@ -946,7 +954,11 @@ pub(crate) enum MemberLend {
     Records { may_stop: bool, apart: bool },
     /// The one Request at the front, which the walk of its frame stopped before to hand it apart:
     /// lent, and the frame's records ended after it.
-    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "codec-request",
+        feature = "rx-request"
+    ))]
     Request,
 }
 

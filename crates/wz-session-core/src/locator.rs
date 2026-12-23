@@ -362,7 +362,7 @@ impl LinkSocketOptions {
 /// so a tail naming two spellings of one material resolves to the earlier of
 /// them. That precedence is applied at PARSE time here, which is the same
 /// answer arrived at one step sooner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PemSource {
     /// `*_raw=<PEM>` — the PEM text itself, inline in the tail.
     Raw(String),
@@ -370,6 +370,29 @@ pub enum PemSource {
     Base64(String),
     /// `*_file=<path>` — a path the runtime reads the PEM out of.
     File(String),
+}
+
+/// The text of a material is overwritten before its memory is given back: a source does not say
+/// whether it is a private key's.
+impl Drop for PemSource {
+    fn drop(&mut self) {
+        match self {
+            Self::Raw(text) | Self::Base64(text) => crate::bounded::wipe_text(text),
+            Self::File(_) => {}
+        }
+    }
+}
+
+/// The text of a material is shown by its length: a source does not say whether it is a
+/// certificate's or a private key's.
+impl core::fmt::Debug for PemSource {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Raw(pem) => write!(f, "Raw(<{} bytes>)", pem.len()),
+            Self::Base64(token) => write!(f, "Base64(<{} bytes>)", token.len()),
+            Self::File(path) => f.debug_tuple("File").field(path).finish(),
+        }
+    }
 }
 
 /// R2599 — the TLS material a locator's `#`-config tail names.
@@ -669,7 +692,12 @@ pub fn parse_locator(locator: &str) -> Result<ParsedLocator, LocatorParseError> 
         "ws" => Proto::Ws,
         "quic" => Proto::Quic,
         "quic-datagram" => Proto::QuicDatagram,
-        other => return Err(LocatorParseError::UnknownProto(other.to_string())),
+        // Without its config: a text whose first `/` lies in a value holds what stands before it,
+        // a private key among them.
+        other => {
+            let named = other.split_once('#').map_or(other, |(named, _)| named);
+            return Err(LocatorParseError::UnknownProto(named.to_string()));
+        }
     };
     // R311y236 / R311y469 — cut the address off the `?metadata` / `#config`
     // spans BEFORE the numeric addr parse: the config carries `iface=<name>`
@@ -2376,6 +2404,32 @@ mod tests {
         assert_eq!(
             parse_locator("bt/00:11:22:33:44:55"),
             Err(LocatorParseError::UnknownProto("bt".to_string()))
+        );
+    }
+
+    /// Neither the material a locator states nor the refusal of a text no scheme can be read from
+    /// prints a key. Turned red by a derived `Debug` of `PemSource`, or by a scheme taken up to a
+    /// `/` that stands in a value.
+    #[test]
+    fn no_print_of_a_locator_holds_its_key() {
+        let read = |spelling: &str| {
+            parse_locator(&alloc::format!(
+                "tls/1.2.3.4:7447#listen_private_key_{spelling}"
+            ))
+            .expect("addr parses")
+        };
+        for (spelling, shown) in [
+            ("raw=SECRET", "Raw(<6 bytes>)"),
+            ("base64=SECRET", "Base64(<6 bytes>)"),
+            ("file=/k.pem", "File(\"/k.pem\")"),
+        ] {
+            let printed = alloc::format!("{:?}", read(spelling));
+            assert!(printed.contains(shown), "{printed}");
+            assert!(!printed.contains("SECRET"), "{printed}");
+        }
+        assert_eq!(
+            parse_locator("tls#listen_private_key_base64=SEC/RET"),
+            Err(LocatorParseError::UnknownProto("tls".to_string()))
         );
     }
 
