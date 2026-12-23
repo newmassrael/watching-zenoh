@@ -5141,8 +5141,8 @@ mod routed_aggregation {
 
     /// A sample the router hands an aggregate held by more subscribers than the room of one pin
     /// reaches each of them once: the hand-out pins the aggregate's holders room after room. The
-    /// CONTROL is the count of holders, past one room. Turned red by a hand-out that puts every
-    /// holder in one room (`hand_routed_sample`), where those past the room hear nothing.
+    /// CONTROL is the aggregate hosted once for all of them. Turned red by a hand-out that puts
+    /// every holder in one room (`hand_routed_sample`), where those past the room hear nothing.
     #[test]
     fn a_routed_sample_reaches_every_subscriber_of_an_aggregate_past_one_room() {
         use wz_session_core::session_tables::PINNED_ROWS;
