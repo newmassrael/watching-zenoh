@@ -39,6 +39,12 @@ use crate::config::{
 };
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use core::{mem::MaybeUninit, ptr::addr_of_mut};
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+use wz_platform::secret_bytes::SecretBytes;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_platform::tls_material::{EndpointTls, TlsRole};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
@@ -257,7 +263,7 @@ impl<'a> LocatorTls<'a> {
             return Err(INVALID);
         }
         Ok(Some(TlsPsk {
-            key,
+            key: key.into(),
             identity: identity.as_bytes().to_vec(),
         }))
     }
@@ -288,7 +294,7 @@ const CERTIFICATE_KEYS: [u8; 10] = [
 /// The bytes the hex digits of `text` write, either case, two digits a byte; `None` for a text of
 /// an odd count of digits or one with any other character.
 #[cfg(feature = "link-tls-psk")]
-fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+fn hex_bytes(text: &str) -> Option<wz_platform::secret_bytes::WipedBytes> {
     let digit = |c: u8| {
         char::from(c)
             .to_digit(16)
@@ -299,10 +305,12 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     let (pairs, _) = text.as_chunks::<2>();
-    pairs
-        .iter()
-        .map(|&[high, low]| Some((digit(high)? << 4) | digit(low)?))
-        .collect()
+    // Its room is made once, so no block a growing one left behind holds part of the key.
+    let mut bytes = wz_platform::secret_bytes::WipedBytes::from(Vec::with_capacity(pairs.len()));
+    for &[high, low] in pairs {
+        bytes.push((digit(high)? << 4) | digit(low)?);
+    }
+    Some(bytes)
 }
 
 /// pico's reading of a TLS key's yes or no (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c`
@@ -453,7 +461,9 @@ fn base64_pem(b64: &str) -> Option<Vec<u8>> {
     not(feature = "tls-mbedtls")
 ))]
 fn base64_pem(b64: &str) -> Option<Vec<u8>> {
-    wz_tls_pem::pem_of_base64(b64).ok()
+    let mut pem = wz_platform::secret_bytes::WipedBytes::default();
+    wz_tls_pem::pem_of_base64_into(b64, &mut pem).ok()?;
+    Some(core::mem::take(&mut *pem))
 }
 
 /// The roots a link verifies its peer against: pico loads the file the path names and then the
@@ -502,7 +512,7 @@ fn resolve(
     keys: &Keys<'_>,
 ) -> Result<wz_platform::tls_material::CapiTlsConfig, crate::result::ZResult> {
     let mutual = keys.mutual();
-    let (connect_cert_pem, connect_key_pem) = if mutual {
+    let (connect_cert_pem, connect_key_pem): (_, Option<SecretBytes>) = if mutual {
         (
             pem_of(source(
                 keys,
@@ -513,7 +523,8 @@ fn resolve(
                 keys,
                 Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
                 Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
-            ))?,
+            ))?
+            .map(SecretBytes::from),
         )
     } else {
         (None, None)
@@ -534,7 +545,8 @@ fn resolve(
             keys,
             Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
             Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-        ))?,
+        ))?
+        .map(SecretBytes::from),
         require_client_auth: mutual,
         // The session's policy, not the keys' material: the open states it over this
         // (`SessionTls::refusing_empty_roots`).
@@ -881,7 +893,7 @@ mod tests {
             let on = session_tls(&config(&keys)).unwrap().session;
             assert!(on.require_client_auth, "{yes}");
             assert_eq!(
-                on.client_auth_pair(),
+                on.client_auth_pair().map(|(cert, key)| (cert, &key[..])),
                 Some((b"OWN".as_slice(), b"OWN".as_slice()))
             );
         }
@@ -1227,7 +1239,7 @@ mod tests {
                 "tls/127.0.0.1:7447#psk=000102030405060708090A0B0C0D0E0F;psk_identity=wz-node";
             let own = material_of(&tls, TlsRole::Dial, written).expect("its own");
             let psk = own.tls.psk.get().expect("a pre-shared key");
-            assert_eq!(psk.key, (0u8..16).collect::<Vec<_>>());
+            assert_eq!(psk.key[..], (0u8..16).collect::<Vec<_>>()[..]);
             assert_eq!(psk.identity, b"wz-node");
             assert_eq!(own.tls.root_ca_pem, None, "nothing of the session's");
             assert_eq!(
@@ -1324,11 +1336,12 @@ mod tests {
         /// first, or one that drops a trailing digit.
         #[test]
         fn hex_reads_two_digits_a_byte_high_first() {
-            assert_eq!(hex_bytes("0aF1"), Some(vec![0x0a, 0xf1]));
-            assert_eq!(hex_bytes(""), Some(Vec::new()));
-            assert_eq!(hex_bytes("abc"), None);
-            assert_eq!(hex_bytes("0g"), None);
-            assert_eq!(hex_bytes("+1"), None);
+            let read = |text| hex_bytes(text).map(|bytes| bytes.to_vec());
+            assert_eq!(read("0aF1"), Some(vec![0x0a, 0xf1]));
+            assert_eq!(read(""), Some(Vec::new()));
+            assert_eq!(read("abc"), None);
+            assert_eq!(read("0g"), None);
+            assert_eq!(read("+1"), None);
         }
     }
 
@@ -1367,7 +1380,7 @@ mod tests {
             let own =
                 material_of(&tls, TlsRole::Dial, "dtls/127.0.0.1:7447").expect("its own material");
             let psk = own.tls.psk.get().expect("a pre-shared key");
-            assert_eq!(psk.key, (0u8..16).collect::<Vec<_>>());
+            assert_eq!(psk.key[..], (0u8..16).collect::<Vec<_>>()[..]);
             assert_eq!(psk.identity, b"wz-node");
             assert_eq!(own.tls.root_ca_pem, None, "nothing of the session's");
 
