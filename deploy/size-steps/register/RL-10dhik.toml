@@ -9,12 +9,11 @@ cases = ["*"]
 owner = "one-owner"
 # Steps D, H, I and K of RL-10's open call. In instructions of session 2 at 4a1f8cbe8fb, now and
 # saved by estimate: the walks of the config's rows 1,933 and 1,100, the TLS keys 960 and 900, the
-# id 954 and 500, the groups told 1,147 and 1,100; 3,600 of the two last columns together. Measured:
-# not yet.
+# id 954 and 500, the groups told 1,147 and 1,100; 3,600 saved together. Measured: not yet.
 # Main 399f0a003b8 costs 671 more of that call than 4b5e47a8740, 66,761 against 66,090, read
-# function by function: 509 are 8dadd0b840c's, whose one body of a link's parameters reads an
-# endpoint's words over a wider set of keys, twice an open; 121 are 57c83fc6a1c's, which wipes the
-# config a session opened from; the rest is spread. Steps C and E end the first for an endpoint of
+# function by function: 509 are of the bodies 8dadd0b840c wrote again, most of it in
+# LinkSettings::with_endpoint_config, called twice an open; 121 are of dropping the config a session
+# opened from, which 57c83fc6a1c wipes; the rest is spread. Steps C and E end the first for an endpoint of
 # no config.
 deletes = [
     "ConfigEntries::stored, the second lookup of a key",
