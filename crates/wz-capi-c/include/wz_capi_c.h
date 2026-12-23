@@ -2302,7 +2302,8 @@ typedef uint8_t wz_capi_c_transfer_failure_t;
 #define WZ_CAPI_C_TRANSFER_FAILURE_VERSION ((wz_capi_c_transfer_failure_t)5)
 /* no link reaches its sender any more */
 #define WZ_CAPI_C_TRANSFER_FAILURE_GONE ((wz_capi_c_transfer_failure_t)6)
-/* the program rejected it whole (wz_capi_c_transfer_endpoint_judge) */
+/* the program rejected it whole (wz_capi_c_transfer_endpoint_judge,
+ * wz_capi_c_transfer_endpoint_reject) */
 #define WZ_CAPI_C_TRANSFER_FAILURE_REJECTED ((wz_capi_c_transfer_failure_t)7)
 
 /* Why an endpoint gives a transfer up, as the abort it sends says, by the
@@ -2375,12 +2376,14 @@ typedef struct wz_capi_c_transfer_endpoint_options_t {
                             sender states no time; 0 for ever. A message
                             of the transfer is taken to arrive within it,
                             or never */
-  uint32_t linger_ms;    /* how long a place still names a transfer that
-                            is over, at least: it does for twice the
+  uint32_t linger_ms;    /* how long a transfer that is over is still
+                            named, at least: it is for twice the
                             transfer's lease since the last message of it
-                            heard where that is longer, and one that
-                            remembers a message not held is not given to
-                            another transfer before then */
+                            heard where that is longer. Its place is given
+                            to the next transfer that needs one, and keeps
+                            its name alone; a place that keeps the name of
+                            a failed one still named is not given away
+                            again before then, the next told busy. */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. */
   uint32_t stall_ms;     /* how long a receiver may go with none of its puts
@@ -2655,6 +2658,18 @@ z_result_t wz_capi_c_transfer_endpoint_admit(
 z_result_t wz_capi_c_transfer_endpoint_judge(
     const wz_capi_c_loaned_transfer_endpoint_t *this_, uint32_t place,
     wz_capi_c_transfer_abort_reason_t reason, uint64_t now_ms);
+
+/* Reject, at now_ms, the message received whole in place, which a
+ * WZ_CAPI_C_TRANSFER_EVENT_RECEIVED that asks told, for a reason of the
+ * protocol's own: it fails (WZ_CAPI_C_TRANSFER_FAILURE_REJECTED) and its
+ * sender is told reason, the value the abort says, whether the description
+ * names it or not. Z_OK; Z_ENULL for a NULL or dropped endpoint; Z_EINVAL for
+ * a reason its place in the protocol's abort does not hold, the message still
+ * to be judged; WZ_CAPI_C_E_NOT_FOUND for a place no message awaits the
+ * program's word in. */
+z_result_t wz_capi_c_transfer_endpoint_reject(
+    const wz_capi_c_loaned_transfer_endpoint_t *this_, uint32_t place,
+    uint64_t reason, uint64_t now_ms);
 
 /* Give back, at now_ms, the message received whole in place: its bytes are
  * the endpoint's again. Z_OK; Z_ENULL for a NULL or dropped endpoint;

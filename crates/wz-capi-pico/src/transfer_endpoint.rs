@@ -672,6 +672,28 @@ pub unsafe extern "C" fn zext_transfer_endpoint_judge(
     body::judge(word(this_), place, reason, now_ms)
 }
 
+/// The program's word, at `now_ms`, on the message received whole in `place`, which a
+/// `ZEXT_TRANSFER_EVENT_RECEIVED` that asks told: it is rejected, it fails
+/// (`ZEXT_TRANSFER_FAILURE_REJECTED`) and its sender is told `reason`, a value of the protocol's
+/// own, whether its description names it or not. An endpoint bound to a session acts at its
+/// binding's time, `now_ms` unread.
+///
+/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for a reason its place in
+/// the protocol's abort does not hold, the message still to be judged; `ZEXT_ERR_NOT_FOUND` for a
+/// place no message awaits the program's word in; `Z_OK` otherwise.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn zext_transfer_endpoint_reject(
+    this_: *const zext_loaned_transfer_endpoint_t,
+    place: u32,
+    reason: u64,
+    now_ms: u64,
+) -> ZResult {
+    body::reject(word(this_), place, reason, now_ms)
+}
+
 /// Give back, at `now_ms`, the message received whole in `place`: its bytes are the endpoint's
 /// again. An endpoint bound to a session acts at its binding's time, `now_ms` unread.
 ///
@@ -1928,6 +1950,7 @@ mod tests {
                     zext_transfer_endpoint_next_event(this, &mut event),
                     zext_transfer_endpoint_admit(this, 0, ZEXT_TRANSFER_ANSWER_ACCEPTED, 0, 0),
                     zext_transfer_endpoint_judge(this, 0, ZEXT_TRANSFER_ABORT_REASON_NONE, 0),
+                    zext_transfer_endpoint_reject(this, 0, 7, 0),
                     zext_transfer_endpoint_give_back(this, 0, 0),
                 ];
                 assert!(codes.iter().all(|code| *code == Z_ERR_NULL), "{codes:?}");
@@ -1998,6 +2021,42 @@ mod tests {
         let failure = failed.map(|event| event.failure);
         assert_eq!(failure, Some(ZEXT_TRANSFER_FAILURE_REJECTED));
         assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_ABORTED, Some(7)));
+    }
+
+    /// A message the program judges is rejected for a value of the protocol's own, which its sender
+    /// hears; a value the abort's reason does not hold is turned away and the message still judged,
+    /// and a place with no message to judge is not found. Turned red by the reject door giving
+    /// another reason than it was handed, or taking one no abort could say.
+    #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
+    fn a_message_is_rejected_for_a_value_of_the_protocols_own() {
+        let judges = zext_transfer_endpoint_options_t {
+            judges: 1,
+            ..options(2)
+        };
+        let mut link = Link::of(&judges);
+        let (_, number) = link.send(30);
+        let reject = |link: &Link, place: u32, reason: u64| {
+            // SAFETY: the peer's endpoint.
+            unsafe { zext_transfer_endpoint_reject(link.peers[1].loan(), place, reason, link.now) }
+        };
+        assert_eq!(reject(&link, 0, 42), ZEXT_ERR_NOT_FOUND, "none is there");
+        link.settle();
+        assert_eq!(link.judged().len(), 1);
+        assert_eq!(reject(&link, 0, 256), Z_EINVAL);
+        assert_eq!(reject(&link, 1, 42), ZEXT_ERR_NOT_FOUND);
+        assert_eq!(reject(&link, 0, 42), Z_OK);
+        assert_eq!(reject(&link, 0, 42), ZEXT_ERR_NOT_FOUND, "it has said");
+        link.run(10_000);
+        let mut events = link.peers[1].events.iter();
+        let failed = events.find(|event| event.kind == ZEXT_TRANSFER_EVENT_FAILED);
+        let failure = failed.map(|event| event.failure);
+        assert_eq!(failure, Some(ZEXT_TRANSFER_FAILURE_REJECTED));
+        assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_ABORTED, Some(42)));
     }
 
     /// A message the program never judges is given up when its time is over, and its sender told
