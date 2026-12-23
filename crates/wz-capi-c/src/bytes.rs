@@ -707,8 +707,12 @@ pub(crate) unsafe fn take_query_value(
     }
 }
 
-/// How the wire names a key: by the declaration `mapping` where the key was declared, literally
-/// otherwise.
+/// How the wire names a declared entity's key: by the declaration `mapping` its row holds of the
+/// whole key, literally where it holds none.
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
 pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_capi_port::WireKey {
     mapping.map_or_else(
         wz_capi_port::WireKey::literal,
@@ -716,9 +720,9 @@ pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_
     )
 }
 
-/// Publish `payload` on `keyexpr` over every face: under the declared id when the key was
-/// declared (`mapping`), literally otherwise, and as the chunk's descriptor where the
-/// payload is a chunk and a face negotiated shared memory.
+/// Publish `payload` on `keyexpr` over every face: named as `wire` says, by a declaration or
+/// literally, and as the chunk's descriptor where the payload is a chunk and a face negotiated
+/// shared memory.
 ///
 /// The one place the put entry points decide how a payload goes out, so a declared key
 /// and a payload in shared memory are both honoured wherever they meet. The port carries it.
@@ -730,7 +734,7 @@ pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_
 pub(crate) fn publish_outbound(
     engine: &crate::session::Engine,
     keyexpr: &str,
-    mapping: Option<wz_session_core::wire_id::ExprId>,
+    wire: &wz_capi_port::WireKey,
     payload: Outbound,
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
@@ -738,9 +742,7 @@ pub(crate) fn publish_outbound(
     #[cfg(feature = "os-host")]
     let opts = &*crate::session::own_publication(engine, opts);
     match payload {
-        Outbound::Bytes(bytes) => {
-            engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &bytes, opts)
-        }
+        Outbound::Bytes(bytes) => engine.publish_on_wire_all(keyexpr, wire, &bytes, opts),
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
@@ -748,24 +750,24 @@ pub(crate) fn publish_outbound(
         Outbound::Chunk(chunk) => wz_capi_port::SessionApi::publish_shm_on_wire_all(
             engine,
             keyexpr,
-            &wire_key(mapping),
+            wire,
             wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(chunk),
             opts,
         ),
     }
 }
 
-/// Publish a Del on `keyexpr` over every face through the port, under the declared id when the
-/// key was declared (`mapping`), as a put is ([`publish_outbound`]).
+/// Publish a Del on `keyexpr` over every face through the port, named as `wire` says, as a put is
+/// ([`publish_outbound`]).
 pub(crate) fn delete_outbound(
     engine: &crate::session::Engine,
     keyexpr: &str,
-    mapping: Option<wz_session_core::wire_id::ExprId>,
+    wire: &wz_capi_port::WireKey,
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
     #[cfg(feature = "os-host")]
     let opts = &*crate::session::own_publication(engine, opts);
-    engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &[], opts)
+    engine.publish_on_wire_all(keyexpr, wire, &[], opts)
 }
 
 /// Build a payload from a NUL-terminated string (zenoh-c
