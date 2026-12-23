@@ -37,7 +37,7 @@ whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz
 
 * the profile and the flags are wz's configuration file, named by its path in the pinned checkout
   (`crates/.cargo/capi-nostd.toml`, which defines the profile `capi-nostd`);
-* the ship rule of `build_normalization.py` is written for the build into the repository's target
+* the packaging rule of `build_normalization.py` is written into the repository's target
   directory and named beside it;
 * a configuration `--with-config` names (`capi-discard-unwind-tables`, `capi-sort-sections`,
   `capi-packed-relocs`) is named by its path when it names no file by a relative path, and else
@@ -52,7 +52,7 @@ whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz
   the same build for this host, where the trace runs), whose run of wz's cells under the tracer
   (`own_plan`, `scripts/pico-compare.sh package-plan`) is the plan, kept in the target directory's
   `wz-capi-build/plan/`; the command printed links that compilation again by it, and the plan's path
-  is the last line of stderr. A release with no layout is asked for by `--without capi-run-text`;
+  is the last line of stderr. A package with no layout is asked for by `--without capi-run-text`;
 * the features are spelled through the crate's own dependency key on `wz-capi-pico`, read from
   `cargo metadata`;
 * the build script and the library root are the crate's own, one call and three items
@@ -65,7 +65,7 @@ did not reach it (`form_findings`). A library and the reference it is measured a
 alike: `reference_form` is the form in the linker arguments and C flags of a C library.
 
 The build command is `cargo_command`, which wz's own packages build their libraries with too
-(`pico_windows_package.py`), so the command a repository runs and the one wz's release runs are one
+(`pico_windows_package.py`), so the command a repository runs and the one wz's package uses are one
 composition. It finds wz's checkout through `cargo metadata` of the repository (the directory of the package
 `wz-capi-pico`), so a git pin and a path pin are read alike, and refuses, by name: a crate that is no
 member, whose cdylib target is not the library, or that does not depend on `wz-capi-pico`; a
@@ -97,7 +97,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import build_normalization  # noqa: E402  (the ship rule and the library's graph)
+import build_normalization  # noqa: E402  (the packaging rule and the library's graph)
 import elf_facts  # noqa: E402  (what a linked library holds)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
@@ -165,9 +165,9 @@ WINDOWS_IMAGE = "host-windows"
 #: declaration's library to it, and refuses a workspace under `deploy/` that is no image here.
 IMAGES: tuple[Image, ...] = (
     Image(HOST_IMAGE, "speed",
-          "the pico C library on a host: the Linux release and a pinning repository's library "
+          "the pico C library on a host: the Linux package and a pinning repository's library "
           "(`PROFILE`), the size gate's cases built by `NOSTD_CONFIG` but the Windows twin, and arm W "
-          "of the host performance matrix and its instruction counts, which is built in the release "
+          "of the host performance matrix and its instruction counts, which is built in the package "
           "client's form (perf_matrix.py SHAPE_CASES)",
           cells=("deploy/pico_perf_ceiling.json",)),
     Image(WINDOWS_IMAGE, "speed",
@@ -321,8 +321,8 @@ SORT_SECTIONS = "capi-sort-sections"
 #: of the library's own build (`own_plan`) or a list the build is given: no configuration file, since a
 #: plan is made of the build it lays out (docs/design/rss-parity.md section 7.6).
 RUN_TEXT = "capi-run-text"
-#: The form wz releases a library without `std` in on GNU/Linux: the configurations named after
-#: `NOSTD_CONFIG`, in order. The size gate's release cases take this list.
+#: The form wz packages a library without `std` in on GNU/Linux: the configurations named after
+#: `NOSTD_CONFIG`, in order. The size gate's package cases take this list.
 RELEASE_FORM = (PACKED_RELOCS, DISCARD_UNWIND, SORT_SECTIONS, RUN_TEXT)
 #: Those of the form a linked library holds no mark of, so `form_findings` cannot read them: the
 #: order of its input sections is gone once they are laid out. The size gate holds such a one by the
@@ -622,19 +622,19 @@ def rendered_config(text: str, root: pathlib.Path) -> str:
 
 
 def form_items(target: str, without: Iterable[str] = ()) -> tuple[str, ...]:
-    """The configurations of the release form on `target`, but those `without` names; none on a target
+    """The configurations of the package form on `target`, but those `without` names; none on a target
     other than a GNU/Linux one, whose linker and loader they are for."""
     left_out = set(without)
     unknown = sorted(left_out - set(RELEASE_FORM))
     if unknown:
-        raise Refusal(f"{', '.join(unknown)} is not a configuration of the release form ({', '.join(RELEASE_FORM)})")
+        raise Refusal(f"{', '.join(unknown)} is not a configuration of the package form ({', '.join(RELEASE_FORM)})")
     if not re.search(r"-linux-gnu\w*$", target):
         return ()
     return tuple(name for name in RELEASE_FORM if name not in left_out)
 
 
 def release_configs(target: str, out_dir: pathlib.Path, without: Iterable[str] = ()) -> list[pathlib.Path]:
-    """Every configuration file of the library's release build for `target`, as `cargo_command` takes
+    """Every configuration file of the library's package build for `target`, as `cargo_command` takes
     them: the profile's and those of `form_items`, rendered into `out_dir` where one names a linker
     script."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -715,7 +715,7 @@ def ordered_link_args(target: str, run_text_list: pathlib.Path, link_map: pathli
 def laid_out_args(run_text_list: pathlib.Path, out_dir: pathlib.Path) -> tuple[str, str]:
     """The arguments of a library's own compile that lay its code out by the list `run_text_list` (`run_text.py`)
     at its GNU/Linux link, the list kept in `out_dir` by its content (`kept_by_content`), so a link is made again
-    when the list moves and only then. One rule for the release build of a library (`release_command`) and the
+    when the list moves and only then. One rule for the package build of a library (`release_command`) and the
     builds the size gate plans (`capability_cost_gate.case_build`), which the performance matrix times."""
     text, _ = run_text_lines(run_text_list)
     script = kept_by_content(text, out_dir, ".ld").resolve()
@@ -726,8 +726,8 @@ def release_command(manifest: pathlib.Path, crate: str, target: str, feature_arg
                     out_dir: pathlib.Path, *, without: Iterable[str] = (),
                     run_text_list: pathlib.Path | None = None, configs: Iterable[pathlib.Path | str] = (),
                     **options) -> list[str]:
-    """The cargo command of the library's release build (`cargo_command`, whose `options` it takes) in
-    the release form but the configurations `without` names, `configs` named after them.
+    """The cargo command of the library's package build (`cargo_command`, whose `options` it takes) in
+    the package form but the configurations `without` names, `configs` named after them.
     `run_text_list` is the plan the library's code is laid out by (`RUN_TEXT`); it reaches the library's
     link alone, so another plan compiles no dependency again. Where the form lays code out the build
     takes one, and none is refused: `without` leaving `RUN_TEXT` out is the first link, the build a plan
@@ -737,12 +737,12 @@ def release_command(manifest: pathlib.Path, crate: str, target: str, feature_arg
     laying = RUN_TEXT in form_items(target, left_out)
     if run_text_list is None:
         if laying:
-            raise Refusal(f"the release form lays the library's code out by a plan on {target}: give one "
+            raise Refusal(f"the package form lays the library's code out by a plan on {target}: give one "
                           f"(--run-text LIST, or the plan --print makes of the build), or leave {RUN_TEXT} out")
         return cargo_command(manifest, crate, target,
                              [*release_configs(target, out_dir, left_out), *configs], feature_args, **options)
     if not laying:
-        raise Refusal(f"the release form lays no code out by a list on {target}" if RUN_TEXT not in left_out
+        raise Refusal(f"the package form lays no code out by a list on {target}" if RUN_TEXT not in left_out
                       else f"a list is given, and {RUN_TEXT} is left out of the form")
     laid_out = laid_out_args(run_text_list, out_dir)
     if options.pop("tool", "rustc") != "rustc":
@@ -768,7 +768,7 @@ def own_plan(first: pathlib.Path, include: pathlib.Path, out: pathlib.Path, stor
     """The plan of the first link `first`, written to `out`: the matrix's cells run against it under the tracer, its
     probe compiled against the headers `include` of that build (`PACKAGE_PLAN`), the plan kept in `store`. What the
     command says goes to stderr. Refused, with its exit, where the tracer is missing, the command made no plan, or the
-    plan lists nothing: a release is not linked in the linker's own order in its place."""
+    plan lists nothing: a package build is not linked in the linker's own order in its place."""
     why = tracer_refusal(which)
     if why:
         raise Refusal(why)
@@ -786,7 +786,7 @@ def own_plan(first: pathlib.Path, include: pathlib.Path, out: pathlib.Path, stor
 
 def stage_headers(include: pathlib.Path, config_h: str) -> None:
     """The headers a program compiles against a pico library, written under `include`: zenoh-pico's API as its
-    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package ships them
+    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package holds them
     (`capi_headers.stage`), and `config_h`, the config.h of the library's build."""
     import capi_headers
     import pico_windows_package
@@ -818,7 +818,7 @@ def built_library(stdout: str, library: str) -> pathlib.Path:
 
 
 def form_facts(data: bytes) -> dict:
-    """What the release form made of the linked library `data`: the oldest glibc that loads it
+    """What the package form made of the linked library `data`: the oldest glibc that loads it
     (`elf_facts.glibc_floor`), whether its relative relocations are packed, whether it holds unwind
     tables, and the bytes of its laid-out code."""
     sizes = {s.name: s.size for s in elf_facts.sections(data)}
@@ -829,7 +829,7 @@ def form_facts(data: bytes) -> dict:
 
 
 def form_findings(data: bytes, without: Iterable[str] = ()) -> list[str]:
-    """What of the release form, but the configurations `without` names, did not reach the linked
+    """What of the package form, but the configurations `without` names, did not reach the linked
     GNU/Linux library `data`: a linker that drops a configuration says so in no exit code. Those of
     `UNMARKED_FORM` leave nothing in the library to read."""
     items = form_items("x86_64-unknown-linux-gnu", without)
@@ -1008,7 +1008,7 @@ def plan_of_build(lib: LibraryCrate, target: str, args: list[str], feature_args:
                   decl: dict, out_dir: pathlib.Path, without: Iterable[str], options: Mapping[str, object], *,
                   host: str | None = None, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
                   which: Callable[[str], str | None] = shutil.which) -> pathlib.Path:
-    """The plan the release of `lib` for `target` is laid out by: its first link, built here, run against wz's cells
+    """The plan the build of `lib` for `target` is laid out by: its first link, built here, run against wz's cells
     under the tracer (`own_plan`), the probe compiled against that build's own headers. The trace runs on this host,
     so for another target the first link traced is the same build's for the host (`host`, this one's when not given),
     and the target's link is held to the plan when it is linked by it; the plan places functions by their names, so
@@ -1051,7 +1051,7 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
             extra: list[str], env: Mapping[str, str] | None = None, *, release_form: bool = False,
             without: Iterable[str] = (), run_text_list: pathlib.Path | None = None) -> tuple[list[str], list[str]]:
     """The cargo command and the `NAME=value` environment lines of the library `crate` of the
-    workspace of `manifest` built for `target` from `presets` (module doc): in the release form less
+    workspace of `manifest` built for `target` from `presets` (module doc): in the package form less
     `without`, its code laid out by `run_text_list` when one is given, else, where the form lays code
     out, by the plan of its own build, which this builds (`plan_of_build`); or with the profile's
     configuration alone; `extra`'s configurations beside."""
@@ -1161,18 +1161,18 @@ def selftest() -> int:
            rendered_config(script, root) == f'"-C", "link-arg=-Wl,-T,/w/{DISCARD_UNWIND_SCRIPT}"'
            and rendered_config('rustflags = ["-C", "x"]', root) == 'rustflags = ["-C", "x"]')
     linux, windows = "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"
-    expect("the release form is every configuration on GNU/Linux but those left out, and none elsewhere",
+    expect("the package form is every configuration on GNU/Linux but those left out, and none elsewhere",
            form_items(linux) == RELEASE_FORM
            and form_items("armv7-unknown-linux-gnueabihf", [PACKED_RELOCS])
            == (DISCARD_UNWIND, SORT_SECTIONS, RUN_TEXT)
            and form_items(windows) == () and form_items("x86_64-unknown-linux-musl") == ())
     expect("a configuration the form does not hold cannot be left out of it",
-           refused(lambda: form_items(linux, ["capi-nostd"]), "not a configuration of the release form")
-           and refused(lambda: form_items(windows, ["typo"]), "not a configuration of the release form"))
+           refused(lambda: form_items(linux, ["capi-nostd"]), "not a configuration of the package form")
+           and refused(lambda: form_items(windows, ["typo"]), "not a configuration of the package form"))
     with tempfile.TemporaryDirectory() as tmp:
         made = release_configs(linux, pathlib.Path(tmp) / "new" / "dir")
         scripts = re.findall(r"-T,([^\"]+)", "".join(p.read_text("utf-8") for p in made))
-        expect("the release build's configurations are the profile's, then the form's, their scripts by "
+        expect("the package build's configurations are the profile's, then the form's, their scripts by "
                "absolute paths of this checkout",
                made[0] == NOSTD_CONFIG and [p.stem for p in made[1:]] == list(EXTRA_CONFIGS)
                and RUN_TEXT not in EXTRA_CONFIGS and not (CRATES / ".cargo" / f"{RUN_TEXT}.toml").exists()
@@ -1214,7 +1214,7 @@ def selftest() -> int:
         by_own = release_command(*asked, run_text_list=own_list, configs=["k=1"], target_dir=where / "t",
                                  rustc_args=("-C", "x"))
         laid_out = [a for a in by_own if a.startswith("link-arg=-Wl,-T,")]
-        expect("the release build that leaves the layout out is the form's files alone, and one that names no plan "
+        expect("the package build that leaves the layout out is the form's files alone, and one that names no plan "
                "where the form lays code out is refused",
                form_only == cargo_command(*asked[:3], release_configs(linux, where / "form"), asked[3],
                                           target_dir=where / "t")
@@ -1523,12 +1523,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--target")
     ap.add_argument("--with-config", action="append", default=[], metavar="NAME")
     ap.add_argument("--release-form", action="store_true",
-                    help="the form wz releases the library in; on GNU/Linux with no --run-text it BUILDS the "
+                    help="the form wz packages the library in; on GNU/Linux with no --run-text it BUILDS the "
                          "library's first link and traces it for the plan it is laid out by, then prints the link "
                          "by that plan (module doc)")
     ap.add_argument("--without", action="append", default=[], metavar="NAME")
     ap.add_argument("--run-text", type=pathlib.Path, metavar="LIST",
-                    help="the repository's own list the release is laid out by; nothing is built")
+                    help="the repository's own list the package is laid out by; nothing is built")
     ap.add_argument("presets", nargs="*", type=pathlib.Path)
     args = ap.parse_args(argv)
     if args.selftest:
@@ -1553,7 +1553,7 @@ def main(argv: list[str]) -> int:
         if args.release_form and args.run_text is None and RUN_TEXT in form_items(args.target, args.without):
             print(f"capi-library-build: --release-form with no --run-text BUILDS: the library's first link, traced "
                   f"under {run_text.TEXT_TRACE_TOOL[0]} for its plan, then prints the link by that plan "
-                  f"(--without {RUN_TEXT} prints a release with no layout and builds nothing)", file=sys.stderr)
+                  f"(--without {RUN_TEXT} prints a build with no layout and builds nothing)", file=sys.stderr)
     try:
         cmd, env_lines = resolve(args.manifest_path.resolve(), args.crate, args.target,
                                  [p.resolve() for p in args.presets], args.with_config,

@@ -1276,7 +1276,7 @@ CITATION = re.compile(
 # FAIL line, `reached: 1 against a pin of 2`.
 # The D16-D18 regrade -- REACHED 1 -> 0, a RETIREMENT. `session-close-ingress` is regraded PARTIAL -> COMPLETE when
 # rulings D16 to D18 pay its residues (one reference monitor, the sealed commander, the passive hold
-# on the shipped Zephyr image), and the PARTIAL set is empty. UNREACHED and NO_SYMBOL hold at 0 and
+# on the Zephyr image), and the PARTIAL set is empty. UNREACHED and NO_SYMBOL hold at 0 and
 # 0. READ off the census's own FAIL line, `reached: 0 against a pin of 1`.
 PIN_REACHED = 0
 PIN_UNREACHED = 0

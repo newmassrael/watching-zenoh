@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the C headers as a package ships them, each note's revision
+"""R<landing> (no register item) -- the C headers as a package holds them, each note's revision
 written in.
 
 A note of a header that says since which revision a declaration is there names the pending record
@@ -9,20 +9,20 @@ that brought it, `@abi-revision(<record>)` (abi_register.token_of), and holds no
 number is a fact of the landing, which the family's register records as the revision whose row
 lists the record. A number the landing wrote into a header an item edits was settled with main's
 side on a conflict (docs/design/derived-values-in-derived-files.md), so the landing writes none
-there. The number is written here, into the copy a package ships, by abi_register.resolve, the
-one rule; every program that ships a header or makes a text of one reads it through this module:
+there. The number is written here, into the copy a package holds, by abi_register.resolve, the
+one rule; every program that packages a header or makes a text of one reads it through this module:
 
   scripts/pico-additional-forms.sh   stage: the include tree of the two library forms
   pico_windows_package.py            shipped_text: each header of a package
   capi_manual.py                     shipped_text: the headers the reference facts are read from
 
 The revisions are the checkout's (abi_register.record_numbers): its registers, and its pending
-records numbered as a landing on it would number them, so a tree before its landing ships the
-numbers it will land with. A token that names no record is refused, so no shipped copy holds one.
+records numbered as a landing on it would number them, so a tree before its landing writes the
+numbers it will land with. A token that names no record is refused, so no package copy holds one.
 A text with no token is its bytes as they are, line ends kept, and reads no register.
 
   python3 scripts/lib/capi_headers.py stage DST   the pico headers (PICO_INCLUDE) under DST, as a
-                                                  package ships them
+                                                  package holds them
   python3 scripts/lib/capi_headers.py --selftest
 
 Exit codes: 0 staged, or the selftest passed; 1 a token that names no record, a register that does
@@ -40,12 +40,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import abi_register  # noqa: E402  (the registers, and the rule a token is resolved by)
 
 ROOT = Path(__file__).resolve().parents[2]
-#: The headers the pico library's packages ship: zext.h, its zext/ headers and zext_spi.h.
+#: The headers the pico library's packages hold: zext.h, its zext/ headers and zext_spi.h.
 PICO_INCLUDE = Path("crates/wz-capi-core/include")
 
 
 class Unshippable(Exception):
-    """A header cannot be written as a package ships it; the message names the file and why."""
+    """A header cannot be written as a package holds it; the message names the file and why."""
 
 
 def family_of(rel: Path, families: tuple[abi_register.Family, ...] = abi_register.FAMILIES) -> abi_register.Family:
@@ -76,7 +76,7 @@ class Numbers:
 
 
 def shipped_text(path: Path, root: Path = ROOT, numbers: Numbers | None = None) -> str:
-    """The text of the header or source at 'path', of the checkout at 'root', as a package ships
+    """The text of the header or source at 'path', of the checkout at 'root', as a package holds
     it: its bytes decoded as UTF-8 with their line ends, each token the revision of its record."""
     text = path.read_bytes().decode("utf-8")
     if abi_register.TOKEN not in text:
@@ -96,14 +96,14 @@ def shipped_text(path: Path, root: Path = ROOT, numbers: Numbers | None = None) 
 
 def stage(dst: Path, root: Path = ROOT, source: Path = PICO_INCLUDE,
           numbers: Numbers | None = None) -> list[Path]:
-    """Write every file under 'root'/'source' under 'dst' as a package ships it, a header or a
+    """Write every file under 'root'/'source' under 'dst' as a package holds it, a header or a
     source by shipped_text and any other file byte for byte; the files, from 'dst'. Every text is
     read before anything is written, so a refusal writes nothing."""
     numbers = numbers or Numbers(root)
     top = root / source
     files = sorted(path for path in top.rglob("*") if path.is_file()) if top.is_dir() else []
     if not files:
-        raise Unshippable(f"{source.as_posix()} holds no file to ship")
+        raise Unshippable(f"{source.as_posix()} holds no file to stage")
     texts = {path: shipped_text(path, root, numbers) for path in files
              if path.suffix in abi_register.TOKEN_SUFFIXES}
     written = []
@@ -179,7 +179,7 @@ def selftest() -> int:
                and not out.exists(), why)
         (root / PICO_INCLUDE / "zext" / "b.h").unlink()
         written = stage(out, root, numbers=Numbers(root, pico))
-        expect("stage writes every file of the tree, the headers as shipped and the rest as they are",
+        expect("stage writes every file of the tree, the headers as packaged and the rest unchanged",
                sorted(p.as_posix() for p in written) == ["notes.txt", "zext.h", "zext/a.h", "zext/revision.h"]
                and (out / "zext" / "a.h").read_bytes()
                == b"/* Since revision 3. */\r\n/* Since revision 4. */\r\n"
