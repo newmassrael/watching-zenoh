@@ -2498,7 +2498,7 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     dispatched: bool,
     /// Whether the walk stopped before a Request, which its caller lends.
     before_request: bool,
-    _knows: core::marker::PhantomData<K>,
+    knows: K,
 }
 
 #[cfg(any(
@@ -2601,7 +2601,9 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
             return 0;
         }
         let place = self.place;
-        let known = K::take(&mut *self.on_event, rest, place.reliable, place.priority);
+        let known = self
+            .knows
+            .take(&mut *self.on_event, rest, place.reliable, place.priority);
         self.dispatched |= known != 0;
         known
     }
@@ -2638,7 +2640,13 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
 ))]
 trait Knows<F: ?Sized> {
     /// [`RepeatSink::take_repeats`].
-    fn take(host: &mut F, rest: &[u8], reliable: bool, priority: crate::qos::Priority) -> usize;
+    fn take(
+        &mut self,
+        host: &mut F,
+        rest: &[u8],
+        reliable: bool,
+        priority: crate::qos::Priority,
+    ) -> usize;
 
     /// [`RepeatSink::asks_repeats`].
     fn asks(host: &mut F) -> bool;
@@ -2687,7 +2695,7 @@ struct KnowsNone;
     )
 ))]
 impl<F: ?Sized> Knows<F> for KnowsNone {
-    fn take(_: &mut F, _: &[u8], _: bool, _: crate::qos::Priority) -> usize {
+    fn take(&mut self, _: &mut F, _: &[u8], _: bool, _: crate::qos::Priority) -> usize {
         0
     }
 
@@ -2717,7 +2725,11 @@ impl<F: ?Sized> Knows<F> for KnowsNone {
         feature = "storage-profile"
     )
 ))]
-struct KnowsRepeats;
+struct KnowsRepeats {
+    /// What the host answered of the walk's first record before the walk was made
+    /// ([`LentWalk::take_front`]), until the walk asks it.
+    front: Option<usize>,
+}
 
 #[cfg(any(
     all(
@@ -2738,8 +2750,17 @@ struct KnowsRepeats;
     )
 ))]
 impl<F: RepeatSink> Knows<F> for KnowsRepeats {
-    fn take(host: &mut F, rest: &[u8], reliable: bool, priority: crate::qos::Priority) -> usize {
-        host.take_repeats(rest, reliable, priority)
+    fn take(
+        &mut self,
+        host: &mut F,
+        rest: &[u8],
+        reliable: bool,
+        priority: crate::qos::Priority,
+    ) -> usize {
+        match self.front.take() {
+            Some(known) => known,
+            None => host.take_repeats(rest, reliable, priority),
+        }
     }
 
     fn asks(host: &mut F) -> bool {
@@ -2804,7 +2825,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     walk: &mut LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    walk_lent_into::<F, KnowsNone>(walk, on_event)
+    walk_lent_into(walk, KnowsNone, on_event)
 }
 
 /// The one walk of [`walk_lent_payload`] and [`walk_lent_repeats`], which differ in what their
@@ -2830,6 +2851,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
 #[inline]
 fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     walk: &mut LentWalk<'_>,
+    knows: K,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     let asks = walk.lends_repeats();
@@ -2854,7 +2876,7 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         asks,
         dispatched: false,
         before_request: false,
-        _knows: core::marker::PhantomData,
+        knows,
     };
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let counted: &mut dyn FnMut(&crate::network_message::RecordClass<'_>) =
@@ -2946,7 +2968,8 @@ pub trait RepeatSink: EventSink {
 /// Pushes after one for as long as the host asks it to. The host is asked only of a link's records
 /// that nothing between the walk and the host reads or counts and that lie in no frame a sample
 /// names, and of nothing where another kind of record lies; the records of any other walk are each
-/// read.
+/// read. The host is asked of the first record before the walk is made, and none is made of a
+/// payload it handed whole, which most of a link's frames of one Push are.
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -2969,7 +2992,42 @@ pub fn walk_lent_repeats<F: RepeatSink>(
     walk: &mut LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    walk_lent_into::<F, KnowsRepeats>(walk, on_event)
+    let front = walk.take_front(on_event);
+    if front == Some(walk.payload.len()) {
+        on_event.end_records();
+        return Ok((walk.payload.len(), false));
+    }
+    walk_behind_front(walk, front, on_event)
+}
+
+/// The walk of [`walk_lent_repeats`] where the host was answered `front` of the first record and
+/// records are left to read.
+// Out of line: a frame the host hands whole is entered with none of the walk's room.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
+#[inline(never)]
+fn walk_behind_front<F: RepeatSink>(
+    walk: &mut LentWalk<'_>,
+    front: Option<usize>,
+    on_event: &mut F,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    walk_lent_into(walk, KnowsRepeats { front }, on_event)
 }
 
 /// Lend the Request at the front of `walk`'s payload to `on_event` as a walk of its records lends
@@ -3023,7 +3081,7 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
         asks: false,
         dispatched: false,
         before_request: false,
-        _knows: core::marker::PhantomData,
+        knows: KnowsNone,
     };
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let counted: &mut dyn FnMut(&crate::network_message::RecordClass<'_>) =
@@ -3311,6 +3369,28 @@ impl<'a> LentWalk<'a> {
             return false;
         }
         self.lends && cfg!(wz_walk_repeats)
+    }
+
+    /// The Pushes at the front of the payload that `host` knows by their bytes, handed by it
+    /// ([`RepeatSink::take_repeats`]): how many bytes they lie in, and `None` where the walk asks the
+    /// host nothing of its first record.
+    #[inline]
+    fn take_front<F: RepeatSink>(&self, host: &mut F) -> Option<usize> {
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        if self.admit.as_ref().is_some_and(|admit| !admit.keeps_all()) {
+            return None;
+        }
+        (self.lends_repeats() && self.at_push())
+            .then(|| host.take_repeats(self.payload, self.place.reliable, self.place.priority))
+    }
+
+    /// Whether a Push lies in front of the records left, in a build that reads one.
+    fn at_push(&self) -> bool {
+        cfg!(all(feature = "codec-push", feature = "rx-push"))
+            && self
+                .payload
+                .first()
+                .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_PUSH)
     }
 
     /// This walk with each record's member alias read in `aliases`, the sending member's table.
@@ -4227,6 +4307,8 @@ mod repeats_tests {
         asked: usize,
         /// How often it was asked to hold what the walk reaches.
         held: usize,
+        /// How often its records were ended.
+        ended: usize,
     }
 
     impl Host {
@@ -4240,6 +4322,7 @@ mod repeats_tests {
                 alone: Vec::new(),
                 asked: 0,
                 held: 0,
+                ended: 0,
             }
         }
     }
@@ -4257,6 +4340,10 @@ mod repeats_tests {
 
         fn takes_another(&mut self) -> bool {
             self.handed + self.repeated < self.room
+        }
+
+        fn end_records(&mut self) {
+            self.ended += 1;
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -4349,6 +4436,50 @@ mod repeats_tests {
             "CONTROL: a host that asks of none is handed each after the first it does not know"
         );
         assert!(host.alone.is_empty());
+    }
+
+    /// The host is asked of a payload's first Push once, before the walk, whatever it answers: a
+    /// payload it hands whole ends there, its records ended once, whether or not it takes another;
+    /// what it leaves is walked as records that follow. Red on a walk that asks it of the first
+    /// record again, that ends the records of a payload handed whole not at all or twice, or that
+    /// takes a record behind a repeat for a payload's first.
+    #[test]
+    fn a_host_is_asked_of_the_first_push_before_the_walk() {
+        let (known, other) = (push("demo/known"), push("demo/other"));
+        for may_stop in [false, true] {
+            let (answer, host) = walked(&known.repeat(3), &known, 8, 1, may_stop);
+            assert_eq!(answer, (3 * known.len(), false), "handed whole");
+            assert_eq!((host.handed, host.repeated), (0, 3));
+            assert_eq!((host.asked, host.ended), (1, 1));
+        }
+        let behind = [known.as_slice(), &known, &other].concat();
+        let (answer, host) = walked(&behind, &known, 8, 2, true);
+        assert_eq!(
+            answer,
+            (2 * known.len(), true),
+            "room for the repeats alone"
+        );
+        assert_eq!((host.handed, host.asked, host.ended), (0, 1, 1));
+        let (answer, host) = walked(&behind, &known, 8, 3, true);
+        assert_eq!(answer, (behind.len(), false));
+        assert_eq!((host.handed, host.asked, host.ended), (1, 1, 1));
+        let (answer, host) = walked(&other, &known, 8, 1, true);
+        assert_eq!(answer, (other.len(), false));
+        assert_eq!((host.handed, host.asked, host.ended), (1, 1, 1));
+    }
+
+    /// Repeats before a Request answer as any walk that stops at one: up to it, stopped, and the
+    /// records not ended, which the lend of the Request does. Red on a walk that takes the
+    /// repeats for the whole of the payload, whose Request nobody would lend.
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    #[test]
+    fn repeats_before_a_request_stop_the_walk_at_it() {
+        let known = push("demo/known");
+        let mut payload = known.repeat(2);
+        payload.push(wz_codecs::wire_const::N_MID_REQUEST);
+        let (answer, host) = walked(&payload, &known, 8, usize::MAX, false);
+        assert_eq!(answer, (2 * known.len(), true));
+        assert_eq!((host.repeated, host.asked, host.ended), (2, 1, 0));
     }
 
     /// A walk that asks another of each record before it is handed, as a session's namespace does,

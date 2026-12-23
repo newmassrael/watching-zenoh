@@ -2745,6 +2745,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> RepeatSink
     for DirectSink<'_, L, C, Abi>
 {
+    // Out of line: the hand's room is gone before the walk of any other record is entered.
+    #[inline(never)]
     fn take_repeats(
         &mut self,
         rest: &[u8],
