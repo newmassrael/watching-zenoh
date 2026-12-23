@@ -135,7 +135,8 @@ fn the_bytes_of_each_record_of_the_tables() {
 /// [`COUNTS`], and for a route its memo keeps. The CONTROL is a Put on a key whose route is kept,
 /// which keeps nothing more: what a declaration or a first Put keeps is the tables', and not the
 /// frame's or the link's. Turned red by a table that takes a block for a message it already
-/// holds the route of, or by a mark of a face in a block of its own.
+/// holds the route of, by a mark of a face in a block of its own, or by a declaration that takes
+/// a block beside its key's text.
 #[test]
 fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
     let (node, kept) = kept_by(|| RouterForwarder::peer(zid(0x05)));
@@ -157,6 +158,14 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
         let read = |plane: &str, kept: (i64, i64)| {
             println!("{count} {plane}: {} blocks, {} bytes", kept.0, kept.1);
             assert!(kept.0 > 0, "{plane}: a declaration is held in blocks");
+            // A token is kept once more, among what the router told.
+            let most = if plane.starts_with("token") { 4 } else { 2 };
+            assert!(
+                count < 512 || kept.0 <= most * count as i64,
+                "{plane}: {} blocks for {count}: a declaration on a key of its own is its text and \
+                 rows",
+                kept.0
+            );
         };
         read(
             "subscriber(s)",

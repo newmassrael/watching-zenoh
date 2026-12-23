@@ -1,0 +1,17 @@
+title = "a client's declaration and its key's chunks in rows named by place, not in blocks of a persistent map"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "router-decls-1223"
+change = "If309b5d5721533ffe7dc2b79fae246cbe2846cf4"
+families = ["declare", "peers"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-1ab"]
+# Step 2 of 4 of the replacement node-on-first-client, its part a, judged with the replacement
+# finished. What it takes back is heap a declaration of a node, 980 bytes to 192 past the 64th (the
+# note, section 10), and no image of the verdict carries a router.
+deletes = [
+  "KeyexprIndex's IndexNode, a block a chunk and three maps in it, and its sweep of empty leaves",
+  "ClientStore::by_key and the persistent maps of ids in it and in ClientStore::by_face",
+]
