@@ -160,6 +160,9 @@ owner = "link-pick-1221"
 #   beside .text -280: Leg::send_on reads eight such tables where it read four, LinkLeg::send_as
 #   (-328) inlined in it at each of its calls. The push's one body: push_within, chain_from and
 #   the dyn copies of write_span, write_message and send_batch gone.
+# With the owed Finals judged on their row's own words, no session lock taken for one (e5dd9a96ad9
+#   against 28cedd45878): nostd -112, pdef -296, api +152, ship -616, RAM 0 in each. The api's
+#   growth is SessionState::look, +234 there and -97 in the pdef from one source.
 # What the 7c-6 tip reaches of the 8 B cells (rate 0.73, processor a message 1.20; the sending
 #   thread's 573 cycles against 306, 361 stores against 193, 10.8 locked RMW against 6.0, counted
 #   on fc4d44604c0): not met, by the bodies it holds. Locked RMW: the conduit's pair goes (3b), so
