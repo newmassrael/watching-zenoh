@@ -58,6 +58,8 @@ typedef uint8_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_RESYNC ((zext_link_cause_kind_t)6) /* the session ended
                     it to tell its peer its declarations again over the next
                     link: a change of them found no room it could wait for */
+#define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
+                    ended it in order: it sent its peer its Close first */
 #define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
                                                       failure: see native */
 
