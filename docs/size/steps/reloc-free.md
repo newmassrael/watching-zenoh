@@ -928,7 +928,7 @@ tip on the package library and the pico DLL by the package's recipe):
 | Measure | Now | Target |
 |---|---:|---:|
 | record sites in the package's crates (`diag_*!`) | 115 | 115 events |
-| the state machines' runtime's log calls (`vendor/sce`) | 41 | events too, or its `log` off in the two images: an SCE request |
+| the state machines' runtime's log calls (`vendor/sce`) | 39 | out of the two images: `wz-session-core/log` no longer turns on the runtime's own `log` feature, which compiles them out |
 | catalog, outside the image | none | about 115 events, about 8 KB |
 | .rodata of the package library, sentences and `Display` texts | about 2,000 B | 0 |
 | .rodata, `core`'s digits and the format pieces (RL-13) | 923 B | 0 where no other caller is left |
@@ -938,6 +938,11 @@ tip on the package library and the pico DLL by the package's recipe):
 
 RL-13 takes what is left of `core::fmt` once RL-12 lands: the callers the measuring session reads
 on the chain of calls to `core::fmt::write` that do not go through a record.
+
+The resolver of the pinned upstream checkout (`upstream_root()` of
+`scripts/lib/upstream_citation_anchor_gate.py`) finds zenoh alone; a zenoh-c or zenoh-pico
+citation of this note is read from a checkout at the pinned version that no resolver checks yet,
+an extension of that gate.
 
 ## 8. The imports of the package library
 
