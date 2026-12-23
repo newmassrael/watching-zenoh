@@ -153,7 +153,7 @@ holds, written as the build's own expression, or its door moves to a package.
   states it; each item without a basis has its row in the owed table, and each row names an item
   without a basis. Exit 1 with a line per finding.
 - `--range BASE..TIP`: the same on the commit TIP, read from git and not the checkout, and the
-  owed table of TIP holds no row the table of BASE lacks. Pre-push gate 1k runs it on what a push
+  owed table of TIP holds no row the table of BASE lacks. Pre-push gate 1m runs it on what a push
   moves main by, and the landing preflight runs it on an item.
 - `--fill`: prints the owed table the checkout's items make, each row's class and notes kept; an
   item with no row gets one as `unclassified`, which `--range` refuses as an added row.
