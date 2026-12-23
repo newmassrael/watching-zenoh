@@ -108,10 +108,15 @@ use wz_session_core::WhatAmI;
 /// ASCII, which no other character's UTF-8 encoding holds, so a byte search finds the places a
 /// character search would, and the library carries no character searcher. The open asks it of its
 /// listen locator with the reading it already has ([`ReadEndpoints::of`]); this is the question of a
-/// caller with a text alone: a group a row joins, and a connect locator where the session joins a
-/// group it connects to ([`group_opened`]).
+/// caller with a text alone: a group a row joins, an address of a document's listen list, and a
+/// connect locator where the session joins a group it connects to ([`group_opened`]).
 // Out of line: each question inlined carried the reading of the config span of its own.
-#[cfg(any(test, feature = "session-groups", feature = "connect-joins-group"))]
+#[cfg(any(
+    test,
+    feature = "session-groups",
+    feature = "connect-joins-group",
+    feature = "listen-set"
+))]
 #[inline(never)]
 pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
     listened_link(endpoint, &read_endpoint(endpoint)) == Some(UdpLink::Group)
