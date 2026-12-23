@@ -260,6 +260,7 @@ pub mod ext_interface {
         pub context: *mut core::ffi::c_void,
         pub reserved_next: *mut core::ffi::c_void,
         pub reserved_waits: u32,
+        pub reserved: u32,
     }
 
     core_imports! {

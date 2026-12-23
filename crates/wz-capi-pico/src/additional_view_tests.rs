@@ -745,7 +745,7 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::ext_interface::zext_after_answer_t,
         crate::ext_interface::zext_after_answer_t;
-        run, context, reserved_next, reserved_waits
+        run, context, reserved_next, reserved_waits, reserved
     );
     same_size!(
         view::pubsub::z_owned_closure_sample_t,

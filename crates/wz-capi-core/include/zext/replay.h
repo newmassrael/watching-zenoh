@@ -87,7 +87,9 @@ typedef uint8_t zext_replay_live_t;
  * a periodic one as its instance's latest, an event in a queue of
  * max(1, depth/2) that gives up its oldest; they go out once the final of the
  * last answer has left, oldest first, before any later put, so what a peer
- * reads behind an answer's final is live.
+ * reads behind an answer's final is live. That holds of up to 32 queries of one
+ * session answered at once, every publisher of it counted together: the final
+ * of one past them is not waited for, and what is held may leave before it.
  *
  * THE SUBSCRIBER subscribes to the key, watches the session's peers for a
  * queryable declared on the suffixed key, and asks each such publisher each

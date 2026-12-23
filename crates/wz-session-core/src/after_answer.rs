@@ -26,6 +26,8 @@ pub struct AfterAnswer {
     next: Cell<*const AfterAnswer>,
     /// The queries it waits for, a bit for each place of the table; in the list while any is set.
     waits: Cell<u32>,
+    /// Zero: the word a 64-bit layout pads with, named so that a caller zeroes it.
+    _reserved: u32,
 }
 
 impl AfterAnswer {
@@ -39,6 +41,7 @@ impl AfterAnswer {
             context,
             next: Cell::new(core::ptr::null()),
             waits: Cell::new(0),
+            _reserved: 0,
         }
     }
 }

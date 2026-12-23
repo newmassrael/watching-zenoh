@@ -21,8 +21,9 @@
  * zext_interface_tell_subscriber_first the replay cache, and the
  * zext_interface_time_base_* functions the time base.
  *
- * Each struct is sized (zext.h, SIZED STRUCTS): the caller sets struct_size
- * to the size of the struct it was compiled with; the library refuses a
+ * Each struct but zext_after_answer_t, whose size is fixed for good, is
+ * sized (zext.h, SIZED STRUCTS): the caller sets struct_size to the size of
+ * the struct it was compiled with; the library refuses a
  * struct smaller than its own version's with Z_EINVAL and writes nothing, and
  * otherwise writes the fields of its version and sets struct_size to the
  * bytes it wrote; a field its struct's paragraph names as written by
@@ -144,13 +145,16 @@ typedef struct zext_runtime_facts_t {
 
 /* What zext_interface_after_answer runs, in the caller's memory: the caller
  * sets run and context and zeroes the rest, which is the library's while it
- * waits. 32 bytes on a 64-bit target, 16 on a 32-bit one. Added in minor
- * version 10. */
+ * waits. It has no struct_size, for no field is ever added: the library keeps
+ * a pointer to it where the caller laid it, and what needs more takes a struct
+ * and a function of its own. 32 bytes on a 64-bit target, 20 on a 32-bit one.
+ * Added in minor version 10. */
 typedef struct zext_after_answer_t {
     void (ZEXT_CALL *run)(void *context);
     void *context;
     void *reserved_next;     /* zero, then the library's */
     uint32_t reserved_waits; /* zero, then the library's */
+    uint32_t reserved;       /* zero */
 } zext_after_answer_t;
 
 /* ================================================ functions */
@@ -262,8 +266,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;
  * ZEXT_ERR_GENERIC for a query no session answers; ZEXT_ERR_SESSION_CLOSED;
  * ZEXT_ERR_ENTITY_UNKNOWN for a query whose answer is over already; Z_EINVAL
- * where after waits for query already; ZEXT_ERR_BUSY where 32 other queries
- * of the session are waited for. */
+ * where after waits for query already or its reserved is not zero;
+ * ZEXT_ERR_BUSY where 32 other queries of the session are waited for. */
 #if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_interface_after_answer(
     const z_loaned_query_t *query, zext_after_answer_t *after);

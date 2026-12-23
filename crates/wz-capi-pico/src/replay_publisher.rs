@@ -817,6 +817,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
                 context: core::ptr::null_mut(),
                 reserved_next: core::ptr::null_mut(),
                 reserved_waits: 0,
+                reserved: 0,
             }),
         });
         (*shared.after.get()).context = Arc::as_ptr(&shared).cast_mut().cast();
@@ -868,7 +869,8 @@ pub unsafe extern "C" fn zext_replay_publisher_record(
 /// Record `frame`, sent at `time_ms` on instance `instance`, and put it on the cache's publisher,
 /// or, while an answer is served under `replay-serve-holds-sends = on`, hold it: a
 /// `ZEXT_REPLAY_SEND_PERIODIC` frame as its instance's latest, a `ZEXT_REPLAY_SEND_EVENT` one
-/// in the queue. A held frame goes out once the final of the last answer has left. `dispatch` may be null; it
+/// in the queue. A held frame goes out once the final of the last answer has left, the final of a
+/// query past the 32 a session waits for at once not waited for. `dispatch` may be null; it
 /// receives a `ZEXT_REPLAY_SENT`, `_HELD`, `_HELD_REPLACED`, `_DEFERRED` or `_DEFERRED_OVERWROTE`
 /// value.
 ///

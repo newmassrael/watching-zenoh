@@ -428,6 +428,8 @@ pub struct zext_after_answer_t {
     pub reserved_next: *mut c_void,
     /// Zero, then the library's.
     pub reserved_waits: u32,
+    /// Zero.
+    pub reserved: u32,
 }
 
 // The struct a program lends is the engine's node.
@@ -450,7 +452,8 @@ const _: () = {
 /// `after` waits for besides: `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
 /// `Z_ERR_GENERIC` for a query no session answers; `Z_ERR_SESSION_CLOSED` for a session closed or
 /// gone; `Z_ERR_ENTITY_UNKNOWN` for a query whose answer is over already; `Z_EINVAL` where `after`
-/// waits for `query` already; `ZEXT_ERR_BUSY` where 32 other queries of the session are waited for.
+/// waits for `query` already or its `reserved` is not zero; `ZEXT_ERR_BUSY` where 32 other queries
+/// of the session are waited for.
 ///
 /// # Safety
 /// `query` is null or a live loaned query of this library. `after` is null or writable, zero past
@@ -471,10 +474,14 @@ pub unsafe extern "C" fn zext_interface_after_answer(
         let Some(node) = core::ptr::NonNull::new(after) else {
             return Z_ERR_NULL;
         };
-        // SAFETY: the caller's. The field is read where it lies, since the engine may be writing
+        // SAFETY: the caller's. Each field is read where it lies, since the engine may be writing
         // the ones it keeps.
-        if unsafe { (*node.as_ptr()).run }.is_none() {
+        let (run, reserved) = unsafe { ((*node.as_ptr()).run, (*node.as_ptr()).reserved) };
+        if run.is_none() {
             return Z_ERR_NULL;
+        }
+        if reserved != 0 {
+            return Z_EINVAL;
         }
         let Some((session, row)) = query.answered_on() else {
             return crate::result::Z_ERR_GENERIC;
@@ -684,6 +691,7 @@ mod tests {
             context: core::ptr::addr_of_mut!(run).cast::<c_void>(),
             reserved_next: core::ptr::null_mut(),
             reserved_waits: 0,
+            reserved: 0,
         };
         let after = core::ptr::addr_of_mut!(after);
         // SAFETY: null is the case the door handles itself.
@@ -700,6 +708,8 @@ mod tests {
                     zext_interface_after_answer(query, after),
                     crate::result::Z_ERR_GENERIC
                 );
+                (*after).reserved = 1;
+                assert_eq!(zext_interface_after_answer(query, after), Z_EINVAL);
                 (*after).run = None;
                 assert_eq!(zext_interface_after_answer(query, after), Z_ERR_NULL);
             }
