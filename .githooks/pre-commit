@@ -600,6 +600,21 @@ if (( plan_rc )); then
     exit 1
 fi
 
+# The queue's integrator reads bx.toml by its own reader (`bx-fleet decl validate`),
+# and one it refuses stops every landing: a cycle of two actions reached the landing
+# preflight on 2026-12-24, whose two gates had passed it. The STAGED text is asked of
+# that reader here; a machine without it says so, and the preflight, which submits
+# nothing unread, asks again.
+staged_declaration=$(_staged_matching '^bx\.toml$') || exit 1
+if [[ -n "$staged_declaration" ]]; then
+    declaration_rc=0
+    python3 -I scripts/lib/land_preflight.py --declaration ':' || declaration_rc=$?
+    if (( declaration_rc == 1 )); then
+        echo "  Repair bx.toml as its reader says above and stage it again." >&2
+        exit 1
+    fi
+fi
+
 # ─── Check 12: no test leg counts its tests by hand (2026-12-08) ─
 # grades: index-content
 #

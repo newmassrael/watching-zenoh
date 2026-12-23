@@ -352,7 +352,7 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
             pattern = (atomic_ledger.STORE.parent / SEGMENT).as_posix()
             findings += [f"{seg}: a ledger segment the store lists and {pattern!r} does not cover"
                          for seg in segments if not covers(pattern, seg)]
-    return findings + chain_findings(actions, consumed)
+    return findings + chain_findings(actions, consumed) + cycle_findings(actions)
 
 
 def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
@@ -384,6 +384,30 @@ def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
                             "is not cached, and no `when` of pending inputs main never holds keeps it idle, "
                             f"so every run of {later} runs it and bx serves no keyless action of a chain")
     return findings
+
+
+def cycle_findings(actions: dict) -> list[str]:
+    """The first cycle of the order bx puts the actions in (its `action_graph::edges`): one runs after
+    each it names in `deps` and each whose outputs or products its inputs can meet, its own left out. bx
+    reads no declaration that has one, so one on main stops every landing."""
+    named = {name: a for name, a in sorted(actions.items()) if isinstance(a, dict)}
+    before = {name: [other for other, b in named.items() if other in (a.get("deps") or []) or other != name and any(
+        may_overlap(i, o) for i in a.get("inputs") or [] for o in (b.get("outputs") or []) + (b.get("products") or []))]
+        for name, a in named.items()}
+    done: set[str] = set()
+
+    def walk(name: str, path: list[str]) -> list[str]:
+        if name in path:
+            return [*path[path.index(name):], name]
+        if name in done:
+            return []
+        found = next((c for other in before[name] if (c := walk(other, [*path, name]))), [])
+        done.add(name)
+        return found
+
+    found = next((c for name in named if (c := walk(name, []))), [])
+    return [f"bx.toml: the actions {' -> '.join(found)} each read what the next writes, or name it in `deps`: bx "
+            "reads no declaration with such a cycle. Name in each action's inputs only what its run reads"] if found else []
 
 
 def tree_read(root: Path) -> Read:
@@ -545,6 +569,16 @@ def selftest() -> int:
                                             "deploy/test-sets/pending/*.txt",
                                             "deploy/test-sets/pending/gone/*.txt",
                                             "deploy/test-sets/pending/times/*.txt"]), test_sets_writes(run))
+    # Red if two actions that read each other are taken: on main bx reads none of the file, and no item lands.
+    records = {"inputs": ["t/**"], "outputs": ["t/*.txt"]}
+    count_of = {"inputs": ["t/a.txt", "t/n/c.txt"], "outputs": ["t/n/c.txt"]}
+    round_trip = cycle_findings({"count": count_of, "records": records})
+    expect("two actions that read what each other writes are a cycle, and named",
+           len(round_trip) == 1 and "count -> records -> count" in round_trip[0], round_trip)
+    expect("an action that reads its own output, after one that reads none of it, is no cycle",
+           cycle_findings({"count": count_of, "records": {**records, "inputs": ["t/*.txt"]}}) == [])
+    expect("a cycle through deps is one",
+           len(cycle_findings({"a": {"deps": ["b"]}, "b": {"deps": ["c"]}, "c": {"deps": ["a"]}})) == 1)
     tree_decl = read_decl_toml(tree_read(ROOT)(BX_TOML))
     count = [tree_decl["actions"][name] for name in tree_decl["land"]["derive"]
              if tree_decl["actions"][name].get("run", "").strip() == CENSUS_COUNT_RUN]
