@@ -3864,15 +3864,6 @@ pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::l
         }
     }
 
-    /// Whether the dial's answer is handed in between the session's steps, on the thread that
-    /// steps it (a program's transport bound to its drive thread): the step after the answer is
-    /// the first that can read it, so each step asks the dial, as it asks a port whose open is
-    /// under way. `false`, the default, for a dial the stack gives no word of, which is asked
-    /// at the pace of a dial under way (`faces::DIAL_LOOK_MS`).
-    fn answered_between_steps(&self) -> bool {
-        false
-    }
-
     /// What a wait names the dial's answer by: an entry whose room comes once the stack answers
     /// the dial, made or refused, so a read that waits is ended by the answer itself and asks the
     /// dial at once. `None`, the default, for a dial the stack gives no word of: its look is

@@ -13255,12 +13255,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The face's place as the life's look left it, reached once for all the look
         // reads of it.
         let links = &mut core.engine.transport.links;
-        // A dial under way that the program answered between two steps, whose face is
-        // looked at by the next step.
-        let mut between = false;
         let mut wake_us = None;
         if let Some(place) = links.face_mut(&mut core.faces, face.at()) {
-            between = links.answered_between_steps(&place.dial);
             // Told established and up after it: of this look's inputs, the one that brings a
             // link up, whose peer is owed the replay's first turn.
             brought_up =
@@ -13286,10 +13282,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wake_us = place.life.wake_at(now_us);
         }
         match looked {
-            // The life's next look armed at the wake the answer named. A dial the program
-            // answers between two steps is asked again by the next step: the life's next
-            // look at a dial under way is paced for a stack that gives no word of it, and
-            // a step before that look would read the program's answer not at all.
+            // The life's next look armed at the wake the answer named, the pace of a dial whose
+            // stack gives no word of it. The answer of one that does has the next step look
+            // (`Self::dial_answered`), as each step asks where it makes no wait
+            // (`Self::ask_dial_at_step`).
             Ok(()) => {
                 // A row that waits on a place is looked at again as that place's holder
                 // wakes the read (`Self::leave_placing`, `Self::pay_joined`), not at the
@@ -13297,10 +13293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // no send.
                 #[cfg(wz_place_waits)]
                 let wake_us = wake_us.filter(|_| !Self::waits_on_a_place(face));
-                self.arm_life(
-                    face,
-                    between.then_some(now_us).or(wake_us).unwrap_or(u64::MAX),
-                );
+                self.arm_life(face, wake_us.unwrap_or(u64::MAX));
             }
             // The look ended the session, why the last endpoint came to no link kept: the
             // face's life is due no more, and the link it brought up is owed nothing.

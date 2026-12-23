@@ -1638,10 +1638,6 @@ where
         self.0.link_cells()
     }
 
-    fn answered_between_steps(&self) -> bool {
-        self.0.answered_between_steps()
-    }
-
     fn answer_wait(&self) -> Option<WaitOn> {
         self.0.answer_wait()
     }
@@ -1679,14 +1675,6 @@ where
 
     fn link_cells(&self) -> N::Cells {
         self.place.cells
-    }
-
-    // A bound transport's program reports the link up or refused on the drive thread alone,
-    // between two steps, and no wait of a step sees it come.
-    fn answered_between_steps(&self) -> bool {
-        self.asked
-            .as_ref()
-            .is_some_and(|(held, _)| held.transport.waits_are_looks())
     }
 
     // The program's report that the link is up or refused wakes what waits on the link's room
@@ -5059,48 +5047,6 @@ mod tests {
             !group_reads_whole(short_of(datagram.len())),
             "CONTROL: under the batch the datagram is refused whole"
         );
-    }
-
-    /// A dial under way over a transport bound to its drive thread is answered between the steps
-    /// that ask it, so each step asks it; unbound, the program may answer it while a step waits,
-    /// and a dial that answered is under way no more. The CONTROL is the same dial before the
-    /// transport is bound. Turned red by a bound transport's dial asked only at the pace of a dial
-    /// the stack gives no word of, which the step right after the program's answer does not ask.
-    #[test]
-    fn a_dial_over_a_bound_transport_is_answered_between_steps() {
-        let script = Arc::new(Script::default());
-        let transport = AppTransport::over_port(
-            AppLinkTable::new(),
-            Deferred(Arc::clone(&script)),
-            Some(this_thread),
-        );
-        let links = AppLinks::new(session(&transport, 64)).woken();
-        let mut pending = links
-            .begin_initiator(Locator::tcp(PEER))
-            .expect("the program is asked");
-        assert!(
-            !pending
-                .pending()
-                .is_some_and(PendingDial::answered_between_steps),
-            "CONTROL: unbound, a wait sees the answer come"
-        );
-        let word = transport.bind_drive().expect("the test's thread binds");
-        assert!(
-            pending
-                .pending()
-                .is_some_and(PendingDial::answered_between_steps),
-            "bound: asked at each step"
-        );
-        let handle = script.opens.lock().unwrap()[0].0;
-        transport.event(handle, ProgramEvent::Closed).unwrap();
-        assert!(matches!(pending.poll(), Some(Err(LinkOpenError::Refused))));
-        assert!(
-            !pending
-                .pending()
-                .is_some_and(PendingDial::answered_between_steps),
-            "a dial that answered is under way no more"
-        );
-        transport.release_drive(word);
     }
 
     /// On a bound transport a wait for a program event is a look: the program may hand its events

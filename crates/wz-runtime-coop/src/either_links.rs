@@ -597,10 +597,6 @@ where
         on_side!(EitherDial, self, dial => dial.link_cells())
     }
 
-    fn answered_between_steps(&self) -> bool {
-        on_side!(EitherDial, self, dial => dial.answered_between_steps())
-    }
-
     fn answer_wait(&self) -> Option<WaitOn> {
         on_side!(EitherDial, self, dial => dial.answer_wait())
     }
