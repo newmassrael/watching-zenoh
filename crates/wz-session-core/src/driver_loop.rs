@@ -4943,11 +4943,6 @@ mod lending_walk_tests {
             self.ended += 1;
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -5111,11 +5106,6 @@ mod kept_request_tests {
 
         fn kept_request(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
             self.kept.push(record.kind());
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
