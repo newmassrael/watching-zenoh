@@ -9390,7 +9390,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             due_us = due_us.min(face.word_due_us(self.epoch_us));
         }
         let now_us = self.due.now_us();
-        if due_us <= now_us || !self.quiet.stands(kept_us) {
+        let left_us = due_us.saturating_sub(now_us);
+        if left_us == 0 || !self.quiet.stands(kept_us) {
             return false;
         }
         #[cfg(test)]
@@ -9399,7 +9400,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.passes_ended.fetch_add(1, Ordering::Release);
         }
         at.now_us = now_us;
-        at.left_us = Some(due_us - now_us);
+        at.left_us = Some(left_us);
         true
     }
 
