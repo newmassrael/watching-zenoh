@@ -148,9 +148,16 @@ owner = "link-pick-1221"
 # Images of the part landed first (fe1e5bcba4b, 7a to 7c-5, against 7d37a7fe347): nostd -384,
 #   pdef +16, api +96, ship -76 B of flash, RAM 0 in each. The api's +96 is all .rodata (14,986 to
 #   15,082, .text +0), as is the pdef's (+96 beside .text -80) and the DLL's unnamed .rdata
-#   (+96). By the symbol diff no named .rodata symbol came, went or changed size in the api, so
-#   the 96 B are constants no symbol names; which function reads them is not read yet: a receipt
-#   keeps sizes and no addresses, so it asks the two images' references into .rodata compared.
+#   (+96). By the symbol diff no named .rodata symbol came, went or changed size in the api: the
+#   96 B are jump tables, which no symbol names, 48 B each. The put's Leg::send_on reads four in
+#   the api and the pdef of cd00a9bd7de, and is the function that part grew (+516 text, with
+#   KeptLeg::send_as and a copy of LinkLeg::send_as gone into it). That two of the four are that
+#   part's is read from the sizes; the image before it was not disassembled.
+# Images of 7c-3/4, 7c-3w and 7c-6 (bae12dd7039 against cd00a9bd7de): nostd -112, pdef -184, api
+#   -184, ship -712 B of flash, RAM 0 in each. The api's and the pdef's .rodata grows 96 again
+#   beside .text -280: Leg::send_on reads eight such tables where it read four, LinkLeg::send_as
+#   (-328) inlined in it at each of its calls. The push's one body: push_within, chain_from and
+#   the dyn copies of write_span, write_message and send_batch gone.
 # What the 7c-6 tip reaches of the 8 B cells (rate 0.73, processor a message 1.20; the sending
 #   thread's 573 cycles against 306, 361 stores against 193, 10.8 locked RMW against 6.0, counted
 #   on fc4d44604c0): not met, by the bodies it holds. Locked RMW: the conduit's pair goes (3b), so
