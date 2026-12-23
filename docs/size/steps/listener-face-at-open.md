@@ -855,3 +855,28 @@ other memory. d9's pages 11 to 36 lie among the head and the application rows. I
 and 645 to 646 were read before `AO-head`, which moves the arena's start, so they are placed in the
 arena only as an estimate. The table gives the parts and not the rows: which row wrote a page stays
 open.
+
+### 8.14 The receive thread's chains past two pages, read frame by frame (`AO-rx-stack`)
+
+The row was written from one chain, a link's placing, and asked 184 B of it beside the stack
+lane's parameters. Read again at `a8cac6893a1` (`region_pages`, release, the twin's features and
+limits, one run on one machine), the thread's third page is reached by five chains, not one. The
+figures are the return addresses the thread's stack held after the open and with ten faces up,
+each with the frame its function takes in the machine code; a depth is counted from the top of
+the stack's mapping, and 4,360 B of it lie above the thread's own entry (the C library's
+descriptor, the static thread-locals and its start). Two pages are 8,192 B.
+
+| chain, below the read's turn | frames, B | deepest | past two pages |
+|---|---|---:|---:|
+| a link's placing | `place_link_session` 2,552 > `with_endpoint_config` 392 > its callees | 9,816 or less | 1,624 or less |
+| a Declare taken | `walk_lent` 1,064 > `lend_view` 616 > `DirectSink::declare` 1,208 > `snapshot_get` 56 > 8 | 9,816 | 1,624 |
+| a life's look | `look` 3,112 > `forget_told` 184 | 9,192 and its callee | 1,000 |
+| the declaration watches told | `tell_decl_watches`, then the push and the socket's write | 8,760 and its callee | 568 |
+| a control record that is no declaration | `read_control_in_place` 424 > `read_control` 712 | 8,344 and its callee | 152 |
+
+The page comes back only when all five are under 8,192 B: a step on one of them takes no page, so
+the 4 KiB a session is the gain of the five together. What the row names to delete, the stage
+handed back by value (136 B) and `WireBuilt` (224 B), lies in the first chain alone and does not
+bring that chain under either; `WireBuilt` with `WireMaking` and `PlacedWire` is also what the
+stack lane keeps for the rest of `ST-8e` (`open-in-place.md` 4.2). The largest slots of the first
+chain's frame are one of 784 B and four of 112 to 288 B, not yet named by the value each holds.
