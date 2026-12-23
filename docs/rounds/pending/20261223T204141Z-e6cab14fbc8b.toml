@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The queue of a link's writer kept two wrong orders, and both are mended. A fence, which keeps a retraction behind the puts that name it, also held back control frames queued before those puts, so with a second control message queued a declaration still waiting left after the puts sent on its alias, which a peer drops as an unknown scope. Control frames and data below the fence now leave in the order they were queued.
+
+The other order, a keepalive that passed the queued OpenAck of a link just accepted and so lost the open, was mended by the change this one stands on. What this one adds is its cause read from a trace, one open of 63,786 on a starved host, and a test of it that holds the writer and drives both session machines on one thread.
+'''
+changes = '''
+- crates/wz-runtime-tokio/src/writer_queue.rs: one bound on the queue numbers replaces the hold of the control lane under a fence
+- tests: two session machines on one thread with the writer held back, and each way a writer takes frames
+'''
+verification = '''
+- wz-runtime-tokio, default features, at the tree of e6cab14fbc8: 85 writer queue tests passed, and the two-machine test passed
+- before the merge with the change it stands on: 22 keepalive tests passed
+- 18 static gates exit 0; fact_owner_gate --entities exit 1, as before
+- not run: clippy after the merge, the mutation red of the new tests, the tests in the union of features
+'''
+carry = '''
+- A mixed-reliability or multi-stream QUIC link reads datagrams and priority streams while its handshake is still under way, so one that arrives before the OpenAck ends the open; found by reading, not reproduced
+'''
