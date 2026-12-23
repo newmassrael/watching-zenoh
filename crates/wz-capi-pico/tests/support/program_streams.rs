@@ -420,14 +420,22 @@ impl Streams {
     /// sockets and accepts no more. A session that dials later, on a transport of its own, is
     /// taken as before.
     pub(crate) fn cut(&self) {
-        let streams = {
+        {
             let mut carried = self.carried();
-            let streams = core::mem::take(&mut carried.streams);
-            for [dial, _] in &streams {
-                carried.cut_off.push(dial.transport);
-            }
-            streams
-        };
+            let dialling: Vec<usize> = carried
+                .streams
+                .iter()
+                .map(|[dial, _]| dial.transport)
+                .collect();
+            carried.cut_off.extend(dialling);
+        }
+        self.lose();
+    }
+
+    /// Every stream ends at once, nothing said on any, both ends told, as [`Self::cut`] does, and
+    /// each listener takes the next dial: a link that was lost and is dialled again.
+    pub(crate) fn lose(&self) {
+        let streams = core::mem::take(&mut self.carried().streams);
         for end in streams.iter().flatten() {
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
             let _ = unsafe {
