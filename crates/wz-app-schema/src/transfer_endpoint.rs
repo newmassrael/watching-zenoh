@@ -32,12 +32,14 @@
 //! segment's lifetime: a message of the transfer arrives within the lease or never, and a sender
 //! asks its end for no longer than the lease after its last piece (`Endpoint::new` refuses
 //! `end_ms` times `ends` past `lease_ms`). A place lingers for twice the lease since the last
-//! message of the transfer it heard, so every end its sender asks finds it, and a place that
-//! remembers a message not held is not given to another transfer before then: that one is told
-//! the receiver is busy. A protocol whose offer states no lease leaves each side its own
-//! `lease_ms`, and the contract holds where the two are alike. What it cannot hold: every message
-//! of a transfer from its last one heard to an end asked late lost for longer than the place
-//! lingers, the end then answered by a stranger as done.
+//! message of the transfer it heard, so every end its sender asks finds it. Its bytes are not held
+//! for that: a place whose transfer is over is given to the next transfer that needs one, and
+//! remembers the one it named by its name alone, a failed one for as long as it would have
+//! lingered. It remembers one so; while that one is a failure still remembered the place is not
+//! given away again, and the next transfer is told the receiver is busy. A protocol whose offer
+//! states no lease leaves each side its own `lease_ms`, and the contract holds where the two are
+//! alike. What it cannot hold: every message of a transfer from its last one heard to an end asked
+//! late lost for longer than the place lingers, the end then answered by a stranger as done.
 //!
 //! The same lease keeps apart the transfers of two endpoints a node has one after the other under
 //! the same ids: an endpoint made puts nothing of what it sends, and takes nothing it hears for an
@@ -218,8 +220,9 @@ pub enum Admission {
 pub enum Verdict {
     /// It is kept, and its sender may be told it is there.
     Keep,
-    /// It is given up, and its sender told this reason.
-    Reject(AbortReason),
+    /// It is given up, and its sender told this reason, a value of the protocol's: one of
+    /// [`Endpoint::reason`] or any other it gives a meaning.
+    Reject(u64),
 }
 
 /// Why the program's word on a message it judges is turned away.
@@ -228,8 +231,9 @@ pub enum Unjudged {
     /// No message there awaits the program's word: none is received there, it is not judged, the
     /// program has said, or its time is over.
     NotJudging,
-    /// The protocol names no value for the reason of a rejection, so no abort could say it.
-    Unnamed,
+    /// The reason of a rejection does not fit its place in the protocol's abort, so none could say
+    /// it.
+    Unwritable,
 }
 
 /// Why a transfer offered is refused: each the answer's result of its own, and none of them
@@ -569,6 +573,11 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             addr_of_mut!((*at).quiet).write(quiet);
             place.assume_init_mut()
         }
+    }
+
+    /// The value the protocol gives `reason`, when it names it.
+    pub fn reason(&self, reason: AbortReason) -> Option<u64> {
+        self.plan.reason(reason)
     }
 
     /// How many bytes a sample it puts has at most.

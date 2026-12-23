@@ -1,0 +1,15 @@
+title = "a peer's key declaration and undeclaration mark no table a write filter reads"
+design = "docs/size/steps/decl-receive.md"
+section = "6"
+status = "branch"
+branch = "decl-rx-1223"
+change = "I065105cb65019cbf567f38f98f12981d768a01a4"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+# Judged on instructions, measured (note 5): decl/sub -2,563, decl/qbl -2,566, undecl/sub -2,570,
+# decl/pub -907, undecl/pub -906; open and recover +34 at most, the stack's peaks as they were. One
+# arm of a match, so no body goes and the bytes are its check. Read over its own base: nostd +16,
+# pdef +112, RAM +0 in both; api and ship were not read when this was written.
+estimate = [-48, 16]
+deletes = []

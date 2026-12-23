@@ -4,9 +4,10 @@ section = "4.3"
 status = "not-started"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "rx-session-1223"
-# Instructions of the tables layer, decl/sub, decl/qbl and undecl/sub: -1,200 to -1,500 each
-# (note 4.3), estimated. The whole walk stays for what moves every filter at once.
+owner = "decl-rx-1223"
+# The -1,200 to -1,500 note 4.3 estimated in decl/sub, decl/qbl and undecl/sub went with DRX-1: no
+# record of those cases meets a filter (docs/size/steps/decl-receive.md 5). What is left is a session
+# whose filter a peer's declaration meets, which no case measures. The whole walk stays for what moves every filter at once.
 estimate = [-1500, 500]
 deletes = ["SessionTables::peers_answer's walk of the peers' declarations", "publish_verdicts_at's walk of every kept row for a declaration"]
 after = ["LG-2"]

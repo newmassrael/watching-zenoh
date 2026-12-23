@@ -720,7 +720,7 @@ impl Block {
         // publisher's, which does not exist before it is declared, and is digits that cannot change
         // whether the key parses, so the check reads it with the most digits an id has, and a key
         // that fits then fits with the publisher's own.
-        write_own_key(adv_keyexpr, session.engine, keyexpr, options, u32::MAX);
+        write_own_key(adv_keyexpr, session.engine(), keyexpr, options, u32::MAX);
         // A key longer than a session stores is one no session would declare: refused as its
         // declaration would be.
         adv_keyexpr.finish().map_err(|_| {
@@ -740,7 +740,7 @@ impl Block {
                 // SAFETY: the caller's.
                 let made = unsafe {
                     cache_of(
-                        session.engine,
+                        session.engine(),
                         config,
                         #[cfg(feature = "advanced-lent-storage")]
                         cache.storage.take(),
@@ -759,8 +759,8 @@ impl Block {
         // them.
         let publisher =
             unsafe { declare_publisher_part(session, keyexpr, declared, options.links) }?;
-        let eid = publisher.entity_id(session.engine);
-        write_own_key(adv_keyexpr, session.engine, keyexpr, options, eid);
+        let eid = publisher.entity_id(session.engine());
+        write_own_key(adv_keyexpr, session.engine(), keyexpr, options, eid);
         Ok(publisher)
     }
 
@@ -796,7 +796,7 @@ impl Block {
         place: *mut AdvPubState,
     ) -> Result<(), ZResult> {
         if let Some(store) = cache.made.as_ref().map(|made| made.store) {
-            let key = publisher.key(session.engine);
+            let key = publisher.key(session.engine());
             // A cached sample holds the publisher's own declaration, as pico's cached sample
             // copies it; a declaration whose count has no room is held by none. The answer names
             // the samples with the key's text alone, so the declaration goes where the block's
@@ -837,7 +837,7 @@ impl Block {
             #[cfg(feature = "link-history-gate")]
             if let Some((filter, cache, wait)) = gated {
                 wz_capi_port::SessionApi::gate_write_filter_links(
-                    EngineHold::as_ref(session.engine),
+                    EngineHold::as_ref(session.engine()),
                     filter,
                     cache,
                     wait,
@@ -880,7 +880,7 @@ impl Block {
         // retires before the engine goes.
         let tick = unsafe {
             (*kept).beacon = Some(Beacon {
-                engine: crate::session::under(session.engine),
+                engine: crate::session::under(session.engine()),
                 publisher: beacon,
                 sporadic,
                 sent: AtomicU32::new(0),
@@ -898,7 +898,7 @@ impl Block {
         // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `return _Z_ERR_FAILED_TO_SPAWN_TASK;`).
         self.ticker = Some(
             session
-                .engine
+                .engine()
                 .start_ticker(period_ms, tick)
                 .map_err(|_| Z_ERR_FAILED_TO_SPAWN_TASK)?,
         );
@@ -1403,7 +1403,7 @@ mod tests {
         let pico = PicoSession::of(handle);
         let free = || {
             let claimed: alloc::vec::Vec<Slot<u64>> = core::iter::from_fn(|| {
-                Slot::<u64>::take_entity(pico.engine, Kind::AdvancedPublisher)
+                Slot::<u64>::take_entity(pico.engine(), Kind::AdvancedPublisher)
             })
             .collect();
             claimed.len()
@@ -1412,13 +1412,13 @@ mod tests {
         // Every row of the session's table of jobs taken.
         let mut fillers = alloc::vec::Vec::new();
         // SAFETY: the job reads no context and lets nothing go.
-        while let Ok(id) = pico.engine.start_ticker(60_000, unsafe {
+        while let Ok(id) = pico.engine().start_ticker(60_000, unsafe {
             Tick::raw(goes_on, core::ptr::null_mut(), None)
         }) {
             fillers.push(id);
         }
         let declare = |heartbeat| {
-            let slot = Slot::take_entity(pico.engine, Kind::AdvancedPublisher)
+            let slot = Slot::take_entity(pico.engine(), Kind::AdvancedPublisher)
                 .expect("an advanced publisher's place");
             let options = BlockOptions {
                 sequencing: Sequencing::SequenceNumber,
@@ -1459,7 +1459,7 @@ mod tests {
         assert_eq!(free(), places);
 
         for id in fillers {
-            pico.engine.stop_ticker(id);
+            pico.engine().stop_ticker(id);
         }
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
@@ -1501,7 +1501,7 @@ mod tests {
             let kept = AdvPubKept {
                 beacon: Some(Beacon {
                     // SAFETY: the beacon goes at the end of this turn, before the session does.
-                    engine: unsafe { crate::session::under(pico.engine) },
+                    engine: unsafe { crate::session::under(pico.engine()) },
                     publisher,
                     sporadic,
                     sent: AtomicU32::new(0),

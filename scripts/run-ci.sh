@@ -15850,6 +15850,12 @@ layer_c1m_session_lwip() {
     _runci_leg host-node-control-channel -- _runci_guarded_test "C1m host node control channel" \
         cargo test --locked --manifest-path ../deploy/host-slot-node/Cargo.toml \
         --features control --test control_channel --quiet
+    # The same node names no interface to the host: a dial that names one is refused, and the file
+    # imports no call that lists them. The packages of a declared node are refused for such an
+    # import, by lanes that run once a night.
+    _runci_leg host-node-dial-interface -- _runci_guarded_test "C1m host node dial interface" \
+        cargo test --locked --manifest-path ../deploy/host-slot-node/Cargo.toml \
+        --features control --test dial_interface --quiet
     # The group plane of the client node (`slot_group`, the slot profile with `group`): what a
     # publisher offers is each due put once in the order of the declaration, and again a period on;
     # a loop that was late makes up its puts a round at a time, as a session's publisher does; a
@@ -26123,13 +26129,11 @@ layer_z_zenohd_interop() {
     # wz<->zenohd transport. zenoh-pico has no vsock client, so zenohd is the only
     # foreign vsock dialer; the demo carries `vsock` (built above).
     #
-    # HOST-ONLY, unlike every other Layer Z leg: AF_VSOCK loopback needs the
-    # `vsock_loopback` kernel module AND a VSOCK-enabled zenohd (target/zenohd-vsock/ —
-    # a SEPARATE source build; zenoh's default omits transport_vsock). The hosted CI
-    # runner has neither and ci.yml does NOT provision them, so this leg SKIPs when the
-    # vsock oracle is absent — even under WZ_Z_REQUIRE (this is the same kernel-gated
-    # host-only treatment as vsock_e2e / the C1ab lane; the demo still COMPILES with
-    # vsock on every CI run above). A vsock-capable host builds the oracle with
+    # AF_VSOCK loopback needs the `vsock_loopback` kernel module AND a VSOCK-enabled
+    # zenohd (target/zenohd-vsock/ — a SEPARATE source build; zenoh's default omits
+    # transport_vsock), both of which ci.yml provisions. On a host without the module the
+    # leg is a SKIP, and a FAIL under WZ_Z_REQUIRE, whose line names the module. A
+    # vsock-capable host builds the oracle with
     # `ZENOHD_VSOCK=1 scripts/build-zenohd.sh` to run it. Same --test-threads=1
     # per-zenohd isolation. MUST precede the storage-replication leg below (whose
     # plugin-absent skip returns from the lane early).

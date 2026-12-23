@@ -2806,8 +2806,8 @@ mod tests {
     /// `connect_peers_multiply_links` does: an arm that tries once and goes on without the
     /// endpoint (`connect/timeout_ms: 0` with `exit_on_failure` off) opens it as a unicast
     /// transport, which fails (`io/zenoh-transport/src/unicast/manager.rs` @
-    /// `"Can not open a unicast transport with a multicast endpoint"`), and goes on without it; an
-    /// arm that fails the open on it fails the open, and one that retries in the background is
+    /// `"Can not open a unicast transport with a multicast endpoint: {}."`), and goes on without it;
+    /// an arm that fails the open on it fails the open, and one that retries in the background is
     /// refused (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `bail!("Forbidden multicast endpoint in connect list!")`). Turned red by a group refused
     /// whatever its arm.

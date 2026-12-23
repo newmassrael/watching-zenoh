@@ -8,9 +8,12 @@
 //!
 //! A publisher APPEARS when its replay queryable (the message's key plus the suffix the
 //! deployment states) is declared: the host hears it through the declaration watch, with the zenoh
-//! id of the node that declared it, and tells [`ReplaySubscriber::appeared`]. Each publisher is
-//! asked once, by one query addressed to it; a publisher that is declared again on another link
-//! is not asked again, and one that left (its queryable undeclared) and comes back is. At most
+//! id of the node that declared it, and tells [`ReplaySubscriber::appeared`]. Each appearance is
+//! asked once, by one query addressed to the publisher. A publisher declared again has appeared
+//! again, whether its queryable was undeclared or a link that was lost stood up again, which no
+//! one tells the subscriber as a going: what it sent in between reached no one. One declared
+//! again while its query is in flight, which may have gone out over the link that was lost, is
+//! asked once more as that query ends. At most
 //! `quota` queries are in flight at once, a limit's [`Quota`] (the querier's own bound,
 //! `QUERIER_MAX_PENDING_QUERIES`, or a tighter one the caller states, [`Quota::tighter`]); a
 //! publisher that appears while the quota is used waits, and is asked as a query ends.
@@ -127,8 +130,10 @@ const ANSWERED: u8 = 3;
 
 /// Its query belongs to a round that was abandoned: its replies are late.
 const ABANDONED: u8 = 1 << 0;
-/// Its queryable was undeclared: it is asked again when it comes back.
+/// Its queryable was undeclared, so its row is free for another publisher once its query ended.
 const GONE: u8 = 1 << 1;
+/// It was declared again while its query was in flight: it is asked once more as that query ends.
+const AGAIN: u8 = 1 << 2;
 
 /// The two deadlines of a round, in ticks, each 1 to [`MAX_TIMEOUT_TICKS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,8 +425,8 @@ impl<'a> ReplaySubscriber<'a> {
     /// A publisher's replay queryable was declared, under `declaration`, by the node `zid`, at
     /// `now`. Gives the row to ask now, if the quota has room for one (the caller asks it and
     /// tells [`ReplaySubscriber::query_ended`] when the query ends, whatever the way); `None`
-    /// when nothing is to be asked now: the publisher waits for room, or it is being asked or
-    /// was asked already.
+    /// when nothing is to be asked now: the publisher waits for room, or for the query it is being
+    /// asked by to end.
     pub fn appeared(
         &mut self,
         zid: &[u8],
@@ -441,12 +446,15 @@ impl<'a> ReplaySubscriber<'a> {
                     return Ok(None);
                 };
                 row.declaration = declaration;
-                let back = row.state == ANSWERED && row.flags & GONE != 0;
                 row.flags &= !GONE;
-                if !back {
-                    return Ok(None);
+                match row.state {
+                    ANSWERED => row.state = WAITING,
+                    ASKED => {
+                        row.flags |= AGAIN;
+                        return Ok(None);
+                    }
+                    _ => return Ok(None),
                 }
-                row.state = WAITING;
             }
             None => {
                 // A free row, or the row of a publisher that was answered and has left.
@@ -493,7 +501,7 @@ impl<'a> ReplaySubscriber<'a> {
             *row = PublisherSlot::EMPTY;
             self.check_done(now);
         } else {
-            row.flags |= GONE;
+            row.flags = (row.flags & !AGAIN) | GONE;
         }
     }
 
@@ -538,8 +546,9 @@ impl<'a> ReplaySubscriber<'a> {
     pub fn query_ended(&mut self, slot: usize, now: Option<u32>) -> Option<usize> {
         if let Some(row) = self.slots.get_mut(slot) {
             if row.state == ASKED {
-                row.state = ANSWERED;
-                row.flags &= !ABANDONED;
+                let again = row.flags & AGAIN != 0;
+                row.state = if again { WAITING } else { ANSWERED };
+                row.flags &= !(ABANDONED | AGAIN);
                 self.quota.release();
             }
         }
@@ -809,18 +818,13 @@ mod tests {
     }
 
     #[test]
-    fn each_publisher_is_asked_once_and_a_round_ends_when_every_query_ended() {
+    fn each_publisher_is_asked_and_a_round_ends_when_every_query_ended() {
         let mut store = Store::new(4, 0, 0);
         let mut sub = store.subscriber(0, Quota::at_most(4), LiveBeforeAnswer::Deliver);
         assert_eq!(sub.phase(), Phase::Idle);
         assert_eq!(sub.appeared(A, 10, Some(5)), Ok(Some(0)));
         assert_eq!(sub.phase(), Phase::Asking);
         assert_eq!(sub.zid(0), A);
-        assert_eq!(
-            sub.appeared(A, 11, Some(6)),
-            Ok(None),
-            "the same node declared again (another link) is not asked again"
-        );
         assert_eq!(sub.reply(0, Some(7)), ReplyFate::Judge);
         assert_eq!(sub.phase(), Phase::Answering);
         assert_eq!(sub.query_ended(0, Some(8)), None);
@@ -847,21 +851,95 @@ mod tests {
 
         sub.gone(B, 1, Some(102));
         assert_eq!(
-            sub.appeared(A, 1, Some(102)),
-            Ok(None),
-            "the id is the declaring node's own: B's undeclaration of 1 is not A's"
+            sub.appeared(&[0xc1, 0x0c], 9, Some(102)),
+            Err(AppearRefused::Full),
+            "the id is the declaring node's own: B's undeclaration of 1 left A's row held"
         );
         sub.gone(A, 1, Some(102));
         assert_eq!(sub.appeared(A, 3, Some(103)), Ok(Some(0)), "A came back");
         assert_eq!(sub.phase(), Phase::Asking);
         sub.query_ended(0, Some(104));
-        assert_eq!(
-            sub.appeared(A, 4, Some(105)),
-            Ok(None),
-            "A answered and never left"
-        );
         assert_eq!(sub.appeared(&[], 5, None), Err(AppearRefused::NoZid));
         assert_eq!(sub.appeared(&[1; 17], 5, None), Err(AppearRefused::NoZid));
+    }
+
+    /// A publisher declared again without having left stands on a link that came up after the one
+    /// that was lost, whose going the watch tells no one: what it sent in between reached no one,
+    /// so it is asked again. Turned red by an appearance of an answered publisher that changes
+    /// nothing until its queryable is undeclared.
+    #[test]
+    fn an_answered_publisher_declared_again_is_asked_again() {
+        let mut store = Store::new(2, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(2), LiveBeforeAnswer::Deliver);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert_eq!(sub.query_ended(0, Some(1)), None);
+        assert_eq!(sub.phase(), Phase::Live);
+        assert_eq!(
+            sub.appeared(A, 1, Some(100)),
+            Ok(Some(0)),
+            "under the id it had, as a declaration told to a new link is"
+        );
+        assert_eq!(sub.phase(), Phase::Asking, "a round of its own");
+        assert_eq!(sub.in_flight(), 1);
+        assert_eq!(sub.query_ended(0, Some(101)), None);
+        assert_eq!(sub.phase(), Phase::Live);
+    }
+
+    /// A publisher declared again while its query is in flight is asked once more as that query
+    /// ends, which may have been sent over the link that was lost; however often it was declared,
+    /// once. Turned red by an appearance that a row in flight does not keep, and by one kept past
+    /// the query it asks.
+    #[test]
+    fn a_publisher_declared_again_while_it_is_asked_is_asked_once_more_as_its_query_ends() {
+        let mut store = Store::new(2, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(1), LiveBeforeAnswer::Deliver);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert_eq!(sub.appeared(A, 1, Some(1)), Ok(None), "its query is asked");
+        assert_eq!(sub.appeared(A, 1, Some(2)), Ok(None));
+        assert_eq!(sub.in_flight(), 1);
+        assert_eq!(sub.reply(0, Some(3)), ReplyFate::Judge);
+        assert_eq!(sub.query_ended(0, Some(4)), Some(0), "asked once more");
+        assert_eq!(sub.phase(), Phase::Answering, "in the round it appeared in");
+        assert_eq!(sub.in_flight(), 1);
+        assert_eq!(sub.query_ended(0, Some(5)), None, "and no more");
+        assert_eq!(sub.phase(), Phase::Live);
+        assert_eq!(sub.in_flight(), 0);
+    }
+
+    /// The same of a query whose round was abandoned: the second is judged, in a round of its own.
+    #[test]
+    fn a_publisher_declared_again_while_its_abandoned_query_runs_is_asked_in_a_new_round() {
+        let mut store = Store::new(1, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(1), LiveBeforeAnswer::Deliver);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert!(sub.poll(Some(50)), "no reply within the progress deadline");
+        assert_eq!(sub.appeared(A, 1, Some(60)), Ok(None));
+        assert_eq!(sub.reply(0, Some(61)), ReplyFate::Late);
+        assert_eq!(sub.query_ended(0, Some(62)), Some(0));
+        assert_eq!(sub.phase(), Phase::Asking);
+        assert_eq!(sub.reply(0, Some(63)), ReplyFate::Judge);
+    }
+
+    /// A publisher that waits for the quota is asked once however often it is declared, and one
+    /// that left while it was asked is asked again only when it comes back. Turned red by a
+    /// second ask kept for a row that waits, or by one its going does not take back.
+    #[test]
+    fn a_second_ask_is_kept_for_a_publisher_in_flight_that_has_not_left() {
+        let mut store = Store::new(2, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(1), LiveBeforeAnswer::Deliver);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert_eq!(sub.appeared(B, 2, Some(0)), Ok(None));
+        assert_eq!(sub.appeared(B, 2, Some(0)), Ok(None), "it waits already");
+        assert_eq!(sub.appeared(A, 1, Some(1)), Ok(None));
+        sub.gone(A, 1, Some(2));
+        assert_eq!(sub.query_ended(0, Some(3)), Some(1), "B's turn, not A's");
+        assert_eq!(sub.query_ended(1, Some(4)), None);
+        assert_eq!(sub.phase(), Phase::Live);
+        assert_eq!(sub.appeared(A, 1, Some(5)), Ok(Some(0)), "A came back");
+        sub.gone(A, 1, Some(6));
+        assert_eq!(sub.appeared(A, 1, Some(7)), Ok(None), "back while asked");
+        assert_eq!(sub.query_ended(0, Some(8)), Some(0), "asked as it is back");
+        assert_eq!(sub.query_ended(0, Some(9)), None);
     }
 
     #[test]

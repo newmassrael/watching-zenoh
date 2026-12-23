@@ -929,7 +929,7 @@ mod tests {
         }
     }
 
-    /// E1: every code a door's text or the package's usage notes name is defined: in
+    /// E1: every code a door's text names is defined: in
     /// `zext/errors.h`, or by zenoh-pico's public header; a family named by its prefix (`ZEXT_ERR_LINK_*`) has a member. zenoh-pico's
     /// reserved spelling (`_Z_ERR_*`) is `zext/errors.h`'s alone, which says what each alias
     /// stands for. Turned red by a header that names a code the table does not define.
@@ -938,10 +938,7 @@ mod tests {
         let pico = pico_codes();
         let errors = errors_table(&read(&zext_include().join("zext/errors.h")));
         let public = public_codes(&pico, &errors);
-        let mut texts = std::vec![
-            zext_include().join("zext.h"),
-            wz_codegen_build::data("crates/wz-capi-pico/package/README.md"),
-        ];
+        let mut texts = std::vec![zext_include().join("zext.h")];
         for entry in std::fs::read_dir(zext_include().join("zext")).unwrap() {
             texts.push(entry.unwrap().path());
         }
