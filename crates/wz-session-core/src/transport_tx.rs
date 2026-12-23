@@ -1780,7 +1780,6 @@ impl<'a, R: SessionRuntime> TxRoute<'a, R> {
     }
 }
 
-#[cfg(feature = "carries-keep-alive-after-send")]
 crate::thin_fn! {
     /// The reading a send stamps its link's line with: the session's monotonic clock now, in
     /// milliseconds, as a receipt stamps the peer heard.
