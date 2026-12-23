@@ -183,6 +183,125 @@ mod keepalive_emitter {
         );
     }
 
+    /// The KeepAlive of a session that accepted stays behind its OpenAck on the wire. The session
+    /// is established once the OpenAck is queued, so a writer that has not run for a keepalive
+    /// interval (a process that was stopped, a host short of CPU) holds both; a peer that reads
+    /// the KeepAlive first is not established yet and ends the session. Both ends are machines
+    /// this thread steps, the writer is this test, and the interval passes by the check's own
+    /// argument, so the order that needs a starved host elsewhere is the only one here.
+    #[cfg(all(
+        feature = "transport-link-tcp",
+        feature = "session-unicast-open",
+        feature = "session-unicast-accept",
+        feature = "codec-init-body",
+        feature = "codec-open-body"
+    ))]
+    #[tokio::test]
+    async fn the_first_keepalive_of_an_accepted_session_stays_behind_its_open_ack() {
+        use std::sync::Mutex;
+        use wz_runtime_tokio::session_glue::poll_and_dispatch_one;
+        use wz_runtime_tokio::stream_link::{stream_outbound_channel, StreamWriteDriver};
+        use wz_runtime_tokio::writer_queue::{InlineWrite, OutboundRx};
+        use wz_runtime_tokio::{LinkEvent, RxFrame};
+        use wz_runtime_tokio_test_support::QueueDriver;
+        use wz_session_core::link::LinkSubject;
+
+        /// A socket the sending thread can write to, as a TCP link's is.
+        #[derive(Default)]
+        struct Socket(Mutex<Vec<u8>>);
+        impl InlineWrite for Socket {
+            fn try_write(&self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("socket").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+        }
+
+        /// What the writer would write now, frame by frame.
+        fn written(rx: &mut OutboundRx) -> Vec<u8> {
+            std::iter::from_fn(|| rx.try_recv()).flatten().collect()
+        }
+
+        /// The batches of `wire`, each behind its two-byte length.
+        fn batches(mut wire: &[u8]) -> Vec<Vec<u8>> {
+            let mut batches = Vec::new();
+            while let Some((len, rest)) = wire.split_first_chunk::<2>() {
+                let (batch, rest) = rest.split_at(usize::from(u16::from_le_bytes(*len)));
+                batches.push(batch.to_vec());
+                wire = rest;
+            }
+            batches
+        }
+
+        async fn read(
+            actions: &Arc<SessionLinkActions>,
+            engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
+            batch: Vec<u8>,
+        ) {
+            let mut link = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(batch))]);
+            let _ = poll_and_dispatch_one(&mut link, actions, engine).await;
+        }
+
+        for writes_inline in [false, true] {
+            let (dialled, dialler, mut dialler_engine) = recording_setup();
+            let (tx, mut writer) = stream_outbound_channel();
+            let socket = Arc::new(Socket::default());
+            let mut params = fixture_session_init_params();
+            params.zid = [0x02; 4].into();
+            let link = StreamWriteDriver::new(
+                tx.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                LinkSubject::UNKNOWN,
+                None,
+            );
+            let acceptor = new_session_actions(Arc::new(link), params, TokioTime::new())
+                .expect("the heap has room");
+            let mut acceptor_engine = new_session_engine(&acceptor);
+            acceptor_engine
+                .initialize()
+                .unwrap_or_else(|never| match never {});
+
+            acceptor_engine.process_event(E::InboundStart);
+            dialler_engine.process_event(E::OutboundStart);
+            dialler_engine.process_event(E::LinkOpened);
+            let sent = |at: usize| dialled.snapshot().sends[at].0.clone();
+            read(&acceptor, &mut acceptor_engine, sent(0)).await;
+            for batch in batches(&written(&mut writer)) {
+                read(&dialler, &mut dialler_engine, batch).await;
+            }
+            assert_eq!(dialler_engine.get_current_state(), S::GotInitAck);
+            if writes_inline {
+                tx.set_inline_write(socket.clone());
+            }
+
+            // The OpenAck is queued and the writer does not run until the interval is over.
+            read(&acceptor, &mut acceptor_engine, sent(1)).await;
+            assert_eq!(acceptor_engine.get_current_state(), S::Established);
+            let idle_check = acceptor.clock.now_monotonic_ms() + 4_000;
+            assert_eq!(
+                check_keepalive_deadline(&acceptor, idle_check),
+                KeepAliveCheckOutcome::Emitted
+            );
+
+            let mut wire = std::mem::take(&mut *socket.0.lock().expect("socket"));
+            assert_eq!(!wire.is_empty(), writes_inline, "who wrote the KeepAlive");
+            wire.extend(written(&mut writer));
+            let read_by_dialler = batches(&wire);
+            assert_eq!(
+                read_by_dialler.last().map(Vec::as_slice),
+                Some([0x04].as_slice()),
+                "CONTROL: the KeepAlive reached the wire"
+            );
+            for batch in read_by_dialler {
+                read(&dialler, &mut dialler_engine, batch).await;
+                assert_eq!(
+                    dialler_engine.get_current_state(),
+                    S::Established,
+                    "written inline: {writes_inline}"
+                );
+            }
+        }
+    }
+
     /// The keepalive worker is the machine's duty for `Established` alone:
     /// its exit stops it, so a session in `Closing` sends no KeepAlive after
     /// its Close frame however long the line stays idle, and neither drive
