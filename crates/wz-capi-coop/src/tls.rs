@@ -6,8 +6,8 @@
 //! config resolved ([`CapiTlsConfig`]) and handed to a stack as its `tls/` dial, over the stream
 //! the runtime holds for every channel (`wz_runtime_coop::tls_stream`).
 //!
-//! What a library adds is a [`HostChannel`]: how it starts, how it makes an identity and a set of
-//! roots once for each distinct PEM and lends them for the program, the policy a chain-verified
+//! What a library adds is a [`HostChannel`]: how it starts, how it makes an identity once for the
+//! sessions open with it (`shared`) and a set of roots once for the program, the policy a chain-verified
 //! dial or listener opens its sessions under, and how the time of each handshake reaches the
 //! roots. Which endpoint is dialled or listened on with which material, and what a role the config
 //! gives no material for answers, is written once here.
@@ -25,6 +25,7 @@ use core::net::SocketAddr;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_platform::secret_bytes::SecretBytes;
 use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::WaitOn;
@@ -56,6 +57,7 @@ pub use wz_tls_mbedtls::sha256::sha256_two;
 mod rustls;
 #[cfg(feature = "tls-rustls")]
 pub use rustls::RustlsTls;
+mod shared;
 /// What a rustls channel's material error ([`HostTlsError::Material`]) says, for a caller that
 /// words it as its original does.
 #[cfg(feature = "tls-rustls")]
@@ -119,8 +121,9 @@ pub trait HostChannel: 'static {
     /// (which PEM and its reader's own error), so that a caller can say what its original says of
     /// it; `Infallible` for a library that does not.
     type Material: Debug + Display;
-    /// A certificate chain and its key, as the library holds them.
-    type Identity: Sync + 'static;
+    /// A count of a certificate chain and its key, as the library holds them: what a policy and
+    /// each of its sessions keep, and what ends with the last of them.
+    type Identity: 'static;
     /// The roots a peer's chain verifies against, as the library holds them.
     type Roots: Sync + 'static;
     /// The policy a chain-verified dial or listener opens its sessions under.
@@ -129,9 +132,9 @@ pub trait HostChannel: 'static {
     /// Start the library, once for the process; a later call answers the first's result.
     fn start() -> Result<(), Self::Error>;
 
-    /// The identity made from the PEM `chain` and `key`, made once for each distinct pair and
-    /// lent for the program.
-    fn identity(chain: &[u8], key: &[u8]) -> Result<&'static Self::Identity, ChannelError<Self>>;
+    /// The identity made from the PEM `chain` and `key`: the one a session open with that pair
+    /// holds, or else one made now, which is wiped with the last session that holds it.
+    fn identity(chain: &[u8], key: &SecretBytes) -> Result<Self::Identity, ChannelError<Self>>;
 
     /// The roots made from the PEM bundle `roots`, made once for each distinct bundle and lent
     /// for the program.
@@ -155,17 +158,17 @@ pub trait HostChannel: 'static {
     /// library that cannot verify as asked (rustls with no time to hold the dates to) refuses the
     /// policy.
     fn chain(
-        identity: Option<&'static Self::Identity>,
+        identity: Option<Self::Identity>,
         roots: Option<&'static Self::Roots>,
         mutual: bool,
         verify_name: bool,
     ) -> Result<Self::Policy, ChannelError<Self>>;
 
     /// The policy whose two ends prove the pre-shared key `key`, named by `identity`, in place of
-    /// certificates (RFC 4279), its key made once for each distinct pair and lent for the program.
+    /// certificates (RFC 4279), its key shared and wiped as [`Self::identity`]'s is.
     /// A library with no such key exchange refuses it, as the default does: rustls has none.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(key: &[u8], identity: &[u8]) -> Result<Self::Policy, ChannelError<Self>> {
+    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<Self::Policy, ChannelError<Self>> {
         let _ = (key, identity);
         Err(HostTlsError::Config(
             "this secure channel has no pre-shared key exchange",

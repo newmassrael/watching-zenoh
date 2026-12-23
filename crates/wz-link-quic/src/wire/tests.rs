@@ -19,7 +19,7 @@ use wz_runtime_coop::session_drive::NoWaits;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::Received;
 use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
-use wz_tls_rustls::{Clock, Identity, Roots, RustlsTrust, WALL_CLOCK};
+use wz_tls_rustls::{Clock, Identity, Roots, RustlsTrust, SharedIdentity, WALL_CLOCK};
 
 use super::*;
 use crate::{QuicHost, QuicTls, MIXED_RELIABILITY_MTU};
@@ -73,7 +73,7 @@ impl DatagramSocket for Udp {
 /// An authority, and the identity of a server it issued for `localhost` and 127.0.0.1.
 struct Pki {
     roots: &'static Roots,
-    server: &'static Identity,
+    server: SharedIdentity,
 }
 
 fn leak<T>(value: T) -> &'static T {
@@ -96,7 +96,7 @@ impl Pki {
         let cert = params.signed_by(&key, &ca, &ca_key).expect("a server");
         Self {
             roots: leak(Roots::of(Some(ca.pem().as_bytes())).expect("the roots")),
-            server: leak(
+            server: Arc::new(
                 Identity::from_pem(cert.pem().as_bytes(), key.serialize_pem().as_bytes())
                     .expect("the server's identity"),
             ),
@@ -105,16 +105,16 @@ impl Pki {
 
     /// A host that dials with these roots and listens with this identity.
     fn host(&self) -> QuicHost<Udp> {
-        host(Some(self.server), Some(self.roots))
+        host(Some(self.server.clone()), Some(self.roots))
     }
 }
 
-fn host(identity: Option<&'static Identity>, roots: Option<&'static Roots>) -> QuicHost<Udp> {
+fn host(identity: Option<SharedIdentity>, roots: Option<&'static Roots>) -> QuicHost<Udp> {
     QuicHost::new((), tls(identity, roots))
 }
 
 /// The TLS of a host that listens with `identity` and dials with `roots`.
-fn tls(identity: Option<&'static Identity>, roots: Option<&'static Roots>) -> QuicTls {
+fn tls(identity: Option<SharedIdentity>, roots: Option<&'static Roots>) -> QuicTls {
     QuicTls::chain(RustlsTrust {
         identity,
         roots,
@@ -204,7 +204,10 @@ impl DatagramSocket for Lossy {
 
 /// A host of [`Lossy`] sockets counted on `tally`, which listens and dials as `pki`'s hosts do.
 fn lossy_host(pki: &Pki, tally: &Arc<Tally>) -> QuicHost<Lossy> {
-    QuicHost::new(Arc::clone(tally), tls(Some(pki.server), Some(pki.roots)))
+    QuicHost::new(
+        Arc::clone(tally),
+        tls(Some(pki.server.clone()), Some(pki.roots)),
+    )
 }
 
 const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -587,7 +590,7 @@ fn a_datagram_the_peer_never_takes_ends_the_connection_behind_what_it_sent() {
         multistream: QuicStreamChoice::Auto,
         mixed_rel: QuicStreamChoice::Enabled,
     });
-    let listener = tls(Some(pki.server), Some(pki.roots));
+    let listener = tls(Some(pki.server.clone()), Some(pki.roots));
     let mut config = ServerConfig::clone(
         &crate::server_config(listener.server().expect("a server"), carriage).expect("a config"),
     );
@@ -982,7 +985,7 @@ fn a_connection_of_a_host_told_to_close_at_expiry_answers_what_is_left_of_its_pe
     let wall = Clock(|| Some((ENDS_4096 - 2, 250_000_000)));
     let told: QuicHost<Udp> = QuicHost::new(
         (),
-        tls(Some(pki.server), Some(pki.roots)).closing_at_expiry(Some(wall)),
+        tls(Some(pki.server.clone()), Some(pki.roots)).closing_at_expiry(Some(wall)),
     );
     for carriage in [
         QuicCarriage::from(QuicStreams::DEFAULT),
@@ -1033,7 +1036,7 @@ fn a_server_the_dials_roots_do_not_reach_is_refused() {
 fn a_host_opens_only_the_ends_its_trust_makes() {
     let pki = Pki::new();
     let dial_only = host(None, Some(pki.roots));
-    let listen_only = host(Some(pki.server), None);
+    let listen_only = host(Some(pki.server.clone()), None);
     assert!(matches!(
         dial_only.listen(LOOPBACK, QuicStreams::DEFAULT.into()),
         Err(LinkOpenError::Unsupported)

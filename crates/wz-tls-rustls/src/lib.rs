@@ -38,7 +38,9 @@ pub use expiry::chain_expiry;
 pub use rustls::pki_types::pem::Error as PemError;
 #[cfg(any(unix, windows))]
 pub use trust::WALL_CLOCK;
-pub use trust::{Clock, Identity, MaterialCause, MaterialError, MaterialPart, Roots, RustlsTrust};
+pub use trust::{
+    Clock, Identity, MaterialCause, MaterialError, MaterialPart, Roots, RustlsTrust, SharedIdentity,
+};
 
 #[cfg(feature = "channel")]
 use wz_runtime_coop::tls_stream::ChannelError;

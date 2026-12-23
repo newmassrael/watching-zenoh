@@ -7,6 +7,7 @@
 use std::boxed::Box;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::vec::Vec;
 
 use core::net::{IpAddr, Ipv4Addr};
@@ -20,7 +21,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 use super::{Authority, End};
 use crate::{
     chain_expiry, Clock, Identity, MaterialCause, MaterialError, MaterialPart, QuicTls, Roots,
-    RustlsChannel, RustlsError, RustlsPolicy, RustlsTrust, WALL_CLOCK,
+    RustlsChannel, RustlsError, RustlsPolicy, RustlsTrust, SharedIdentity, WALL_CLOCK,
 };
 
 impl Authority {
@@ -31,8 +32,8 @@ impl Authority {
 }
 
 impl End {
-    fn identity(&self) -> &'static Identity {
-        leak(
+    fn identity(&self) -> SharedIdentity {
+        Arc::new(
             Identity::from_pem(
                 self.cert.pem().as_bytes(),
                 self.key.serialize_pem().as_bytes(),
@@ -59,7 +60,7 @@ fn dialer(roots: &'static Roots, verify_name: bool) -> RustlsPolicy {
 }
 
 /// A one-way listener's policy, presenting `identity`.
-fn listener(identity: &'static Identity) -> RustlsPolicy {
+fn listener(identity: SharedIdentity) -> RustlsPolicy {
     RustlsPolicy::chain(RustlsTrust {
         identity: Some(identity),
         roots: None,
@@ -270,7 +271,7 @@ fn a_dial_by_address_is_checked_against_the_certificates_address() {
     let dial = |verify_name: bool, at: [u8; 4]| {
         let name = DialName::Address(IpAddr::V4(Ipv4Addr::from(at)));
         let client = open(&dialer(roots, verify_name), Role::Client, Some(name));
-        let server = open(&listener(identity), Role::Server, None);
+        let server = open(&listener(identity.clone()), Role::Server, None);
         meet(&client, &server).0
     };
     assert_eq!(dial(true, [127, 0, 0, 1]), Some(Ok(())));
@@ -335,7 +336,8 @@ fn the_dates_are_read_against_the_policys_clock() {
             clock,
         };
         let dial = RustlsPolicy::chain(trust(None, Some(roots))).expect("the dial's policy");
-        let listen = RustlsPolicy::chain(trust(Some(identity), None)).expect("the listen's");
+        let listen =
+            RustlsPolicy::chain(trust(Some(identity.clone()), None)).expect("the listen's");
         let client = open(&dial, Role::Client, Some(LOCALHOST));
         let server = open(&listen, Role::Server, None);
         meet(&client, &server).0
@@ -571,6 +573,28 @@ fn mutual_tls_names_each_end_and_refuses_a_client_of_another_authority() {
             Err(Refused::Channel(RustlsError::NoTrust))
         ));
     }
+}
+
+/// An identity is held by the policy that presents it and by each session of that policy, and ends
+/// with the last of them: a session under way holds it once the policy and the maker's own count
+/// are gone, and nothing holds it after that session. CONTROL: it is there while the maker holds
+/// it. Turned red by a config that takes a copy of the identity in place of its count
+/// (`Presented`), or one that keeps it past its sessions.
+#[test]
+fn an_identity_ends_with_the_last_session_that_presents_it() {
+    let ca = Authority::new();
+    let identity = ca.server().identity();
+    let held = Arc::downgrade(&identity);
+    let policy = listener(identity.clone());
+    drop(identity);
+    assert!(held.upgrade().is_some(), "held by the policy");
+    let client = open(&dialer(ca.roots(), true), Role::Client, Some(LOCALHOST));
+    let server = open(&policy, Role::Server, None);
+    drop(policy);
+    assert!(held.upgrade().is_some(), "held by the session under way");
+    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    drop(server);
+    assert!(held.upgrade().is_none(), "gone with the last session");
 }
 
 /// A policy opens only the ends its material makes: a dial needs roots, a listen an identity, and

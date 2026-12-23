@@ -29,6 +29,10 @@ fn a_plain_buffer_leaves_its_bytes() {
         bytes.fill(0);
     });
     assert_eq!(grown, 1);
+    let kept = left_by(&[SECRET], || {
+        SECRET.to_vec().leak();
+    });
+    assert_eq!(kept, 1, "never given back");
 }
 
 /// The bytes are wiped by their last holder, wherever it is a field of. Turned red by a

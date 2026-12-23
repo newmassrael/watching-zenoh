@@ -878,7 +878,7 @@ mod tests {
             let on = session_tls(&config(&keys)).unwrap().session;
             assert!(on.require_client_auth, "{yes}");
             assert_eq!(
-                on.client_auth_pair(),
+                on.client_auth_pair().map(|(cert, key)| (cert, &key[..])),
                 Some((b"OWN".as_slice(), b"OWN".as_slice()))
             );
         }

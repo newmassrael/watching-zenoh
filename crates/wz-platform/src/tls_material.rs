@@ -276,7 +276,7 @@ impl CapiTlsConfig {
     /// Separate from the fields because "mTLS enabled" and "the material for it
     /// arrived" are two conditions, and a half-configured pair must not silently
     /// degrade to one-way TLS.
-    pub fn client_auth_pair(&self) -> Option<(&[u8], &[u8])> {
+    pub fn client_auth_pair(&self) -> Option<(&[u8], &SecretBytes)> {
         match (&self.connect_cert_pem, &self.connect_key_pem) {
             (Some(cert), Some(key)) => Some((cert, key)),
             _ => None,
@@ -330,7 +330,7 @@ mod tests {
             ..CapiTlsConfig::default()
         };
         assert_eq!(
-            both.client_auth_pair(),
+            both.client_auth_pair().map(|(cert, key)| (cert, &key[..])),
             Some((b"cert".as_slice(), b"key".as_slice()))
         );
 
