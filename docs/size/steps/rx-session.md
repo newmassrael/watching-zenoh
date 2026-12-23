@@ -1,6 +1,7 @@
 # The receiving session: the wake-up and the declaration tables
 
-Status: map, 2026-12-23. One step is made, on a branch: one-read 4a (2.2).
+Status: map, 2026-12-23. Two steps are made, on a branch: one-read 4a (2.2)
+and rxs-W3 (2.4).
 
 The cell is what a session pays to take in what its peer sent: a Push, and a declaration or an
 undeclaration of the peer's. It is split on two axes. The first is what every wake-up costs before
@@ -163,6 +164,81 @@ The simulator's figures have no socket wait. Over sockets, `docs/size/steps/rx-p
 again, so the turn reads the next frames before it waits, and one `poll` a pass goes. It is judged
 on the waits and the kernel cycles a message, not on this cell's instructions, and it is a step of
 this axis.
+
+### 2.4 The fixed share, covered body by body
+
+**A step, not a message.** A put of receive/8 is two steps of the receiving session, one that
+finds the batch and one that finds nothing, so each body of 2.2 runs twice in it: `seat_wait` is
+363 a step, `zext_session_step` 100. The fixed cost of section 1, 5,080 against the reference's
+3,120, is over both. zenoh-pico's is not solved, as it has no figure over a batch. Of the 1,960
+between them 1,521 is the measured difference of receive/8, and 435 is the message cost wz does
+not pay (111 against 546), as good as the two harnesses joined.
+
+**The cells these steps have to win.** Measured; the last column is what is to go.
+
+| cell | wz | reference | to go |
+|---|---:|---:|---:|
+| undecl/pub, once the declaration lane's first step is in | 5,588 | 3,541 | 2,047 |
+| warm open, second session | 34,712 | 32,533 | 2,179 |
+| recover, second session | 3,486,436 | 898,916 | nearly all of it wake-ups |
+| receive/8, instructions | 5,186 | 3,669 | 1,517 |
+| receive/8, L1 misses | 242.3 | 227.7 | 14.6 |
+
+The first estimates of one-read 4 and 5 and the link's steps take 1,912 of undecl/pub, which is 135
+short. An estimate is not a margin, so each step is given a target that leaves a fifth over what is
+to go. A put of receive/8, estimated and aimed at, not measured:
+
+| body | now | step | first estimate | target |
+|---|---:|---|---:|---:|
+| `seat_wait`, `row_turn`, `rows_due_us`, `pump`, `step_reported`, `zext_session_step` | 1,962 | one-read 5 | 700 | 450 |
+| `walk_read` | 119 | one-read 5 | 60 | 30 |
+| `OnUnit` take_input | 195 | one-read 4 | 60 | 0 |
+| the link read's layer | 1,247 | rxs-L1 | 700 | 500 |
+| `wait_ready`, `to_front` | 300 | rxs-L2 | 180 | 150 |
+| taken, of 3,823 | | | 2,123 | 2,693 |
+
+At the targets undecl/pub is about 3,100, if a declaration's wake-up falls by as much more as a
+put's. A step that comes out over its target says what of the rest it leaves to which row. In the
+warm open the six bodies and `wait_ready` are 9,637, so a cut of 23 % closes it; the target is 77 %.
+
+**A step that finds nothing.** The reference's usual one is 873 in the open's settle and 364 in the
+recover. wz's is 1,460 where the pass turns the rows, 1,168 where it ends at the wait, and 3,170
+while a lost link waits to be dialled again. The recover runs 1,008 steps of 1 ms where the
+reference executes 440, and stays over the reference unless a step is under about 560, or, at 440
+steps, under about 1,290.
+
+- **Before the time to dial again.** The end of a lost link stood until the next link was placed,
+  and each pass that found it standing looked at the face's life. A row with no link was also owed
+  a turn in which nothing could be done. In 50 steps before that time the engine made 50 passes over
+  the rows, 50 looks, 50 turns of the session and 150 holds of its lock; with rxs-W3 it makes none
+  (`a_step_before_the_time_to_dial_again_turns_no_row_and_holds_nothing`). A row's next look is its
+  life's time, which its due holds alone.
+- **Links up.** A program that moves the clock rings the session's wake at each move. The step's
+  look found that wake ready and had the rows turned for it. With rxs-W3 a look of no time that
+  finds the wake alone ends there: the dues were read by the moved clock as the look was gathered.
+  This is read in the code, and that it is the whole of the 1,460 is not measured yet.
+
+| what | step | from | to | how it is known |
+|---|---|---:|---:|---|
+| a look or a turn with nothing due | rxs-W3 | 3,170 and 1,460 | 1,168 | the two kinds, measured; the result is not |
+| four passes over the wait's entries | rxs-L2 | 1,168 | ~1,050 | estimated |
+| the seat, the pump, the door and the report in one loop | one-read 5 | ~1,050 | 500 | target |
+
+**Tried and left out.** A dial's answer waited on by name cost +1 a settle step and +12 a dialling
+one; the due handed from the wait to the report cost +30 and +25 and saved 48 in the steps that end
+at the wait. Neither deletes an old body. The bookkeeping's own due rested on the settle's steps
+serving the session, and those take no lock.
+
+**Step rxs-L2.** A wait of the program's transport passes over its entries four times where one
+pass answers: `AppWaits::bound` asks whether any is another stack's, `Found::pending` whether
+any waits for room, `to_front` which are ready, and `AppWaits::wait_ready` again which are
+another stack's. The seat puts the entries, so it can say both facts as it puts them. An entry of
+another stack's is still answered ready, and still bounds the wait at a look.
+
+**Order.** rxs-W3, then one-read 4 and one-read 5, which needs 4. rxs-L1 and rxs-L2 are in the
+transport lane's files and wait for none. Over sockets there is no ring and no `AppWaits`, so
+those two take nothing there. The same bodies turn a declaration: decl/pub's `seat_wait` and
+`row_turn` cost what receive/8's do.
 
 ## 3. Axis 1: the read of the link
 
@@ -346,6 +422,8 @@ where it is made, and a received key is made by the peer.
 | one-read 4 | turn | `one-read` | yes | receive/8 dispatch |
 | one-read 5 | turn | `one-read` | yes | dispatch in every case; the bodies of `one-read.md` section 5 gone |
 | rxs-L1 | link | `rxs-L1` | yes | link read, receive/8 and decl/sub |
+| rxs-W3 | turn | `rxs-W3` | yes | a step that finds nothing, 1,460 and 3,170 to 1,168 |
+| rxs-L2 | link | `rxs-L2` | yes | the wait of the program's transport |
 | rxs-T1 | tables | `rxs-T1`, after `LG-2` | yes | tables, decl/sub, decl/qbl, undecl/sub |
 | rxs-T3 | tables | `rxs-T3` | yes | `relate`, decl/sub, decl/qbl, undecl/sub |
 | rxs-T2 | tables | none until read | | `from_utf8` a declaration |

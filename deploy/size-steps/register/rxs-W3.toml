@@ -1,0 +1,14 @@
+title = "a step before its session's next time ends at its wait, with no row turned and no look"
+design = "docs/size/steps/rx-session.md"
+section = "2.4"
+status = "branch"
+branch = "rxs-4a-1223"
+change = "I1d92e30dbe1d53832740a4d10d40d54f825cb21a"
+families = ["read-turn", "open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions, both from and to measured (note 2.4): a settle step 1,460 to 1,168, a step
+# before the time to dial again 3,170 to 1,168. The change before this one in the branch makes the
+# second, this one the first.
+estimate = [-100, 100]
+deletes = ["the look and the session's turn at each step while a lost link waits to be dialled again", "the turn of a row that holds no link and has nothing due", "the turn of every row for the session's wake alone, in a look of no time"]
