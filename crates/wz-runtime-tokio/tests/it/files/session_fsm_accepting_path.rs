@@ -1254,7 +1254,7 @@ async fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
 /// (`io/zenoh-transport/src/unicast/manager.rs` @ `Attempt to establish transport to itself`).
 /// The CONTROL is the same encoder's InitSyn of another zid, answered. Turned red by an Init
 /// admitted without its zid read against the session's.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
     use wz_runtime_tokio::session_glue::DriverLoopOutcome as Outcome;
 

@@ -2339,7 +2339,7 @@ async fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
 // ── R2389 F (the CONTROL): once a session really exists, the single-link
 //               close keeps the SESSION scope R311y839 deliberately left in
 //               place. Without this the fix would read as "always clear".
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn r2389_an_established_session_closes_in_the_scope_its_build_states() {
     use wz_session_core::close_reason::CLOSES_NAME_THE_LINK;
     for (failure, params) in fixture_params_of_each_establishment_failure() {
