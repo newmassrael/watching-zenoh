@@ -37,9 +37,9 @@ owner = "link-pick-1221"
 #      the kept plan holds what its set of faces is, its first place and word; one body, one walk.
 #   D -30, -26 stores: the message's form held by the kept plan as one word, made by the head a take
 #      uses, so push builds no FrameEmit for it; an outcome but a sent put goes to one cold body.
-#   P-1 -35, -8 stores (estimated): the static buffer's door compiled to its own case of the one
-#      constructor body (change Ic4270ab2ac38e12b5305fa628ce5701fd0c01199). take_moved_bytes, 30 Ir,
-#      not touched.
+#   P-1 -35, -8 stores (estimated): the static buffer's door writes its payload's words itself, one
+#      short body for a payload no deleter owns (change Ie60d690cdad5c482c274c73699676cb1c98f8ea4,
+#      another lane's). take_moved_bytes, 30 Ir, not touched.
 #   N -12, -20 stores, and R -24, -10 stores (both estimated): a head laid in one slice of the layout,
 #      and write_family's frame for a bare put. Another lane's (head.write, write_family).
 #   The sum leaves 188 to 195 stores of 201 at 8 B; without M, N and R about 245, which loses. The
