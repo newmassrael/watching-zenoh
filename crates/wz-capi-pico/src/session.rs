@@ -84,6 +84,7 @@ use wz_capi_port::ReadTaskStartRefused;
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::group_locator::{udp_link, OpenSide, PairRule, UdpLink};
 use wz_session_core::limits::SessionLimits;
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::policy::{
     AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
     TxExpiryKeepsSession,
@@ -5524,10 +5525,10 @@ impl<'t> OpenBeside<'t> {
 }
 
 /// What the stage that makes the engine's input reads of the open ([`state_input`]).
-struct InputAsk<'t> {
+struct InputAsk<'t, 'cfg> {
     cfg: &'t ConfigState,
     purpose: crate::open_purpose::OpenPurpose,
-    reading: &'t OpenReading<'t>,
+    reading: &'t OpenReading<'cfg>,
     policy: &'t SessionPolicy,
     limits: &'t SessionLimits,
     /// Whether the application drives the session.
@@ -5540,8 +5541,8 @@ struct InputAsk<'t> {
 /// inlined: its frame has returned before the engine is assembled under the open's, which keeps
 /// the input and what it names alone.
 #[inline(never)]
-fn state_input<'p, 'a, 't: 'a>(
-    ask: InputAsk<'t>,
+fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
+    ask: InputAsk<'t, 'cfg>,
     #[cfg(feature = "link-settings")] link_settings: wz_session_core::link_settings::LinkStatements,
     beside: &'a mut OpenBeside<'t>,
     #[cfg(feature = "session-groups")] listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
