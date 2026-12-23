@@ -1,0 +1,16 @@
+title = "one body of what every get door shares, out of line"
+design = "docs/size/steps/get.md"
+section = "10.2.3"
+status = "branch"
+branch = "gets4-1222"
+change = "I3922575933066ad2a9bbd7543dbe1ade9a72ab50"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["GET-S4"]
+# Step S4b of GET: S1's three doors each held an inlined copy of the parts every kind shares
+# (get.md 10.2.3); those parts are one body each again, so each door keeps only its own reading.
+# Target: the three doors together at most order_get's bytes in each image (api 2,686).
+deletes = [
+  "the inlined copies of issue, Moved::take, Moved::adopt, Moved::lend and write_query in get_on_session, get_on_querier and snapshot_on_session",
+]

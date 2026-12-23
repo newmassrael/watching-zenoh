@@ -857,6 +857,10 @@ the refusal of a door (`door_refused`) and the call into the engine (`issue`). T
 only the reading of its own kind. The target is the three doors together at most `order_get`'s
 bytes in each image (api 2,686). This is judged with the finished replacement, beside the op side.
 
+Step S4b does this. `issue`, `Moved::take`, `Moved::adopt`, `Moved::lend` and `write_query` are
+each one body out of line, called by every door that needs them. The op read names them in the
+get's entry stage.
+
 ### 10.3 The executor: a wake runs the row its wait found
 
 zenoh-pico, line by line (its runtime's executor and its background executor):
