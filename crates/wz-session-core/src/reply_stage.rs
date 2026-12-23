@@ -286,6 +286,9 @@ impl<'a> ReplyParts<'a> {
 
     /// Whether the reply carries a timestamp whose id names no clock
     /// ([`crate::sample::names_a_clock`]), which no writer of a reply writes.
+    // Out of line: the engine's reply inlined the walk of the id's bytes. The writer of the reply
+    // walks them in place, where a call costs more than the walk.
+    #[inline(never)]
     pub fn stamped_by_no_clock(&self) -> bool {
         match &self.kind {
             PartsKind::Reply {

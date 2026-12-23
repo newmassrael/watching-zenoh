@@ -86,8 +86,6 @@ use wz_codecs::lent::{ExtEntry, ExtEntryVariant};
 /// `_Z_DEBUG("Attempted to encode invalid ID 0");`), and a zenoh peer cannot read one
 /// (`commons/zenoh-codec/src/core/timestamp.rs` @
 /// `let id = uhlc::ID::try_from(&id[..size]).map_err(|_| DidntRead)?;`).
-// Out of line: each place that refuses a reply so stamped inlined the walk of its id's bytes.
-#[inline(never)]
 pub fn names_a_clock(zid: &[u8]) -> bool {
     zid.iter().any(|byte| *byte != 0)
 }
