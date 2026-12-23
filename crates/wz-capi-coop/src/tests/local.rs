@@ -776,6 +776,42 @@ fn put_own(engine: &IpEngine, key: &str, payload: &[u8]) -> Result<usize, Fanout
     engine.publish_on_wire_all(key, &WireKey::literal(), payload, &opts)
 }
 
+/// A session the world was handed, let go of as its thread unwinds from a panic its subscriber's
+/// callback raised, is left and not closed, so the test ends with what the callback said: the call
+/// the panic left begun is one the close of the session waits for. The CONTROL is the put's
+/// unwind. Turned red by a drop that lets the engine's hold close the session (`HandedSession`'s
+/// drop), where the test waits for good.
+#[test]
+fn a_handed_session_let_go_as_its_callback_unwinds_ends_the_test_with_what_it_said() {
+    let unwound = std::panic::catch_unwind(|| {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::Held);
+            let session = sim.hand(sim.open_delivering());
+            session
+                .declare_entity_on_wire(
+                    "demo/unwinds",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {
+                            panic!("the subscriber's own panic")
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let _ = put_own(&session, "demo/unwinds", b"x");
+        });
+    });
+    let said = unwound.expect_err("CONTROL: the callback's panic unwinds the put");
+    let said = said.downcast_ref::<String>().map(String::as_str);
+    assert!(
+        said.is_some_and(|said| said.ends_with("the subscriber's own panic")),
+        "the test ends with what the callback said: {said:?}"
+    );
+}
+
 /// Counts its own drop: what the callback of a subscriber holds, to tell when it was let go of.
 struct Dropped(Arc<AtomicUsize>);
 
