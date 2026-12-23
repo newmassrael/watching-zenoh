@@ -712,38 +712,27 @@ fi
 # (scripts/lib/pico_windows_package.py --check); both were asked by Layer C0
 # alone, after the landing, and on 2026-12-15 three such types reached main.
 # They are asked here of the tree of the index (scripts/lib/tree_run.py: the
-# tree written out, each gate's own copy run over it), when the commit moves a
-# package's header or what judges one. A checkout whose zenoh-pico is not at the
-# staged gitlink is told so and the package's check passed to Layer C0.
+# tree written out once, each gate's own copy run over it and judged by its own
+# exit code), when the commit moves a package's header or what judges one. A
+# checkout whose zenoh-pico is not at the staged gitlink is told so and the
+# package's check passed to Layer C0.
 staged_shipped=$(_staged_matching '^(crates/[^/]+/include/|deploy/capi-reference|scripts/lib/(capi_manual|capi_abi_baseline_gate|capi_headers|shipped_names|pico_windows_package|abi_register|tree_run|git_tree)\.py$)') || exit 1
 if [[ -n "$staged_shipped" ]]; then
     if ! shipped_tree="$(git write-tree)"; then
         echo "pre-commit: git could not write the tree of the index." >&2
         exit 1
     fi
-    shipped_failed=0
-    _shipped_judged() {
-        local rc=0
-        python3 -I -B scripts/lib/tree_run.py "$shipped_tree" "$@" || rc=$?
-        if (( rc == 3 )); then
-            echo "  not judged here: Layer C0 judges it after the landing" >&2
-        elif (( rc )); then
-            shipped_failed=1
-        fi
-    }
     # zenoh-pico's headers define the codes the extension headers' comments name
     # beside their own, so the reference is judged with them; off the staged
     # gitlink it is judged without them, those names then Layer C0's alone.
-    manual_rc=0
-    python3 -I -B scripts/lib/tree_run.py "$shipped_tree" --with vendor/zenoh-pico \
-        -- scripts/lib/capi_manual.py --check || manual_rc=$?
-    if (( manual_rc == 3 )); then
-        _shipped_judged -- scripts/lib/capi_manual.py --check
-    elif (( manual_rc )); then
-        shipped_failed=1
-    fi
-    _shipped_judged --with vendor/zenoh-pico -- scripts/lib/pico_windows_package.py --check
-    if (( shipped_failed )); then
+    shipped_rc=0
+    python3 -I -B scripts/lib/tree_run.py "$shipped_tree" \
+        --with-if-held vendor/zenoh-pico -- scripts/lib/capi_manual.py --check \
+        --then --with vendor/zenoh-pico -- scripts/lib/pico_windows_package.py --check \
+        || shipped_rc=$?
+    if (( shipped_rc == 3 )); then
+        echo "  what was not run here Layer C0 judges after the landing" >&2
+    elif (( shipped_rc )); then
         echo "  Write what each finding above asks of the package's header, and stage it." >&2
         exit 1
     fi

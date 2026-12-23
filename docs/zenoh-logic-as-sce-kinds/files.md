@@ -301,6 +301,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
 | `crates/wz-capi-coop/src/held_memory.rs` | S7 | |
+| `crates/wz-capi-coop/src/held_sockets.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_group.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_serial.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_unixpipe.rs` | S7 | |
@@ -342,6 +343,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/host_dtls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_guard.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/mutual_room.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/peer_dials.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/promised_put_heap.rs` | excluded: test | Test-only file by its name. |
@@ -382,6 +384,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/close_tells.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_drain.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_ports.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/close_mark.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/column.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/dial_set.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/direct_runtime.rs` | excluded: test | Test-only file by its name. |
@@ -468,6 +471,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/peer_open_memory.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/plain_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/program_clock.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/program_order.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/push_runs.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/publish_fallback.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/put_targets.rs` | excluded: test | Test-only file by its name. |
@@ -620,6 +624,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/link_sets.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_settings.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_slots.rs` | S7 | |
+| `crates/wz-capi-pico/src/link_stability_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/link_stability_tests/thread_stacks.rs` | excluded: test | A module of a test-only file, compiled in its tests alone. |
 | `crates/wz-capi-pico/src/link_table.rs` | S7 | |
 | `crates/wz-capi-pico/src/liveliness.rs` | S7 | |
 | `crates/wz-capi-pico/src/locality.rs` | S7 | |

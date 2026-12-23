@@ -77,7 +77,7 @@ use crate::limits::{
 };
 use crate::policy::{KeyWireForm, Original, SessionPolicy, POLICIES, POLICY_COUNT, PROFILES};
 use crate::policy_binding::{
-    Binding, LimitKind, PolicyEntry, PolicyValue, Scope, SelectError, ValueNames, ValueSet,
+    Binding, LimitKind, PolicyEntry, PolicyValue, Scope, ValueNames, ValueSet,
 };
 #[cfg(wz_profile_limits)]
 use crate::profile_table::BUILD_PROFILE_LIMITS;
@@ -516,6 +516,9 @@ pub enum StatedLimits<'s, 'a> {
     Read(&'s [LimitStatement<'a>]),
     /// Statements of a session's limits by the build's table.
     Set(&'s LimitSet),
+    /// Statements by the places of the build's tables, each limit once, in the order the layer
+    /// states them: a profile the build declares, placed when the build is compiled.
+    Placed(&'s [(LimitAt, LimitValue)]),
 }
 
 impl Default for StatedLimits<'_, '_> {
@@ -642,20 +645,28 @@ impl Profile {
             .enumerate()
             .find(|(_, (id, _))| *id == self.id);
         match found.and_then(|(at, (_, limits))| Some((u8::try_from(at).ok()?, *limits))) {
-            Some((at, limits)) => (LimitOrigin::Profile(at), StatedLimits::Read(limits)),
-            None => (LimitOrigin::BuildDefault, StatedLimits::Read(&[])),
+            Some((at, limits)) => (LimitOrigin::Profile(at), StatedLimits::Placed(limits)),
+            None => (LimitOrigin::BuildDefault, StatedLimits::Placed(&[])),
         }
+    }
+
+    /// The limits the profile states, by the places of the build's tables: none but for a profile
+    /// the build declares with limits.
+    fn placed_limits(&self) -> &'static [(LimitAt, LimitValue)] {
+        #[cfg(wz_profile_limits)]
+        if let StatedLimits::Placed(limits) = self.limit_layer().1 {
+            return limits;
+        }
+        &[]
     }
 
     /// The limits the profile states, by their ids; none but for a profile the build declares
     /// with limits. Every build answers it, so a reader of a profile's row needs no cfg of the
     /// session core's own.
-    pub fn limits(&self) -> &'static [LimitStatement<'static>] {
-        #[cfg(wz_profile_limits)]
-        if let StatedLimits::Read(limits) = self.limit_layer().1 {
-            return limits;
-        }
-        &[]
+    pub fn limits(&self) -> impl Iterator<Item = LimitStatement<'static>> {
+        self.placed_limits()
+            .iter()
+            .filter_map(|&(at, value)| Some(LimitStatement::new(at.found()?.id(), value)))
     }
 }
 
@@ -666,7 +677,7 @@ fn profile_limits(
 ) -> (LimitOrigin, StatedLimits<'static, 'static>) {
     match profile {
         Some(profile) => profile.limit_layer(),
-        None => (LimitOrigin::BuildDefault, StatedLimits::Read(&[])),
+        None => (LimitOrigin::BuildDefault, StatedLimits::Placed(&[])),
     }
 }
 
@@ -1504,19 +1515,57 @@ fn select_each<'a>(
             }
         }
         Stated::Set(set) => {
-            for (index, (entry, held)) in table.iter().zip(set.values.iter()).enumerate() {
-                // A place of `0` states nothing; one past the policy's values none either.
-                let Some(value) = usize::from(*held)
-                    .checked_sub(1)
-                    .and_then(|place| entry.values().get(place))
-                else {
-                    continue;
-                };
-                outcome(select_at(index, entry, snapshot, value))?;
+            for (index, entry, place) in placed(table, set) {
+                outcome(
+                    select_policy_place(entry, snapshot, place)
+                        .map(|()| index)
+                        .map_err(|refused| refused.reason(None)),
+                )?;
             }
         }
     }
     ControlFlow::Continue(())
+}
+
+/// Each policy `set` states, with its place in `table` and the place of its value: a place of
+/// `0` states nothing, and one past the policy's values none either.
+fn placed<'t, 's>(
+    table: &'t [PolicyEntry; POLICY_COUNT],
+    set: &'s PolicySet,
+) -> impl Iterator<Item = (usize, &'t PolicyEntry, usize)> + use<'t, 's> {
+    table
+        .iter()
+        .zip(set.values.iter())
+        .enumerate()
+        .filter_map(|(index, (entry, held))| {
+            let place = usize::from(*held)
+                .checked_sub(1)
+                .filter(|place| *place < entry.value_count())?;
+            Some((index, entry, place))
+        })
+}
+
+/// The value at `place` of the policy `entry` selected in `snapshot`, which a refusal leaves as it
+/// was: the one selection of a policy, which reads none of the ids.
+fn select_policy_place<'t>(
+    entry: &'t PolicyEntry,
+    snapshot: &mut SessionPolicy,
+    place: usize,
+) -> Result<(), Refused<'t>> {
+    if entry.binding() == Binding::Build {
+        return Err(Refused::BuildBound {
+            entry,
+            value: place,
+        });
+    }
+    if entry.select_place(snapshot, place) {
+        Ok(())
+    } else {
+        Err(Refused::OutsideDomain {
+            entry,
+            value: place,
+        })
+    }
 }
 
 /// `statement`, which its layer states after `earlier`, found in `table` by its ids and selected
@@ -1556,19 +1605,16 @@ fn select_at<'a>(
     if entry.binding() == Binding::Build {
         return Err(Reason::BuildBound { policy: id, value });
     }
-    match entry.select(snapshot, value) {
-        Ok(()) => Ok(index),
-        Err(SelectError::NoSuchValue) => Err(Reason::UnknownValue {
+    let Some(place) = entry.values().position(value) else {
+        return Err(Reason::UnknownValue {
             policy: id,
             value,
             values: entry.values(),
-        }),
-        Err(SelectError::OutsideDomain(domain)) => Err(Reason::OutsideDomain {
-            policy: id,
-            value,
-            domain,
-        }),
-    }
+        });
+    };
+    select_policy_place(entry, snapshot, place)
+        .map(|()| index)
+        .map_err(|refused| refused.reason(Some(value)))
 }
 
 /// Where a limit's id is found: a field of one of the two snapshots, by its place in that
@@ -1619,14 +1665,166 @@ impl FoundLimit {
             Self::Capacity(id) | Self::Constant(id) => id,
         }
     }
+}
 
-    /// Whether the machines of the limit's scope read it from the snapshot. A capacity alone or a
-    /// constant of the build is in no snapshot, so it is read from the build.
-    fn is_read(self) -> bool {
+/// A limit of either snapshot by its place: in `SESSION_LIMITS`, else past its count in
+/// `RUNTIME_LIMITS`. A profile the build declares states its limits so, placed when the build is
+/// compiled ([`Self::of`]), and an open that applies the profile compares no limit's id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimitAt(u8);
+
+// Every limit of the two snapshots has a place a byte holds, `u8::MAX` left for none.
+const _: () = assert!(
+    match SESSION_LIMIT_COUNT.checked_add(RUNTIME_LIMIT_COUNT) {
+        Some(count) => count < u8::MAX as usize,
+        None => false,
+    },
+    "the limits of the two snapshots are past what a byte places"
+);
+
+impl LimitAt {
+    /// The place of no limit.
+    const NONE: Self = Self(u8::MAX);
+
+    /// The place of the limit whose id is `id`, in a constant; the place of none for an id of no
+    /// limit of either snapshot, which the build's check of a profile's row refuses first
+    /// (`crate::profile_table::check_limit`).
+    pub const fn of(id: &str) -> Self {
+        let mut at: usize = 0;
+        let mut session: &'static [LimitEntry<SessionLimits>] = &SESSION_LIMITS;
+        while let [entry, tail @ ..] = session {
+            if entry.is_named(id) {
+                return Self::byte(at);
+            }
+            at = at.saturating_add(1);
+            session = tail;
+        }
+        let mut runtime: &'static [LimitEntry<RuntimeLimits>] = &RUNTIME_LIMITS;
+        while let [entry, tail @ ..] = runtime {
+            if entry.is_named(id) {
+                return Self::byte(at);
+            }
+            at = at.saturating_add(1);
+            runtime = tail;
+        }
+        Self::NONE
+    }
+
+    /// The place `at`, which the assertion over the two counts holds in a byte.
+    const fn byte(at: usize) -> Self {
+        if at < u8::MAX as usize {
+            // Under `u8::MAX`, checked above.
+            Self(at as u8)
+        } else {
+            Self::NONE
+        }
+    }
+
+    /// The place of the limit at `index` of `SESSION_LIMITS`.
+    fn session(index: usize) -> Self {
+        Self::byte(index)
+    }
+
+    /// Where the limit is, as a statement of its id finds it; `None` for no limit.
+    fn found(self) -> Option<FoundLimit> {
+        let at = usize::from(self.0);
+        match SESSION_LIMITS.get(at) {
+            Some(entry) => Some(FoundLimit::Session(at, entry)),
+            None => {
+                let at = at.checked_sub(SESSION_LIMIT_COUNT)?;
+                RUNTIME_LIMITS
+                    .get(at)
+                    .map(|entry| FoundLimit::Runtime(at, entry))
+            }
+        }
+    }
+}
+
+/// What a resolution by places refuses, by the rows of the build's tables: what names it
+/// ([`Refused::reason`]) reads the ids, so a resolution whose refusal is dropped links none.
+#[derive(Clone, Copy, Debug)]
+enum Refused<'t> {
+    /// The policy `entry` is decided by the build alone; `value` is the place of the value.
+    BuildBound {
+        entry: &'t PolicyEntry,
+        value: usize,
+    },
+    /// The build's domain of the policy `entry` leaves the value at `value` out.
+    OutsideDomain {
+        entry: &'t PolicyEntry,
+        value: usize,
+    },
+    /// The limit at `limit`, for `why`.
+    Limit { limit: LimitAt, why: LimitRefused },
+}
+
+impl Refused<'_> {
+    /// The refusal named by the ids: its value by `value`, the id a statement spelt it with, else
+    /// by the policy's own.
+    fn reason<'a>(self, value: Option<&'a str>) -> Reason<'a> {
+        let text = |entry: &PolicyEntry, place: usize| {
+            value
+                .or_else(|| entry.values().get(place))
+                .unwrap_or_default()
+        };
         match self {
-            Self::Session(_, entry) => entry.read_from_snapshot(),
-            Self::Runtime(_, entry) => entry.read_from_snapshot(),
-            Self::Capacity(_) | Self::Constant(_) => false,
+            Self::BuildBound { entry, value } => Reason::BuildBound {
+                policy: entry.id(),
+                value: text(entry, value),
+            },
+            Self::OutsideDomain { entry, value } => Reason::OutsideDomain {
+                policy: entry.id(),
+                value: text(entry, value),
+                domain: entry.domain(),
+            },
+            Self::Limit { limit, why } => {
+                why.reason(limit.found().map_or_else(|| "", |found| found.id()))
+            }
+        }
+    }
+}
+
+/// Why a limit's value was refused, the limit not named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LimitRefused {
+    /// No machine of the limit's scope reads it from the snapshot.
+    NotRead,
+    /// A runtime's limit, to a creator that holds no runtime's limits.
+    WrongScope,
+    /// The build's domain leaves the value, as it was judged, out.
+    Outside { value: LimitValue, why: Outside },
+}
+
+impl LimitRefused {
+    /// The refusal of the limit whose id is `limit`.
+    fn reason<'a>(self, limit: &'static str) -> Reason<'a> {
+        match self {
+            Self::NotRead => Reason::LimitNotRead { limit },
+            Self::WrongScope => Reason::LimitWrongScope {
+                limit,
+                scope: Scope::Runtime,
+            },
+            Self::Outside { value, why } => Reason::LimitOutsideDomain { limit, value, why },
+        }
+    }
+}
+
+/// The first refusal of a resolution by places ([`resolve_placed_into`]): the layer, and what it
+/// refused by the places of the build's tables. A caller that answers a code drops it and reads
+/// no id; [`Self::named`] is the refusal a resolution by ids answers.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaceRefusal {
+    /// The layer that stated what was refused.
+    pub layer: Origin,
+    refused: Refused<'static>,
+}
+
+impl PlaceRefusal {
+    /// The refusal, its policy, value and limit named by their ids.
+    pub fn named(self) -> Refusal<'static> {
+        Refusal {
+            layer: self.layer,
+            reason: self.refused.reason(None),
         }
     }
 }
@@ -1709,6 +1907,15 @@ fn select_limit_each<'a>(
                 ))?;
             }
         }
+        StatedLimits::Placed(statements) => {
+            for &(at, value) in statements {
+                // Every place a profile states is a limit's: the build checks the row first.
+                let Some(found) = at.found() else {
+                    continue;
+                };
+                outcome(select_found(session, runtime.as_deref_mut(), found, value))?;
+            }
+        }
     }
     ControlFlow::Continue(())
 }
@@ -1741,50 +1948,53 @@ fn select_found<'a>(
     value: LimitValue,
 ) -> Result<FoundLimit, Reason<'a>> {
     let id = found.id();
-    match found {
+    let selected = match found {
         FoundLimit::Capacity(_) => return Err(Reason::LimitBuildOnly { limit: id }),
         FoundLimit::Constant(_) => return Err(Reason::LimitBuildConstant { limit: id }),
-        // Before the scope and the value: a limit no machine reads is refused whatever is stated.
-        _ if !found.is_read() => return Err(Reason::LimitNotRead { limit: id }),
-        FoundLimit::Session(_, entry) => select_limit(entry, session, value)?,
+        FoundLimit::Session(_, entry) => select_limit_place(entry, session, value),
+        // Before the scope: a limit no machine reads is refused whatever is stated.
+        FoundLimit::Runtime(_, entry) if !entry.read_from_snapshot() => Err(LimitRefused::NotRead),
         FoundLimit::Runtime(_, entry) => match runtime {
-            Some(runtime) => select_limit(entry, runtime, value)?,
-            None => {
-                return Err(Reason::LimitWrongScope {
-                    limit: id,
-                    scope: Scope::Runtime,
-                })
-            }
+            Some(runtime) => select_limit_place(entry, runtime, value),
+            None => Err(LimitRefused::WrongScope),
         },
-    }
-    Ok(found)
+    };
+    selected.map(|()| found).map_err(|why| why.reason(id))
 }
 
 /// `value` selected in `snapshot` through `entry`, which refuses what the build's domain leaves
-/// out and leaves `snapshot` as it was. A bound stated as `0` is refused first: a quota of `0` is
-/// what a build that sizes a table of no rows runs with, and a layer that states it would admit
-/// nothing.
+/// out and leaves `snapshot` as it was, the limit named: what [`select_limit_place`] answers.
+#[cfg(test)]
 fn select_limit<'a, S: LimitIds>(
     entry: &LimitEntry<S>,
     snapshot: &mut S,
     value: LimitValue,
 ) -> Result<(), Reason<'a>> {
+    select_limit_place(entry, snapshot, value).map_err(|why| why.reason(entry.id()))
+}
+
+/// `value` selected in `snapshot` through `entry`, which refuses a limit no machine reads and
+/// what the build's domain leaves out, and leaves `snapshot` as it was: the one selection of a
+/// limit, which reads none of the ids. A bound stated as `0` is refused before the domain: a
+/// quota of `0` is what a build that sizes a table of no rows runs with, and a layer that states
+/// it would admit nothing.
+fn select_limit_place<S: LimitIds>(
+    entry: &LimitEntry<S>,
+    snapshot: &mut S,
+    value: LimitValue,
+) -> Result<(), LimitRefused> {
+    if !entry.read_from_snapshot() {
+        return Err(LimitRefused::NotRead);
+    }
     if entry.kind() == LimitKind::Bound && value == LimitValue::Integer(0) {
-        return Err(Reason::LimitOutsideDomain {
-            limit: entry.id(),
+        return Err(LimitRefused::Outside {
             value,
             why: Outside::Below { least: 1 },
         });
     }
-    match entry.select(snapshot, value) {
-        Some(selected) => selected.map_err(|refused| Reason::LimitOutsideDomain {
-            limit: refused.limit,
-            value: refused.value,
-            why: refused.why,
-        }),
-        // Refused before a value is selected (`select_found`); a caller that skips that order is
-        // refused the same way rather than accepted.
-        None => Err(Reason::LimitNotRead { limit: entry.id() }),
+    match entry.select_placed(snapshot, value) {
+        Some(selected) => selected.map_err(|(value, why)| LimitRefused::Outside { value, why }),
+        None => Err(LimitRefused::NotRead),
     }
 }
 
@@ -1995,39 +2205,95 @@ fn write_limits<'a>(
     }
 }
 
-/// [`resolve_layers_into`] for a creator that states no limit of its own and holds no document:
-/// `profile` and then `statements`, written over `policy`, and the limits the profile states
-/// (`[profile.limits]`) over `limits`, so a session opened under a profile the build declares with
-/// limits opens at them whether or not anything else states a limit. No limit of a creator is
-/// read, so a build none of whose profiles states a limit links neither the tables of the limits
-/// nor their selection.
-// The refusal is held inline because the core has no heap to box it in.
-#[allow(clippy::result_large_err)]
-pub fn resolve_profile_into<'a>(
-    profile: Option<&'static Profile>,
-    statements: Stated<'_, 'a>,
+/// What an open composes, each layer held by the places of the build's tables: the profile a door
+/// found, the sets a document's reader kept, and the caller's set.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlacedLayers<'s> {
+    /// The profile the caller names, else the document's.
+    pub profile: Option<&'static Profile>,
+    /// The document's `zext/policies` and `zext/limits`.
+    pub document: Option<(&'s PolicySet, &'s LimitSet)>,
+    /// What the caller states beside the document.
+    pub api: Option<&'s PolicySet>,
+}
+
+/// [`resolve_layers_into`] for an open, whose layers are held by places: the profile, the
+/// document's statements and the caller's written over `policy`, then the profile's limits
+/// (`[profile.limits]`) and the document's over `session`, up to the first refusal, which is
+/// answered by its places. A creator that opens a session holds no runtime's limits, so a
+/// runtime's limit a profile states is refused. No id is compared or named here: a caller that
+/// answers a code links none of them, and one that names the refusal reads them
+/// ([`PlaceRefusal::named`]).
+pub fn resolve_placed_into(
+    layers: PlacedLayers<'_>,
     policy: &mut SessionPolicy,
-    limits: &mut SessionLimits,
-) -> Result<(), Refusal<'a>> {
-    if let Some(profile) = profile {
-        write_layer(&POLICIES, policy, &profile.layer())?;
+    session: &mut SessionLimits,
+) -> Result<(), PlaceRefusal> {
+    let profile_origin = layers.profile.map(|profile| Origin::Profile(profile.id));
+    let at = |layer: Origin| move |refused: Refused<'static>| PlaceRefusal { layer, refused };
+    for (origin, statements) in [
+        (
+            profile_origin,
+            layers.profile.map(|profile| &profile.statements),
+        ),
+        (
+            Some(Origin::Document),
+            layers.document.map(|(statements, _)| statements),
+        ),
+        (Some(Origin::Api), layers.api),
+    ] {
+        if let (Some(origin), Some(statements)) = (origin, statements) {
+            write_policy_set(policy, statements).map_err(at(origin))?;
+        }
     }
-    let api = Layer {
-        origin: Origin::Api,
-        statements,
-    };
-    write_layer(&POLICIES, policy, &api)?;
-    #[cfg(wz_profile_limits)]
-    if let Some(profile) = profile {
-        write_limits(
-            limits,
-            None,
-            Origin::Profile(profile.id),
-            profile.limit_layer().1,
-        )?;
+    if let (Some(origin), Some(profile)) = (profile_origin, layers.profile) {
+        write_placed_limits(session, profile.placed_limits()).map_err(at(origin))?;
     }
-    #[cfg(not(wz_profile_limits))]
-    let _ = limits;
+    if let Some((_, limits)) = layers.document {
+        write_limit_set(session, limits).map_err(at(Origin::Document))?;
+    }
+    Ok(())
+}
+
+/// Each policy `set` states selected in `snapshot`, in the order of [`POLICIES`], up to the first
+/// that is refused.
+fn write_policy_set(snapshot: &mut SessionPolicy, set: &PolicySet) -> Result<(), Refused<'static>> {
+    for (_, entry, place) in placed(&POLICIES, set) {
+        select_policy_place(entry, snapshot, place)?;
+    }
+    Ok(())
+}
+
+/// Each limit of a session `set` states selected in `session`, in the order of
+/// [`SESSION_LIMITS`], up to the first that is refused.
+fn write_limit_set(session: &mut SessionLimits, set: &LimitSet) -> Result<(), Refused<'static>> {
+    for (index, entry) in SESSION_LIMITS.iter().enumerate() {
+        let Some(value) = set.held(index) else {
+            continue;
+        };
+        select_limit_place(entry, session, value).map_err(|why| Refused::Limit {
+            limit: LimitAt::session(index),
+            why,
+        })?;
+    }
+    Ok(())
+}
+
+/// Each limit `placed` states, in its order, selected in `session` by its place, up to the first
+/// that is refused: a runtime's limit is refused, as a creator that opens a session holds none.
+fn write_placed_limits(
+    session: &mut SessionLimits,
+    placed: &[(LimitAt, LimitValue)],
+) -> Result<(), Refused<'static>> {
+    for &(limit, value) in placed {
+        let selected = match SESSION_LIMITS.get(usize::from(limit.0)) {
+            Some(entry) => select_limit_place(entry, session, value),
+            // Every place a profile states is a limit's (the build checks the row first), and the
+            // build refuses one no machine reads: a place past the session's is a runtime's.
+            None => Err(LimitRefused::WrongScope),
+        };
+        selected.map_err(|why| Refused::Limit { limit, why })?;
+    }
     Ok(())
 }
 
@@ -2499,7 +2765,8 @@ mod tests {
     use crate::limits::MaxSubscriptions;
     use crate::policy::{EventRingFull, KeySet, SubscriberOverload};
     use crate::policy_binding::{
-        Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
+        Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope,
+        SelectError, Wire,
     };
     use std::format;
     use std::string::String;
@@ -3912,27 +4179,42 @@ mod tests {
         }
     }
 
-    /// A resolution with no limit of the creator's own writes what the whole resolution writes of
-    /// the same profile and statements, the profile's limits among them, and refuses what it
-    /// refuses. Turned red by a layer `resolve_profile_into` skips, writes in another order, or
-    /// refuses apart from `resolve_layers_into`.
+    /// A resolution by places writes what the whole resolution writes of the same profile and
+    /// statements, the profile's limits among them, and refuses what it refuses, its refusal named
+    /// by the ids of its places: no layer, a statement, a profile, both, a policy only the build
+    /// decides and a value its domain leaves out. Turned red by a layer `resolve_placed_into`
+    /// skips, writes in another order, refuses apart from `resolve_layers_into`, or names by
+    /// another place.
     #[test]
-    fn a_resolution_with_no_limit_of_its_own_writes_what_the_whole_one_writes() {
+    fn a_resolution_by_places_writes_what_the_whole_one_writes() {
         let base = SessionPolicy::defaults();
         let ring = another::<EventRingFull>().unwrap_or(EventRingFull::DEFAULT);
         let stated = [Statement::new("event-ring-full", id_of(ring))];
-        let twice = [
-            Statement::new("event-ring-full", id_of(ring)),
-            Statement::new("event-ring-full", id_of(EventRingFull::DEFAULT)),
-        ];
-        let no_such_policy = [Statement::new("no-such-policy", "on")];
-        let cases = [
-            (None, Stated::default()),
-            (None, Stated::Read(&stated)),
-            (declared("standard"), Stated::Read(&[])),
-            (declared("standard"), Stated::Read(&stated)),
-            (None, Stated::Read(&twice)),
-            (None, Stated::Read(&no_such_policy)),
+        let build_bound: Vec<_> = POLICIES
+            .iter()
+            .find(|entry| entry.binding() == Binding::Build)
+            .and_then(|entry| Some(Statement::new(entry.id(), entry.values().get(0)?)))
+            .into_iter()
+            .collect();
+        let left_out: Vec<_> = POLICIES
+            .iter()
+            .filter(|entry| entry.binding() != Binding::Build)
+            .find_map(|entry| {
+                let value = entry
+                    .values()
+                    .iter()
+                    .find(|value| !entry.domain().contains(value))?;
+                Some(Statement::new(entry.id(), value))
+            })
+            .into_iter()
+            .collect();
+        let cases: [(Option<&'static Profile>, &[Statement<'_>]); 6] = [
+            (None, &[]),
+            (None, &stated),
+            (declared("standard"), &[]),
+            (declared("standard"), &stated),
+            (None, build_bound.as_slice()),
+            (None, left_out.as_slice()),
         ];
         for (profile, statements) in cases {
             let mut whole = base;
@@ -3940,46 +4222,74 @@ mod tests {
             let answered = resolve_without_a_document(
                 Overrides {
                     profile,
-                    statements,
+                    statements: Stated::Read(statements),
                     limits: StatedLimits::Read(&[]),
                 },
                 &mut whole,
                 &mut limits,
             );
-            let mut alone = base;
-            let mut alone_limits = SessionLimits::defaults();
+            let mut set = PolicySet::new();
+            for statement in statements {
+                set.state(*statement)
+                    .expect("a policy and a value of the build");
+            }
+            let mut placed = base;
+            let mut placed_limits = SessionLimits::defaults();
+            let layers = PlacedLayers {
+                profile,
+                api: Some(&set),
+                ..PlacedLayers::default()
+            };
             assert_eq!(
-                resolve_profile_into(profile, statements, &mut alone, &mut alone_limits),
+                resolve_placed_into(layers, &mut placed, &mut placed_limits)
+                    .map_err(PlaceRefusal::named),
                 answered,
                 "{profile:?} {statements:?}"
             );
             if answered.is_ok() {
                 assert_eq!(
-                    (alone, alone_limits),
+                    (placed, placed_limits),
                     (whole, limits),
                     "{profile:?} {statements:?}"
                 );
             }
         }
-        // CONTROL: a value stated over the build default is written into the snapshot.
-        if ring != EventRingFull::DEFAULT {
+        // CONTROL: the two refused cases are refused where the build has such a policy, and a value
+        // stated over the build default is written into the snapshot.
+        for refused in [&build_bound, &left_out] {
+            let mut set = PolicySet::new();
+            for statement in refused {
+                set.state(*statement)
+                    .expect("a policy and a value of the build");
+            }
+            let layers = PlacedLayers {
+                api: Some(&set),
+                ..PlacedLayers::default()
+            };
             let mut policy = base;
-            let mut limits = SessionLimits::defaults();
-            assert_eq!(
-                resolve_profile_into(None, Stated::Read(&stated), &mut policy, &mut limits),
-                Ok(())
+            let answer = resolve_placed_into(layers, &mut policy, &mut SessionLimits::defaults());
+            assert_eq!(answer.is_err(), !refused.is_empty(), "{refused:?}");
+        }
+        if ring != EventRingFull::DEFAULT {
+            let mut set = PolicySet::new();
+            set.state(stated[0]).expect("declared");
+            let mut policy = base;
+            let layers = PlacedLayers {
+                api: Some(&set),
+                ..PlacedLayers::default()
+            };
+            assert!(
+                resolve_placed_into(layers, &mut policy, &mut SessionLimits::defaults()).is_ok()
             );
             assert_ne!(policy, base, "the statement moved the snapshot");
         }
     }
 
-    /// A resolution of a profile and statements with no limit of the creator's own writes what the
-    /// whole resolution writes of the same profile and statements, its limits among them, and
-    /// refuses what it refuses: every profile the build holds, those it declares with limits
-    /// included, and none. Turned red by a profile whose limits a creator that states no limit of
-    /// its own does not open at.
+    /// A resolution by places of every profile the build holds, and of none, writes what the whole
+    /// resolution writes of it, its limits among them, and refuses what it refuses. Turned red by a
+    /// profile whose limits an open, which states no limit of its own, does not open at.
     #[test]
-    fn a_resolution_of_a_profile_alone_writes_its_limits_as_the_whole_one_does() {
+    fn a_resolution_of_a_profile_by_places_writes_its_limits_as_the_whole_one_does() {
         let base = SessionPolicy::defaults();
         for profile in PROFILES.iter().map(Some).chain([None]) {
             let mut whole = base;
@@ -3993,17 +4303,121 @@ mod tests {
                 &mut whole,
                 &mut whole_limits,
             );
-            let mut alone = base;
-            let mut alone_limits = SessionLimits::defaults();
+            let mut placed = base;
+            let mut placed_limits = SessionLimits::defaults();
+            let layers = PlacedLayers {
+                profile,
+                ..PlacedLayers::default()
+            };
             assert_eq!(
-                resolve_profile_into(profile, Stated::Read(&[]), &mut alone, &mut alone_limits),
+                resolve_placed_into(layers, &mut placed, &mut placed_limits)
+                    .map_err(PlaceRefusal::named),
                 answered,
                 "{profile:?}"
             );
             if answered.is_ok() {
-                assert_eq!((alone, alone_limits), (whole, whole_limits), "{profile:?}");
+                assert_eq!(
+                    (placed, placed_limits),
+                    (whole, whole_limits),
+                    "{profile:?}"
+                );
             }
         }
+    }
+
+    /// A document's sets resolved by places write what the whole resolution writes of the same
+    /// sets, and a limit's value its domain leaves out is refused with the limit and the value the
+    /// resolution by ids names. Turned red by a document layer the resolution by places skips, or
+    /// a limit named by another place.
+    #[test]
+    fn a_documents_sets_by_places_resolve_as_the_whole_one_does() {
+        let base = SessionPolicy::defaults();
+        let read = SESSION_LIMITS
+            .iter()
+            .find(|entry| entry.read_from_snapshot() && entry.kind() == LimitKind::Bound)
+            .map(|entry| entry.id());
+        let mut cases = Vec::new();
+        cases.push(LimitSet::new());
+        if let Some(limit) = read {
+            for value in [LimitValue::Integer(0), LimitValue::Integer(1)] {
+                let mut set = LimitSet::new();
+                set.state(LimitStatement::new(limit, value))
+                    .expect("a limit of a session");
+                cases.push(set);
+            }
+        }
+        for limits in &cases {
+            let statements = PolicySet::new();
+            let mut whole = base;
+            let mut whole_limits = SessionLimits::defaults();
+            let answered = resolve_layers_into(
+                DocumentLayers {
+                    profile: None,
+                    statements: Stated::Set(&statements),
+                    limits: StatedLimits::Set(limits),
+                },
+                Overrides::default(),
+                &mut whole,
+                &mut whole_limits,
+                None,
+            );
+            let mut placed = base;
+            let mut placed_limits = SessionLimits::defaults();
+            let layers = PlacedLayers {
+                document: Some((&statements, limits)),
+                ..PlacedLayers::default()
+            };
+            assert_eq!(
+                resolve_placed_into(layers, &mut placed, &mut placed_limits)
+                    .map_err(PlaceRefusal::named),
+                answered,
+                "{limits:?}"
+            );
+            if answered.is_ok() {
+                assert_eq!((placed, placed_limits), (whole, whole_limits), "{limits:?}");
+            }
+        }
+        // CONTROL: a bound stated as 0 is refused by both, naming the limit.
+        if let (Some(limit), Some(zero)) = (read, cases.get(1)) {
+            let statements = PolicySet::new();
+            let layers = PlacedLayers {
+                document: Some((&statements, zero)),
+                ..PlacedLayers::default()
+            };
+            let mut policy = base;
+            let refusal = resolve_placed_into(layers, &mut policy, &mut SessionLimits::defaults())
+                .expect_err("a bound of 0 admits nothing")
+                .named();
+            assert!(
+                matches!(refusal.reason, Reason::LimitOutsideDomain { limit: named, .. } if named == limit),
+                "{refusal:?}"
+            );
+        }
+    }
+
+    /// A limit's place is found by its id in a constant, in the session's table and then past it
+    /// in the runtime's, and an id of no limit has none. Turned red by a place counted from the
+    /// wrong table.
+    #[test]
+    fn a_limits_place_is_found_by_its_id_in_either_table() {
+        for (index, entry) in SESSION_LIMITS.iter().enumerate() {
+            let at = LimitAt::of(entry.id());
+            assert_eq!(at, LimitAt::session(index), "{}", entry.id());
+            assert!(
+                matches!(at.found(), Some(FoundLimit::Session(found, _)) if found == index),
+                "{}",
+                entry.id()
+            );
+        }
+        for (index, entry) in RUNTIME_LIMITS.iter().enumerate() {
+            assert!(
+                matches!(LimitAt::of(entry.id()).found(), Some(FoundLimit::Runtime(found, _)) if found == index),
+                "{}",
+                entry.id()
+            );
+        }
+        assert_eq!(LimitAt::of("NO_SUCH_LIMIT"), LimitAt::NONE);
+        assert!(LimitAt::NONE.found().is_none());
     }
 
     /// A resolution of a document written in place writes what the recorded one resolves, and
