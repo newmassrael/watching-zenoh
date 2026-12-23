@@ -246,8 +246,9 @@ writer into the link's slot, never read). zenoh-pico's main thread peaks at 2,88
   entries, replies of its two bodies, and what the router writes to one client.
 - **Pool and stacks from readings.** Each is the reading by the quarter-free rule the reference's pool
   follows (`peak * 4 <= pool * 3`), in units of 1,024, never a starting figure.
-- **Memory taken on use.** The zenoh-pico preset's library takes its memory on use
-  (`docs/size/steps/heap-native.md` 11.1, R1 to R4): a reassembly buffer at a chain's first
+- **Memory taken on use.** The zenoh-pico preset's library took its memory on use when this was
+  written (`docs/size/steps/heap-native.md` 11.1, R1 to R4), and takes it at the open since
+  `docs/size/steps/tables-at-open.md`. On use: a reassembly buffer at a chain's first
   fragment, a table at its first row (`docs/design/mcu-parity.md` step 6).
 - **Turn-bounded frames.** The open is a walk over a constant plan and a turn's temporaries live in one
   arena (`docs/design/mcu-parity.md` steps 2 to 5); a frame over the image's cap fails the build.

@@ -599,7 +599,7 @@ pub(crate) fn resolve_open(
 /// The process pools are sized by the same (`crate::process_pool`).
 ///
 /// The bound is what a table holds, not what the open writes: where the session's tables take
-/// their memory on use (`tables-on-use`, the zenoh-pico preset's `table-memory` axis), a table
+/// their memory on use (`tables-on-use`, the `on-use` option of the `table-memory` axis), a table
 /// opens empty and takes its rows at its first one, so the open writes nothing for it whatever its
 /// bound, as zenoh-pico's open allocates no list of entities.
 pub(crate) const fn opening_limits() -> SessionLimits {

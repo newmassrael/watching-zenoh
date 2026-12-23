@@ -81,8 +81,8 @@ use pipe_pair::{
 /// build sets this from its feature.
 const MEMORY_TAKEN_AT_OPEN: bool = false;
 
-/// Whether this build's tables take their memory at their first row (`tables-on-use`, the
-/// zenoh-pico preset's form, as zenoh-pico allocates) and not at the open. A call after the open
+/// Whether this build's tables take their memory at their first row (`tables-on-use`, as zenoh-pico
+/// allocates) and not at the open. A call after the open
 /// then allocates where it reaches a table's first row or a page past those it holds, and a get
 /// takes its key, so such a call is swept as the open is and held to what every build owes; a put
 /// still allocates nothing. A build whose tables take their memory at the open is held to no

@@ -41,14 +41,14 @@ So one of the four images of the verdict moves at step 1: pdef.
 - **The build script**: `crates/wz-capi-coop/build.rs` @ `fn table_policy() -> TablePolicy {`
   (`TablePolicy::OnUse`, the cfg `wz_on_use`) and @ `fn link_supply(policy: &TablePolicy) -> LinkSupply {`
   (`LinkSupply::OnUse`).
-- **The engine**: 36 files of `crates/wz-capi-coop/src` carry the cfg `wz_on_use`, 666 lines in
+- **The engine**: 36 files of `crates/wz-capi-coop/src` carry the cfg `wz_on_use`, 694 lines in
   all; `arena.rs` (215) and `engine.rs` (136) hold half of them.
 - **The pico library**: `src/session.rs`, `src/session_places.rs` and `src/keyexpr.rs` read the
   feature, and four test files (`tests/allocation_faults.rs`, `tests/region_pages.rs`,
   `tests/subscriber_bound.rs`, `tests/it/files/session_memory_door.rs`).
 - **The gates**: `scripts/lib/wz_config.py` (self test), `capability_cost_gate.py` (two cases, the
   pattern `ON_USE_ROWS`, pdef's `require`), `no_heap_ratchet_gate.py` with its port in
-  `tools/wz-verify`, `miri_inventory.py:253`, `lock_form_rows.toml:180`, fourteen legs of
+  `tools/wz-verify`, `miri_inventory.py:253`, `lock_form_rows.toml:180`, fifteen legs of
   `nondefault_test_legs.toml`, and the rows of the two cases in `deploy/size_ledger.json`,
   `deploy/size_register.toml`, `deploy/pico_host_ceiling.json` and `deploy/inline_copies.json`.
 - **The records of builds**: five manifests of `deploy/fixtures/manifests/measured` list the
@@ -100,7 +100,7 @@ None of these is deleted by step 1, which only stops the default build from nami
   the on-use form chose it.
 - The axis itself: an axis of one option is refused by the declaration's own check, so
   `table-memory` goes whole, with its lines in the defconfigs and in the nine profiles.
-- The test files `tests/on_use.rs` and `tests/on_use_listen.rs` of `wz-capi-coop`, the fourteen
+- The test files `tests/on_use.rs` and `tests/on_use_listen.rs` of `wz-capi-coop`, the fifteen
   legs and the two size cases.
 
 Three things have another user, so the module `on_use` does not leave by deleting its cfg:
