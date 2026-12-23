@@ -6413,7 +6413,7 @@ mod tests {
     /// (`zenoh/src/api/key_expr.rs` @ `Some(d) if d.session == *session => WireExpr {`). The client
     /// declares a key of its own first, numbered as the other session numbered the put's key, so a
     /// put that carried the other session's id would name the client's own key at the peer. Turned
-    /// red by a put that names its key by another session's declaration (`KeyexprState::mapping`).
+    /// red by a put that names its key by another session's declaration (`KeyexprState::wire`).
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
