@@ -41,9 +41,9 @@ use wz_session_core::shared_key_ids::LinkKeyForms;
 ))]
 use wz_session_core::transport_mode::SessionOffer;
 
-use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
+use super::{LinkCalls, RecordsPlace, RecordsWritten};
 use crate::dial::BegunDial;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
@@ -417,13 +417,11 @@ pub struct TransportState<T: TransportFaces> {
     pub router: T::Router,
 }
 
-/// What the making of a link's session is handed beside the link ([`TransportState::place_wire`]):
-/// the parameters the session opens it with, the namespace it is made in, and what it borrows of
+/// What the making of a link's session is handed beside the link and its parameters
+/// ([`TransportState::place_wire`]): the namespace it is made in, and what it borrows of
 /// the session's driver (the set whose runtime the session runs on, its source of entropy, its
 /// clock and the deadlines of its handshake).
 pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
-    /// The parameters the link's session is opened with.
-    pub params: SessionInitParams,
     /// The namespace the link's session is made in, which it keeps for its life
     /// (`wz_session_core::session_actions::HalvesMaking::made_in`).
     pub made_in: MadeIn,
@@ -639,8 +637,6 @@ pub struct PlacedWire<
     pub input_wait: Option<WaitOn>,
     /// What the owner waits on for room on the link, as [`Self::input_wait`].
     pub room_wait: Option<WaitOn>,
-    /// What the owner hands each step of the pump.
-    pub dispatch: K::Dispatch,
     /// The link's record, in its place.
     pub record: &'p mut LinkRecordOf<T, LinkOf<T>>,
     /// The link in the owner's row, with the gate's place on it ([`PumpPlace::gate`]): the owner
@@ -693,9 +689,12 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> Drop for RowLink<B, N, W> {
 /// What the making of a link's session builds before the session runs
 /// ([`TransportState::build_wire`]), by the session's calls `K`: its pump reads the link as the
 /// stack's links are read (`StackLinkOf`).
-struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>> {
+struct WireBuilt<'r, T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>
+{
     fields: LinkFields<T, LinkOf<T>>,
-    dispatch: K::Dispatch,
+    // Before the session and the link's hold, so a refused making drops the records' handle on
+    // the actions first.
+    records: RecordsWritten<'r, K::Dispatch>,
     session: K::Session,
     input_wait: Option<WaitOn>,
     room_wait: Option<WaitOn>,
@@ -1092,23 +1091,27 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// The session of the link `opened` as face `face`, in `role`, dialled to or taken on
-    /// `endpoint` and opened with `making`'s parameters, built in `place`, which its owner holds
+    /// `endpoint` and opened with `params`, the caller's one value of them, moved down to the link's
+    /// actions with the endpoint's statements written over it, built in `place`, which its owner holds
     /// and steps itself ([`Self::place_link`]): its actions placed with their
     /// halves in the owner's row and its pump behind the gates the session puts it behind
     /// (`calls`). What the session's tables keep of the link is the session's to do
     /// (`LinkCalls`). What the face's place keeps of the link, what the link's session hands its reads to, which the owner hands
     /// each step of the pump, and the pump. [`TransportRefusal::EntropyUnavailable`] when an
     /// acceptor's source is dry, since its binding would refuse every handshake;
-    /// [`TransportRefusal::NoTask`] when the pump could not be built in its place.
+    /// [`TransportRefusal::NoTask`] when the pump could not be built in its place. What the owner
+    /// hands each step of the pump is written at `records`, where it keeps it, whole once this
+    /// answers `Ok`, and dropped there, holding nothing, on a refusal.
     // Always inlined: its one caller is never inlined.
     #[inline(always)]
-    pub fn place_wire<'p, K>(
+    pub fn place_wire<'p, 'r, K>(
         &self,
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
+        params: SessionInitParams,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        place: PumpPlace<'p, T>,
+        (place, records): (PumpPlace<'p, T>, RecordsPlace<'r, K::Dispatch>),
     ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>
     where
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
@@ -1130,16 +1133,24 @@ impl<T: TransportFaces> TransportState<T> {
             gate,
         };
         let mut written = RowWritten(None);
-        let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
+        let built = self.build_wire(
+            calls,
+            opened,
+            opened_as,
+            params,
+            making,
+            (row, &mut written, records),
+        )?;
+        // Refused, what the making built goes, the records first, where they lie.
         let record = self
             .place_link(place, built.fields, stage)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
+        built.records.keep();
         written.keep();
         Ok(PlacedWire {
             session: built.session,
             input_wait: built.input_wait,
             room_wait: built.room_wait,
-            dispatch: built.dispatch,
             record,
             held: built.held,
         })
@@ -1149,15 +1160,19 @@ impl<T: TransportFaces> TransportState<T> {
     /// their halves placed in the owner's row, the session's tables told of the link, its pump
     /// behind the gates, and the parts the session's pump is built of.
     #[inline(always)]
-    fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
+    fn build_wire<'r, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
         &self,
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
+        params: SessionInitParams,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        row: RowLend<'_, T>,
-        written: &mut RowWritten<T>,
-    ) -> Result<WireBuilt<T, K>, TransportRefusal> {
+        (row, written, records): (
+            RowLend<'_, T>,
+            &mut RowWritten<T>,
+            RecordsPlace<'r, K::Dispatch>,
+        ),
+    ) -> Result<WireBuilt<'r, T, K>, TransportRefusal> {
         let OpenedAs {
             face,
             role,
@@ -1176,7 +1191,6 @@ impl<T: TransportFaces> TransportState<T> {
         let pump = unsafe { opened.pump() };
         let sink = opened;
         let WireMaking {
-            params,
             made_in,
             local: _,
             entropy,
@@ -1212,35 +1226,35 @@ impl<T: TransportFaces> TransportState<T> {
         let send_wait_us = stated.send_wait_us(stated.lease(params.lease_ms));
         #[cfg(feature = "link-times")]
         let no_progress_us = stated.no_progress_us();
+        // The endpoint's statements and the session's offer are written over the parameters where
+        // they lie, the caller's one value of them moved down to the link's actions, so no second
+        // value of them is made here.
+        #[cfg(any(feature = "link-settings", feature = "handshake-offer"))]
+        let mut params = params;
         #[cfg(feature = "link-settings")]
-        let params = SessionInitParams {
-            seq_num_res: stated.width(params.seq_num_res),
-            batch_size: stated.batch(params.batch_size),
-            lease_ms: stated.lease(params.lease_ms),
+        {
+            params.seq_num_res = stated.width(params.seq_num_res);
+            params.batch_size = stated.batch(params.batch_size);
+            params.lease_ms = stated.lease(params.lease_ms);
             // What a wait made inside the link's own send reads; one made apart from the link
             // reads the actions' (`SessionLinkActions::stated_send_wait_us`).
             #[cfg(feature = "link-times")]
-            tx_queue: wz_session_core::session_init_params::TxQueueConf {
-                wait_before_close_us: send_wait_us.unwrap_or(params.tx_queue.wait_before_close_us),
-                no_progress_us: no_progress_us.or(params.tx_queue.no_progress_us),
-                ..params.tx_queue
-            },
-            keep_alive: wz_session_core::session_init_params::KeepAliveConf {
-                per_lease: stated.keep_alive().unwrap_or(params.keep_alive.per_lease),
-                ..params.keep_alive
-            },
-            ..params
-        };
+            {
+                if let Some(wait_us) = send_wait_us {
+                    params.tx_queue.wait_before_close_us = wait_us;
+                }
+                params.tx_queue.no_progress_us = no_progress_us.or(params.tx_queue.no_progress_us);
+            }
+            if let Some(per_lease) = stated.keep_alive() {
+                params.keep_alive.per_lease = per_lease;
+            }
+        }
         // The request-id resolution the session's offer states, in the parameters both the
         // InitSyn a link dials with and the InitAck a link it takes answers are written from.
         #[cfg(feature = "handshake-offer")]
-        let params = SessionInitParams {
-            req_id_res: self
-                .handshake_offer
-                .req_id_res()
-                .unwrap_or(params.req_id_res),
-            ..params
-        };
+        if let Some(req_id_res) = self.handshake_offer.req_id_res() {
+            params.req_id_res = req_id_res;
+        }
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
         let (held, actions) = self.place_actions(
@@ -1367,7 +1381,8 @@ impl<T: TransportFaces> TransportState<T> {
 
         // What the session's read waits on for the link's input and its room.
         let (input_wait, room_wait) = (link.input_wait(), link.room_wait());
-        let (dispatch, session) = calls.wire_parts(face, actions.clone());
+        // The last step that writes: nothing after it refuses the making.
+        let (records, session) = calls.wire_parts(face, actions.clone(), records);
         Ok(WireBuilt {
             fields: PumpFields {
                 link,
@@ -1379,7 +1394,7 @@ impl<T: TransportFaces> TransportState<T> {
                     max_iters: None,
                 },
             },
-            dispatch,
+            records,
             session,
             input_wait,
             room_wait,

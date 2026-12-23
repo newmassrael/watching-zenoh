@@ -304,35 +304,6 @@ impl<T, const N: usize> FirstUse<T, N> {
         )
     }
 
-    /// The next row, for `write` to build a value in where the column keeps it, counted as held
-    /// once `write` returns, and the value built: the column's rows taken now where none were, as a
-    /// push takes them. `None`, `write` not called, past the count or where the allocator refuses
-    /// the rows. For a value too large to be one of its own in a frame.
-    ///
-    /// # Safety
-    /// `write` leaves a whole `T` in the row it is handed, and does not unwind.
-    pub unsafe fn push_in_place(
-        &mut self,
-        write: impl FnOnce(&mut MaybeUninit<T>),
-    ) -> Option<&mut T> {
-        if !self.room_for(1) {
-            return None;
-        }
-        // SAFETY: `len < count` and the rows are taken (`room_for`), so the row at `len` is the
-        // column's and holds no value; a `MaybeUninit<T>` has the layout of `T`.
-        let row = unsafe {
-            &mut *self
-                .base()
-                .as_ptr()
-                .add(self.len())
-                .cast::<MaybeUninit<T>>()
-        };
-        write(&mut *row);
-        self.len = self.len.wrapping_add(1);
-        // SAFETY: the caller's contract: `write` left a whole value in the row.
-        Some(unsafe { row.assume_init_mut() })
-    }
-
     /// Drop the values from `len` on. The length is shortened first, so a value whose drop panics
     /// leaks the ones after it rather than letting them be dropped twice.
     fn drop_from(&mut self, len: usize) {
@@ -1032,6 +1003,24 @@ impl<T, const N: usize> crate::bounded::SeqGrow<T> for FirstUse<T, N> {
     }
     fn make_room(&mut self) -> bool {
         self.room_for(1)
+    }
+    unsafe fn push_in_place(&mut self, write: impl FnOnce(&mut MaybeUninit<T>)) -> Option<&mut T> {
+        if !self.room_for(1) {
+            return None;
+        }
+        // SAFETY: `len < count` and the rows are taken (`room_for`), so the row at `len` is the
+        // column's and holds no value; a `MaybeUninit<T>` has the layout of `T`.
+        let row = unsafe {
+            &mut *self
+                .base()
+                .as_ptr()
+                .add(self.len())
+                .cast::<MaybeUninit<T>>()
+        };
+        write(&mut *row);
+        self.len = self.len.wrapping_add(1);
+        // SAFETY: the caller's contract: `write` left a whole value in the row.
+        Some(unsafe { row.assume_init_mut() })
     }
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
         if !self.room_for(1) {

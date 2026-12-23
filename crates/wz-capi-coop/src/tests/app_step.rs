@@ -495,7 +495,7 @@ fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
         let mut opts = super::get::remote_get().with_payload(vec![0x71; 600]);
         opts.timeout_ms = 300_000;
         let issued = world.peers[0].engine.issue_get(
-            &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(&opts.ask())),
+            &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
             None,
             ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
         );

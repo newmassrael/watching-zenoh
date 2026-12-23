@@ -55,7 +55,7 @@ A member is a peer whose common part is a unicast peer's (`transport.h` @
 
 A group is a row of the face table whose kind is `Group`. Its link is the closed set's group
 driver (MC4c, U3 G1 and G2), its peers are its members, and its three halves are the halves every
-row has, each under the lock that guards it (`u1-one-session-core.md` 3.3 on `u1-core-1129`):
+row has, each under the lock that guards it (`one-session-core.md` 3.3 on `u1-core-1129`):
 
 | half | where | a link row holds | a group row holds | guarded by |
 |---|---|---|---|---|
@@ -305,7 +305,7 @@ What G1 still does, each held by the test named:
    taken at the open before any other face, and its row of the table of groups is found from the
    place (`GroupTable::key_at`). No record holds a key, so a key and a place cannot disagree; a join
    whose place is held is refused before the stack is asked. The carrier form of D2
-   (`d2-multicast-one-transport.md` 2.1, its `GROUP_PLACE` of 1 and its one-row table) is this rule
+   (`multicast-one-transport.md` 2.1, its `GROUP_PLACE` of 1 and its one-row table) is this rule
    with one group. `group_at` and `group_at_mut` stay the one lookup: the place's kind `Group`,
    then the row its place names; they read no record.
    (`a_joined_group_is_the_face_row_at_its_place_and_holds_no_link`, now red if the place holds a
@@ -471,8 +471,8 @@ the direct form's.
 
 | lane | seam | how this lane takes it |
 |---|---|---|
-| U1 (`u1-one-session-core.md`) K3, R1, S1, S2 | the face row's columns, the region plan, the one step, a group row stepped by the same look and walk | G1 is K3's kind column for groups; G4 is S2's premise; G5's open is what R1 lays out. U1's S1 moves these rows into the session core afterwards: G1 to G5 change the rows' content, not their owner |
-| U3 TL1 (`u3-closed-link-set.md`) | the face row owns its link by value, generational handles | G2's group parts are the group row's link by value; TL1's generation covers them with the link's |
+| U1 (`one-session-core.md`) K3, R1, S1, S2 | the face row's columns, the region plan, the one step, a group row stepped by the same look and walk | G1 is K3's kind column for groups; G4 is S2's premise; G5's open is what R1 lays out. U1's S1 moves these rows into the session core afterwards: G1 to G5 change the rows' content, not their owner |
+| U3 TL1 (`closed-link-set.md`) | the face row owns its link by value, generational handles | G2's group parts are the group row's link by value; TL1's generation covers them with the link's |
 | transport-l2 TR6 | one chart for link, group and member | U5c |
 | entity machine E4, E5; one-receive-walk | the one hand-off and sink | G3's telling uses E5's one declare and the face walk; no new sink |
 | Windows multicast (`ir-multicast.md` 7.12) | the send under the session's lock | G2 |

@@ -10,7 +10,9 @@ owner = "stack-paths-1221"
 # Step 2 of 4 of ST-7, after the first part of ST-7c: s1 6,900 B estimated, from 7,880 less the
 # judging chain of 1,728 B on top of assemble_at and GroupRows::over's group plans by value.
 # The first form (b77318ccfe9) measured s1 9,508 B: refusal bodies by value grew place_session
-# by 848 B and assemble_at by 816 B. The judgement now keeps a few bytes and is measured again.
+# by 848 B and assemble_at by 816 B. The second form (130d0bd730d on f1fd4603227) measured
+# s1 7,640 B: place_session 3,872, assemble_at 2,448, the group read's frame 1,712 to 1,104;
+# MT .text -768, .rodata -128; s2 11,720. 740 B over the estimate, made up in ST-7d.
 estimate = [-64, 64]
 deletes = [
     "the reading of every text in the lend's admission under assemble_at",

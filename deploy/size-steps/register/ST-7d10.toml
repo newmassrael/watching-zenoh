@@ -1,0 +1,20 @@
+title = "the tables' rows told once the assembly has returned"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7d"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+change = "Ie5d3e14ac2a0ddec0968fa02161264862375b933"
+# s1's peak at 9522f63bf77 (7,264 B): place_session 3,872, assemble_at 2,448, engine_of 432,
+# the guard's release 16, let_go_moved 128, publish_verdicts_at 304, transport_under 64. The rows
+# are now told in the caller's frame once assemble_at's body returned: that branch about
+# 3,872 + 512, and s1 the plan's branch, about 7,192 (d9's sum). The body is the old one renamed
+# (assemble_unpublished); assemble_at is its thin inlined caller.
+estimate = [-72, 0]
+deletes = [
+    "the telling of the tables' rows, and the lock it releases, on top of the assembly's frame",
+]
+adds = ["Session::assemble_unpublished"]
+after = ["ST-7d7"]

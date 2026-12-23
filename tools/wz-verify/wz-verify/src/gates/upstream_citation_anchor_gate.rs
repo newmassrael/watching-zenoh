@@ -1836,7 +1836,7 @@ impl Budgets {
     pub fn tree() -> Budgets {
         Budgets {
             line: 247,
-            bare: 45,
+            bare: 44,
             rootless_line: 74,
             rootless_bare: 17,
             rootless_stale_line: 0,

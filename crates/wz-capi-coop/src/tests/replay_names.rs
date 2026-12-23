@@ -72,7 +72,7 @@ fn gets_named(client: &IpEngine, id: ExprId, key: &str) {
             &wz_capi_port::GetOrder::plain(
                 key,
                 &WireKey::aliased(id, None),
-                wz_capi_port::GetOf::Query(&super::get::remote_get().ask())
+                wz_capi_port::GetOf::Query(super::get::remote_get().ask())
             ),
             None,
             wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),

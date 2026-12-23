@@ -74,7 +74,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     pub(super) fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
         // Every write of what is owed writes what was parked too.
-        tx.region().unpark();
+        tx.ring_moves().unpark();
         let mut took = false;
         loop {
             if self.unwritable() {
@@ -110,7 +110,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             // the record standing (`None`) where the stack has no room for it; any other takes
             // what it has room for in the call, the rest written by the next step that finds it.
             #[cfg(feature = "posted-writes")]
-            let written = tx.region().write_first_posted(|rest: &[u8]| {
+            let written = tx.ring_moves().write_first_posted(|rest: &[u8]| {
                 // SAFETY: the first published record stays the ring's first, its bytes where they
                 // lie, while a write of its rest stands (`TxRegion::write_first_posted`), and
                 // nothing writes a published record's bytes; every write of the link to the stream
@@ -145,7 +145,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
             });
             #[cfg(all(not(feature = "posted-writes"), feature = "quic"))]
-            let written = tx.region().write_first(|rest| {
+            let written = tx.ring_moves().write_first(|rest| {
                 match self
                     .stream_socket()
                     .write_lane(rest, Priority::from_wire(mark))
@@ -166,26 +166,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 not(feature = "quic"),
                 not(any(test, wz_link_parks))
             ))]
-            let written = tx
-                .region()
-                .write_first(|rest| match self.stream_socket().write(rest) {
-                    Ok(taken) => {
-                        short = taken < rest.len();
-                        took |= taken > 0;
-                        taken
-                    }
-                    Err(e) => {
-                        failed = Some(e);
-                        0
-                    }
-                });
+            let written =
+                tx.ring_moves()
+                    .write_first(|rest| match self.stream_socket().write(rest) {
+                        Ok(taken) => {
+                            short = taken < rest.len();
+                            took |= taken > 0;
+                            taken
+                        }
+                        Err(e) => {
+                            failed = Some(e);
+                            0
+                        }
+                    });
             // Every record published one after another goes to the stream in one write.
             #[cfg(all(
                 not(feature = "posted-writes"),
                 not(feature = "quic"),
                 any(test, wz_link_parks)
             ))]
-            let written = tx.region().write_published(|parts| {
+            let written = tx.ring_moves().write_published(|parts| {
                 let handed = parts
                     .iter()
                     .fold(0usize, |sum, part| sum.saturating_add(part.len()));
@@ -313,7 +313,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.owes_its_end() || (!self.framing().opening() && self.owes())
     }
 
-    // A send half another holder has is that holder's to tell of as it lets go.
+    // A send half another holder has is that holder's to tell of as it lets go. One that is free
+    // answers what its last holder found of the ring as it let go, read with no hold of it: what
+    // a send left owed is known where it wrote, as a write under a transmit lock knows it.
     pub(crate) fn owes_write_if_free(&self) -> Option<bool> {
         if self.owes_its_end() {
             return Some(true);
@@ -321,7 +323,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.framing().opening() {
             return Some(false);
         }
-        self.tx.try_hold().map(|tx| self.owes_held(&tx))
+        self.tx
+            .owed_if_free()
+            .map(|owed| owed || self.framing().owes_control())
     }
 
     // The question of room now (`Self::room_for` waits on it): the link writes what its ring has

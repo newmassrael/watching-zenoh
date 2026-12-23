@@ -72,8 +72,8 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
                         || (coalesce && cfg!(feature = "group-tx-coalesce")),
                     reserved: false,
                 };
-                let deadline = PushDeadline::new(placed.droppable, &self.params.tx_queue);
-                let pushed = place.push_riding(wire, placed, message.body, ride, deadline);
+                let mut deadline = PushDeadline::new(placed.droppable, &self.params.tx_queue);
+                let pushed = place.push_riding(wire, placed, message.body, ride, &mut deadline);
                 (pushed, open_outside_window(place))
             })
             .unwrap_or((Ok(PushOutcome::Held), false));

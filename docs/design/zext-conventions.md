@@ -736,7 +736,7 @@ turn it on in the legs that call the doors; no profile of the package's
 `RELEASE_PROFILES` has it, which `wz_config.py --check` holds: such a profile
 that turns on `testing-doors` or a capability that implies it is refused, as
 is such a capability on by default. The header is in no package and is not
-`#include`d by `zext.h`, and `docs/release-proof-pico-windows.md` has no row
+`#include`d by `zext.h`, and `docs/pico-windows-proof.md` has no row
 of its doors.
 
 ### H5. Stability classes and a Requires line

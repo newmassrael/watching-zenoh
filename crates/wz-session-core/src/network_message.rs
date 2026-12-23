@@ -2265,6 +2265,48 @@ pub(crate) fn walk_each_record<'f>(
     pull::hand_records(rules, payload, each)
 }
 
+/// [`walk_each_record`] of the one Request at the front of `payload`, which a walk of its frame
+/// stopped before to hand it apart (`crate::driver_loop::lend_request`): counted as `counted`
+/// counts a record the walk lends, offered to `ingress`, and handed to `each` by the one read of
+/// a Request (`pull::lend_request`). How many bytes it was.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
+#[inline(always)]
+pub(crate) fn lend_one_request<'f>(
+    rules: crate::ext_admit::ChainRules,
+    payload: &'f [u8],
+    each: &mut impl EachRecord<'f>,
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
+        &RecordClass<'_>,
+    ),
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))] ingress: Option<
+        &mut dyn crate::lent_ingress::LentIngress,
+    >,
+) -> Result<usize, crate::parse_error::InboundParseError> {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    {
+        let mut admitting = Admitting {
+            each,
+            ingress,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            counted,
+        };
+        pull::lend_request(rules, payload, &mut admitting)
+    }
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "alloc",
+        not(any(feature = "routing-namespace", feature = "multicast-declarations"))
+    ))]
+    let each = &mut Counting { each, counted };
+    #[cfg(not(any(feature = "routing-namespace", feature = "multicast-declarations")))]
+    pull::lend_request(rules, payload, each)
+}
+
 /// The consumer of a walk whose records the transport counts, in a build that asks no namespace of
 /// them ([`Admitting`] counts them in one that does).
 #[cfg(all(

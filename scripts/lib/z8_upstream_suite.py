@@ -41,7 +41,7 @@ lines each observation counts, their shape, and how each program ended. The verd
 `z8_expectation_gate.py --check-examples`.
 
 The COOPERATIVE ARM (`--engine coop` of `generate`, `measure`, `parts` and `part-rows`) reads the
-same files with the family's `zenoh` on the cooperative engine (docs/design/t5-router-on-coop.md,
+same files with the family's `zenoh` on the cooperative engine (docs/design/router-on-coop-engine.md,
 R9): its default features with the tokio engine moved to the cooperative one (`coop_default`), in a
 package under `target/z8-suite-coop`, graded against `docs/z8-expected-coop.tsv` by Layer Z8c. A
 build that selects both engines runs the tokio one (`crates/wz-zenoh/build.rs`), so on either arm the

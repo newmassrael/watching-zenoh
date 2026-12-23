@@ -1045,13 +1045,18 @@ def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
 
 def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, Form, str]]:
     """The forms the run failed, each with its rank and the compiler's first error: a unit whose
-    results line exits other than 0 and other than the statuses it said measure nothing."""
+    results line exits other than 0 and other than the statuses it said measure nothing. A line with
+    no exit is a unit bx did not run (`"state": "not-measured"`, `"exit": null`: no machine started it
+    within the set's bound): it says nothing of the form, so it is no failure, and the set's status
+    leaves the landing unjudged."""
     import preflight_shapes  # noqa: PLC0415 -- as in `unit`
 
     out = []
     for rank, form, _ in chosen:
         row = ran.results.get(form.unit_id())
-        if row is None or row.get("exit") in (0, *preflight_shapes.UNMEASURED_STATUSES):
+        status = None if row is None else row.get("exit")
+        if not isinstance(status, int) or isinstance(status, bool) \
+                or status in (0, *preflight_shapes.UNMEASURED_STATUSES):
             continue
         out.append((rank, form, first_error(log_of(form.unit_id(), ran.logs))))
     return out
@@ -1347,6 +1352,10 @@ def selftest() -> None:
         assert judged(run_of({}, 0))[0] == 0
         assert judged(run_of({pair.unit_id(): 3}, 2))[0] == 2
         assert judged(run_of({}, 2))[0] == 2
+        # A unit no machine started (bx writes `"exit": null`) is not a failed form: the landing is
+        # left unjudged, to be judged again, and never returned. Red if it reads as a compile error.
+        status, text = judged(run_of({pair.unit_id(): None}, 2))
+        assert status == 2 and "FAIL form" not in text, text
         status, text = judged(run_of({}, 0), first=1)
         assert status == 0 and "past the first 1 compile right after the landing" in text, text
         with contextlib.redirect_stdout(io.StringIO()):

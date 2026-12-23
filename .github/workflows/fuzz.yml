@@ -175,7 +175,7 @@ jobs:
           path: target/fuzz/artifacts/${{ matrix.target }}/
           if-no-files-found: ignore
 
-  # The release library itself fuzzed on Windows (L37 of docs/release-proof-pico-windows.md): the
+  # The release library itself fuzzed on Windows (L37 of docs/pico-windows-proof.md): the
   # DLL of the release profile linked as the release links it, under rustc's AddressSanitizer with
   # libFuzzer's coverage, driven by a C program compiled with MSVC's `/fsanitize=address /fsanitize=fuzzer`
   # that hands a peer's bytes in through the program's transport (scripts/lib/pico_windows_fuzz.py).
