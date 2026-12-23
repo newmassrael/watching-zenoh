@@ -2738,6 +2738,22 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
 
+# What the checker searches of a listener read as a team (`tests::listen::searches`) and of a
+# read that answers its client's Interest while another thread's send holds the face's place
+# (`tests::link_interest::searches`), both over links that keep what their stream did not take
+# (`reader-never-waits`): the searches the leg of the modules named `searches` above builds none
+# of. Two rows over one build, so a run of either names its module; scope `lane`, the
+# listener's 95 s on one core.
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f" = "wz-capi-coop|lane|tests::link_interest::searches::|"
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f driven-reader" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f interest-answer" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f listen" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f model" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f query" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f queryable" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f read-team" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f reader-never-waits" = ""
+
 # Each message names its link's peer (`link-peer`), in the listener's simulated world
 # (`tests::link_peer::`, with `local-queryable` as above).
 "wz-capi-coop:tests::link_peer:::0a35d6ac" = "wz-capi-coop|hook|tests::link_peer::|"
@@ -2763,6 +2779,15 @@
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 read-team" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f" = "wz-capi-coop|lane|tests::listen::searches::|"
+"wz-capi-coop:tests::listen::searches:::ce660b0f driven-reader" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f interest-answer" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f listen" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f model" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f query" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f queryable" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f read-team" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f reader-never-waits" = ""
 
 # The handshakes of a listener entry counted against its own budget or the session's, its
 # ports held apart while it is full or, under `accept-pending-close`, a link past it closed
@@ -3064,6 +3089,19 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# What the seat of a read team leaves to the pool's owners, and what each end of an owned face
+# makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
+# form whose owners a driver turns (`driven-reader`), with the periodic jobs one of them runs
+# (`ticker`).
+"wz-capi-coop:tests::owned_faces:::1e8d5006" = "wz-capi-coop|hook|tests::owned_faces::|"
+"wz-capi-coop:tests::owned_faces:::1e8d5006 driven-reader" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 listen" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 query" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 queryable" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 read-team" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 ticker" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
 
 # A path's lease task (`tests::path_lease::`): its turn sends the keep-alives of its path's link
 # alone, in the form whose threads own faces and in `link-tasks` alone, whose do not.

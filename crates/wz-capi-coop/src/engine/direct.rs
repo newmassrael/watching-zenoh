@@ -10404,14 +10404,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Wake the reader of the link of each face a thread of the read team owns, as a send that
     /// leaves the link owing a write does (`Self::link_reader`): how many.
-    // Called by the listening host's tests alone (`tests::listen_host`), built where they are.
+    // Called by the owned faces' tests alone (`tests::owned_faces`), built where they are.
     #[cfg(all(
         test,
         feature = "std",
         wz_owners,
+        feature = "driven-reader",
         feature = "listen",
+        feature = "push",
         feature = "query",
-        feature = "queryable"
+        feature = "queryable",
+        feature = "threads"
     ))]
     pub(crate) fn wake_owned_links_readers(&self) -> usize {
         (0..crate::arena::MAX_FACE_SETS)
@@ -10424,22 +10427,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 again.wake();
             })
             .count()
-    }
-
-    /// How many program calls the read task's thread made, which the seat's is where the faces
-    /// go to the pool's owners (`Deliveries::seat_calls`).
-    // Read by the listening host's tests of the periodic jobs alone (`tests::listen_host`).
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owners,
-        feature = "ticker",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn seat_calls(&self) -> usize {
-        self.deliveries.seat_calls()
     }
 
     /// Row `at`, `from`'s of the run `run`, is `to`'s from here on, moved under its read slot:
@@ -10641,8 +10628,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         }
-        #[cfg(all(test, feature = "std"))]
-        self.hold_owner_back(&gone);
         let wait_ms = self.owned_wait_ms(&mine.faces, pending);
         #[cfg(test)]
         {
@@ -10652,38 +10637,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         super::owners::Pass {
             gone,
             wait_ms: Some(wait_ms),
-        }
-    }
-
-    /// What a step of `face` that `took` input tells while a test has each such step find a send
-    /// of another thread under way on the face's link (`Takes::sends_under_way`), as
-    /// `FaceSite::read_wrote` tells it where that send holds the link's send half: the face waits on
-    /// nothing of its link, and the place's holder wakes its reader as it lets go. A step that took
-    /// nothing tells nothing: the test's step is the one that reads its put, and a step of its
-    /// owner's turned late for another cause would give the face back before the put is read.
-    #[cfg(all(test, feature = "std", wz_owners, wz_face_places))]
-    fn find_send_under_way(takes: &super::Takes, face: &DirectFace<L, C, Abi>, took: bool) {
-        if !took || !takes.sends_under_way.load(Ordering::SeqCst) {
-            return;
-        }
-        let facts = face.site.facts();
-        let mut told = facts.read();
-        told.waits_for_buffer = true;
-        facts.tell(told);
-        face.site.tell_reader_or_next();
-    }
-
-    /// Hold an owner whose pass gives the faces `gone` back, before the pool lets them go, while a
-    /// test holds such owners (`Takes::owner_backs_held`), told as held (`Takes::owner_back_held`):
-    /// what the test lets go of then reaches the faces while the owner still owns them.
-    #[cfg(all(test, feature = "std", wz_owners))]
-    fn hold_owner_back(&self, gone: &LentSet) {
-        if gone.none() || !self.takes.owner_backs_held.load(Ordering::SeqCst) {
-            return;
-        }
-        self.takes.owner_back_held.store(true, Ordering::SeqCst);
-        while self.takes.owner_backs_held.load(Ordering::SeqCst) {
-            std::thread::sleep(core::time::Duration::from_millis(1));
         }
     }
 
@@ -10788,13 +10741,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if let Some(mut own) = self.seat.sit(self) {
             own.lent.give_back(&rows);
-            return;
+        } else {
+            self.back_off_seat(&Returning {
+                rows,
+                brings: true,
+                due_us: 0,
+            });
         }
-        self.back_off_seat(&Returning {
-            rows,
-            brings: true,
-            due_us: 0,
-        });
+        // The driver of a driven read waits with the seat free, on what its last turn gathered
+        // before these rows came back, and no hold of the seat says that it does: it is woken
+        // after every give-back, which its next turn folds in.
+        #[cfg(feature = "driven-reader")]
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
     }
 
     /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::face_entries`):
@@ -14435,8 +14395,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if read.rx().chain_room() > room {
             self.buffer_back();
         }
-        #[cfg(all(test, feature = "std", wz_owners, wz_face_places))]
-        Self::find_send_under_way(&self.takes, face, taken != 0);
         // A step that took a new source off a socket its link shares with a port leaves the port
         // naming no wait (`LinkListener::input_wait`), while the entries the reader's wait keeps
         // still name its socket, whose datagram is gone: the next wait puts them anew, so the port

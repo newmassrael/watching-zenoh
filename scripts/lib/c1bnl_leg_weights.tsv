@@ -292,9 +292,11 @@ wz-capi-coop:tests::link_facts:::dd3f2373 0  # wz-capi-coop --features <2> tests
 wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 0  # wz-capi-coop --features <3> tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read
 wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 0  # wz-capi-coop --features <20> tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told
 wz-capi-coop:tests::link_facts_host:::dd3f2373 0  # wz-capi-coop --features <2> tests::link_facts_host::
+wz-capi-coop:tests::link_interest::searches:::ce660b0f 4  # wz-capi-coop --features <8> tests::link_interest::searches::
 wz-capi-coop:tests::link_peer:::0a35d6ac 0  # wz-capi-coop --features <5> tests::link_peer::
 wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e 0  # wz-capi-coop --features <3> tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy
 wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 0  # wz-capi-coop --features <7> tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound
+wz-capi-coop:tests::listen::searches:::ce660b0f 95  # wz-capi-coop --features <8> tests::listen::searches::
 wz-capi-coop:tests::listen_host:::0eda59a7 35  # wz-capi-coop --features <5> tests::listen_host::
 wz-capi-coop:tests::listen_host:::c7670c96 3  # wz-capi-coop --features <23> tests::listen_host::
 wz-capi-coop:tests::listen_host::a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it:c26276dc 0  # wz-capi-coop --features <4> tests::listen_host::a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it
@@ -324,6 +326,7 @@ wz-capi-coop:tests::one_thread::group:::a6c77e72 1  # wz-capi-coop --features <4
 wz-capi-coop:tests::one_thread::listen:::74c98ed0 2  # wz-capi-coop --features <8> tests::one_thread::listen::
 wz-capi-coop:tests::one_thread::listen:::e4671599 2  # wz-capi-coop --features <7> tests::one_thread::listen::
 wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde 0  # wz-capi-coop --features <9> tests::one_thread::shared_key_ids::
+wz-capi-coop:tests::owned_faces:::1e8d5006 0  # wz-capi-coop --features <7> tests::owned_faces::
 wz-capi-coop:tests::path_lease:::269711be 0  # wz-capi-coop --features <5> tests::path_lease::
 wz-capi-coop:tests::path_lease:::714e0762 0  # wz-capi-coop --features <1> tests::path_lease::
 wz-capi-coop:tests::plain_put:::1473579a 0  # wz-capi-coop --features <7> tests::plain_put::
