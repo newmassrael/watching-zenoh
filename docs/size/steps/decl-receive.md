@@ -273,61 +273,94 @@ LG-1 deletes, so it is not a step here.
 ### 5.3 What closes the replacement: each item, on one base
 
 The replacement is finished when each of these five items costs no more than the reference, not when
-their sum does. Every figure of the first six rows is the measuring lane's or summed from it; an item is all the
+their sum does. Every figure of the rows marked M is the measuring lane's; an item is all the
 session's thread does in it. A figure over zero is what wz still pays more.
 
 | | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
 |---|---:|---:|---:|---:|---:|
 | reference (M) | 8,409 | 9,184 | 7,778 | 4,757 | 3,658 |
-| main `8a91d32cad9`, with DRX-1 (M) | 9,625 | 9,326 | 8,919 | 6,149 | 5,642 |
-| DRX-2 alone, `4b83cbd17b5` (M) | 9,505 | 9,206 | 8,808 | 6,045 | 5,541 |
-| what DRX-2 took (M) | -120 | -120 | -111 | -104 | -101 |
-| IDLE-1 alone, `12b9af43127` (M) | 8,564 | won | 7,858 | 5,239 | 4,732 |
-| over the reference, IDLE-1 alone (M) | +155 | won | +80 | +482 | +1,074 |
-| **over it, with DRX-2 (D)** | **+35** | won | **-31** | **+378** | **+973** |
-| DRX-2b (M, `0d58bca6752`) | -46 | -44 | -32 | -46 | -36 |
-| after it (D) | -11 | won | -63 | +332 | +937 |
+| main `36bbdf6af4a`, with DRX-2 (M) | 9,505 | 9,206 | 8,808 | 6,045 | 5,541 |
+| with rxs-4a and DRX-2b (M, `b08ca365415`) | 9,529 | 9,232 | 8,845 | 6,070 | 5,576 |
+| what DRX-5 took (M) | -74 | -74 | -74 | -37 | -37 |
+| **with DRX-5 (M, `ebba9e0170a`)** | **9,455** | **9,158** | **8,771** | **6,033** | **5,539** |
+| what IDLE-1 took over rxs-4a (M) | -1,113 | -1,113 | -1,113 | -969 | -969 |
+| both (D) | 8,342 | 8,045 | 7,658 | 5,064 | 4,570 |
+| **over the reference (D)** | **-67** | **-1,139** | **-120** | **+307** | **+912** |
 | rxs-L1, the link's bytes copied once (E) | -160 | -160 | -160 | -160 | -160 |
-| after it (E) | -171 | won | -223 | +172 | +777 |
+| after it (E) | -227 | -1,299 | -280 | +147 | +752 |
+| the receive's wait replaced, one-read 4 and 5 in it (E) | not counted | not counted | not counted | -881 | -881 |
+| after it (E) | -227 | -1,299 | -280 | -734 | -129 |
 | DRX-4, the Declare read straight (E) | -315 | -262 | -358 | -144 | -67 |
-| after it (E) | -486 | won | -581 | +28 | +710 |
-| one-read 4, `OnUnit` gone (E) | -135 | -135 | -135 | -135 | -135 |
-| after it (E) | -621 | won | -716 | -107 | +575 |
-| one-read 5, the turn in one walk (E) | not counted | not counted | not counted | -637 | -637 |
-| **at the end (E)** | **-621** | **won** | **-716** | **-744** | **-62** |
+| **at the end (E)** | **-542** | **-1,561** | **-638** | **-878** | **-196** |
 
-- **decl/qbl is won.** decl/sub and undecl/sub are won with DRX-2 and DRX-2b, by 11 and 63 (D): so
-  little is said only once the three are measured on one main.
-- **decl/pub is won with every row but one-read 5**, by 107 (E), and with it by a wide margin.
-- **undecl/pub is planned as lost.** The rows come to 1,136 against 1,074, and 999 of them is estimated.
-  It is lost if they come out a sixteenth short, so any one of them failing loses it.
-- one-read 5's 637 is its own lane's count, body by body, of what IDLE-1 left:
+- **decl/sub, decl/qbl and undecl/sub are won once IDLE-1 and this branch are on one main (D).** None is
+  counted won before that main is measured. Main has since grown by 29 to 35 in these items, which
+  decl/sub's 67 has to bear.
+- **undecl/pub is lost by 912 then.** The rows still to come are 1,108, every one of them estimated, so their
+  sum wins it by 196. It is lost if they come out a sixth short, and is not counted won before.
+- **undecl/pub's reference is 3,658, what each time after the first costs.** The first costs it 9,154: a
+  matching of declarations put off until then runs inside it. A mean over a run's few holds that once, and
+  falls as the run grows. wz pays the same each time.
+- **decl/pub is won by the same replacement.** rxs-L1 and DRX-4 come to 304 against 307: without the wait's
+  replacement it is not won.
+- The replacement's 881 is its own lane's count of what each body is left with, in an item of one record:
 
-| body, undecl/pub, both steps | now (M) | after (E) |
+| body | now (M, `3477be82033`) | after (E) |
 |---|---:|---:|
-| `step_asks` | 568 | 330 |
-| `row_turn` | 326 | 230 |
-| `pump` | 253 | 130 |
-| the closure of `step_reported` | 183 | 130 |
+| `step_asks` | 510 | 300 |
+| `row_turn` | 326 | 200 |
+| `pump` | 242 | 130 |
+| `OnUnit`'s call | 231 | 60 |
 | `zext_session_step` | 200 | 170 |
+| the closure of `step_reported` | 183 | 130 |
+| `walk_read` | 119 | 60 |
 | `rows_due_us` | 78 | 0 |
-| `walk_read` | 119 | 100 |
-| sum | 1,727 | 1,090 |
+| `take_held` | 62 | 20 |
+| sum | 1,951 | 1,070 |
 
+- `look_of` 48, `placed_wait` 44 and the core's guard 40 fall too, by an amount its lane has not read; none
+  of it is in the 881. That `rows_due_us` goes whole on the application's own link is to be measured.
+- No step names these: `receive` 241, `stream_try_read` 112, `received_meta` 108, `read_direct` 96,
+  `zext_transport_received` 58, `now_us` 42, `delivers_here` 40.
 - The 547 written here for rxs-L1 was counted over a link's layer IDLE-1 has since cut. What the step
-  deletes is `take_into` (79, M), `RxRing::push` (37, M) and one block copy: 160 to 180. The table's
+  deletes is `take_into` (79, M), `RxRing::push` (63, M) and one block copy: 160 to 180. The table's
   hold (`received_meta` 108, `stream_try_read` 112) stays. A two-record item reads two units, so
   its share is not less.
 - An item here reads 35 to 63 more than the difference of two run lengths that sections 1 and 5 take, and
   the reference's 117 to 198 more. A saving moves from one to the other; a total does not.
-- That DRX-2, DRX-2b and IDLE-1 add up is taken, not measured: the first two change what runs for a record,
-  the last the step and the wait. They are to be read together once all are on one main.
-- DRX-2b was measured over main `36bbdf6af4a` with rxs-4a beside it, which costs 74 to 76 an item (M):
-  `seat_wait` 42 to 44 and `pump` 32, the bodies IDLE-1 replaces. No row holds that cost.
+- That IDLE-1 adds to the steps of this lane is taken, not measured: they change what runs for a record, it
+  the step and the wait.
+- DRX-2b took 46, 44, 32, 46 and 36 (M) and rxs-4a beside it cost 74 to 76 (M): `seat_wait` 42 to 44 and
+  `pump` 32, the bodies IDLE-1 replaces.
 - DRX-2b's functions (M): `bind_alias` -39, `lend_ref` -20, `place` -15, `dispatch_declare_record` +25 to +27.
   In the pdef image nothing new is written into the last: `bind_alias` lies in it before the step and after,
   and the whole of it counts 1 less on a declared key and 1 more on an undeclared one (D). So the 39 and
   the 25 may be one body told under two names, which the measured image has yet to say.
+
+**Side by side, by role.** Each function's own instructions, put to one role by its name (D from the measured
+runs; wz with IDLE-1 added; the simulator's own left out). They read 45 to 63 under wz's totals above and
+117 to 198 under the reference's. zenoh-pico is the simulator's, for reading and not for judging.
+
+| item | side | the link's read | the wait and the turn | the record read | the tables |
+|---|---|---:|---:|---:|---:|
+| undecl/pub | wz | 1,297 | 2,061 | 539 | 401 |
+| | reference, after the first | 889 | 1,048 | 863 | 245 |
+| | zenoh-pico | 266 | 427 | 520 | 302 |
+| decl/pub | wz | 1,297 | 2,081 | 627 | 787 |
+| | reference | 982 | 1,048 | 1,375 | 701 |
+| | zenoh-pico | 268 | 427 | 858 | 197 |
+| undecl/sub | wz | 1,753 | 2,827 | 1,616 | 1,076 |
+| | reference | 1,588 | 2,430 | 2,278 | 473 |
+| | zenoh-pico | 392 | 448 | 1,291 | 884 |
+| decl/sub | wz | 1,753 | 2,902 | 1,187 | 2,114 |
+| | reference | 1,385 | 2,473 | 2,469 | 1,229 |
+| | zenoh-pico | 487 | 448 | 1,708 | 749 |
+
+What wz alone does, in an item of one record (M, IDLE-1's image):
+
+- the wait and the turn: `step_asks` 510, `OnUnit`'s call 231, `rows_due_us` 78, `look_of` 48, `placed_wait` 44. A
+  step is taken once more after the one that read, and what is due is asked by one body after another;
+- the link: `take_into` 79, `RxRing::push` 63 and one block copy. What came is moved twice.
 
 **Why the two kinds of item lose apart.** By layer, wz less the reference, on the image of section 1 (D, by
 function):
@@ -344,11 +377,8 @@ function):
   650. So the same turn that loses 1,240 on one record breaks even on two.
 - **A subscriber's item loses in the link and the tables.** It reads two units, and its key and its entity each
   went through the tables. DRX-1 and DRX-2 took 1,825 of the tables' part, and the link's part is rxs-L1's.
-- **In undecl/pub the record's half is not what is left.** A, B, C and D come to 923 with DRX-2 (D), and the
-  item costs 4,631 with both steps, so 3,708 is the wake's: 50 over the reference's whole item. No step of
-  this lane closes it.
-
-- undecl/pub's reference is 9,154 the first time and 3,658 each time after. The target is 3,658.
+- **In undecl/pub the record's half is not what is left.** Reading the record costs wz less than the reference in
+  all four items. The turn and the wait hold 1,013 of what undecl/pub is over and 1,033 of decl/pub's.
 - The sixth received item, undecl/qbl, is won: 8,920.5 against 14,529.2.
 - **The declaring side loses no item.** The session that declares a subscriber or a queryable is the
   one that receives a publisher, and the other way round, so the losing decl/sub, decl/qbl and
@@ -363,20 +393,20 @@ the counts do not hold is said in the row.
 
 | what goes | where | its instructions | its bytes | how |
 |---|---|---:|---:|---|
-| the whole view copied once more after it is read, 168 bytes | `lend_where_read`, by `read_with`'s value | 4, and about 28 in the C library's copy (E) | 24 | **DRX-5**: `read_into_with`, which the codec has already |
+| the whole view copied once more after it is read, 168 bytes | `lend_where_read`, by `read_with`'s value | 7, and 30 in the C library's copy (M) | 24 | **DRX-5**: `read_into_with`, which the codec has already |
 | the planes asked of a key's record | `dispatch_declare_record` | 101 (M) | in DRX-2 | landed |
 | the own key space lent for an undeclared key | `take_declare` | 20 (E) | in DRX-2b | DRX-2b |
 | a token's room, its kind asked again, the places beside a face copied twice | `declare`, `split_with` | 25, less 8 that come in | in DRX-2b | DRX-2b |
 | the chain hook put on the cursor and taken off, the view's default made and written over | `lend_view` | in DRX-4's 67 | not counted | DRX-4 |
 
-- **DRX-5 is the one deletion this reading found**, about 32 a record, so about 64 in an item of two. It
-  does not wait for SCE. DRX-4 writes the same read again: whether its 67 held a part of these 32 was not
-  counted when it was estimated, so the two are not added in 5.3.
+- **DRX-5 is the one deletion this reading found**, 37 a record, so 74 in an item of two (M). It does not wait
+  for SCE. DRX-4 writes the same read again: whether its 67 held a part of these 37 was not counted when
+  it was estimated, so its rows in 5.3 may hold up to 37 a record too much.
 - Not a deletion: the face looked up again for each record (`split_mut` 20, and about 13 around it), since
   the lock is let go of between two of them; the row taken out of the sorted column of aliases
   (`place_of_id`, a block move); the release of the alias's text.
-- No other body of the four is a second copy of a work done elsewhere. With DRX-5 whole, undecl/pub's end
-  is 94 under (E): still planned as lost.
+- No other body of the four is a second copy of a work done elsewhere. With DRX-5 in, undecl/pub's end
+  is 87 under (E): still planned as lost.
 
 ## 6. Steps
 
@@ -399,7 +429,8 @@ declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the same 
 
 **DRX-5. A record's view read where it is handed from.** `lend_where_read` makes the view's default and has
 the codec's `read_into_with` read into it, in place of `read_with`, which returns the view by value. The
-copy of the whole view goes, of a Declare, an Interest, an Oam and a ResponseFinal alike. Stage B.
+copy of the whole view goes, of a Declare, an Oam and a ResponseFinal. An Interest's was returned with no copy,
+so its read stays the one that returns it. Stage B. Measured (5.3): -37 a record.
 
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole
