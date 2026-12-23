@@ -11324,6 +11324,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut due_us = u64::MAX;
         let mut owed = false;
         for face in self.direct.walked().filter(|face| !lent.holds(face.at())) {
+            if !face.words.read.marks.turned() {
+                continue;
+            }
             let established = face.site.facts().read().established;
             due_us = due_us.min(self.row_waits_until(face, established));
             owed |= Self::look_unwaited(face);
@@ -13203,6 +13206,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.dues_walked.fetch_add(1, Ordering::Relaxed);
         let mut due_us = NEVER;
         for face in self.direct.walked() {
+            // A row that rests has no due, and whoever wakes it has it due after.
+            if !face.words.read.marks.turned() {
+                continue;
+            }
             if face.site.facts().read().holds_input {
                 return 0;
             }
@@ -13906,6 +13913,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             FacesNamed::UNTOLD
         };
         for face in self.direct.walked().filter(|face| !lent.holds(face.at())) {
+            // A row that rests has no due and is owed no look: its count alone is read.
+            if !face.words.read.marks.turned() {
+                let row = face.site.facts().at_rest(face.at());
+                named = named.and(row.at, row.told);
+                continue;
+            }
             let look = face.site.facts().look_row();
             if look.holds {
                 return None;
@@ -13955,15 +13968,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .walked()
             .filter(move |face| !lent.holds(face.at()))
             .map(move |face| {
-                let established = face.site.facts().read().established;
-                *due_us = (*due_us).min(self.row_waits_until(face, established));
-                let mut row = read_row(face, face.at());
-                *owes |= Self::look_unwaited(face)
-                    || match &row.entry {
-                        Some(FaceEntry::Wait { on, .. }) => on.room,
-                        Some(FaceEntry::Unnamed) => true,
-                        _ => false,
-                    };
+                let mut row = if face.words.read.marks.turned() {
+                    let established = face.site.facts().read().established;
+                    *due_us = (*due_us).min(self.row_waits_until(face, established));
+                    let row = read_row(face, face.at());
+                    *owes |= Self::look_unwaited(face)
+                        || match &row.entry {
+                            Some(FaceEntry::Wait { on, .. }) => on.room,
+                            Some(FaceEntry::Unnamed) => true,
+                            _ => false,
+                        };
+                    row
+                } else {
+                    face.site.facts().at_rest(face.at())
+                };
                 // A walk that passed a row over does not tell the entries of the next.
                 if !lent.none() {
                     row.told = None;

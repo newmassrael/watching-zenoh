@@ -1811,6 +1811,20 @@ impl SiteFacts {
         }
     }
 
+    /// What a walk reads of the row at `at` in the face table while its face rests: no entry, and
+    /// the count it had told, which stays in what the rows told ([`FacesNamed`]), or a face that
+    /// comes to rest would take from the sum what another row adds.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    pub fn at_rest(&self, at: usize) -> RowRead {
+        let told = self.wait_seq.load(Ordering::Acquire);
+        RowRead {
+            at,
+            told: (told & 1 == 0).then_some(told),
+            entry: None,
+        }
+    }
+
     /// The row's entry as `entry` reads it, at `at` in the face table, with the count the row had
     /// told before: the same count told later says the same entry, as `Self::look_row` reads it. The
     /// count is read first, so a link told anew while the entry is read leaves another count.
@@ -15779,6 +15793,59 @@ mod tests {
                 if !stirred.is_stirred() {
                     stirred.stir();
                 }
+            });
+        }
+
+        /// A row at rest is woken beside a look that passes a resting row over: `wake` ends the rest,
+        /// makes the row due and says so. The look turned the row, or the next one does.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn a_row_woken_beside_a_look_is_turned(
+            wake: fn(&crate::atomic::AtomicBool, &crate::atomic::AtomicU32, &Stirred),
+        ) {
+            use crate::atomic::{AtomicBool, AtomicU32};
+            check(move || {
+                let (rests, due, stirred) = (
+                    AtomicBool::new(true),
+                    AtomicU32::new(u32::MAX),
+                    Stirred::new(),
+                );
+                let look = || {
+                    stirred.begin_look();
+                    !rests.load(Ordering::Acquire) && due.load(Ordering::Relaxed) == 0
+                };
+                let mut turned = scope(|threads| {
+                    threads.spawn(|| wake(&rests, &due, &stirred));
+                    let turned = look();
+                    turned || stirred.is_stirred() && look()
+                });
+                // The step after the wake ended: nothing says so to it but the word.
+                turned = turned || stirred.is_stirred() && look();
+                assert!(turned, "a row due with no look to come");
+            });
+        }
+
+        /// A row woken beside a look is turned by it or by the next, in every order of the two
+        /// threads, whether the look passed its rest over or not (`FaceMarks::turned`).
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        fn a_row_woken_beside_a_look_is_turned_by_it_or_the_next() {
+            a_row_woken_beside_a_look_is_turned(|rests, due, stirred| {
+                rests.store(false, Ordering::Release);
+                due.store(0, Ordering::Relaxed);
+                stirred.stir();
+            });
+        }
+
+        /// CONTROL of the test above: a rest let go of after the word was set is read by no look
+        /// that comes for the word.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        #[should_panic(expected = "a row due with no look to come")]
+        fn a_rest_let_go_of_after_the_word_loses_the_row() {
+            a_row_woken_beside_a_look_is_turned(|rests, due, stirred| {
+                due.store(0, Ordering::Relaxed);
+                stirred.stir();
+                rests.store(false, Ordering::Release);
             });
         }
 
