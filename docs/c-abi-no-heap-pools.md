@@ -30,7 +30,7 @@ A link made after the open asks which interfaces its local address sits on. On L
 the walk's own, and on Windows from the system's table of unicast addresses, which the system
 allocates and is given back. Without the capability on Linux, and on macOS and the BSDs either way,
 it is `getifaddrs`' list, which the C library takes from its own heap: the no-heap contract's open
-cell, declared as zenoh-pico's own (its link reads the same list the same way). The release
+cell, declared as zenoh-pico's own (its link reads the same list the same way). The host
 profiles and the every-capability profiles turn the capability on, so Layer C1nh holds a Linux link
 made after the open to no heap; the zenoh-pico preset and its twin leave it off, and the open cell
 on macOS and the BSDs is measured by no lane.
@@ -633,7 +633,7 @@ suites (C1co, Layer Z) unchanged.
     still reserves its session pool, which the cooperative engine does not use.
     Taken for the rest: the pools are apart from their doors. `src/process_pool.rs` holds them and
     is in every library without the tokio engine (`wz_process_pools`, set by `build.rs`), so a
-    build without `unstable-api`, the speed matrix's and the release set's, has them and makes no
+    build without `unstable-api`, the speed matrix's and the package set's, has them and makes no
     allocation for its objects after its first; `object-pool` is only the doors
     (`zext_object_pool_*`), which still imply `unstable-api`, and on the tokio engine bring
     the pools with them. `Slot::take` has no heap fallback where the pools are. The config
@@ -800,7 +800,7 @@ unit that takes each away. The process pools are in every such library, with or 
 
 ## 8. The decisions this design rests on
 
-The product decisions this design needed are Q1 to Q4 of `docs/c-abi-engine-and-memory.md`
+The decisions this design needed are Q1 to Q4 of `docs/c-abi-engine-and-memory.md`
 section 7, decided by the owner on 2026-11-21: the objects made before any session live in
 process pools the library reserves at its first call (Q1); the document's `zext/limits` only
 lowers a build value, so an arena never exceeds what the build fixes (Q2); every limit that sizes
