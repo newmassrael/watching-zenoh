@@ -7,5 +7,7 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "stack-paths-1221"
 # Replacement ST, step 3. A put passes 14 frames from the door to the socket, zenoh-pico 4
 # (stack-paths.md 4.3); the layers that go are named in that section before the first step.
+# The send's layers from Answer::send_to down are LC-7's (send_on_place); the reply's link
+# write off the receive's frames is ST-8i (docs/size/steps/open-in-place.md section 8).
 estimate = [0, 2000]
 after = ["ST-2"]

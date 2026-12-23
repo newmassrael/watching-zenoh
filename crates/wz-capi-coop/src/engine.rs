@@ -11048,7 +11048,12 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     ) {
         return Err(refused);
     }
-    if let Err(refused) = plan.lay_out(shape, limits) {
+    // The entity rows were judged by `abi_rows` above, which refused the open on them first.
+    #[cfg(not(wz_on_use))]
+    let laid = plan.lay_out_judged(shape, limits, None);
+    #[cfg(wz_on_use)]
+    let laid = plan.lay_out(shape, limits);
+    if let Err(refused) = laid {
         return Err(refused);
     }
     #[cfg(not(wz_on_use))]
@@ -14696,7 +14701,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds { lookup, ..holds };
         #[cfg(feature = "runtime-plan")]
-        let plan = laid_out.write(OpenPlan::blank());
+        let plan = OpenPlan::blank_in(laid_out);
         #[cfg(not(feature = "runtime-plan"))]
         let plan = laid_out.write(ArenaPlan::vacant());
         lay_out_open(plan, &holds, shape, limits)?;
@@ -14879,9 +14884,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lend makes them at their place in the engine's transport and lends them there, so they are
     /// never a value of the open's frames and never moved. The input's endpoint texts were judged
     /// where it was built (`OpenInput.judged`), so no reading of a text lies under this frame;
-    /// what was found is answered where the lend counts their rows.
-    #[inline(never)]
+    /// what was found is answered where the lend counts their rows. The session's tables tell their
+    /// rows to the engine's lists once the engine is assembled, in the caller's frame, so the lock
+    /// that telling takes, and what its release publishes, never stands on the assembly's frame.
+    #[inline(always)]
     pub fn assemble_at<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
+        links: M,
+        clock: C,
+        entropy: <L as LinksEntropy>::Source,
+        input: OpenInput<'_>,
+        policy: SessionPolicy,
+        key_ids: OpenKeyIds,
+        storage: OpenStorage<S>,
+    ) -> Result<EngineHold<Self>, OpenError> {
+        let hold =
+            Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, storage)?;
+        #[cfg(any(wz_pushes_apart, wz_push_runs))]
+        hold.publish_rows();
+        Ok(hold)
+    }
+
+    /// [`Self::assemble_at`]'s engine, its tables' rows not yet told to its lists. Never inlined,
+    /// for the stack: the frame has returned before the rows are told and the first link is opened.
+    #[inline(never)]
+    fn assemble_unpublished<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
         clock: C,
         entropy: <L as LinksEntropy>::Source,
@@ -16348,10 +16374,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // SAFETY: every field of the engine is written: its state by the open, the rest above.
         let engine = unsafe { claim.written() };
-        let hold = EngineHold::of(engine);
-        #[cfg(any(wz_pushes_apart, wz_push_runs))]
-        hold.publish_rows();
-        hold
+        EngineHold::of(engine)
     }
 
     /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a

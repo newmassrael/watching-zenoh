@@ -730,11 +730,14 @@ impl LinkSettings {
     /// its endpoint; a member the statement made for the endpoint through the door states keeps
     /// the statement's value, and a value the open refused states nothing.
     pub fn with_endpoint_config(self, endpoint: &str) -> Self {
-        use crate::locator_grammar::{endpoint_config, read_link_config, PairRule};
-        let read = read_link_config(
+        use crate::locator_grammar::{endpoint_config, read_link_config_in, PairRule};
+        // Read where this frame keeps it, so the reading's frame holds none of its own.
+        let mut place = core::mem::MaybeUninit::uninit();
+        let read = read_link_config_in(
             endpoint_config(endpoint),
             Self::ENDPOINT_KEYS,
             PairRule::OF_THE_BUILD,
+            &mut place,
         );
         let written = read.row;
         let read_batch = self

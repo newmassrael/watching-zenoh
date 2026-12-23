@@ -148,14 +148,14 @@ impl<'a> LocatorTls<'a> {
     }
 
     /// The locator of the link the endpoint names, as the engine keeps it in the endpoint's row and
-    /// the link's material is found by (`wz_capi_coop::open_source::row_text`), one past a row's
+    /// the link's material is found by (`wz_capi_coop::open_source::row_text_into`), one past a row's
     /// room refused as pico's config refuses one it has no memory for
     /// ([`crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY`]). A transport other than
     /// `tls` and `dtls`, or `tls` on a `dtls/` locator, is a value pico's config refuses
     /// ([`crate::result::Z_ERR_CONFIG_INVALID_VALUE`]); `dtls` in a build without the `dtls/`
     /// link names a link the build has none of
     /// ([`crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`]), as a `dtls/` locator does.
-    /// A locator that is no slice of the endpoint is made in `made`, handed empty.
+    /// The locator is written into `made`, handed empty.
     pub(crate) fn link_locator<'r>(
         &self,
         made: &'r mut LocatorText,
@@ -173,8 +173,11 @@ impl<'a> LocatorTls<'a> {
             }
             Some(_) => return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
         }
-        wz_capi_coop::open_source::row_text(self.endpoint, made)
-            .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        if !wz_capi_coop::open_source::row_text_into(self.endpoint, made) {
+            return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        }
+        let made: &'r LocatorText = made;
+        Ok(made.as_str())
     }
 
     /// Whether the locator is written `dtls/`.
@@ -764,8 +767,11 @@ mod tests {
         endpoint: &str,
     ) -> Option<&'a EndpointTls> {
         let mut made = LocatorText::new();
-        let handed =
-            wz_capi_coop::open_source::row_text(endpoint, &mut made).expect("a row's text");
+        assert!(
+            wz_capi_coop::open_source::row_text_into(endpoint, &mut made),
+            "a row's text"
+        );
+        let handed = made.as_str();
         tls.endpoints
             .iter()
             .find(|own| own.role == role && own.row == row && own.endpoint == handed)

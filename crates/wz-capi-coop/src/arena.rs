@@ -2494,9 +2494,8 @@ pub(crate) type OpenPlan = ArenaPlan<
 
 impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// A plan of no rows, the place an open lays its plan out in ([`Self::count`]), listing the
-    /// first `ROWS` rows it lays out: out of line, so the plan is made where its caller keeps it.
+    /// first `ROWS` rows it lays out. An open makes it where it keeps it ([`Self::blank_in`]).
     #[cfg(feature = "runtime-plan")]
-    #[inline(never)]
     pub(crate) const fn blank() -> Self {
         Self {
             rows: ListedRows::UNLAID,
@@ -2508,6 +2507,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             session: SessionRows::NONE,
             places: PlaceRows::NONE,
         }
+    }
+
+    /// [`Self::blank`] made in `place`, where an open keeps its plan: written there by this frame,
+    /// which ends before the plan is laid out, so no frame the laying out runs under holds a plan
+    /// of its own to move into `place`.
+    #[cfg(feature = "runtime-plan")]
+    #[inline(never)]
+    pub(crate) fn blank_in(place: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        place.write(Self::blank())
     }
 
     /// Lay out on this plan, [`ArenaPlan::vacant`] or an open's blank plan as made, the rows of a
@@ -2568,12 +2576,34 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// `limits` (see the module). The one walk of the rows: evaluated when a build is compiled
     /// where the shape and the limits are its constants ([`Self::planned`]), and at the open
     /// otherwise ([`Self::count`]). Refused when a limit is over the build's value or the arena is
-    /// past the address space; a refused plan is no plan to open by.
+    /// past the address space; a refused plan is no plan to open by. The rows of the session's
+    /// entities are judged here ([`entity_rows`]) and their refusal kept where the walk keeps it
+    /// (`lay_out_judged`).
     #[inline(never)]
     pub const fn lay_out(
         &mut self,
         shape: PlanShape,
         limits: &SessionLimits,
+    ) -> Result<(), ArenaRefused> {
+        let entities = match entity_rows(limits) {
+            Ok(_) => None,
+            Err(refused) => Some(refused),
+        };
+        self.lay_out_judged(shape, limits, entities)
+    }
+
+    /// [`Self::lay_out`] with the rows of the session's entities judged by its caller: `entities`
+    /// is the refusal that judgement found ([`entity_rows`]), kept at the walk's point for it,
+    /// after the refusals of the links' rows and before those of the held replies and the peers'
+    /// rows, so no refusal moves; `None` where it found none, or where the caller refuses the open
+    /// on it first (`lay_out_open`, by [`abi_rows`]), which then judges the rows once. Out of line,
+    /// so no frame of that judgement is on the stack under the walk's.
+    #[inline(never)]
+    pub(crate) const fn lay_out_judged(
+        &mut self,
+        shape: PlanShape,
+        limits: &SessionLimits,
+        entities: Option<ArenaRefused>,
     ) -> Result<(), ArenaRefused> {
         tried!(hold(
             ArenaLimit::MaxFaces,
@@ -2683,26 +2713,20 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // The session's one pool of chains, which every link's stage and every group's member rows
         // claim from and which bounds the chains a Router holds open: what they claim at once, up
         // to what the session states.
-        let pool = match reassembly_pool(chains_claimed(links, shape.groups), limits) {
-            Ok(pool) => pool,
-            Err(refused) => {
-                self.refuse(refused);
-                0
-            }
-        };
+        let pool = chains_of(
+            self.lent_asked(reassembly_chains_limit(limits)),
+            chains_claimed(links, shape.groups),
+        );
         self.transport.reassembly_chains = pool;
         self.transport.face_chains = face_chains(pool);
         // The links' receive buffers, as `link_buffers` reads them.
         #[cfg(wz_links_lent)]
-        match receive_buffers(links, limits) {
-            Ok(rx_buffers) => self.transport.rx_buffers = rx_buffers,
-            Err(refused) => self.refuse(refused),
+        if LINKS_SHARE_POOLS {
+            self.transport.rx_buffers = least(self.lent_asked(rx_pool_limit(limits)), links);
         }
         // The counts the limits alone fix are no rows of the plan: each is read of the limits where
         // it is asked (`of_limits`), and refused here, under its name, where it is past the build's.
-        if let Err(refused) = key_bytes(limits) {
-            self.refuse(refused);
-        }
+        self.lent_asked(key_bytes_limit(limits));
         let faces = self.sized(shape.faces());
         // The texts of the endpoints the session dials and listens on, a text a row of one table
         // each, written once when it opens and named by place after
@@ -2849,8 +2873,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 self.transport.handed_rows_at = self.put(ArenaPart::HandedLegs, 1, rows);
             }
         }
-        // The rows of the session's own declarations and of its pending gets.
-        if let Err(refused) = entity_rows(limits) {
+        // The rows of the session's own declarations and of its pending gets, judged by the caller.
+        if let Some(refused) = entities {
             self.refuse(refused);
         }
         // The watchers' lists of the application's observer, lent with its tables
@@ -2866,18 +2890,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // table of the session's tables shared by every get, each tagged with its get's handle,
         // laid out with the tables (`table_rows`).
         #[cfg(feature = "query")]
-        if let Err(refused) = held_replies(limits) {
-            self.refuse(refused);
-        }
+        self.lent_asked(held_replies_limit(limits));
         // A row of tables, each what one face's peer is owed: a face takes one whole. What the
         // peers write by their own choice lies in pools the faces share, one area each.
-        let rows = match peer_rows(limits) {
-            Ok(rows) => rows,
-            Err(refused) => {
-                self.refuse(refused);
-                NO_PEER_ROWS
-            }
-        };
+        // A face's tables keep no reply: this engine's queryable answers outside the session's lock
+        // and writes each reply onward as it is made, held to the session's payload bound (the
+        // engine's `answer`), which is still held to the build's here, so a value over it refuses
+        // the open by its name. A peer's queries owe their Finals in the rows of the queryables'
+        // plane, one table for the session (`query::FinalHolds`): its tables stage none.
+        #[cfg(feature = "queryable")]
+        self.lent_asked(reply_payload_limit(limits));
+        let rows = NO_PEER_ROWS;
         let pools = match pool_rows(limits, faces, shape.member_keyexpr_groups()) {
             Ok(pools) => pools,
             Err(refused) => {
@@ -2916,9 +2939,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.put(ArenaPart::PeerRowDirectory, 1, directory);
             self.session.pools_at = (at, self.laid_since(at));
         }
-        if let Err(refused) = held_queries(limits) {
-            self.refuse(refused);
-        }
+        #[cfg(feature = "queryable")]
+        self.lent_asked(held_queries_limit(limits));
         // The Requests the session keeps while a link owes answers: a stream's alone, whose peer
         // makes room only by reading what this session reads on for.
         #[cfg(wz_owes_answers)]
@@ -3161,6 +3183,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// ([`lent`]), so the build's value is read as that and nothing else.
     const fn lent_to<const CEILING: usize>(&mut self, limit: ArenaLimit, value: Quota) -> usize {
         self.lent(limit, value, CEILING)
+    }
+
+    /// [`Self::lent`] of the limit, value and ceiling `asked` names (`*_limit`): the judgement's
+    /// answer, and its refusal, made in that body's frame and written into the plan, so the walk
+    /// holds no refusal of its own for it.
+    const fn lent_asked(&mut self, asked: (ArenaLimit, Quota, usize)) -> usize {
+        let (limit, value, ceiling) = asked;
+        self.lent(limit, value, ceiling)
     }
 
     /// `bytes`, a size `None` past the address space, which is then kept as the plan's refusal
@@ -3646,14 +3676,29 @@ const fn reassembly_pool(
     claimed: Option<usize>,
     limits: &SessionLimits,
 ) -> Result<usize, ArenaRefused> {
-    let stated = tried!(lent::<{ caps::REASSEMBLY_CHAINS }>(
+    let (limit, value, ceiling) = reassembly_chains_limit(limits);
+    Ok(chains_of(
+        tried!(lent_under(limit, value, ceiling)),
+        claimed,
+    ))
+}
+
+/// The limit [`reassembly_pool`] lends its chains under, the session's value of it and the
+/// build's.
+const fn reassembly_chains_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+    (
         ArenaLimit::ReassemblyChains,
-        limits.reassembly_chains()
-    ));
-    Ok(match claimed {
+        limits.reassembly_chains(),
+        caps::REASSEMBLY_CHAINS,
+    )
+}
+
+/// The pool of `stated` chains, the session's, up to what its claimants hold at once (`claimed`).
+const fn chains_of(stated: usize, claimed: Option<usize>) -> usize {
+    match claimed {
         Some(claimed) => least(stated, claimed),
         None => stated,
-    })
+    }
 }
 
 /// The most chain buffers `links` links and a config's `groups` groups claim of the session's pool
@@ -3687,16 +3732,21 @@ pub(crate) const fn chains_claimed(links: usize, groups: usize) -> Option<usize>
 /// holds its dial and the faces it attaches, and lends each link a buffer of its own.
 const fn receive_buffers(links: usize, limits: &SessionLimits) -> Result<usize, ArenaRefused> {
     if LINKS_SHARE_POOLS {
-        Ok(least(
-            tried!(lent::<{ caps::RX_POOL_BUFFERS }>(
-                ArenaLimit::RxPoolBuffers,
-                Quota::at_most(limits.rx_pool_buffers()),
-            )),
-            links,
-        ))
+        let (limit, value, ceiling) = rx_pool_limit(limits);
+        Ok(least(tried!(lent_under(limit, value, ceiling)), links))
     } else {
         Ok(links)
     }
+}
+
+/// The limit the links' shared pool of receive buffers is lent under ([`receive_buffers`]), the
+/// session's value of it and the build's.
+const fn rx_pool_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+    (
+        ArenaLimit::RxPoolBuffers,
+        Quota::at_most(limits.rx_pool_buffers()),
+        caps::RX_POOL_BUFFERS,
+    )
 }
 
 /// The least bytes each link's receive buffer and each of its slots hold whatever batch the session
@@ -3837,35 +3887,57 @@ fn handshake_of(config: &CoopConfig) -> usize {
 }
 
 /// The bytes of blocks of the key arena every keyed row of a session of `limits` keeps its key in
-/// (`KEY_ARENA_BYTES`).
+/// (`KEY_ARENA_BYTES`). The plan's walk judges the limit where it lays the plan out
+/// (`key_bytes_limit`); the tests read the answer alone.
+#[cfg(test)]
 pub(crate) const fn key_bytes(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
-    lent::<{ caps::KEY_ARENA_BYTES }>(
+    let (limit, value, ceiling) = key_bytes_limit(limits);
+    lent_under(limit, value, ceiling)
+}
+
+/// The limit [`key_bytes`] lends its blocks under, the session's value of it and the build's.
+const fn key_bytes_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+    (
         ArenaLimit::KeyArenaBytes,
         Quota::at_most(limits.key_arena_bytes()),
+        caps::KEY_ARENA_BYTES,
     )
 }
 
 /// How many queries a session of `limits` holds for its queryables' callbacks at once
-/// (`MAX_PENDING_FINALS`), none in a build without `queryable`: the rows of the Finals held and of
-/// the requests a dispatch refused for want of one.
+/// (`MAX_PENDING_FINALS`): the rows of the Finals held and of the requests a dispatch refused for
+/// want of one. A build without `queryable` holds none.
+#[cfg(feature = "queryable")]
 pub(crate) const fn held_queries(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
-    if cfg!(feature = "queryable") {
-        lent::<{ caps::MAX_PENDING_FINALS }>(
-            ArenaLimit::MaxPendingFinals,
-            limits.max_pending_finals(),
-        )
-    } else {
-        Ok(0)
-    }
+    let (limit, value, ceiling) = held_queries_limit(limits);
+    lent_under(limit, value, ceiling)
+}
+
+/// The limit [`held_queries`] lends its rows under, the session's value of it and the build's.
+#[cfg(feature = "queryable")]
+const fn held_queries_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+    (
+        ArenaLimit::MaxPendingFinals,
+        limits.max_pending_finals(),
+        caps::MAX_PENDING_FINALS,
+    )
 }
 
 /// How many replies the gets that consolidate hold to their Finals at once, of every get of a
 /// session of `limits` (`MAX_PENDING_REPLIES`).
 #[cfg(feature = "query")]
 pub(crate) const fn held_replies(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
-    lent::<{ caps::MAX_PENDING_REPLIES }>(
+    let (limit, value, ceiling) = held_replies_limit(limits);
+    lent_under(limit, value, ceiling)
+}
+
+/// The limit [`held_replies`] lends its rows under, the session's value of it and the build's.
+#[cfg(feature = "query")]
+const fn held_replies_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+    (
         ArenaLimit::MaxPendingReplies,
         limits.max_pending_replies(),
+        caps::MAX_PENDING_REPLIES,
     )
 }
 
@@ -4205,24 +4277,16 @@ const fn rows_within(
     Ok(rows)
 }
 
-/// The rows of each table of what one face's peer is owed, under `limits`.
-///
-/// A face's tables keep no reply: this engine's queryable answers outside the session's lock and
-/// writes each reply onward as it is made, held to the session's payload bound (the engine's
-/// `answer`). That bound is still held to the build's here, so a value over it refuses the open
-/// by its name as before.
-const fn peer_rows(limits: &SessionLimits) -> Result<PeerRows, ArenaRefused> {
-    if cfg!(feature = "queryable") {
-        tried!(lent::<{ caps::MAX_REPLY_PAYLOAD_BYTES }>(
-            ArenaLimit::MaxReplyPayloadBytes,
-            limits.max_reply_payload_bytes(),
-        ));
-    }
-    Ok(PeerRows {
-        // A peer's queries owe their Finals in the rows of the queryables' plane, one table for the
-        // session (`query::FinalHolds`): its tables stage none.
-        finals: 0,
-    })
+/// The limit a reply's payload is held to in a build with `queryable` (`MAX_REPLY_PAYLOAD_BYTES`),
+/// the session's value of it and the build's: no row of a face's, a value over the build's refusing
+/// the open by its name.
+#[cfg(feature = "queryable")]
+const fn reply_payload_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+    (
+        ArenaLimit::MaxReplyPayloadBytes,
+        limits.max_reply_payload_bytes(),
+        caps::MAX_REPLY_PAYLOAD_BYTES,
+    )
 }
 
 /// The faces besides the dial role's that `limits` admit: the session's `MAX_FACES`, under the
@@ -4882,7 +4946,7 @@ pub const fn under_each_held_publish_drop<const N: usize, const M: usize>(
     laid
 }
 
-/// What a face's peer is owed, no row of it: a plan's before it is laid out, or after a refusal.
+/// What a face's peer is owed: no row of its own, in every plan.
 const NO_PEER_ROWS: PeerRows = PeerRows { finals: 0 };
 
 /// What the peers write, no row of it: a build whose faces keep it inline, or a refused plan.

@@ -14947,6 +14947,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.at(),
             endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),
         );
+        // The one value of the link's parameters, moved down to the link's actions, the endpoint's
+        // statements written over it on the way.
         let params = state.engine.link_params()?;
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = face.face_id(state).ok_or(TransportRefusal::NoEndpoint)?;
@@ -15014,8 +15016,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 node: dialled_for(endpoint, state.engine.found_node()),
                 dial_role: face_id == DIAL_FACE,
             },
+            params,
             WireMaking {
-                params,
                 made_in,
                 local: &state.engine.local,
                 entropy: &mut state.engine.entropy,

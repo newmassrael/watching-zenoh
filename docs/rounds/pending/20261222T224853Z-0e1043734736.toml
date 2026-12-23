@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+ST-7d builds the open's link parameters and plan in place and moves them down by value. It removes the clones and the second text writer, and keeps one row_text_into for every row's text. The branch also carries ST-8's design notes. This is a structural replacement step. Its images: nostd -48, pdef +224, api +176, ship +156, RAM +0. The step's rows record the measurements; the verdict is taken when ST-8 completes the replacement.
+'''
+changes = '''
+- crates/wz-capi-coop open, arena, link and app-link: parameters built once and moved by value; plan built where it is kept; refusal kept where met
+- deploy/size-steps/register/ST-7d*.toml, ST-8.toml and docs/size notes
+'''
+verification = '''
+- wz-capi-coop --all-features --lib: only the 8 known failures
+- forms: the first 30 forms compile, and the remaining 74 are filed for after the landing
+- size-verdict: nostd -48, pdef +224, api +176, ship +156, RAM +0 (structural step)
+'''
+carry = '''
+ST-8 (place_link_session built in place) completes the replacement; its verdict covers ST-7d's growth.
+'''

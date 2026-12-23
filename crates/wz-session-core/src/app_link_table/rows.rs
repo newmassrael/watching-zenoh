@@ -24,7 +24,7 @@ use core::ptr::NonNull;
 
 use core::num::NonZeroU8;
 
-use super::{KeepsStorage, Lender, Link, LinkHandle, LinkQueueMemory, Row};
+use super::{KeepsStorage, Lender, LinkHandle, LinkQueueMemory, Row};
 use crate::atomic::{AtomicU32, Ordering};
 
 /// The bits of a handle below the count of links ever named: the place of its row.
@@ -511,10 +511,17 @@ impl Rows {
         self.heap.iter().filter(|row| row.handle == 0).count()
     }
 
-    /// A row of the heap, where it lies.
-    pub(super) fn push(&mut self, row: Row) -> Option<(Place, &mut Row)> {
+    /// A row of the heap, written by `write` where it lies: handed its place once, unwritten,
+    /// it writes a whole row there, which the heap then holds.
+    pub(super) fn push_with(&mut self, write: impl FnOnce(*mut Row)) -> Option<(Place, &mut Row)> {
         let index = self.heap.len();
-        self.heap.push(row);
+        self.heap.reserve(1);
+        // SAFETY: room for a row past the last was reserved; `write` writes a whole row there
+        // before the length takes it in.
+        unsafe {
+            write(self.heap.as_mut_ptr().add(index));
+            self.heap.set_len(index.saturating_add(1));
+        }
         self.heap
             .last_mut()
             .map(|row| (Place::at(HEAP_TAG, index), row))
@@ -547,7 +554,8 @@ impl Rows {
         self.heap.reserve_exact(more);
     }
 
-    /// Lay `len` rows in the storage at `base`, the link of row `at` made by `link(at)`, after a
+    /// Lay `len` rows in the storage at `base`, row `at` written in its place by `write(at, row)`,
+    /// which is handed each place once, unwritten, and writes a whole row there, after a
     /// head that links them into the table and keeps what `keep` hands it, whose links take their
     /// queues of `memory` where it is one: the lender the rows are lent by, the run's tag. No row
     /// is laid, and `keep` is not asked, for a `len` of 0, nor while every tag is a linked run's
@@ -563,7 +571,7 @@ impl Rows {
         len: usize,
         memory: Option<&'static dyn LinkQueueMemory>,
         keep: impl FnOnce() -> Option<RunKeep>,
-        mut link: impl FnMut(usize) -> Link,
+        mut write: impl FnMut(usize, *mut Row),
     ) -> Option<Lender> {
         let len = u16::try_from(len).unwrap_or(u16::MAX);
         let tag = self.free_tag().filter(|_| len != 0)?;
@@ -572,13 +580,8 @@ impl Rows {
         let rows = unsafe { Run::rows(run) };
         for at in 0..usize::from(len) {
             // SAFETY: row `at` is below `len`, inside the storage, aligned as `base` is past a
-            // head rounded to a row's alignment.
-            unsafe {
-                rows.add(at).write(Row {
-                    handle: 0,
-                    link: link(at),
-                });
-            }
+            // head rounded to a row's alignment; `write` is handed it once, unwritten.
+            write(at, unsafe { rows.add(at) }.as_ptr());
         }
         let keep = keep().map(|keep| {
             self.let_go = Some(keep.let_go);

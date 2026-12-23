@@ -7,6 +7,7 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "stack-paths-1221"
 # Replacement ST, step 2. call_pinned 792 B with the sample's, verdict's and token's marshals
 # inlined (stack-paths.md 4.2); each kind's frame is read at the step's build.
+# Taken into ST-8h (docs/size/steps/open-in-place.md section 8), with session 2's query.
 estimate = [-200, 200]
 deletes = ["call_pinned's inlined arms of each kind"]
 after = ["ST-1"]
