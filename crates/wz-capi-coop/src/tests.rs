@@ -344,6 +344,11 @@ fn levels_to(destination: Locality) -> wz_session_core::qos::QosLevels {
 
 /// The id of the declaration the loan at `words` is lent with; `0` for none.
 // Every loan a test reads is of a record that test holds standing past the read.
+#[cfg(any(
+    not(wz_on_use),
+    feature = "link-sets",
+    all(feature = "push", feature = "threads")
+))]
 fn lent_id(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 ) -> wz_session_core::wire_id::ExprId {

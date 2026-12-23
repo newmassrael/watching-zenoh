@@ -17959,7 +17959,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell each row whose link is up whether that link holds input, as the row's read tells it.
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
     pub(crate) fn tell_input_held(&self, holds_input: bool) {
         for face in self.direct.walked() {
             let facts = face.site.facts();
