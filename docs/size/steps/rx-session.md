@@ -656,6 +656,37 @@ that outlives its call.
 once into the window, and a socket's stack keeps no mark. The hardware cell is a line not to lose, not one
 these two steps move.
 
+### 2.11 A turn asks once: the resting row, the row's facts, what a link holds inside
+
+Three steps, each its own commit. The figures are counted off the listing of `74400f2533e` over sockets
+(receive/8), and none is measured yet.
+
+| step | what goes | counted | the excess of 2.8 |
+|---|---|---:|---:|
+| a row that rests | its due, facts and end, read by the four looks that still did; its count stays | 95 a resting row, 0 in a session of one row | 95 |
+| a row's facts | read twice before the walk and three times after it, now once and twice; compared and told as words, and not told where they did not change; the row's due compared in its own milliseconds; the wait for room's end stored twice a step, now read | about 60 | 206 |
+| what is held inside | the frame of `send_answers_owed` where nothing is owed; the call of `reads_stop_for_room`; the pool asked before a socket that holds nothing | about 55 | 96 |
+
+**The second is under 0.4 of its excess**, and this is why: of `row_turn`'s 326, 26 save and restore
+registers, 32 judge after the walk whether the face's life is looked at (five words of five owners), 35
+work out the pump's next due, and the calls of the walk and of the link's two questions stay. None
+of those is a second read of one word, so this step does not reach them. Its floor of 120 took them for
+free and is raised to 200.
+
+**A stack that says ready once.** A read shorter than its room is not followed by another
+(`StreamFlow::input_held`), so the next wait must find what came after it. By the kind of the wait:
+
+| wait | after a short read |
+|---|---|
+| `poll` (POSIX, and Zephyr's `zsock_poll`) | reads the level: answers again while anything is unread |
+| `epoll`, `kqueue` (an owner's set, `wz-runtime-posix/src/net/ready.rs`) | registered with no edge flag, so the level |
+| lwIP (`wz-link-lwip`) | no wait names the link: each pass steps it, and each step's read asks the stack |
+| the program's own transport | the table's mark is set by each hand-in and the ring is asked (`holds_unread`), so nothing hangs on one notice |
+| a secure channel | what it opened or has yet to open is told by `holds_unread`, whatever its stream's wait says |
+
+No link of wz's runs over FreeRTOS+TCP. One that did, or an edge-triggered wait, would have to read until a
+read comes back empty, and says so where it makes its wait.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through
