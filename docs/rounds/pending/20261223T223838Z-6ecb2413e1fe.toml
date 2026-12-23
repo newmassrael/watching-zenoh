@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get made on a session its program drives while the session holds no transport was answered as one that asks nobody before the engine read whom it asks, so the session's own queryables were never called, while a session the library drives asked them. zenoh and zenoh-pico both ask them whatever the links. One body decides it now for both drives, by the get's destination and the session's local-queryable policy.
+'''
+changes = '''
+- wz-capi-coop engine.rs: whom a get asks is read before its want of a transport, and a get that asks the session's own queryables is neither refused nor counted
+- wz-capi-coop tests/local_query.rs: one test asks a get for any destination, for the session alone and for the peers alone with no transport, under both drives
+- wz-capi-coop tests/sim.rs: the open that only begins its dial takes its links and its policy
+- docs/design/app-driven-session.md 5.8: what a put and a get answer with no transport
+'''
+verification = '''
+- wz-capi-coop, the new test on the engine before the fix: red, the get for any destination of the driven session asked 0 where 1 is due, the session the library drives passing before it
+- wz-capi-coop, all features, local_query, get, step, app_listen, ended_session and the put engine's tests: 147 passed on the landing's base, 0 failed, rc 0
+- Clippy with warnings denied, all targets, all features, rc 0
+- The four judged images (nostd, pdef, api, ship) against the merge base 399f0a003b: flash and RAM +0 each
+- The static gates pass, rc 0; the whole test suite was not run
+'''
+carry = '''
+The clippy run was of the same change on an earlier base; the default form's clippy was not run.
+'''
