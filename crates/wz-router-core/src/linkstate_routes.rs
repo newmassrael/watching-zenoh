@@ -301,9 +301,8 @@ pub fn client_query_route<L: RwLockFamily>(
             let mut faces: BTreeMap<FaceId, bool> = BTreeMap::new();
             for (key, holders) in store.keys_intersecting(keyexpr) {
                 let includes = keyexpr_includes_as_canon(key, keyexpr);
-                for (face, ids) in holders {
-                    let complete = includes && ids.values().any(|info| info.complete);
-                    *faces.entry(*face).or_default() |= complete;
+                for (face, info) in holders.declarations() {
+                    *faces.entry(face).or_default() |= includes && info.complete;
                 }
             }
             faces

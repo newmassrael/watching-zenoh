@@ -77,8 +77,17 @@ pub use wz_session_core::counter;
 #[cfg(feature = "routing-peer")]
 pub mod persistent_map;
 
-// A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
-// interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
+// Rows named by their places, in leaves the versions of the tables share: what the declarations and
+// the index of their keys lie in.
+#[cfg(feature = "routing-peer")]
+pub(crate) mod rows;
+
+// The keys declarations stand on, as a tree of their chunks over those rows.
+#[cfg(feature = "routing-peer")]
+pub(crate) mod key_tree;
+
+// An index of members by keyexpr over that tree, so that a declaration finds the interests it
+// meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
 #[cfg(feature = "routing-peer")]
 pub mod keyexpr_index;
 

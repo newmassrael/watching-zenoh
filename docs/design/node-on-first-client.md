@@ -314,7 +314,9 @@ first client, as memory is taken at the open alone.
    move into the row before step 3 has routes name faces by place: moved now, two faces whose
    aliases route to each other would keep each other.
 2. Declarations: the pools pass to the router, the index, the router's key arena; the old stores go.
-3. Routes, pending queries and the destinations' queues in rows, their sum settled first.
+3. Routes, pending queries and the destinations' queues in rows, their sum settled first. Routes
+   name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as blocks
+   of their own. Finished is no block of the heap a face.
 4. Together: the reservation in the plan with the resident-page test, and the rule with its one
    critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of
    section 8.
