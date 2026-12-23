@@ -1478,13 +1478,14 @@ inputs = [
 outputs = ["sources/features/wz-session-core.scxml"]
 cache = true
 
-# The transport chart's TLA+ modules (docs/formal/transport) written by the sce-codegen of the SCE
-# revision wz pins: `bx --action formal-transport-models`, in the commit that moves the pin, since
-# the judge refuses a module written at another revision. The inputs are the document and what it
-# includes, the pinned SCE the generator is built from, the cargo configuration and toolchain pin
-# that build reads (as `regen-codegen` and `formal-units` declare them for the same build) and the
-# scripts the run sources; the outputs are the generated modules alone, the configurations beside
-# them being written by hand.
+# The transport chart's TLA+ modules (docs/formal/transport), written by the sce-codegen of the SCE
+# revision wz pins (scripts/formal/regen-transport-models.sh). The landing queue writes them on each
+# candidate that moves the document, what it imports or the pin, so a commit carries the source alone:
+# main's six were stale from 2026-12-15 on, since the commit that moved the source had to write them.
+# What the judge is told of the model beside them (models.json, the configurations) is written by hand.
+# The inputs are the document and the feature model it imports (derive_outputs_gate.py holds them to its
+# imports), the pinned SCE the generator is built from, the cargo configuration and toolchain pin that
+# build reads and the scripts the run sources, as `regen-codegen` declares them for the same build.
 #
 # `cache = true`: the modules are a function of those inputs, and the action runs before
 # `formal-units`, whose inputs read them, where bx takes no action that has no key (bx RFC 0105,
@@ -1495,11 +1496,25 @@ inputs = [
     ".cargo/**",
     ".gitmodules",
     "rust-toolchain.toml",
-    "scripts/**",
-    "sources/**",
+    "scripts/build-sce.sh",
+    "scripts/formal/regen-transport-models.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "sources/features/wz-session-core.scxml",
+    "sources/session/proposed/transport.scxml",
     "vendor/sce/**",
 ]
-outputs = ["docs/formal/transport/TransportChart*.tla"]
+outputs = [
+    "docs/formal/transport/TransportChart.tla",
+    "docs/formal/transport/TransportChartAssumptions.tla",
+    "docs/formal/transport/TransportChartFlat.tla",
+    "docs/formal/transport/TransportChartLeaseClose.tla",
+    "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
+    "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
+]
 cache = true
 
 # THE UNITS OF LAYER FM (scripts/lib/formal_units.py): what the judge of the SCE revision wz pins
@@ -2138,7 +2153,8 @@ local = "never"
 # nothing reads what it writes, so it has no order with them; `opcount-file` has none either.
 # `census-shards` reads the timings `test-sets` files, so it runs after it.
 #
-# `feature-models` writes the models the machines import, so `regen-codegen` runs after it.
+# `feature-models` writes the models the machines import, so `regen-codegen` runs after it, and
+# `formal-transport-models`, whose document is one of those machines.
 #
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
 #
@@ -2192,7 +2208,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "feature-models", "regen-codegen", "crossimpl-links"]
+                  "opcount-file", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"

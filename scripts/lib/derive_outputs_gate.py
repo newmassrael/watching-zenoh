@@ -87,6 +87,7 @@ item's.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -123,6 +124,8 @@ CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 GENERATE_RUN = derived_merge.GENERATE_RUN
+TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
+TRANSPORT_MODELS_RUN = f"bash {TRANSPORT_MODELS}"
 
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
@@ -278,6 +281,38 @@ def regen_writes(script: str, xtask: str) -> Writes:
     return writes([(f"{m.group(1)}/**", WHOLE)])
 
 
+def _set_in(script: str, name: str) -> str:
+    """What 'script', the text of TRANSPORT_MODELS, sets 'name' to."""
+    m = re.search(rf'^{name}="([^"$]+)"$', script, re.M)
+    if m is None:
+        raise Unreadable(f"{TRANSPORT_MODELS}: its `{name}` cannot be read")
+    return m.group(1)
+
+
+def transport_models_writes(script: str) -> Writes:
+    """What TRANSPORT_MODELS, whose text is 'script', writes: the modules `write_variant` makes of each
+    variant the script names."""
+    made = re.findall(r'^    write_module "\$tmp/\$\{?module\}?(\w*)\.tla"', script, re.M)
+    variants = re.findall(r"^write_variant (\w+) ", script, re.M)
+    if not made or not variants:
+        raise Unreadable(f"{TRANSPORT_MODELS}: the modules `write_variant` makes, or its calls, cannot be read")
+    out = _set_in(script, "out")
+    return writes([(f"{out}/{variant}{part}.tla", WHOLE) for variant in variants for part in made])
+
+
+def transport_document_reads(script: str, read: Read) -> list[str]:
+    """The documents a run of TRANSPORT_MODELS reads: the chart, and what it and its imports import."""
+    pending, found = [_set_in(script, "doc")], []
+    while pending:
+        document = pending.pop()
+        if document in found:
+            continue
+        found.append(document)
+        pending += [posixpath.normpath(posixpath.join(posixpath.dirname(document), src))
+                    for src in re.findall(r'<sce:import\b[^>]*\bsrc="([^"]+)"', read(Path(document)))]
+    return found
+
+
 def writes_of(run: str, read: Read, generated: Generated | None = None) -> Writes:
     """What the action whose command is 'run' writes, and how, its scripts read with 'read' and the
     generated files given by 'generated'."""
@@ -300,6 +335,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return writes([(crossimpl_links.RECORD.as_posix(), IN_PLACE)])
     if run.strip() == OPCOUNT_FILE_RUN:
         return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
+    if run.strip() == TRANSPORT_MODELS_RUN:
+        return transport_models_writes(read(Path(TRANSPORT_MODELS)))
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
     if run.strip() == GENERATE_RUN:
@@ -597,6 +634,26 @@ def selftest() -> int:
     expect("the landing writes every feature model from its crate's own manifest",
            len(modelled) == 1 and {f"crates/{crate}/Cargo.toml" for crate in sce_feature_model.MODELS}
            == {i for i in modelled[0]["inputs"] if i.startswith("crates/")}, modelled)
+    chart = tree_read(ROOT)(Path(TRANSPORT_MODELS))
+    variants = transport_models_writes(chart)
+    # Red if a module the script writes has no output, or a file beside them written by hand is one.
+    expect("the transport chart's action writes three modules of each variant, by their paths",
+           variants == {f"docs/formal/transport/TransportChart{v}{part}.tla": WHOLE
+                        for v in ("", "LeaseClose") for part in ("", "Flat", "Assumptions")}, variants)
+    try:
+        transport_models_writes(chart.replace("write_variant ", "write_other "))
+        expect("a script whose variants cannot be read is refused", False)
+    except Unreadable:
+        expect("a script whose variants cannot be read is refused", True)
+    texts = {Path("s/a.scxml"): '<sce:import kind="k"\n src="../f/b.scxml"/>', Path("f/b.scxml"): "<scxml/>"}
+    documents = transport_document_reads('doc="s/a.scxml"\n', texts.__getitem__)
+    expect("a document is read with what it imports", documents == ["s/a.scxml", "f/b.scxml"], documents)
+    inputs = [tree_decl["actions"][name]["inputs"] for name in tree_decl["land"]["derive"]
+              if tree_decl["actions"][name].get("run", "").strip() == TRANSPORT_MODELS_RUN]
+    # Red if the landing leaves the chart's modules behind its source, or a document the chart comes to
+    # import is no input: the action would then end for want of it.
+    expect("the landing writes the chart's modules from the chart and what it imports", len(inputs) == 1 and all(
+        any(covers(i, d) for i in inputs[0]) for d in transport_document_reads(chart, tree_read(ROOT))), inputs)
     view = writes_of(SIZE_VIEW_RUN, read)
     # Red if the view is read as a file an item edits the rest of: it is the register rendered,
     # written whole, so a conflict there is settled by deriving it again.
