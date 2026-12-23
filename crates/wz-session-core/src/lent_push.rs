@@ -700,6 +700,28 @@ impl PutHead {
         })
     }
 
+    /// The head's bytes as one word and how many of them are the head's, for a holder that keeps a
+    /// head in words ([`Self::of_words`]).
+    pub(crate) fn words(&self) -> (u64, u8) {
+        (u64::from_ne_bytes(self.bytes), self.len)
+    }
+
+    /// The head [`Self::words`], [`Self::id`] and [`Self::qos`] read, made again.
+    #[inline(always)]
+    pub(crate) fn of_words(
+        bytes: u64,
+        len: u8,
+        id: crate::wire_id::ExprId,
+        qos: crate::sample::QosLevel,
+    ) -> Self {
+        Self {
+            bytes: bytes.to_ne_bytes(),
+            len,
+            id,
+            qos,
+        }
+    }
+
     /// The declaration the head names its key by.
     pub fn id(&self) -> crate::wire_id::ExprId {
         self.id

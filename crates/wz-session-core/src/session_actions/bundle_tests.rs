@@ -3483,7 +3483,7 @@ mod egress_gate {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_asked_of_the_gate() {
-        use crate::session_actions::{Probed, PushAsk, PushParts};
+        use crate::session_actions::{KeptPut, Probed, PushAsk, PushParts};
         let (actions, link) = established_bundle();
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
@@ -3501,13 +3501,9 @@ mod egress_gate {
             let kept = parts.kept_head(key).expect("the key's own head");
             let before = written(&link);
             assert_eq!(
-                actions.send_kept(
-                    key,
-                    &kept,
-                    crate::byte_run::RunRef::of(b"v"),
-                    SEND,
-                    PushAsk::Send(EgressAsk::Admission)
-                ),
+                KeptPut::lend(key, kept, crate::byte_run::RunRef::of(b"v"), SEND, |put| {
+                    actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
+                }),
                 Some(Ok(Probed::Sent)),
                 "{text}"
             );
@@ -5120,14 +5116,79 @@ mod lent_frame_refusal {
         );
     }
 
-    /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
-    /// that rides and the one that does not, and its parts' writer does not run. Turned red by a
-    /// kept send whose tail writes another byte than the one send of its parts, or one that
-    /// writes the parts.
+    /// A Put sent from the head its link kept leaves as the frame its parts make, for every QoS
+    /// byte, for a key's id of each length it is written in and for a payload of none, of one byte
+    /// and past what a length of one byte counts; its parts' writer does not run. Turned red by a
+    /// kept put whose message rides, sizes or writes otherwise than the one send of its parts
+    /// (`KeptPut::lend`), or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
-        use crate::session_actions::{EgressAsk, PushAsk};
+        use crate::session_actions::{EgressAsk, KeptPut, PushAsk};
+        let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
+        let long = [0x5a_u8; 200];
+        let ids = [1, 0x7f, 0x80, crate::wire_id::ExprId::MAX];
+        let values: [&[u8]; 3] = [b"", b"v", &long];
+        // Every byte once, each beside another id, payload and way of riding than the one before.
+        for raw in 0..=u8::MAX {
+            let at = usize::from(raw);
+            let qos = crate::sample::QosLevel::from_raw(raw);
+            let (id, value) = (ids[at % ids.len()], values[at % values.len()]);
+            let send = super::super::SendAs {
+                reliable: raw & 1 == 0,
+                express: raw & 2 != 0,
+                priority: qos.priority(),
+            };
+            let mapped = crate::wire_key::MappedId::new(id).expect("not zero");
+            let key = crate::named_key::NamedKey::under(
+                "home/head",
+                crate::named_key::Prefix::of(mapped, "home/head"),
+            )
+            .expect("a key under its declaration");
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(qos),
+                ..Default::default()
+            };
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(value),
+                meta: &meta,
+                head: crate::lent_push::PutHead::new(id, qos),
+            };
+            // A QoS byte that rides no extension is not the head's, which then writes no such Put.
+            let Some(kept) = parts.kept_head(key) else {
+                assert_ne!(
+                    parts.head.expect("a declared id").qos(),
+                    super::super::push_qos(Some(qos)),
+                    "the head of the key and its QoS is kept, qos {raw:#04x}"
+                );
+                continue;
+            };
+            let plain =
+                one_frame(&|actions| actions.send_plain_put_qos(key, value, Some(qos), send));
+            let before = runs();
+            assert_eq!(
+                one_frame(&|actions| {
+                    KeptPut::lend(key, kept, parts.value, send, |put| {
+                        actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
+                    })
+                    .map(|sent| sent.map(|_| ()))
+                }),
+                plain,
+                "qos {raw:#04x}, id {id}, {} bytes",
+                value.len()
+            );
+            assert_eq!(runs(), before, "the kept head is written, not the parts");
+        }
+    }
+
+    /// One kept Put sent on two links leaves on each as the frame its parts make: the message lent
+    /// is every link's, and a send of it changes nothing of it. Turned red by a send that takes a
+    /// fact of the message for its own link alone (`SessionLinkActions::send_kept`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_kept_put_is_sent_on_every_link_as_it_was_made() {
+        use crate::session_actions::{EgressAsk, KeptPut, PushAsk};
         let send = super::super::SendAs {
             reliable: true,
             express: false,
@@ -5139,43 +5200,27 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
-        let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for qos in [
-            crate::sample::QosLevel::DEFAULT,
-            crate::sample::QosLevel::from_raw(0x1a),
-        ] {
-            let meta = crate::metadata::PushMetadata {
-                qos: Some(qos),
-                ..Default::default()
-            };
-            let parts = super::super::PushParts {
-                kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"v"),
-                meta: &meta,
-                head: crate::lent_push::PutHead::new(7, qos),
-            };
-            let plain =
-                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
-            let before = runs();
-            assert_eq!(
-                one_frame(&|actions| {
-                    let kept = parts.kept_head(key).expect("the key's own head");
-                    actions
-                        .send_kept(
-                            key,
-                            &kept,
-                            crate::byte_run::RunRef::of(b"v"),
-                            send,
-                            PushAsk::Send(EgressAsk::Admission),
-                        )
-                        .map(|sent| sent.map(|_| ()))
-                }),
-                plain,
-                "qos {:#04x}",
-                qos.raw
-            );
-            assert_eq!(runs(), before, "the kept head is written, not the parts");
-        }
+        let qos = crate::sample::QosLevel::DEFAULT;
+        let meta = crate::metadata::PushMetadata::default();
+        let parts = super::super::PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: crate::byte_run::RunRef::of(b"v"),
+            meta: &meta,
+            head: crate::lent_push::PutHead::new(7, qos),
+        };
+        let kept = parts.kept_head(key).expect("the key's own head");
+        let plain = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+        KeptPut::lend(key, kept, parts.value, send, |put| {
+            for link in ["the first link", "the second link"] {
+                assert_eq!(
+                    one_frame(&|actions| actions
+                        .send_kept(put, PushAsk::Send(EgressAsk::Admission))
+                        .map(|sent| sent.map(|_| ()))),
+                    plain,
+                    "{link}"
+                );
+            }
+        });
     }
 
     /// Puts written from their publisher's head, into the frame they open and into the frame a

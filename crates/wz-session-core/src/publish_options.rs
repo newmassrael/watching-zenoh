@@ -1024,6 +1024,20 @@ pub enum PublishStatement {
 /// second copy of the condition.
 pub const SENDS_PLAIN_PUTS: bool = cfg!(feature = "codec-push");
 
+/// How a publication is sent (`session_actions::SessionLinkActions::send_plain_put_qos` and its
+/// twins): on the reliable or the best-effort channel of `priority`'s conduit, and flushed at once
+/// when `express`, past the batching window.
+#[cfg(feature = "codec-push")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendAs {
+    /// The reliable channel, or the best-effort one.
+    pub reliable: bool,
+    /// Sent at once, past the batching window.
+    pub express: bool,
+    /// The conduit's priority.
+    pub priority: Priority,
+}
+
 /// The facts a plain Put is sent from ([`PublishOptions::plain_put_params`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlainPutParams {

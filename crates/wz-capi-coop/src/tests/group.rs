@@ -9392,11 +9392,12 @@ mod searches {
     use wz_session_core::qos::CongestionControl;
 
     /// Puts of one publisher to a member's group on two threads while one of them has its kept put
-    /// forgotten and kept again: whichever thread reads the slot and whichever writes it, each is
-    /// alone there under the puts' lock, and every put is sent. The thread that keeps runs first
-    /// by the join, so a read beside its keep is one preemption away. Turned red by a read
-    /// (`Session::put_prepared_group`) or a keep (`Session::keep_group_put`) of a put kept for the
-    /// groups under no lock of theirs, at which the slots name both threads (`HeldPuts`).
+    /// forgotten and kept again: a read beside the keep finds the slot being written and its put
+    /// takes the session, and every put is sent. The thread that keeps runs first by the join, so
+    /// a read beside its keep is one preemption away. Turned red by a read that finds no put and
+    /// sends none (`Session::put_prepared_group`), or by a keep that leaves the slots as if one
+    /// were being written (`HeldPuts::keep_group`); that a read is of one put whole is the slots'
+    /// own search (`filter_verdicts::held`).
     #[test]
     fn a_group_put_beside_one_that_keeps_its_slot_again_reads_no_slot_half_written() {
         every_schedule(|_| {
