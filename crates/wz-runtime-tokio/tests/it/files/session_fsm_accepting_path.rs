@@ -126,7 +126,7 @@ fn params_keeping_a_refused_accept_pending() -> SessionInitParams {
 // `transport-keepalive`; the SSOT consumer-plane subsets omit it, so this
 // handshake-termination test asserts that behaviour only where it exists.
 #[cfg(feature = "transport-keepalive")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn r78_accepting_path_handshake_terminates_at_established() {
     let (actions, mut engine, recording) = fresh_setup_recording();
     assert_eq!(engine.get_current_state(), S::Init);
@@ -218,7 +218,7 @@ async fn r78_accepting_path_handshake_terminates_at_established() {
 
 // ───────────── R89 cookie verification negative paths ──────────────
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
     // Setup mirrors r78 happy path up through SentInitAck, then
     // stages an OpenSyn whose cookie is byte-mismatched against the
@@ -264,7 +264,7 @@ async fn r89_invalid_cookie_blocks_transition_to_sentopen_ack() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn r89_missing_cookie_blocks_transition_to_sentopen_ack() {
     let recording_driver = Arc::new(NoopOutboundDriver::default());
     let driver_arc: Arc<dyn BoxedLinkDriver + Send + Sync> = recording_driver;
@@ -372,7 +372,7 @@ fn minted_cookie_opt(sent: &[Vec<u8>]) -> Option<Vec<u8>> {
     None
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn r86_send_init_ack_with_cookie_binds_to_the_peers_zid() {
     use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame};
 
@@ -501,7 +501,7 @@ async fn r86_send_init_ack_with_cookie_binds_to_the_peers_zid() {
 /// Both halves of the pair are asserted: the stale cookie is refused AND the
 /// second acceptor's OWN cookie is admitted, so a refusal cannot come from the
 /// second bundle simply being broken.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
     /// Drive a fresh acceptor bundle to `SentInitAck` with the shared crafted
     /// InitSyn; its InitAck draws its own cookie nonce.
@@ -602,7 +602,7 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
 /// Nothing is installed here. The nonce is whatever the AP construction seam
 /// arranges, which is the point — this test is about the seam, not about the
 /// MAC.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     /// Drive `actions` from `Init` to `SentInitAck` with the shared crafted
     /// InitSyn, and hand back the cookie that handshake minted.
@@ -748,7 +748,7 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
 /// from the merge in any circumstance; the cookie is the only other source.
 /// That is what separates "the rebuild ran" from "the value was already
 /// right", which is the way a rebuild witness usually goes vacuous.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_open_syn_rebuilds_the_negotiated_state_from_the_cookie() {
     let (actions, mut engine, recording) = fresh_setup_recording();
     engine.process_event(E::InboundStart);
@@ -827,7 +827,7 @@ async fn the_open_syn_rebuilds_the_negotiated_state_from_the_cookie() {
 /// the outcome DIFFER there — this node offers QoS and the peer does not — so
 /// the slot reads the offer after InitAck and the outcome after OpenSyn, and
 /// only a release followed by a rebuild produces that pair.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_acceptor_holds_no_negotiated_state_between_init_ack_and_open_syn() {
     let (actions, mut engine, recording) = fresh_setup_recording();
     #[cfg(feature = "transport-qos")]
@@ -895,7 +895,7 @@ async fn the_acceptor_holds_no_negotiated_state_between_init_ack_and_open_syn() 
 /// region identity set, so the entry on the wire is wz's own encoder's. The
 /// carried name is decoded out of the cookie in the InitAck the acceptor
 /// actually sent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
     use wz_session_core::extregion::RegionName;
 
@@ -962,7 +962,7 @@ async fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
 /// reads that ring, and one run before the restore would read the acceptor's
 /// own advertisement instead and leave a different baseline -- which is what
 /// the last assertion tells apart.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
     use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame, WhatAmI};
     use wz_session_core::sn::{mask_from_res, RxConduits};
@@ -1093,7 +1093,7 @@ async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
 ///
 /// The replay carries a DIFFERENT lease from the admitted one, so "the lease
 /// did not move" is a claim about the replay and not about two equal values.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_replayed_open_syn_after_established_is_not_admitted() {
     use wz_codecs::wire_const::T_MID_OPEN;
     use wz_runtime_tokio::session_glue::DriverLoopOutcome;
@@ -1173,7 +1173,7 @@ async fn a_replayed_open_syn_after_established_is_not_admitted() {
 /// and only a release followed by a rebuild shows the offer in the middle
 /// and the merged band at the end.
 #[cfg(feature = "session-extqos")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
     use wz_session_core::extqos::QosLinkState;
     use wz_session_core::qos::Priority;
@@ -1312,7 +1312,7 @@ async fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
 /// carries `params.cookie` verbatim, which no initiator can turn into a
 /// passing echo because `cookie_valid` denies on the absent nonce regardless
 /// of what came back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
     use wz_runtime_tokio::runtime_impl::TokioRuntime;
 
@@ -1391,7 +1391,7 @@ async fn without_a_cookie_nonce_the_acceptor_admits_no_open_syn() {
 //    single-arm parent-scoped design needs no per-phase child-scoping (unlike
 //    R311fa's init_ack/open_ack timers) precisely because there is only ever
 //    one timer of this event name in flight.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn r311fb_stale_accept_inactivity_timeout_after_established_is_discarded() {
     let (actions, mut engine, recording) = fresh_setup_recording();
     engine.process_event(E::InboundStart);
