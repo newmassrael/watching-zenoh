@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A core-scaling cell of the router bench states the width of the pool on both routers: as many workers as the cores it runs on. The cell's name says it reads how a router grows with its cores, and an engine left at its default width of 2 reads the width instead. The comparison of the two defaults stays with the fan-out cells.
+'''
+changes = '''
+- scripts/host-bench/ap_matrix.py: a scaling cell opens each router with a width of its cores, by the variable that router reads, and each record says how many threads the router ran
+- deploy/engine_swap_perf.json: the four scaling cells say which width they are read at
+- docs/design/router-on-coop-engine.md and docs/design/tokio-engine-exit.md: the command of the router reading, its cores, its base and its ten cells
+- docs/design/advanced-group-kinds.md: two citations name their section and no line
+'''
+verification = '''
+- the static gates the lane may run, on the commit: rc 0, but for the entity-holders verdict, which is red on this content: no crate differs from the base, so the red is the base's
+- the module's own selftest was run by the coordinating session, not by the lane
+- no crate changed, so no build and no test of one ran
+'''
+carry = '''
+- The ten router cells have no reading yet on this definition: the measuring session takes them.
+'''
