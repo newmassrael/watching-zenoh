@@ -264,11 +264,11 @@ pub(crate) unsafe fn node_config(
     let Some(state) = (unsafe { config_state(config as *mut z_loaned_config_t) }) else {
         return Err(Refusal::Door(DoorRefusal::NoConfig));
     };
-    let nested = state.render_nested().map_err(|why| match why {
+    let nested = state.read_nested().map_err(|why| match why {
         NestRefused::Conflict(conflict) => Refusal::Nest(conflict),
         NestRefused::NoRoom => Refusal::Door(DoorRefusal::NoRoom),
     })?;
-    ZenohNodeConfig::from_json5(&nested)
+    ZenohNodeConfig::from_json5(nested.expose())
         .map(|ingest| ingest.config)
         .map_err(Refusal::Ingest)
 }

@@ -33,6 +33,7 @@ use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
 use wz_open_plan::configured_zid::ConfiguredZid;
+use wz_open_plan::secret_text::SecretText;
 use wz_session_core::bounded::{heap_text_copy, insert_heap_row, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
@@ -540,6 +541,28 @@ impl ConfigState {
     /// A heap with no room for the document is [`NestRefused::NoRoom`], which no
     /// conflict is.
     pub(crate) fn render_nested(&self) -> Result<String, NestRefused> {
+        let root = self.nested()?;
+        let mut out = HeapText::new();
+        root.write(&mut out, 1, Layout::Indented);
+        out.finish().map_err(|_| NestRefused::NoRoom)
+    }
+
+    /// [`Self::render_nested`] for this library's own reader: the document states every
+    /// credential the config does, so it lies in one block, made its size first, and is
+    /// overwritten once it is read.
+    pub(crate) fn read_nested(&self) -> Result<SecretText, NestRefused> {
+        let root = self.nested()?;
+        let mut size = TextSize(0);
+        root.write(&mut size, 1, Layout::Indented);
+        let mut out = HeapText::with_room(size.0);
+        root.write(&mut out, 1, Layout::Indented);
+        out.finish()
+            .map(SecretText::new)
+            .map_err(|_| NestRefused::NoRoom)
+    }
+
+    /// The tree of the stored keys.
+    fn nested(&self) -> Result<NestNode<'_>, NestRefused> {
         let mut root = NestNode::default();
         for (key, value) in &self.entries {
             root.insert(key, value, key)?;
@@ -547,9 +570,7 @@ impl ConfigState {
         // Each top-level `zext` member as it was stated, so the document read back, here or by any
         // other reader of it, resolves as the stated one does.
         root.insert_repeated(EXT_MEMBER, &self.ext)?;
-        let mut out = HeapText::new();
-        root.write(&mut out, 1, Layout::Indented);
-        out.finish().map_err(|_| NestRefused::NoRoom)
+        Ok(root)
     }
 
     /// An independent copy — the config is a plain value, so this is a clone — or the refusal
@@ -584,6 +605,18 @@ impl ConfigState {
         self.entries.get(at).map(|(_, value)| value)
     }
 }
+
+/// How many bytes a document is written in, none of them kept.
+struct TextSize(usize);
+
+impl core::fmt::Write for TextSize {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.0 = self.0.saturating_add(s.len());
+        Ok(())
+    }
+}
+
+impl TextOut for TextSize {}
 
 /// Two stored keys that cannot both be nested, because one's path runs THROUGH
 /// the other's leaf.
@@ -989,19 +1022,24 @@ unsafe fn install_file(this_: *mut z_owned_config_t, path: &str) -> ZResult {
         Err(code) => return code,
     };
     // SAFETY: `this_` is valid and in the gravestone state `install_parsed` requires.
-    unsafe { install_parsed(this_, &text) }
+    unsafe { install_parsed(this_, text.expose()) }
 }
 
 /// The text of the file at `path`, read through the platform's file door, so a heap with no room
 /// for the path's copy or for the text refuses the read ([`Z_EINVAL`]) where `std::fs` would end
-/// the program.
-fn read_file_text(path: &str) -> Result<String, ZResult> {
+/// the program. The file may state a key or a password, so its text is overwritten once it is read.
+fn read_file_text(path: &str) -> Result<SecretText, ZResult> {
     use wz_platform::file::{read, ReadRefused};
     let text = read(path, usize::MAX).map_err(|refused| match refused {
         ReadRefused::NoMemory => Z_EINVAL,
         ReadRefused::Unreadable | ReadRefused::PastBound => Z_EIO,
     })?;
-    String::from_utf8(text).map_err(|_| Z_EIO)
+    String::from_utf8(text)
+        .map(SecretText::new)
+        .map_err(|refused| {
+            wz_host_sync::wipe(&mut refused.into_bytes());
+            Z_EIO
+        })
 }
 
 /// Insert a json5 value at `key` (zenoh-c `zc_config_insert_json5`).
