@@ -765,7 +765,7 @@ pub unsafe extern "C" fn wz_capi_c_transfer_binding_options_default(
     this_: *mut wz_capi_c_transfer_binding_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { binding::options_default(this_) };
+    unsafe { write_defaults(this_.cast(), &binding::BINDING_DEFAULTS) };
 }
 
 /// Bind the endpoint to `session`, which then carries its samples and keeps its time: the pico
