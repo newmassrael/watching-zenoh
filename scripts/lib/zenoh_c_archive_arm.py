@@ -90,7 +90,7 @@ not the package.
 So the escape had zero users, and an escape with zero users is attack surface
 with nothing to weigh against it (the rule this tree states as "an exemption
 no other derivation adjudicates is a way out"). It was removed rather than
-shipped unused.
+kept unused.
 
 A refutation is still writable, because the rule is ADJACENCY rather than
 exclusivity: "the package is the `unstable-shm` build, and was never
@@ -658,7 +658,7 @@ def capi_c_test_feature_sets(text: str) -> list[set[str]]:
     COMMENT lines are dropped first. R2287 (item 624): the divergence arm pays
     its bill from this list, and a commented-out leg is not a leg -- the same
     confusion `hook_gate_boundary_gate.py` records for a fix hint that PRINTS a
-    command. Measured on the shipped `run-ci.sh`: dropping comments leaves the
+    command. Measured on the committed `run-ci.sh`: dropping comments leaves the
     verdict identical (2 legs, 1 paying), and only the vacuous branch closes.
     """
     text = "\n".join(line for line in text.splitlines()
@@ -763,7 +763,7 @@ def derive_from_install(prefix: pathlib.Path) -> str:
 
     Not an inlined copy: `test-zenoh-c-oracle-arm.sh` drives that file on all
     four combinations, and a probe against a copy proves nothing about what
-    ships.
+    runs.
     """
     resolver = ROOT / "scripts" / "lib" / "zenoh-c-oracle-arm.sh"
     proc = subprocess.run(
@@ -996,7 +996,7 @@ def cmd_check() -> int:
 
     # 3b-3e. The arm LATTICE. Its own function so the selftest can drive the
     #        SAME verdict over mutated manifests and mutated lane scripts --
-    #        grading the shipped path rather than a restatement of it.
+    #        grading the committed path rather than a restatement of it.
     lattice_rc, lattice_report, lattice_fail = check_lattice(manifest,
                                                              ROOT / RUNCI, ROOT / BUILDS)
     for line in lattice_fail:
@@ -1345,7 +1345,7 @@ def cmd_selftest() -> int:
             return code, "\n".join(failures)
 
         rc_ok, _ = lattice(good_manifest, good_runci)
-        case("the shipped shape passes", rc_ok == 0)
+        case("the committed shape passes", rc_ok == 0)
 
         rc_bad, why = lattice(
             good_manifest.replace("[features]\n",
@@ -1424,7 +1424,7 @@ def cmd_selftest() -> int:
         # The lattice itself, so the two derivations cannot drift apart.
         case("arm_features round-trips through arm_of",
              all(arm_of(arm_features(a)) == a for a in ARMS))
-        case("the shipped default is the origin",
+        case("the committed default is the origin",
              arm_features("unstable") == set())
 
         # The pin file. A comment that mentions the key must not be read as the
@@ -1439,7 +1439,7 @@ def cmd_selftest() -> int:
             except ValueError:
                 refused = True
             case(f"a {label} pin key is refused", refused)
-        case("the shipped pin file names every key its readers use",
+        case("the committed pin file names every key its readers use",
              all(pin_value(PIN_FILE.read_text(encoding="utf-8"), k)
                  for k in ("ZENOH_C_VERSION", "ZENOH_C_ARCHIVE",
                            "ZENOH_C_RELEASE_URL", "ZENOH_C_SOURCE_URL",

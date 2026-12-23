@@ -46,8 +46,8 @@ bound is what it is: docs/design/hosted-verdict-flow.md, 4.2, "The push tier goe
 
 ## A candidate
 
-A release is judged on one commit, with no ref of its own: a package pins the commit, and every
-hosted run a release owes runs on it. Those runs are the candidate's (`CANDIDATE`): each night of
+A candidate is judged on one commit, with no ref of its own: a package pins the commit, and every
+hosted run a pin owes runs on it. Those runs are the candidate's (`CANDIDATE`): each night of
 the table and each entry of its `candidate` list (`ci.yml`'s push run), dispatched on `BRANCH`
 with `sha` set to the commit. Each workflow checks that commit out in every job and names the run
 `<title> @ <sha>` (`candidate_title`); that name is the only thing that ties a run to the commit,
@@ -86,7 +86,7 @@ runs and serves them through the rule the nights keep, one run at a time (`busy`
 asked run of any workflow in flight holds the next), and before any night (`next_run`): oldest ask
 first, its runs in the order it names them. A run answers an ask when it carries the asked name and
 was made at or after the ask (`owed`), so asking again for a commit that has run asks for another
-run of it. Two askers use this: a release candidate, which owes every run of the table, and the
+run of it. Two askers use this: a pin candidate, which owes every run of the table, and the
 culprit search of a red push run (`scripts/lib/hosted_ranges.py`), which asks for `ci.yml`'s push
 jobs ("CI") at the landing it bisects at, or twice at one commit to tell a flake. The push runs
 themselves are not in this queue: they keep their own group and their six runners. The dispatcher
@@ -466,7 +466,7 @@ def next_run(flying: dict | None, owed_runs: list[tuple[Ask, Night]], states: li
              head: str, now: dt.datetime, push: dict | None = None,
              changes: list[ChangeOwed] | None = None) -> tuple[Night | None, str, list[str]]:
     """What to dispatch now: nothing while a run is in flight; else the oldest asked run owed, at its
-    commit, before any night (a release's verdict, or a culprit search's step, waits on it); else the
+    commit, before any night (a pin's verdict, or a culprit search's step, waits on it); else the
     first change run owed at the head (`changes`, `change_owed`), unless the night `choose` names
     has been due `AGING_H` hours; else that night, at the branch's head (""). Each yields to a push
     run of `main` in flight (`push`) until it has waited `AGING_H` (`yields`), a change run since

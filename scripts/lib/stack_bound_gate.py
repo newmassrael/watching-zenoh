@@ -43,7 +43,7 @@ depth it declares; a panic path ends in an abort and is cold; a tail call throug
 with the caller's frame already popped, so its callee is counted from where the caller was entered (a direct
 branch to another function is still counted as a call, its frame kept, which overstates and never
 understates). The image has to be built with line tables
-(`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, which the kit lane sets), whose text is the shipped one.
+(`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, which the kit lane sets), whose text is the packaged one.
 
     stack_bound_gate.py --check KEY --elf ELF     the gate, for an image of stack_frame_gate.IMAGES
     stack_bound_gate.py --emit KEY --elf ELF      the bound and the worst chain, nothing asserted
