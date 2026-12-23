@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build whose multicast group sends no data no longer carries the reassembly limits of a link, which nothing there reads or sets. The limits moved to the link and kept a wider condition than their readers, so the lane that lints the session core's slot and group form was red for three items never used. Each item's condition is now the one of its reader; nothing is allowed by name.
+'''
+changes = '''
+- the reassembly limits of a link and their setter: compiled where data is sent, or where a unicast session reassembles fragments
+'''
+verification = '''
+- at 0cb10f16011: clippy of the lane's own form of wz-session-core, all targets, warnings denied, exit 0; the red before it was read in the hosted log
+- 18 static gates exit 0; fact_owner_gate --entities exit 1 with the list it had
+- not run: any test, and image sizes; a build that sends data compiles the same lines
+'''
+carry = '''
+- none
+'''
