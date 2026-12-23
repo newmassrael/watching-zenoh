@@ -3597,7 +3597,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // length), and the link lends a slot of this size. A reply the writer refuses is refused
         // by the encode below too.
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
-        let write = |out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out);
         let sent = self.dispatch_answer(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::reply(
@@ -3605,7 +3604,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 true,
                 size,
                 class,
-                crate::tx_buf::WireWriter::new(&write),
+                crate::tx_buf::WireWriter::of(
+                    &writer,
+                    crate::lent_response::ResponseWriter::write_wire,
+                ),
             ),
         );
         // A refusal of the reply's own bytes is the reply's; any other is the link's.
@@ -8345,6 +8347,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R2858 — the bound the peer announced on its Open, `None` for none.
     pub fn peer_remote_bound(&self) -> Option<crate::extbound::Bound> {
         self.fact_peer_remote_bound(|s| *s)
+    }
+
+    /// Whether the link's peer is a client this node holds south of it
+    /// ([`crate::extbound::LinkEnds::stands_north`]), which is told only what it asked for. A
+    /// client that announced this node south of itself, a gateway of its own south, is none: it
+    /// asks a node south of it for nothing (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+    /// `.then_some(INITIAL_INTEREST_ID)`), so it is told every declaration.
+    pub fn holds_client_south(&self) -> bool {
+        let own = self.params.whatami;
+        self.with_facts(|facts| {
+            let ends = facts.handshake.link_ends(own);
+            ends.peer == Some(crate::WhatAmI::Client) && ends.stands_north()
+        })
     }
 
     /// Whether this node and the remote of this link meet as the peer hat's two north-bound
@@ -13430,9 +13445,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 form,
             };
             self.frames_of_body(
-                crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
-                    write.write_wire(out)
-                }),
+                crate::tx_buf::WireWriter::of(&write, PushWire::write_wire),
                 send.reliable,
             )
         };
@@ -14080,9 +14093,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 written.qos(),
                 true,
                 crate::transport_tx::size_hint(|| written.encoded_len()),
-                crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
-                    written.write_wire(out)
-                }),
+                crate::tx_buf::WireWriter::of(
+                    &written,
+                    crate::lent_control::WrittenDeclaration::write_wire,
+                ),
             ),
         )
         .map(|_| ())
@@ -14340,8 +14354,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         qos: crate::sample::QosLevel,
     ) -> Result<(), SendWireError> {
         let interest_of = crate::lent_control::InterestOf(interest);
-        let write = |out: &mut crate::tx_buf::Layout<'_>| interest_of.write_wire(out);
-        let encode = crate::tx_buf::WireWriter::new(&write);
+        let encode = crate::tx_buf::WireWriter::of(
+            &interest_of,
+            crate::lent_control::InterestOf::write_wire,
+        );
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::interest(
@@ -14812,8 +14828,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } = send;
         let (mapping_id, suffix) = write.named;
         let (value, qos, form) = (write.value, write.qos, write.form);
-        let wire = |out: &mut crate::tx_buf::Layout<'_>| write.write_wire(out);
-        let encode = crate::tx_buf::WireWriter::new(&wire);
+        let encode = crate::tx_buf::WireWriter::of(write, PushWire::write_wire);
         // The Push's own size, worked out from its parts where they say it: a Push has no size
         // constant (its payload's bound is a u32 length), and the link lends a slot of this size,
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
@@ -17776,6 +17791,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 true,
                 size,
                 class,
+                // A closure, not `WireWriter::of`: the query's writer handed over as itself grows
+                // each get's send to a face by about 690 B, as measured on the DLL images.
                 crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
                     writer.write_wire(out)
                 }),
@@ -17898,9 +17915,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     qos,
                     true,
                     len,
-                    crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
-                        response_final.write_wire(out)
-                    }),
+                    crate::tx_buf::WireWriter::of(
+                        &response_final,
+                        crate::lent_control::ResponseFinalOf::write_wire,
+                    ),
                 ),
             );
         }

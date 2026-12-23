@@ -6,7 +6,7 @@
 # `FreertosRuntime` is a type alias for `CoopRuntime<FreertosClock>` — the
 # audited wz-runtime-coop cooperative executor (task pool / waker / timer queue,
 # the SSOT) reused verbatim, with only the FreeRTOS-specific SEAMS supplied
-# here: a `ClockSource` over `xTaskGetTickCount` + a heap_4 `GlobalAlloc`.
+# here: a `ClockSource` over `vTaskSetTimeOutState` + a heap_4 `GlobalAlloc`.
 # = zenoh-pico Z_FEATURE_MULTI_THREAD=0 single-thread mode (one task runs the
 # executor). Cross-only (no_std MCU); the deploy supplies the critical-section
 # impl + the `#[global_allocator]` static + the FreeRTOSConfig.h.
@@ -27,7 +27,7 @@ name = "wz_runtime_freertos"
 path = "src/lib.rs"
 
 [dependencies]
-# FFI to the vendored FreeRTOS-Kernel (xTaskGetTickCount + pvPortMalloc/vPortFree).
+# FFI to the vendored FreeRTOS-Kernel (vTaskSetTimeOutState + pvPortMalloc/vPortFree).
 freertos-sys = { path = "../freertos-sys" }
 # The cooperative executor SSOT (CoopRuntime + ClockSource), with its task pool
 # (alloc feature) — the FreeRTOS profile reuses it, parameterised by the clock.
@@ -36,6 +36,12 @@ wz-runtime-coop = { path = "../wz-runtime-coop", features = ["alloc"] }
 # `entropy` module is unconditional, `no_std` and alloc-free, so no feature is
 # asked of the core.
 wz-session-core = { path = "../wz-session-core", default-features = false }
+
+[dev-dependencies]
+# The host's critical section, which the executor's cells are locked under where no image links one.
+critical-section = { version = "1", features = ["std"] }
+# A session the tests open on the kernel's clock, for the lease and the keepalive it is timed by.
+wz-runtime-coop = { path = "../wz-runtime-coop", features = ["held-sessions", "session-unicast-open", "transport-keepalive"] }
 
 [lints]
 workspace = true

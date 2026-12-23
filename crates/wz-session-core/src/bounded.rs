@@ -1872,6 +1872,13 @@ pub fn heap_text_copy(s: &str) -> Option<String> {
     Some(copy)
 }
 
+/// Overwrite `text`, and all the room it was given, and leave it empty: a secret's last holder's
+/// act on it, before its memory is given back.
+#[cfg(feature = "alloc")]
+pub fn wipe_text(text: &mut String) {
+    zeroize::Zeroize::zeroize(text);
+}
+
 /// Append `value` to `rows` on the heap, or hand it back when the heap has no room for one more
 /// row. The room is asked with `try_reserve` and the row written into it, so the append has no
 /// path that ends the program, where `Vec::push` growing would; every heap sequence of the crate
@@ -4878,6 +4885,15 @@ impl At {
         Self(offset | (self.0 & IN_BODY))
     }
 
+    /// The table of `bytes` whose span ends `end` bytes into the arena's body, for the last table a
+    /// plan laid out before that end: a plan keeps the body's end, so it need not keep where that
+    /// table starts. `end` is the sum of spans that holds the table's.
+    pub const fn ending_in_body(end: usize, bytes: usize) -> Self {
+        let span = bytes.wrapping_add(ARENA_ROUND_UP) & !ARENA_ROUND_UP;
+        debug_assert!(span <= end, "the table lies in the body its end is of");
+        Self((end.wrapping_sub(span) as u32) | IN_BODY)
+    }
+
     /// The table after `rows` rows of `stride` bytes from here, as [`Arena::stride_bytes`]
     /// counts them.
     pub const fn past_rows(self, rows: usize, stride: usize) -> Self {
@@ -5282,10 +5298,13 @@ impl Arena {
         };
         // SAFETY: the span starts `lent` bytes into the arena, a multiple of `ARENA_ALIGN` from a
         // base aligned to it; it lies inside the arena, and nothing was lent it before, as `lent`
-        // only grows; `span_bytes` answered, so `bytes` is within what a key arena addresses.
+        // only grows; its state first, then its blocks a multiple of `ARENA_ALIGN` past it;
+        // `span_bytes` answered, so `bytes` is within what a key arena addresses.
         let keys = unsafe {
+            let state = self.base.as_ptr().add(self.lent);
             crate::key_arena::KeySpace::over(
-                NonNull::new_unchecked(self.base.as_ptr().add(self.lent)),
+                NonNull::new_unchecked(state),
+                NonNull::new_unchecked(state.add(crate::key_arena::KeySpace::STATE_BYTES)),
                 bytes,
                 longest,
             )
@@ -6122,6 +6141,19 @@ mod tests {
         );
         assert_eq!(span.as_ptr() as usize, base + span_at.offset());
         assert_eq!(arena.high_water(), 0, "a laid arena moves no cursor");
+    }
+
+    /// The last table of the body lies where its plan laid it when its place is reckoned from the
+    /// end of its span, of a length on the alignment or off it. Turned red by a span not rounded, or
+    /// a place in the head.
+    #[test]
+    fn a_table_reckoned_from_the_bodys_end_lies_where_its_plan_laid_it() {
+        for bytes in [0, 1, ARENA_ALIGN, 3 * ARENA_ALIGN + 1] {
+            let laid = At::BODY.past(64);
+            let end = laid.past(bytes);
+            assert_eq!(At::ending_in_body(end.offset(), bytes), laid, "{bytes}");
+            assert!(At::ending_in_body(end.offset(), bytes).is_body());
+        }
     }
 
     /// A plan's offset is on the arena's alignment and within 32 bits, or none; the next table of a

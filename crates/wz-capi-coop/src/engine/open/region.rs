@@ -146,7 +146,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(wz_rows_late)]
     let late = rows_kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM;
     // The session's image, the one block the open takes, zeroed: its state (the region the build
-    // lays out, which holds the registry and the key arena), the place its engine is written in,
+    // lays out, which holds the registry and the key space's state), the place its engine is written in,
     // the rows its application's half's description sizes after it and the arena of what the open
     // sizes at run time after them. The state's owner, the engine's claim and the arena each hold a
     // count of the block, so a refusal below gives it back once its last holder of them lets go,
@@ -309,8 +309,20 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
-    // the image's, after its head, of the bytes its description lays out, which stand as long.
-    let keys = unsafe { StateLayout::place(state.as_ptr(), limits, app_rows) };
+    // the image's, after its head, of the bytes its description lays out, which stand as long; the
+    // keys' blocks are the span the plan laid out for them (`ArenaPlan::lay_keys`), of the
+    // arena the image holds, which stands as long.
+    let keys = unsafe {
+        StateLayout::place(
+            state.as_ptr(),
+            limits,
+            app_rows,
+            laid.span(
+                plan.keys_at(limits.key_arena_bytes()),
+                limits.key_arena_bytes(),
+            ),
+        )
+    };
     // Where the memory commits its pages in parts, the rows are committed here, before any table
     // adds one: every page before and after them was as the block was taken.
     #[cfg(wz_rows_late)]

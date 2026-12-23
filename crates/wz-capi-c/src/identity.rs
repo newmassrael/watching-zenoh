@@ -33,6 +33,7 @@
 use core::ffi::{c_char, CStr};
 
 use wz_host_file as file;
+use wz_host_sync::wipe;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::identity_provision::{
     IdentityFile, Provision, HALF_AN_IDENTITY, KEY_NOT_MADE, NOT_ITS_KEY, THE_IDENTITY,
@@ -239,14 +240,6 @@ fn read_identity(
     };
     wipe(&mut key);
     zid
-}
-
-/// Overwrite `bytes` with zeros, in a way the compiler does not elide.
-fn wipe(bytes: &mut [u8]) {
-    for byte in bytes.iter_mut() {
-        // SAFETY: a live, writable byte; volatile so the wipe is not elided.
-        unsafe { core::ptr::write_volatile(byte, 0) };
-    }
 }
 
 /// The NUL-terminated copy of a static sentence, made once per sentence and kept for the life of

@@ -204,6 +204,11 @@ ZEPHYR_BUILD_VALUES: tuple[tuple[str, str], ...] = (
     ("WZ_STATIC_GATEWAY", "192.0.2.1"),
     ("WZ_REF_CLOCK_DIVIDER", "2"),
     ("WZ_LINK_WAIT_MS", "1000"),
+    # The FreeRTOS image's configuration (`wz-capi-pico`'s `lwip` set) is clippied beside the
+    # Zephyr one and reads its tick rate from a kernel config: the reference one, named from the
+    # directory cargo runs `freertos-sys`'s build script in, its package's, so the value is one on
+    # every machine. No Zephyr image reaches that crate.
+    ("WZ_FREERTOS_CONFIG", "port/cross-test"),
 )
 
 # The limits the fixed client's overlays state (`overlays/t2g_client.conf` and

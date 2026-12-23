@@ -1392,11 +1392,7 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
     });
     let made = Arc::new(AtomicBool::new(false));
     let session = EngineHold::downgrade(&engine);
-    *engine
-        .takes
-        .after_bring_up
-        .lock()
-        .expect("no test hook panicked") = Some(Box::new({
+    engine.takes.after_bring_up.set(Box::new({
         let made = made.clone();
         move || {
             if let Some(engine) = session.upgrade() {

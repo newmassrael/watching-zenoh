@@ -2593,7 +2593,7 @@ mod stalled_link {
     #[cfg(any(wz_face_places, wz_send_lock))]
     fn put_takes(sender: &EngineHold<IpEngine>) -> (usize, Result<usize, FanoutError>) {
         use std::sync::atomic::Ordering::SeqCst;
-        sender.takes.live_sites.lock().unwrap().clear();
+        sender.takes.live_sites.lock().clear();
         sender.takes.track_sites.store(true, SeqCst);
         let answer = sender.publish_on_wire_all(
             "demo/stall",
@@ -2602,7 +2602,7 @@ mod stalled_link {
             &publish(CongestionControl::Block),
         );
         sender.takes.track_sites.store(false, SeqCst);
-        let sites = std::mem::take(&mut *sender.takes.live_sites.lock().unwrap());
+        let sites = std::mem::take(&mut *sender.takes.live_sites.lock());
         let takes = sites
             .into_iter()
             .filter(|((file, _), _)| !file.ends_with("room_wait.rs"))

@@ -13,4 +13,7 @@ fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
     // `wz_capi_c_conformance_digest` hands out (`src/conformance.rs`).
     wz_conformance_build::emit("c");
+    // Set by the pico ABI's additional library alone, and named by the tests of its files that this
+    // crate compiles too (the `#[path]` modules of `src/transfer_endpoint.rs` and `src/lib.rs`).
+    println!("cargo:rustc-check-cfg=cfg(wz_additional_library)");
 }

@@ -1,0 +1,17 @@
+title = "a path task's name joined without core::fmt"
+design = "docs/size/steps/reloc-free.md"
+section = "7.8"
+status = "branch"
+branch = "rl10-1223b"
+change = "I0e41e8476b9d3455895fc29a59a7018bb7b6271e"
+families = ["rest"]
+cases = ["*"]
+owner = "one-owner"
+# Step of RL. The one caller of core::fmt off the log's path the measuring session read on the
+# package library at fc4d44604c: PathTasks::of's alloc::format! of a path's name and the task's
+# below it, reached from zext_open. The name is handed to the program, so it stays; the two texts
+# are joined with no formatting. Proof line: no caller of core::fmt is left off the log's path.
+estimate = [0, 800]
+deletes = [
+    "PathTask::init_at's alloc::format! of a task's name",
+]

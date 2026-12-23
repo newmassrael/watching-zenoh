@@ -15,6 +15,9 @@ use std::sync::Mutex;
 // A relay that keeps both byte streams of the connection it carries.
 pub mod stream_relay;
 
+// The time of a simulated world, which stands still until the test moves it.
+pub mod still_clock;
+
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(unix)]
 pub mod socket_buffers;
