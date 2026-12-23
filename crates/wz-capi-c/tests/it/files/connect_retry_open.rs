@@ -36,6 +36,8 @@ use wz_capi_c::result::{Z_ENETWORK, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_host_test_support::free_port;
+#[cfg(target_os = "linux")]
+use wz_host_test_support::stall::until;
 
 const KEYEXPR: &str = "wz/connect-retry/demo";
 
@@ -575,11 +577,11 @@ fn a_peer_opens_at_once_and_connects_behind_the_open() {
 }
 
 /// A loopback port that neither takes nor refuses a connection: its backlog is full, so the
-/// connects past it are left unanswered. What it holds keeps it so.
+/// connects past it are left unanswered. The one it holds keeps it so.
 #[cfg(target_os = "linux")]
 struct UnansweringPort {
     listener: std::net::TcpListener,
-    _held: Vec<std::net::TcpStream>,
+    _held: std::net::TcpStream,
 }
 
 #[cfg(target_os = "linux")]
@@ -591,13 +593,18 @@ impl UnansweringPort {
         let set = unsafe { libc::listen(listener.as_raw_fd(), 0) };
         assert_eq!(set, 0, "the shortest backlog");
         let address = listener.local_addr().expect("its address");
-        let mut held = Vec::new();
-        while let Ok(stream) =
-            std::net::TcpStream::connect_timeout(&address, Duration::from_millis(200))
-        {
-            held.push(stream);
-            assert!(held.len() < 16, "the port takes every connection");
-        }
+        // Linux takes one connection past a backlog of nothing, and drops the SYN of each after it
+        // for as long as that one is not accepted.
+        let held = std::net::TcpStream::connect(address).expect("the one the backlog takes");
+        until("the held connection in the backlog", || {
+            let mut fd = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one descriptor of the live listener's, and no wait.
+            unsafe { libc::poll(&mut fd, 1, 0) == 1 }
+        });
         Self {
             listener,
             _held: held,
@@ -609,42 +616,38 @@ impl UnansweringPort {
     }
 }
 
-/// A peer's open is held neither by a connect the other end leaves unanswered nor by the dial
-/// behind it: with `connect_scouted` off it returns at once, and otherwise after its start window.
-/// Turned red by a dial that waits for its connect in the call (`dial-in-flight` off in the
-/// zenoh-c original) or by an open that waits for a dial begun behind it.
+/// A peer's open returns over a connect the host leaves unanswered, with its start window and
+/// without one. Turned red, as a stall, by an open or a dial that waits for that connect to end. That
+/// the open takes no time of its own is the simulated world's to say
+/// (`wz-capi-coop`'s `a_session_that_dials_behind_its_open_opens_with_no_link`): how long it took
+/// here is the host's.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_peer_opens_while_its_endpoint_answers_no_connect() {
     let silent = UnansweringPort::new();
-    let opens = |entry: Option<(&'static str, String)>| {
-        let mut entries = vec![
+    for scouted in ["false", "true"] {
+        let entries = [
             ("mode", String::from("\"peer\"")),
             ("connect/endpoints", endpoint(silent.port())),
+            (
+                "open/return_conditions/connect_scouted",
+                String::from(scouted),
+            ),
         ];
-        entries.extend(entry);
-        let started = Instant::now();
-        // SAFETY: fresh config and session.
-        let (rc, session) = unsafe { open_with(&entries) };
-        let took = started.elapsed();
-        assert_eq!(rc, Z_OK);
+        let opening = std::thread::spawn(move || {
+            // SAFETY: a fresh config and session, owned by this thread until returned.
+            let (rc, session) = unsafe { open_with(&entries) };
+            (rc, SendSession(session))
+        });
+        until(
+            format_args!("the open with connect_scouted {scouted}"),
+            || opening.is_finished(),
+        );
+        let (rc, SendSession(session)) = opening.join().expect("the opening thread");
+        assert_eq!(rc, Z_OK, "connect_scouted {scouted}");
         // SAFETY: the session is live and owned here.
         unsafe { close_session(session) };
-        took
-    };
-    let at_once = opens(Some((
-        "open/return_conditions/connect_scouted",
-        String::from("false"),
-    )));
-    assert!(
-        at_once < Duration::from_millis(300),
-        "connect_scouted false must not wait: {at_once:?}"
-    );
-    let windowed = opens(None);
-    assert!(
-        windowed >= Duration::from_millis(450) && windowed < Duration::from_secs(3),
-        "the open returned after {windowed:?}; the start window is 500 ms"
-    );
+    }
 }
 
 /// R2948 — a session whose link is LOST re-dials, as zenoh re-dials a closed
