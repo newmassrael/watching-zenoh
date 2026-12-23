@@ -21301,12 +21301,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Ok(());
         }
-        // Refused before anything of it is sent, as zenoh-pico's reply fails in its encoding and
-        // answers the failed send
-        // (`vendor/zenoh-pico/src/net/primitives.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_TX_FAILED);`).
-        if parts.stamped_by_no_clock() {
-            return Err(ReplyError::UnnamedClock);
-        }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
         // dropped and counted once it holds another, whose peer never asked it.
@@ -21330,7 +21324,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
         #[cfg(wz_owes_answers)]
         let reads = !cfg!(wz_plans) || self.waits_for_no_room();
-        let unsent = core::cell::Cell::new(false);
+        // Why the reply is refused to its caller: past the session's bound, no room for it, or its
+        // own bytes unwritable and no Err in its place (`unwritable-reply`), which zenoh-pico's
+        // reply answers as its failed send.
+        let refused = core::cell::Cell::new(None);
         #[cfg(wz_owes_answers)]
         let to =
             wz_session_core::query_plane::UnsentFinal::of(generation, answer.rid, at, answer.qos);
@@ -21347,25 +21344,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held.set(actions.hold_replies());
             }
             #[cfg(wz_owes_answers)]
-            let went = !(if first.replace(false) {
+            let short = if first.replace(false) {
                 answer.short
             } else {
                 self.plane.with_holds(|holds| holds.is_short(&to))
-            }) && self.reply_behind_owed(actions, to, parts, reads);
+            };
+            #[cfg(wz_owes_answers)]
+            let went = if short {
+                Err(ReplyError::NoRoom)
+            } else {
+                self.reply_behind_owed(actions, to, parts, reads)
+            };
             // A reply after one told as sent was lost is refused, as the answer is not whole any more.
             #[cfg(wz_holds_in_call)]
             let whole = !answer.short && !actions.replies_lost();
             #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
             let whole = true;
             #[cfg(not(wz_owes_answers))]
-            let went = whole && actions.send_reply_or_err(parts).is_some();
+            let went = if whole {
+                actions.send_reply_or_err(parts).map(|_| ())
+            } else {
+                Err(ReplyError::NoRoom)
+            };
             #[cfg(wz_holds_in_call)]
-            if went {
+            if went.is_ok() {
                 self.plane
                     .with_holds(|holds| holds.joined_held(generation, answer.rid));
             }
-            if !went {
-                unsent.set(true);
+            if let Err(refusal) = went {
+                refused.set(Some(refusal));
             }
             true
         };
@@ -21375,12 +21382,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reply = replay::Answer {
             link: reply,
             group: |push: &group::GroupTx<SinkOf<L>, C>| {
-                if !push.reply(parts) {
-                    unsent.set(true);
+                if let Err(refusal) = push.reply(parts) {
+                    refused.set(Some(refusal));
                 }
             },
         };
-        let refused = core::cell::Cell::new(None);
         let stale = self.write_at_query_place(generation, &reply, &mut |core| match fits(core) {
             Ok(()) => Some(at),
             Err(refusal) => {
@@ -21393,9 +21399,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if held.get() {
             raised.set(true);
-        }
-        if unsent.get() {
-            return Err(ReplyError::NoRoom);
         }
         refused.take().map_or(Ok(()), Err)
     }

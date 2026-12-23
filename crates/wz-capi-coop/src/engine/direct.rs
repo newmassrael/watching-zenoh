@@ -14897,12 +14897,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hold the reply of `parts` to the query `to` names, behind what the reader holds for its
     /// place, or send it, over `actions`, its link's, for a reader that waits for no room (`reads`):
-    /// whether it is sent or held, `false` where its link had no room and the store had no head
-    /// or bytes left to hold it (`owed::OwedAnswers::hold`). A writer that waits for room is told
-    /// to, its reply unsent, while a reply of its query is held, so the query's replies leave in
-    /// the order they were made. Where no write after the take named how the link is asked for
-    /// room, a cooperative link is asked once, as one that cannot wait
-    /// (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
+    /// refused as `ReplyError::NoRoom` where its link had no room and the store had no head or bytes
+    /// left to hold it (`owed::OwedAnswers::hold`), and as `ReplyError::Unwritable` where its own
+    /// bytes cannot be written and no Err stands in its place (`unwritable-reply`), nothing of it
+    /// sent or held. A writer that waits for room is told to, its reply unsent, while a reply of its
+    /// query is held, so the query's replies leave in the order they were made. Where no write after
+    /// the take named how the link is asked for room, a cooperative link is asked once, as one that
+    /// cannot wait (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
     #[cfg(wz_owes_answers)]
     pub(super) fn reply_behind_owed(
         &self,
@@ -14910,7 +14911,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         to: wz_session_core::query_plane::UnsentFinal,
         parts: &ReplyParts<'_>,
         reads: bool,
-    ) -> bool {
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        use wz_session_core::query_sink::ReplyError;
         use wz_session_core::session_actions::SentReply;
 
         let owes = self.direct.get(to.place()).map(|face| &face.words.owes);
@@ -14921,7 +14923,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A query whose place holds no face has no mark to hold a reply under.
             None => {
                 self.answers_owed.count_unheld();
-                false
+                Err(ReplyError::NoRoom)
             }
         };
         if let Some(owes) = owes.filter(|owes| owes.holds_replies()) {
@@ -14934,18 +14936,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return hold(SentReply::Own);
                 }
                 actions.note_room_refused();
-                return true;
+                return Ok(());
             }
         }
         // What went to the link is held: the reply, or the Err in the place of a reply whose own
-        // bytes cannot be written. One neither of which could be written was counted, nothing of it is
-        // held, and its caller is told it did not go.
-        let Some(sent) = actions.send_reply_or_err(parts) else {
-            return false;
-        };
+        // bytes cannot be written. One neither of which went is held nowhere, and its caller is
+        // told why.
+        let sent = actions.send_reply_or_err(parts)?;
         // Read here, the refusal is the reply's own: a reader holds the reply and its write finds
         // none to write again; a writer that waits for room comes back with it.
-        !(reads && actions.take_room_refused()) || hold(sent)
+        if reads && actions.take_room_refused() {
+            hold(sent)
+        } else {
+            Ok(())
+        }
     }
 
     /// Dispatch `event`, an event of the face `records` reads that is no record, under the hold
