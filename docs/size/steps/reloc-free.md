@@ -893,6 +893,15 @@ The shape:
 5. The old path goes in the same step: the ring keeps no text, no sink formats a record, and the
    `log` facade's `Arguments` leave the record sites.
 
+An event is named by a pair, its provider and its number, as a system's event providers name
+theirs: `zext_log_record_t` holds a `provider` beside `event_id`, wz is one provider and the state
+machines' runtime (SCE) another, each giving its numbers from one declaration and never again.
+Every catalog is one JSON form, headed by its provider's name and the form's version: wz's is
+generated in that form, and SCE generates its own from its declaration (its event seam, a
+`no_std` sink with no `core::fmt`, which leaves nothing where no sink is set). The formatter reads
+both the same way. The table that turns SCE's state and event ids into text is SCE's to generate;
+where, it answers.
+
 The formatter and the catalog are one body (a crate of their own): the tool beside the library
 that `zext_log_format` is links it, and so does the zenoh-c preset, which is held to a sentence.
 In zenoh-c, `zc_init_log_with_callback(min_severity, callback)` hands the callback each record at
