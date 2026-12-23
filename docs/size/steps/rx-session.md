@@ -799,6 +799,54 @@ moves by (`PumpRows::moves`) says so. A turn that moved it has the full look mad
 question of the transport's table for each link in the opening one. The full look stays for a stack that cannot
 tell.
 
+### 2.14 A step that finds marks alone turns their rows, before any code
+
+After 2.13 b the cell is still short: 4,338 less 400 is 3,938 against 3,669. This is where the 270 are, line by
+line, for a receive of 8 B in the step that turns its row. **Now** is d9's count of `0c3766a5abb`; **after b** and
+**after** are estimates counted off the bodies.
+
+| line | what it does | now | after b | after | why it can go |
+|---|---|---:|---:|---:|---|
+| the door | guard, the report's size, the handle, the drive thread, the report copied out | 156 | 156 | 140 | one body with the step: a frame less |
+| `step_at` | asks the kept look, and gives up at the first word that differs | 16 | 16 | 150 | it reads every word once, for the whole step |
+| `read_direct` | whether a delivery runs here, who reads, whether to ask | 72 | 72 | 30 | the door asked the first |
+| the seat | sat in and stood up from | 17 | 17 | 17 | stays |
+| the opening look | the flag, the clock, every row's facts, dues and end, each link's mark | 388 | 388 | 25 | the door read them: only which row a mark is |
+| `pump` | the pass's reading, the walk of all rows, the pass's end | 196 | 196 | 90 | the rows found are turned, no other is reached |
+| `row_turn` | whether the step is owed: the row's facts, dues, entry; after the walk, the life's time and end | 291 | 291 | 230 | a marked row is owed its step; nothing judges it |
+| the closing look | as the opening one, made again | 411 | about 11 | 35 | the kept due, or the turned row's where it is sooner |
+| all of it | | 1,547 | 1,147 | 717 | |
+| the rest of the step | the link's read, the framing, the decode, the call | 2,173 | 2,173 | 2,173 | rxs-L1, rxs-R, step 5 |
+| the empty step | | 464 | 464 | 444 | the door's frame |
+| the program's calls | | 154 | 154 | 154 | |
+| **the cell, 8 B** | target 3,669 | **4,338** | **3,938** | **3,488** | |
+| 64 B | target 3,669 | 4,360 | 3,960 | 3,510 | |
+| 1,024 B | target 3,678 | 4,623 | 4,223 | 3,773 | rxs-L1 and rxs-R, 322 by their estimate |
+
+8 B needs 669 of the 850 these two steps are counted at, 0.79, and 0.63 with rxs-L1 and rxs-R beside them.
+1,024 B needs 945 of 1,172, 0.81, with all of them. The steps measured so far gave less than that.
+
+**The one look.** `stands_quiet` answers one of three: nothing came; input came on marked links and all else
+stands; look. In the second everything a look would read was read, so the step sits, checks that the kept
+due is the one the door read, and turns the rows its marks name. No other row is reached: each was seen quiet.
+
+**What is left behind.** The kept due is the least of the rows' and the session's as they stood. A turn moves its
+own row's due later (input feeds the lease) or sooner (a KeepAlive, a chain). The step leaves the lesser of the
+kept one and the row's new one. It may be sooner than the truth, never later: the step at that time
+looks at all and leaves the true one. So a lease brings one full look in each of its periods, and the report may
+name a time sooner than the session needs, which costs one empty step.
+
+| what may go wrong | why it does not | the test |
+|---|---|---|
+| another thread read the session between the door and the seat | who sits clears the kept due first, so the seated check differs and the full look is made | a hook between the two; its control skips the check |
+| the turn places or lets go a link, or leaves its row owing or holding | the row's count of its entry, its facts and whether it was looked at are read after the turn; any of them moved, and nothing is left | a link closed by the peer, in the step that reads its Close |
+| input for a second link while the first is turned | its mark is in the word, and the bits kept name it | `a_short_step_finds_what_came_since_the_last` with two links |
+| a send brings a due forward beside the turn | it sets the flag, which this step does not clear | `a_short_step_reads_a_due_a_send_brought_forward` |
+| a mark on an entry that is no row's input: a port, a dial | the step gathers a wait, as now | the listener's tests |
+
+**What goes**: the look of one word in `step_asks` (2.13 c), and the look after the turn (2.13 b), which this
+step replaces. One full look stays, for the first step after a change and for a stack that marks nothing.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through
