@@ -57,13 +57,13 @@ pub(super) fn tell<
             let member = hexadecimal(zid(member.as_slice()), &mut nibbles);
             say(
                 error,
-                &format_args!("group {endpoint}, member {member}"),
+                format_args!("group {endpoint}, member {member}"),
                 what,
                 so_far,
             );
             return;
         }
-        say(error, &format_args!("group {endpoint}"), what, so_far);
+        say(error, format_args!("group {endpoint}"), what, so_far);
         return;
     }
     let Some(place) = core.faces.face(at) else {
@@ -74,15 +74,16 @@ pub(super) fn tell<
     #[cfg(feature = "connectivity")]
     if let Some(row) = facts.and_then(|facts| facts.row.as_ref()) {
         let locator = row.dst_locator(&place.up.names);
-        say(error, &format_args!("link to {locator}"), what, so_far);
+        say(error, format_args!("link to {locator}"), what, so_far);
         return;
     }
     match facts.and_then(|facts| facts.peer) {
         Some(peer) => {
             let node = hexadecimal(zid(&peer), &mut nibbles);
-            say(error, &format_args!("link to node {node}"), what, so_far);
+            say(error, format_args!("link to node {node}"), what, so_far);
         }
-        None => say(error, &"a link", what, so_far),
+        // The text formatted, not a `&str` lent: a reference to one is a constant holding an address.
+        None => say(error, format_args!("a link"), what, so_far),
     }
 }
 
@@ -90,7 +91,7 @@ pub(super) fn tell<
 /// whatever that was, so the formatting is linked once.
 #[cold]
 #[inline(never)]
-fn say(error: bool, via: &dyn core::fmt::Display, what: Dropped, so_far: u32) {
+fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
     wz_session_core::diag_error_or_warn!(error, "{via}: {what}; {so_far} so far");
 }
 

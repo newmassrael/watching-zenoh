@@ -1634,7 +1634,7 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// where the session may pace its keep-alives after it (`keep-alive-pace`); `None` for a
     /// route whose keep-alive is kept elsewhere (a group's).
     #[cfg(feature = "carries-keep-alive-after-send")]
-    pub clock: Option<&'a dyn SendClock>,
+    pub clock: Option<SendClock<'a>>,
     /// The link one message's frames leave by, chosen once for the message where its frame is
     /// written ([`Self::push`]); `None` on every route a frame of no one message is written
     /// by (a flush, a drain), which chooses each frame's link as it hands it over.
@@ -1780,20 +1780,10 @@ impl<'a, R: SessionRuntime> TxRoute<'a, R> {
     }
 }
 
-/// The reading a send stamps its link's line with: the session's monotonic clock in milliseconds,
-/// as a receipt stamps the peer heard.
-#[cfg(feature = "carries-keep-alive-after-send")]
-pub trait SendClock {
-    /// The clock's reading now, in milliseconds.
-    fn now_ms(&self) -> u64;
-}
-
-#[cfg(feature = "carries-keep-alive-after-send")]
-impl<T: wz_runtime_core::TimeSource> SendClock for T {
-    #[inline]
-    fn now_ms(&self) -> u64 {
-        self.now_monotonic_ms()
-    }
+crate::thin_fn! {
+    /// The reading a send stamps its link's line with: the session's monotonic clock now, in
+    /// milliseconds, as a receipt stamps the peer heard.
+    pub struct SendClock: Fn() -> u64;
 }
 
 /// The session's clock and its link's state, as a route tells a link that paces its fragments
@@ -1834,7 +1824,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
             if link.speaks(reliability, priority) {
-                link.stamp_sent(clock.now_ms());
+                link.stamp_sent(clock.call());
             }
         }
         self.tx
@@ -2650,7 +2640,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
             if link.speaks(reliability, priority) {
-                link.stamp_sent(clock.now_ms());
+                link.stamp_sent(clock.call());
             }
         }
         #[cfg(not(wz_link_parks))]

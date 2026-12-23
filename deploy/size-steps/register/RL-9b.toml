@@ -1,0 +1,19 @@
+title = "the closures lent for a face and an Interest, by their code address"
+design = "docs/size/steps/reloc-free.md"
+section = "3.2.3"
+status = "branch"
+branch = "rl9b2-1223"
+change = "Iff1a65c3692cbc4993de062a1ff88c3171e92980"
+families = ["payload", "rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library of main 8a91d32cad: 3 closure tables, 120 B of .data.rel.ro.
+# Instructions at 2420b5cb13e: a put, lend_push on its way, +0.
+estimate = [0, 120]
+deletes = [
+    "declares_at's borrowed closure",
+    "step_link_answer's borrowed closure",
+    "lend_push's borrowed closure",
+    "type OwedLinkAnswer",
+]
+after = ["RL-9"]
