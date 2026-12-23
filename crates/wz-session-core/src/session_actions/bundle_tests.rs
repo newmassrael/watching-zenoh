@@ -4996,10 +4996,10 @@ mod lent_frame_refusal {
 
     /// A put written from the head its publisher's plain way made leaves as the frame its parts
     /// make, for a QoS byte that rides and the one that does not, and its parts' writer does not
-    /// run but for a put shorter than the head's word; a head that does not name the key (another declaration) is not written, so the frame
-    /// is still the key's own, written from its parts. Turned red by a head written for a key it
-    /// does not name, by a head whose bytes differ from the writer's, or by a head the send is
-    /// handed and does not write.
+    /// run but for a put shorter than the head's word; a head that does not name the key (another
+    /// declaration) is not written, so the frame is still the key's own, written from its parts.
+    /// Turned red by a head written for a key it does not name, by a head whose bytes differ from
+    /// the writer's, or by a head the send is handed and does not write.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_written_from_its_head_is_the_frame_its_parts_make() {
@@ -5140,8 +5140,8 @@ mod lent_frame_refusal {
 
     /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
     /// that rides and the one that does not, and its parts' writer does not run but for a put
-    /// shorter than the head's word. Turned red by a kept send whose tail writes another byte than the one send of its parts, or one that
-    /// writes the parts.
+    /// shorter than the head's word. Turned red by a kept send whose tail writes another byte than
+    /// the one send of its parts, or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
@@ -5321,12 +5321,15 @@ mod lent_frame_refusal {
             )
         };
         const PUTS: usize = 8;
+        // Within the batch `params` negotiates, which would leave a longer put in fragments, and
+        // past what a batch holding another of it has left.
+        const LONG: &[u8] = &[0x5a; 900];
         let before = laid();
         actions.batch_start().expect("a window");
         for _ in 0..PUTS {
             let parts = super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(&[0x5a; 1024]),
+                value: crate::byte_run::RunRef::of(LONG),
                 meta: &meta,
                 head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
             };
@@ -5347,7 +5350,7 @@ mod lent_frame_refusal {
         }
         actions.batch_stop().expect("the window's end");
         let frames = link.sent.lock().expect("the sends").len();
-        assert!(frames > 1, "CONTROL: a put did not fit the open batch");
+        assert_eq!(frames, PUTS, "CONTROL: no two puts share a batch");
         assert_eq!(laid(), (before.0 + PUTS, before.1), "{frames} frames");
     }
 
