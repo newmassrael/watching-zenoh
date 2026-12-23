@@ -1275,7 +1275,7 @@ config WZ_CAP_DIAL_IN_FLIGHT
 	default n
 	help
 	  A dial that does not hold the session: a stream link's connect is begun without waiting and asked at each later step, and a connect refused once under way passes to the next address its host resolved to. Off, a dial connects and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open does, so a connect the other end does not answer holds the open or the redial for as long.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_DIAL_ADDRESS_READER
 	bool "dial-address-reader"
