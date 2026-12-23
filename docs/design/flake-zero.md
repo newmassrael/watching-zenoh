@@ -179,6 +179,9 @@ subject is the environment runs it in a child process (as `open_refuses_a_refuse
 Files live in a directory the test creates and owns. The order of tests is part of the seed
 (section 5.2), so an order dependence is found and is not luck.
 
+A draw (a key, a nonce, an order) comes from a seed the test names: `each_seed` runs a test under
+each seed of the run and a failure prints the one it failed under, so a red is had again from it.
+
 ### 3.5 External processes: readiness, never a timed wait
 
 A peer process is ready when it says so, not after a sleep or a log line: the harness hands it a
@@ -253,8 +256,9 @@ release (60 stress runs, two green promotions) stay as RFC 0001 defines them.
 
 ### 5.4 System-layer rules (F5)
 
-Which modules may reach the host is the layer gate's table; what they may do there is this rule. A
-test on the host waits for an event through one function, `until` of
+Which modules may reach the host is the layer gate's table; what they may do there is this rule. The
+table is to go, and the system layer to be a place in the tree: `docs/design/system-test-place.md`
+says which, what a file there may do, and where each kind of module left goes. A test on the host waits for an event through one function, `until` of
 `crates/wz-host-test-support/src/stall.rs`: it returns what came, or fails the run as a stall that
 names the event. It hands back no time and no "it did not come", so a test that waits through it
 alone has no verdict a loaded host can change.
