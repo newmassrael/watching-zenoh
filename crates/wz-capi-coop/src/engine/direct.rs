@@ -8265,7 +8265,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // Out of line, for the stack, as `Self::join`: the settings read lie in this frame.
     #[cfg(feature = "link-settings")]
+    #[inline(never)]
     fn life_times(
         &mut self,
         state: &EngineState<L, C, Abi>,
