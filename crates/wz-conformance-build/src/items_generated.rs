@@ -1299,6 +1299,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "data-block",
     ),
     (
+        "unwritable-reply",
+        "WZ_POLICY_UNWRITABLE_REPLY",
+        &["refuse", "answer-err"],
+        "refuse",
+    ),
+    (
         "request-target",
         "WZ_POLICY_REQUEST_TARGET",
         &["omit", "carry"],
@@ -1506,6 +1512,7 @@ pub const CARRIED: &[(&str, &str)] = &[
         "tls-empty-roots-refused",
     ),
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh-session-rules"),
+    ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh-session-rules"),
     ("WZ_POLICY_REQUEST_TARGET", "zenoh-session-rules"),
     ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh-session-rules"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-session-rules"),
@@ -1620,6 +1627,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh", "query-key"),
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh-c", "query"),
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh", "query"),
+    ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh-c", "answer-err"),
+    ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh", "answer-err"),
     ("WZ_POLICY_REQUEST_TARGET", "zenoh-c", "carry"),
     ("WZ_POLICY_REQUEST_TARGET", "zenoh", "carry"),
     (

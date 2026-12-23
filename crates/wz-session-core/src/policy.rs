@@ -928,6 +928,7 @@ mod tests {
         zenoh_rule!(StaleSnChain, End, Keep);
         zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
+        zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Omit, Carry);
         zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
         zenoh_rule!(LivelinessInterestQos, Omit, Carry);
@@ -1353,6 +1354,19 @@ mod tests {
             original_default("reply-err-qos", Original::ZenohC),
             Some("query")
         );
+        // zenoh-pico fails a reply it cannot write to its replier; zenoh's and zenoh-c's get an Err.
+        assert_eq!(
+            original_default("unwritable-reply", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("unwritable-reply", Original::Zenoh),
+            Some("answer-err")
+        );
+        assert_eq!(
+            original_default("unwritable-reply", Original::ZenohC),
+            Some("answer-err")
+        );
         // zenoh-pico's accept task closes a connection it has no room for unread; zenoh writes a
         // Close that says why, and zenoh-c's listener is zenoh's.
         assert_eq!(original_default("link-refusal", Original::ZenohPico), None);
@@ -1566,6 +1580,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).reply_err_qos(),
                     ReplyErrQos::DataBlock
+                );
+            }
+            if !UnwritableReply::STATED && !UnwritableReply::own_allowance_stated(pico) {
+                assert!(UnwritableReply::DOMAIN.contains(UnwritableReply::Refuse));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).unwritable_reply(),
+                    UnwritableReply::Refuse
                 );
             }
             if !RequestTarget::STATED && !RequestTarget::own_allowance_stated(pico) {
@@ -1939,6 +1960,7 @@ mod tests {
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
+        pico!(UnwritableReply, UnwritableReply::Refuse);
         pico!(RequestTarget, RequestTarget::Omit);
         pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
