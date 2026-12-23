@@ -166,8 +166,27 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// a face waiting to dial again is counted as well, as pico's open then retries its peers
     /// itself until its timeout (`vendor/zenoh-pico/src/transport/manager.c` @
     /// `if (!_z_backoff_sleep(&pending_peers->_start, pending_peers->_timeout_ms, &pending_peers->_sleep_ms)) {`);
-    /// otherwise those are left to the reads, as pico leaves them to its background task.
+    /// otherwise those are left to the reads, as pico leaves them to its background task. A face
+    /// dialled to a node the session's gossip named is not counted: the open waits for those
+    /// within its gossip's window alone (`Self::told_pending`).
     fn besides_pending(&self) -> bool;
+
+    /// Whether a face the session dials to a node its gossip named (`LinkRole::Attached`) is
+    /// still dialling or in its handshake: what an open waits for within its gossip's window
+    /// (`Self::told_until_us`), as zenoh's open adds each such node to the conditions it waits
+    /// for (`zenoh/src/net/protocol/gossip.rs` @
+    /// `runtime.start_conditions().add_peer_connector_zid(zid);`).
+    #[cfg(feature = "gossip")]
+    fn told_pending(&self) -> bool;
+
+    /// When an open that begins to wait for its faces besides the dial role's at `since_us`, on
+    /// the session's clock, stops waiting for those it dials to the nodes its gossip names: past
+    /// its gossip's window (`GossipAsk::start_window_ms`), as zenoh's open waits for them no longer
+    /// than `scouting/delay` (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`), and returns
+    /// without them, a warning its one sign. At once for a session that does not gossip.
+    #[cfg(feature = "gossip")]
+    fn told_until_us(&self, since_us: u64) -> u64;
 
     /// Whether an open told to fail on an endpoint it does not reach
     /// (`OpenPersistence::connect_required`) reached fewer of those dialled besides the dial
@@ -289,6 +308,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         matches!(self.engine.besides, Besides::Dialled { .. })
             && self.faces.placed().any(|(_, place)| {
                 place.id != DIAL_FACE
+                    // A build without gossip dials no such face while it opens.
+                    && !(cfg!(feature = "gossip") && place.life.role() == LinkRole::Attached)
                     && match place.life.phase() {
                         // Idle until its first look opens it (`Session::seat_besides`).
                         LinkPhase::Idle
@@ -298,6 +319,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         _ => false,
                     }
             })
+    }
+
+    #[cfg(feature = "gossip")]
+    fn told_pending(&self) -> bool {
+        self.faces.placed().any(|(_, place)| {
+            place.life.role() == LinkRole::Attached
+                && matches!(
+                    place.life.phase(),
+                    LinkPhase::Idle | LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
+                )
+        })
+    }
+
+    #[cfg(feature = "gossip")]
+    fn told_until_us(&self, since_us: u64) -> u64 {
+        let window_ms = self
+            .engine
+            .config
+            .gossip
+            .map_or(0, |ask| u64::from(ask.start_window_ms));
+        since_us.saturating_add(window_ms.saturating_mul(1000))
     }
 
     fn besides_short(&self) -> bool {
@@ -349,7 +391,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .transport
             .life_times(named.as_str(), node.as_ref());
         // Its life walks the one endpoint named apart, once.
-        let life = (self.link_times(), LinkRole::Taken, 1);
+        let life = (self.link_times(), LinkRole::Attached, 1);
         if !self.push_face(held, life, super::link_sets::attached()) {
             return Err(Refusal::FacesFull);
         }
@@ -407,11 +449,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.faces
                 .placed()
                 .filter(|(_, place)| {
-                    place.id != DIAL_FACE
+                    place.life.role() == LinkRole::Taken
                         && matches!(place.life.phase(), LinkPhase::Handshaking { .. })
                 })
                 .count(),
-            "the census counts each handshake of a face beside the dial role's"
+            "the census counts each handshake of a link taken off a port"
         );
         pending >= self.engine.config.accept_pending
     }

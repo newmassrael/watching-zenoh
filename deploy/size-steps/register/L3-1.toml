@@ -1,5 +1,5 @@
 title = "a declaration and an undeclaration one body each in the tables, the engine one door each"
-design = "docs/design/l3-sessions-1215.md"
+design = "docs/design/l3-session-owners.md"
 section = "4"
 status = "folded"
 into = ["DT-1", "DT-2", "DT-3", "DT-4", "DT-5", "DT-6", "DT-7"]

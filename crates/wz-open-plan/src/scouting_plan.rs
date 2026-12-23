@@ -12,11 +12,12 @@ use std::time::Duration;
 use wz_codecs::whatami::{WhatAmI, WhatAmIMatcher};
 use wz_routing_graph::{AutoConnect, AutoConnectStrategies, Zid};
 
+use wz_router_core::gossip::SCOUTING_DELAY_MS;
+
 use crate::node_defaults::scout_multicast_socket;
 use crate::zenoh_config::ZenohNodeConfig;
 
-/// `scouting/delay` and `scouting/timeout` defaults, in milliseconds.
-const DELAY_DEFAULT_MS: u64 = 500;
+/// `scouting/timeout`'s default, in milliseconds; `scouting/delay`'s is [`SCOUTING_DELAY_MS`].
 const TIMEOUT_DEFAULT_MS: u64 = 3000;
 
 /// `scouting/multicast/autoconnect`'s default for a node of role `whatami`: a router connects
@@ -110,7 +111,7 @@ impl ScoutingPlan {
                 .clone()
                 .filter(|iface| iface != "auto"),
             ttl: node.scout_multicast_ttl,
-            delay: Duration::from_millis(node.scouting_delay_ms.unwrap_or(DELAY_DEFAULT_MS)),
+            delay: Duration::from_millis(node.scouting_delay_ms.unwrap_or(SCOUTING_DELAY_MS)),
             timeout: Duration::from_millis(node.scouting_timeout_ms.unwrap_or(TIMEOUT_DEFAULT_MS)),
             matcher,
             strategies: node
@@ -146,7 +147,7 @@ impl ScoutingPlan {
                 .clone()
                 .filter(|iface| iface != "auto"),
             ttl: node.scout_multicast_ttl,
-            delay: Duration::from_millis(DELAY_DEFAULT_MS),
+            delay: Duration::from_millis(SCOUTING_DELAY_MS),
             timeout: Duration::from_millis(TIMEOUT_DEFAULT_MS),
             matcher,
             strategies: AutoConnectStrategies::default(),

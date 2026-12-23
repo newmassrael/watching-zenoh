@@ -51,6 +51,22 @@ pub fn each_group_member<E: SessionApi + ?Sized>(engine: &E, each: impl FnMut(Se
     walk(|from| engine.next_group_member(from), each);
 }
 
+/// Whether an established link of `engine`'s session reaches the node `node` names, or, for a write
+/// that falls back to its groups (`falls_back`), a member of a group the session joined is that
+/// node: the test a write addressed to one node is answered sent to none by, which each C ABI makes
+/// as its write is.
+pub fn reaches_node<E: SessionApi + ?Sized>(engine: &E, node: &[u8], falls_back: bool) -> bool {
+    let mut reached = false;
+    let mut meet = |zid: &SessionZid| {
+        reached |= wz_session_core::peer_target::names_node(node, zid.as_slice());
+    };
+    each_peer(engine, |peer| meet(&peer.zid));
+    if falls_back {
+        each_group_member(engine, |member| meet(&member));
+    }
+    reached
+}
+
 /// A node a session knows of, as a C ABI lists them: an established peer, or a member of a group
 /// the session joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

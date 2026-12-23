@@ -4,7 +4,7 @@ Status: reference, 2026-12-15.
 
 Where the router core keeps a face's key form, how a peer's id of a key the router holds no
 declaration of resolves, and what the tokio node's refusal becomes (the row "router-core face key
-form" of the R8 table of `docs/design/t5-router-on-coop.md`). It is a wz extension: upstream has
+form" of the R8 table of `docs/design/router-on-coop-engine.md`). It is a wz extension: upstream has
 no dictionary of key ids, so no preset's parity moves. Steps K1 and K2 (section 8) are built
 (`crates/wz-router-core/src/router_forward/face_key_form.rs`); section 1 is the refusal K2 lifted.
 Every line number is of the tree `66d4b54c39` the design was read at.

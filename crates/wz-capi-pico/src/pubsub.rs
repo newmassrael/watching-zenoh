@@ -5099,7 +5099,7 @@ impl WriteSource {
 /// Write a put or a delete: the one body of the write doors (`z_put`, `z_delete`,
 /// `z_publisher_put`, `z_publisher_delete` and their zext forms), out of line so that each
 /// export is its arguments and a jump. What the call moved in is spent first, whatever the source:
-/// the options' moved values, then a put's payload, so every refusal after them has spent all
+/// a put's payload, then the options' moved values, so every refusal after them has spent all
 /// three, as pico's doors drop them whatever `_z_write` answered. A set of links or a retry the
 /// door's admission refused is answered next, before the source is read, and nothing is sent; then
 /// the write is sent from its source ([`send_on_session`], [`send_on_publisher`]). Options stating a
@@ -5123,18 +5123,34 @@ pub(crate) unsafe fn write_family(
     #[cfg(test)]
     send_rows::hand(write.facts);
     guarded(|| {
+        // A put's payload is taken first and its refusal held, so the options' moved values are
+        // taken after it whatever it came to, and the parts are made only by a write that goes on
+        // past the plan.
+        let taken = if write.kind == SampleKind::Put {
+            crate::bytes::take_moved_bytes(payload)
+        } else {
+            Ok(None)
+        };
+        // A publisher's put that brings nothing of its own is sent from the plan a take of its
+        // filter kept where one stands, before anything else of the write is judged: the plan
+        // stands for every answer those judgements give such a put (`publisher_kept`). Its options
+        // are null, so they move nothing in.
+        if let (WriteSource::Publisher(publisher), Ok(Some(buf))) = (source, &taken) {
+            if write.options.is_null() && stated.is_none() && matches!(retry.admitted(), Ok(None)) {
+                if let Some(sent) = publisher_kept(publisher, buf.flat().unwrap_or_default()) {
+                    return publish_code(sent);
+                }
+            }
+        }
         let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
-        let buf = if write.kind == SampleKind::Put {
-            match crate::bytes::take_moved_bytes(payload) {
-                Ok(Some(buf)) => Some(buf),
-                Ok(None) => return Z_ERR_NULL,
-                Err(no_room) => return no_room.code(),
-            }
-        } else {
-            None
+        let buf = match taken {
+            Ok(Some(buf)) => Some(buf),
+            Ok(None) if write.kind == SampleKind::Put => return Z_ERR_NULL,
+            Ok(None) => None,
+            Err(no_room) => return no_room.code(),
         };
         let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         // The levels the options state, read once: a value an enum field does not name refuses the
@@ -5184,6 +5200,34 @@ pub(crate) unsafe fn write_family(
             ),
         }
     })
+}
+
+/// A bare put of the publisher at `publisher` sent from the plan a take of its filter kept
+/// (`SessionApi::publish_kept`); `None` where none stands, nothing sent, and for a publisher
+/// whose session is gone or protects its samples, which the general path answers. A plan stands
+/// only for a put no door judgement would turn from the plain way: a session closed or not
+/// started keeps none (the take keeps one only of an open, started session, and the engine reads
+/// none once its close began), and a publisher's word comes to say more than its row's facts
+/// only by a change that withdraws the row's plain way first (`WriteFilter::change_held`,
+/// `WriteFilter::change_metadata`), which forgets every plan.
+///
+/// # Safety
+/// `publisher` is null or a live loan.
+unsafe fn publisher_kept(
+    publisher: *const z_loaned_publisher_t,
+    payload: &[u8],
+) -> Option<Result<usize, FanoutError>> {
+    // SAFETY: the caller's.
+    let handle = unsafe { filtered_at(publisher.cast()) }?.reach()?;
+    // A put a sample judge protects is sent as the judge frames it, never from a plan.
+    #[cfg(feature = "config-e2e")]
+    if handle.engine.sample_judge().is_some() {
+        return None;
+    }
+    let facts = handle.publisher.facts(&handle.engine)?;
+    handle
+        .engine
+        .publish_kept(handle.publisher.id(), payload, facts)
 }
 
 /// Send a write on a session's key, [`write_family`]'s for a session. The text the key holds is
@@ -5254,14 +5298,14 @@ unsafe fn send_on_session<'a>(
     #[cfg(feature = "publication-options")]
     if let Some((stated, node)) = stated.and_then(|stated| Some((stated, stated.destination()?))) {
         if !opts.allowed_destination.allows_remote()
-            || !crate::publication::reaches(engine, node, stated.falls_back())
+            || !wz_capi_port::reaches_node(engine, node, stated.falls_back())
         {
             stated.no_route();
             return Z_OK;
         }
     }
     // SAFETY: the caller's: a live loan.
-    let wire = unsafe { wire_key_of(keyexpr, engine) };
+    let wire = unsafe { wire_key_of(&*keyexpr, engine) };
     // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
     if opts.kind == SampleKind::Put {
@@ -7036,7 +7080,7 @@ mod tests {
                 record.row_address(),
                 "slot 2 names the declaration's row, with no mark of a view's"
             );
-            let wire = crate::keyexpr::wire_key_of(lent, shared);
+            let wire = crate::keyexpr::wire_key_of(&*lent, shared);
             assert_eq!(
                 wire.mapping_id, mapping,
                 "named on the wire by the declaration"
@@ -7150,7 +7194,7 @@ mod tests {
             );
             let at = (*lent)._handle;
             let facts = at.expect("the loan names the declaration's row").as_ref();
-            let wire = crate::keyexpr::wire_key_of(lent, shared);
+            let wire = crate::keyexpr::wire_key_of(&*lent, shared);
             assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
             assert_eq!(
                 wire.names_in(key),

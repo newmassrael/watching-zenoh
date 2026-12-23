@@ -171,7 +171,7 @@ The three steps together are estimated at -4,400 to -8,200 B of the 20,643 B.
 **What this leaves:**
 - The reply-in excess (3,776 B) stays with its owners:
   - by ruling, the held replies remain one pool (U6-2);
-  - the door's copies (`marshal_reply`, `keep_copy`) are `docs/design/d3-one-call-path.md` 2.5's;
+  - the door's copies (`marshal_reply`, `keep_copy`) are `docs/design/one-call-path.md` 2.5's;
   - the Response's read inside `DirectSink::response` is AX-2b's.
 - The issue's door half (`get_family`, 3,590 B against zenoh-pico's `z_get`) is U2 G1's.
 

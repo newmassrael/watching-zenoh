@@ -681,7 +681,7 @@ impl wz_capi_port::SessionApi for Script {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // The script asks queries alone, as the subscriber does.
-        let wz_capi_port::GetOf::Query(query) = order.of else {
+        let wz_capi_port::GetOf::Query(query) = &order.of else {
             return Err(Refusal::NotBuilt);
         };
         if self.gets_refused.load(Ordering::SeqCst) {
@@ -1443,7 +1443,7 @@ fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
             &wz_capi_port::GetOrder::plain(
                 "demo/other",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&QueryAsk::PLAIN),
+                wz_capi_port::GetOf::Query(QueryAsk::PLAIN),
             ),
             None,
             ReplyCallback::shared(|_| {}),

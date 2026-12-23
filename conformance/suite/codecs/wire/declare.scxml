@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Declare: the interest id when I is set, the extensions, and one declaration (B-DECL-1,
+  B-DECL-2).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="declare">
+  <sce:import src="net_ext_entry.scxml" kind="codec" as="net_ext_entry"/>
+  <sce:import src="declaration.scxml" kind="codec" as="declaration"/>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="mid" bit="0" width="5" fixed="0x1e"/>
+      <sce:flag name="I" bit="5"/>
+      <sce:flag name="X6" bit="6"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:field id="interest_id" sce:type="uint32" sce:byte="1" sce:bit-size="vle" sce:present-if="header.I"/>
+    <sce:tlv-chain id="extensions" type="net_ext_entry" sce:byte="2" max-depth="ext_max=16"
+                   terminate-on="entry-flag" entry-flag-name="Z" sce:present-if="header.Z"/>
+    <sce:embed id="declaration" type="declaration" sce:byte="3"/>
+  </datamodel>
+</scxml>

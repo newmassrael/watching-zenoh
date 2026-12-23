@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  One network message, chosen by the id in its header byte (B-NET-1). A byte of another id is not
+  one: a Frame's list of network messages ends before it (B-BATCH-3).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="network_message">
+  <sce:import src="push.scxml" kind="codec" as="push"/>
+  <sce:import src="interest.scxml" kind="codec" as="interest"/>
+  <sce:import src="response_final.scxml" kind="codec" as="response_final"/>
+  <sce:import src="response.scxml" kind="codec" as="response"/>
+  <sce:import src="request.scxml" kind="codec" as="request"/>
+  <sce:import src="declare.scxml" kind="codec" as="declare"/>
+  <sce:import src="network_oam.scxml" kind="codec" as="network_oam"/>
+  <datamodel>
+    <sce:variant tag="peek.mid">
+      <sce:peek-byte id="peek" sce:type="uint8">
+        <sce:flag name="mid" bit="0" width="5"/>
+      </sce:peek-byte>
+      <sce:arm value="0x1d" type="push" default="true"/>
+      <sce:arm value="0x19" type="interest"/>
+      <sce:arm value="0x1a" type="response_final"/>
+      <sce:arm value="0x1b" type="response"/>
+      <sce:arm value="0x1c" type="request"/>
+      <sce:arm value="0x1e" type="declare"/>
+      <sce:arm value="0x1f" type="network_oam"/>
+    </sce:variant>
+  </datamodel>
+</scxml>

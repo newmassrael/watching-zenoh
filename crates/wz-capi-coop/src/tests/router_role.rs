@@ -23,6 +23,8 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, IpEngine, Sim};
+#[cfg(wz_prepared_puts)]
+use super::DoorPut;
 use super::{client_config, config_zid};
 use crate::CoopConfig;
 
@@ -417,7 +419,7 @@ fn a_put_prepared_before_the_router_is_made_is_left_to_the_router() {
             });
         });
         let prepared = || hub.takes.prepared.load(Ordering::SeqCst);
-        let bare_put = || hub.publish_filtered(filter, b"v", super::bare());
+        let bare_put = || hub.put_bare(filter, b"v");
         for _ in 0..3 {
             assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "CONTROL: sent");
         }
@@ -1893,7 +1895,7 @@ mod routed_queries {
                 &wz_capi_port::GetOrder::plain(
                     key,
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&opts.ask()),
+                    wz_capi_port::GetOf::Query(opts.ask()),
                 ),
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -2122,7 +2124,7 @@ mod routed_queries {
                     "demo/asked/b",
                     &WireKey::literal(),
                     wz_capi_port::GetOf::Query(
-                        &QueryOptions::get()
+                        QueryOptions::get()
                             .with_timeout_ms(60_000)
                             .with_consolidation(ConsolidationMode::None)
                             .ask(),
@@ -2223,7 +2225,7 @@ mod routed_queries {
                     "demo/held/a",
                     &WireKey::literal(),
                     wz_capi_port::GetOf::Query(
-                        &QueryOptions::get().with_timeout_ms(TIMEOUT_MS).ask(),
+                        QueryOptions::get().with_timeout_ms(TIMEOUT_MS).ask(),
                     ),
                 ),
                 None,
@@ -2282,7 +2284,7 @@ mod routed_queries {
                 &wz_capi_port::GetOrder::plain(
                     ASKED,
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&opts.ask()),
+                    wz_capi_port::GetOf::Query(opts.ask()),
                 ),
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -3532,7 +3534,7 @@ mod routed_namespace {
                         key,
                         &WireKey::literal(),
                         wz_capi_port::GetOf::Query(
-                            &QueryOptions::get()
+                            QueryOptions::get()
                                 .with_allowed_destination(Locality::Remote)
                                 .with_timeout_ms(60_000)
                                 .with_consolidation(ConsolidationMode::None)
@@ -3865,7 +3867,7 @@ mod routed_shared_memory {
                     SENT,
                     &WireKey::literal(),
                     wz_capi_port::GetOf::Query(
-                        &QueryOptions::get()
+                        QueryOptions::get()
                             .with_allowed_destination(Locality::Remote)
                             .with_timeout_ms(60_000)
                             .ask(),
@@ -4813,7 +4815,7 @@ mod node_shared_key_ids {
                 "lab/rig/alpha",
                 &WireKey::literal(),
                 wz_capi_port::GetOf::Query(
-                    &QueryOptions::get()
+                    QueryOptions::get()
                         .with_timeout_ms(60_000)
                         .with_consolidation(ConsolidationMode::None)
                         .ask(),
@@ -4971,7 +4973,7 @@ mod node_autoconnect {
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(id),
-                gossip: Some(gossip),
+                gossip: Some(crate::GossipAsk::of(gossip)),
                 node: node.then(node_ask),
                 ..config
             })

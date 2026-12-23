@@ -4,7 +4,7 @@
 
 """R4828 (debt-capi-library-build-not-reusable-by-pinning-repo) -- the proof that a repository which
 pins wz builds wz's pico C library under its own name by reference alone
-(docs/design/capi-library-shipping.md section 5.6), on the fixture
+(docs/design/capi-library-build.md section 5.6), on the fixture
 `examples/pinned-library/`.
 
     pinned_library_gate.py --lint

@@ -26,12 +26,15 @@ instructions per get under a z_get of 3,860). Exclusive costs are additive whate
         the reader, the attribution and the rules over synthetic callgrind files, and the committed
         rules table read whole
     op_stages.py read --run DIR --op OP --base N --count N [--arms P,W] [--rules FILE] [--tsv FILE]
-                      [--detail N] [--unclassified-at-most SHARE] [--thread T|all]
+                      [--detail N] [--unclassified-at-most SHARE] [--thread T|all] [--role op|peer]
         DIR/<OP>-<ARM>-<N>.callgrind and DIR/<OP>-<ARM>-<N>.op (its done= count) of both counts; prints
         the stages of each arm with the second over the first, each stage's largest functions (--detail, 6), and the
         unclassified functions of each arm; with --tsv, writes the rows stage, arm, instructions per
         operation to FILE. With --thread, the files a run under callgrind's --separate-threads=yes
-        left, DIR/<OP>-<ARM>-<N>.callgrind-<T>: thread T's alone, or every thread's as one (all).
+        left, DIR/<OP>-<ARM>-<N>.callgrind-<T>: thread T's alone, or every thread's as one (all). With
+        --role peer, the other end of the operation, the queryable a get asks: the window its run left,
+        DIR/<OP>-<ARM>-<N>.peer.callgrind.<part> (one part), over the queries it answered inside the
+        window, in_window= of DIR/<OP>-<ARM>-<N>.peer, by the rules of the operation <OP>-peer.
     op_stages.py received --lo STEM --hi STEM --messages N --callback PATTERN --arm P|W [--top N] [--tsv FILE]
         the window of one arm of pico-compare.sh subprofile by thread, from the window dump each of its
         two runs left under --separate-threads=yes, STEM.callgrind.<part>-<T> (one part a run): the
@@ -85,6 +88,9 @@ ARMS = ("P", "W", "*")
 # The arms a run has: zenoh-pico, wz, and B, the wz library of an earlier commit in a pair of counts
 # (pico-compare.sh opcount-pair), which arm W's rules read.
 RUN_ARMS = ("P", "W", "B")
+# The ends of an operation a run counts: the process that does it, and its peer, the queryable a get asks,
+# whose rules are the operation's under <OP>-peer so that the two ends name their stages apart.
+ROLES = ("op", "peer")
 # How far a cost is handed up a chain of @caller bodies before it is called unclassified: a chain of
 # shared bodies longer than this is a cycle among them.
 CALLER_DEPTH = 32
@@ -367,13 +373,58 @@ def operations(run: pathlib.Path, op: str, arm: str, base: int, count: int) -> i
     return ops
 
 
-def read_arm(run: pathlib.Path, op: str, arm: str, base: int, count: int,
-             rules: list[Rule], thread: str = "") -> tuple[dict[str, float], dict[str, float], float, Classifier]:
+def rules_op(op: str, role: str) -> str:
+    """The operation the rules of one end of op are written under."""
+    if role not in ROLES:
+        raise Refused(f"--role {role} is not one of {', '.join(ROLES)}")
+    return op if role == "op" else f"{op}-{role}"
+
+
+def window_file(stem: pathlib.Path) -> pathlib.Path:
+    """The one window dump a run whose threads were not kept apart left, STEM.callgrind.<part>."""
+    prefix = stem.name + ".callgrind."
+    found = []
+    if stem.parent.is_dir():
+        found = [path for path in stem.parent.iterdir()
+                 if path.name.startswith(prefix) and path.name[len(prefix):].isdigit()]
+    if len(found) != 1:
+        raise Refused(f"{stem}.callgrind.<part>: {len(found)} window dumps, not one")
+    return found[0]
+
+
+def in_window_count(path: pathlib.Path) -> int:
+    if not path.exists():
+        raise Refused(f"{path} is missing")
+    found = re.findall(r"\bin_window=(\d+)", path.read_text(encoding="utf-8", errors="replace"))
+    if not found:
+        raise Refused(f"{path} says no in_window= count")
+    return int(found[-1])
+
+
+def answered(run: pathlib.Path, op: str, arm: str, base: int, count: int) -> int:
+    """The queries the peer of the larger run of an arm answered in its window past the smaller one's."""
+    ops = (in_window_count(run / f"{op}-{arm}-{count}.peer")
+           - in_window_count(run / f"{op}-{arm}-{base}.peer"))
+    if ops <= 0:
+        raise Refused(f"the peer of the run of {count} {op} operations on arm {arm} did not answer more "
+                      f"in its window than that of the run of {base}")
+    return ops
+
+
+def read_arm(run: pathlib.Path, op: str, arm: str, base: int, count: int, rules: list[Rule], thread: str = "",
+             role: str = "op") -> tuple[dict[str, float], dict[str, float], float, Classifier]:
     """The stages of one arm and the functions behind them, per operation, and the arm's line; of one
-    thread's files, or of every thread's as one, where thread names it (run_profile)."""
-    lo_prof, hi_prof = (run_profile(run, op, arm, n, thread) for n in (base, count))
-    ops = operations(run, op, arm, base, count)
-    classify = Classifier(rules, op, "W" if arm == "B" else arm)
+    thread's files, or of every thread's as one, where thread names it (run_profile); of the peer's
+    window over the queries it answered there, where role is peer."""
+    if role == "peer":
+        if thread:
+            raise Refused("--thread reads the files of the op role; the peer's window is one file")
+        lo_prof, hi_prof = (profile_of(window_file(run / f"{op}-{arm}-{n}.peer")) for n in (base, count))
+        ops = answered(run, op, arm, base, count)
+    else:
+        lo_prof, hi_prof = (run_profile(run, op, arm, n, thread) for n in (base, count))
+        ops = operations(run, op, arm, base, count)
+    classify = Classifier(rules, rules_op(op, role), "W" if arm == "B" else arm)
     functions = per_operation(attribute(lo_prof, classify), attribute(hi_prof, classify), ops)
     stages: dict[str, float] = {}
     for name, cost in functions.items():
@@ -389,18 +440,19 @@ def ratio(w: float, p: float) -> str:
 
 def cmd_read(args: argparse.Namespace) -> int:
     rules = parse_rules(pathlib.Path(args.rules).read_text(encoding="utf-8"), args.rules)
-    if not any(r.op == args.op for r in rules):
-        raise Refused(f"{args.rules} has no rule for the operation {args.op}")
+    key = rules_op(args.op, args.role)
+    if not any(r.op == key for r in rules):
+        raise Refused(f"{args.rules} has no rule for the operation {key}")
     arms = [a for a in args.arms.split(",") if a]
     if not arms or any(a not in RUN_ARMS for a in arms):
         raise Refused(f"--arms {args.arms} is not a list of {', '.join(RUN_ARMS)}")
     run = pathlib.Path(args.run)
-    read = {arm: read_arm(run, args.op, arm, args.base, args.count, rules, args.thread) for arm in arms}
-    order = stage_order(rules, args.op)
+    read = {arm: read_arm(run, args.op, arm, args.base, args.count, rules, args.thread, args.role) for arm in arms}
+    order = stage_order(rules, key)
     for arm in arms:
         order += [s for s in read[arm][0] if s not in order]
     of_thread = {"": "", "all": "; every thread"}.get(args.thread, f"; thread {args.thread}")
-    print(f"  op={args.op} stages, instructions per operation (n={args.count} past n={args.base}; "
+    print(f"  op={key} stages, instructions per operation (n={args.count} past n={args.base}; "
           f"rules {pathlib.Path(args.rules).name}{of_thread}):")
     print("    " + f"{'stage':<14}" + "".join(f"{a:>12}" for a in arms) + (f"{arms[1] + '/' + arms[0]:>8}" if len(arms) == 2 else ""))
     for stage in order:
@@ -422,16 +474,16 @@ def cmd_read(args: argparse.Namespace) -> int:
                 top = sorted(((c, n) for n, c in functions.items() if stage_of(classify, n) == stage and c >= 0.5),
                              reverse=True)[:args.detail]
                 if top and stage != UNCLASSIFIED:
-                    print(f"  op={args.op} arm={arm} stage={stage}: "
+                    print(f"  op={key} arm={arm} stage={stage}: "
                           + "; ".join(f"{n} {c:.1f}" for c, n in top))
         unclassified = stages.get(UNCLASSIFIED, 0.0)
         named = sorted(((c, n) for n, c in functions.items() if stage_of(classify, n) == UNCLASSIFIED and abs(c) >= 0.5),
                        reverse=True)[:12]
         if named:
-            print(f"  op={args.op} arm={arm}: unclassified {unclassified:.1f}: "
+            print(f"  op={key} arm={arm}: unclassified {unclassified:.1f}: "
                   + "; ".join(f"{n} {c:.1f}" for c, n in named))
         if line > 0 and unclassified > args.unclassified_at_most * line:
-            print(f"  op={args.op} arm={arm}: NOT-READ, unclassified {unclassified:.1f} is over "
+            print(f"  op={key} arm={arm}: NOT-READ, unclassified {unclassified:.1f} is over "
                   f"{args.unclassified_at_most:g} of the line {line:.1f}; a rule of {args.rules} names each function above")
             status = 1
     if args.tsv:
@@ -722,7 +774,7 @@ def cmd_selftest() -> int:
         tsv = run / "stages.tsv"
         args = argparse.Namespace(run=str(run), op="get", base=200, count=300, arms="P,W",
                                   rules=str(run / "rules.tsv"), tsv=str(tsv), detail=2, unclassified_at_most=0.02,
-                                  thread="")
+                                  thread="", role="op")
         expect("an unclassified share over the limit exits 1", cmd_read(args), 1)
         rows = tsv.read_text().splitlines()
         expect("the tsv: every stage of both arms", len(rows), 8)
@@ -748,6 +800,47 @@ def cmd_selftest() -> int:
         refused("a run of one file read by thread", lambda: read_threads(run, "get", "P", 200, 300, "*"))
         args.thread = "all"
         refused("a run of one file read as its threads", lambda: cmd_read(args))
+
+        # The peer of a get: the queryable's window of each run, one part, over the queries it answered
+        # inside it (in_window=, 100 past the smaller run), by the rules of get-peer alone.
+        shared = "*\t*\t@caller\tmemcpy\n*\t*\t@caller\tmalloc\n*\t*\t@caller\t_int_malloc\n"
+        peer_rules = parse_rules(shared + "get-peer\t*\tdecode\tz_get\nget-peer\t*\tsend\tsend_*\n"
+                                 "get-peer\t*\tprobe\tmain\nget\t*\tentry\tstray_function\n", "peer")
+        for arm in ("P", "W"):
+            (run / f"get-{arm}-200.peer.callgrind.1").write_text(callgrind_text(10, 100, 50, 30, 20, 40, 60, 5))
+            (run / f"get-{arm}-300.peer.callgrind.1").write_text(callgrind_text(10, 300, 150, 130, 120, 140, 60, 105))
+            (run / f"get-{arm}-200.peer").write_text("op_probe op=queryable answered=205 refused=0 in_window=200\n")
+            (run / f"get-{arm}-300.peer").write_text("op_probe op=queryable answered=305 refused=0 in_window=300\n")
+        stages, functions, line, _ = read_arm(run, "get", "W", 200, 300, peer_rules, role="peer")
+        expect("peer: the line over the queries answered in the window", line, (1015 - 315) / 100)
+        expect("peer: a stage by the rules of get-peer", stages.get("decode"), (200 + 100) / 100)
+        expect("peer: the op's own rules do not name the peer's functions", stages.get(UNCLASSIFIED), 1.0)
+        expect("peer: the stages add up to the line", sum(stages.values()), line)
+        (run / "peer.tsv").write_text(
+            shared + "get-peer\t*\tdecode\tz_get\nget-peer\t*\tsend\tsend_*\nget-peer\t*\tprobe\tmain\n")
+        pargs = argparse.Namespace(**{**vars(args), "thread": "", "role": "peer", "rules": str(run / "peer.tsv"),
+                                      "tsv": str(run / "peer-stages.tsv"), "unclassified_at_most": 0.5})
+        expect("peer: read exits 0", cmd_read(pargs), 0)
+        expect("peer: the tsv's row of W's decode", "decode\tW\t3.0" in (run / "peer-stages.tsv").read_text().splitlines(),
+               True)
+        refused("peer: a table with no rule of get-peer", lambda: cmd_read(argparse.Namespace(
+            **{**vars(pargs), "rules": str(run / "rules.tsv")})))
+        refused("peer: a role that is neither op nor peer", lambda: cmd_read(argparse.Namespace(
+            **{**vars(pargs), "role": "relay"})))
+        refused("peer: its window read by thread", lambda: read_arm(run, "get", "W", 200, 300, peer_rules, "all", "peer"))
+        (run / "get-W-300.peer.callgrind.2").write_text(callgrind_text(1, 1, 1, 1, 1, 1, 1, 1))
+        refused("peer: a run whose window closed twice", lambda: read_arm(run, "get", "W", 200, 300, peer_rules,
+                                                                           role="peer"))
+        (run / "get-W-300.peer.callgrind.2").unlink()
+        (run / "get-W-300.peer").write_text("op_probe op=queryable answered=305 refused=0\n")
+        refused("peer: a run that says no in_window=", lambda: read_arm(run, "get", "W", 200, 300, peer_rules,
+                                                                         role="peer"))
+        (run / "get-W-300.peer").write_text("op_probe op=queryable answered=305 refused=0 in_window=200\n")
+        refused("peer: a larger run that answered no more in its window",
+                lambda: read_arm(run, "get", "W", 200, 300, peer_rules, role="peer"))
+        (run / "get-W-200.peer.callgrind.1").unlink()
+        refused("peer: a run with no window dump", lambda: read_arm(run, "get", "W", 200, 300, peer_rules,
+                                                                     role="peer"))
 
         # A run under --separate-threads=yes: the program's thread (main), the read task's slot, whose
         # threads turn the faces, and a slot the larger run alone had; 100 operations past the smaller.
@@ -881,6 +974,32 @@ def cmd_selftest() -> int:
     expect("the committed rules: the Request handed to its link is request, ahead of the reply's rows",
            on_wz.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>"
                        "::dispatch_network_message_in::<false>"), "request")
+    on_peer = Classifier(committed, "get-peer", "W")
+    expect("the committed rules name the peer's stages of a get apart from the op's",
+           {"read", "decode", "trigger", "reply-encode", "send"} <= set(stage_order(committed, "get-peer")), True)
+    expect("the committed rules: the peer's own Request read is decode",
+           on_peer.stage("wz_session_core::network_message::read_request"), "decode")
+    expect("the committed rules: the block a reply's payload is copied into is the peer's trigger",
+           on_peer.stage("<wz_capi_pico::bytes::Block>::with_room"), "trigger")
+    expect("the committed rules: a reply's parts handed to the link are the peer's send",
+           on_peer.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>::dispatch_reply_parts"),
+           "send")
+    expect("the committed rules: a queryable's key judged against the query's is the peer's trigger",
+           on_peer.stage("<wz_keyexpr_match::KeyFacts>::of"), "trigger")
+    expect("the committed rules: the query's Final the link is handed is the peer's reply-encode",
+           on_peer.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>::send_response_final"),
+           "reply-encode")
+    expect("the committed rules: a bounded row's removal is handed to its caller on the peer",
+           on_peer.stage("wz_session_core::bounded::remove_erased"), CALLER)
+    expect("the committed rules: a queryable's call ended is the peer's trigger",
+           on_peer.stage("<wz_capi_coop::engine::Session<L, C, A>>::entity_call_ended"), "trigger")
+    on_pico_peer = Classifier(committed, "get-peer", "P")
+    expect("the committed rules: zenoh-pico's counts are handed to their callers on the peer",
+           on_pico_peer.stage("_z_rc_decrease_weak"), CALLER)
+    expect("the committed rules: zenoh-pico's reply Final is the peer's reply-encode",
+           on_pico_peer.stage("_z_session_send_reply_final.part.0"), "reply-encode")
+    expect("the committed rules: the engine's hold let go of at a get's end is its final",
+           on_wz.stage("<wz_capi_coop::engine::hold::EngineHold<_>>::into_let_go::give_back"), "final")
     print(f"  op-stages selftest: {ok}/{ok + bad} pass")
     return 0 if bad == 0 else 1
 
@@ -917,6 +1036,7 @@ def main(argv: list[str]) -> int:
         parser.add_argument("--detail", type=int, default=6)
         parser.add_argument("--unclassified-at-most", type=float, default=0.02)
         parser.add_argument("--thread", default="")
+        parser.add_argument("--role", default="op")
     elif argv[1] == "declares":
         parser.add_argument("--arm", required=True)
         parser.add_argument("--per-op", type=int, required=True)

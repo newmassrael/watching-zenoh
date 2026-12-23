@@ -208,10 +208,11 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
 
 /// The rows a session reports of its memory are the parts of the block its open took: they add up to
 /// the bytes the memory was asked for, and what no table, key or plan row states of them, the row of
-/// the state, is the image's head (the keys lie in it) and what aligning the parts leaves. Turned
-/// red by a block reported at anything but its layout, by a table counted at another stride or
-/// another count than the open laid out, which moves the state's row by the difference, or by a plan
-/// row the report leaves out.
+/// the state, is the image's head (the keys lie in it) and what aligning the parts leaves; the links
+/// of the tables of cells are a row of their own. Turned red by a block reported at anything but its
+/// layout, by a table counted at another stride or another count than the open laid out, which
+/// moves the state's row by the difference, by a plan row the report leaves out, or by the tables'
+/// links counted in the state's row.
 #[cfg(feature = "memory-rows")]
 #[test]
 fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
@@ -261,6 +262,20 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
     assert_eq!(total.bytes, Some(BLOCK.last.load(Ordering::SeqCst)));
     let keys = bytes_of(c"session keys");
     assert_eq!(keys, caps::KEY_ARENA_BYTES);
+    // The links of the tables of cells are a row of their own, the transmit slots' among them.
+    let transmit = rows
+        .iter()
+        .find(|row| row.part == c"link transmit slots")
+        .map_or(0, |row| row.count);
+    assert!(
+        transmit > 0,
+        "CONTROL: the session's links have transmit slots"
+    );
+    let links = bytes_of(c"table links");
+    assert!(
+        links >= wz_session_core::byte_cells::LentByteCells::links_bytes(transmit),
+        "{links} bytes of links, the transmit slots' {transmit} among them"
+    );
     let head = bytes_of(c"session state") + keys;
     // A part is aligned where it starts, and a table over several columns at each of them.
     let aligned = ARENA_ALIGN * rows.len() * 8;

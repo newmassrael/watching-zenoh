@@ -31,6 +31,8 @@ use wz_session_core::WhatAmI;
 use super::get::remote_get;
 use super::listen::host;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+#[cfg(feature = "push")]
+use super::DoorPut;
 use super::{client_config, config_zid, shared_dictionary_policy, CatchAll, Command, ROUTER_ZID};
 use crate::EngineHold;
 use crate::{CoopConfig, KeyWireFormRefused, OpenError, OpenKeyIds};
@@ -344,7 +346,7 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
             &wz_capi_port::GetOrder::plain(
                 "lab/q/x",
                 &WireKey::aliased(43, Some("/x".to_owned())),
-                wz_capi_port::GetOf::Query(&remote_get().ask()),
+                wz_capi_port::GetOf::Query(remote_get().ask()),
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -417,7 +419,7 @@ mod shared_get_allocations {
                     &wz_capi_port::GetOrder::plain(
                         "lab/q/x",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Query(&opts.ask()),
+                        wz_capi_port::GetOf::Query(opts.ask()),
                     ),
                     None, // SAFETY: the counter is a static, which outlives every get.
                     unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
@@ -1297,10 +1299,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             );
             for _ in 0..4 {
                 assert!(
-                    matches!(
-                        listener.publish_filtered(filter, b"v", super::bare()),
-                        FilteredPut::Sent(Ok(_))
-                    ),
+                    matches!(listener.put_bare(filter, b"v"), FilteredPut::Sent(Ok(_))),
                     "the bare put goes plain"
                 );
             }
@@ -1447,7 +1446,7 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
         &wz_capi_port::GetOrder::plain(
             "lab/z",
             &WireKey::aliased(44, None),
-            wz_capi_port::GetOf::Query(&remote_get().ask()),
+            wz_capi_port::GetOf::Query(remote_get().ask()),
         ),
         None,
         ReplyCallback::shared(move |_: &ReplyRef<'_>| {

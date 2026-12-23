@@ -19,7 +19,7 @@ The coordinator's decision under that delegation: a combination of the zenoh-pic
 zenoh-pico's structure. A form zenoh-pico has not (each face's send lock and the plans, legs and
 owed answers built around it, the engine's own copies of rows, a replay engine of its own) is an
 extension switch, off in the preset; a profile names it where a measurement says so. The
-ruling of 2026-12-01 (`docs/design/u1-one-session-core.md` 3.8 and 3.8.1, a send lock per face) holds
+ruling of 2026-12-01 (`docs/design/one-session-core.md` 3.8 and 3.8.1, a send lock per face) holds
 in the builds that name the switch and in no other.
 
 The budget is set from the top: the session job of a preset build is at most zenoh-pico's session
@@ -174,7 +174,7 @@ Later stages add a switch for each further form they find zenoh-pico without, na
 that adds it, with its row here.
 
 The profile `host-peer-ext-admin` carries every capability that leaves a session's default
-behaviour zenoh-pico's (`docs/release-proof-pico-windows.md` section 9.1), so it names
+behaviour zenoh-pico's (`docs/pico-windows-proof.md` section 9.1), so it names
 `face-send-places` and `concurrent-reads`, each a behaviour held apart (`RELEASE_BEHAVIOURS` of
 `scripts/lib/pico_windows_package.py`) with a ratchet row of its own. Its twin (`host-peer-admin`),
 which holds zenoh-pico's size, names none of the four and takes the send-lock form of stage 1.

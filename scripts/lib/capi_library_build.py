@@ -4,7 +4,7 @@
 
 """R4828 (debt-capi-library-build-not-reusable-by-pinning-repo) -- the build of a pico C library a
 repository that pins wz makes over `wz-capi-pico` under its own name, resolved from wz's own
-definitions (docs/design/capi-library-shipping.md section 5).
+definitions (docs/design/capi-library-build.md section 5).
 
     capi_library_build.py --print --manifest-path CARGO_TOML --crate PACKAGE --target TRIPLE
                           [--release-form [--without NAME]... [--run-text LIST]] [--with-config NAME]...

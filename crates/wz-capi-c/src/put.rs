@@ -28,7 +28,7 @@ use wz_session_core::sample::SampleKind;
 
 use crate::abi::{z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_moved_encoding_t};
 use crate::bytes::{delete_outbound, publish_outbound, take_outbound, take_payload};
-use crate::ffi::guarded;
+use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::publisher::{
@@ -39,7 +39,7 @@ use crate::publisher::{
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_RELIABLE};
 use crate::result::{publish_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
-use crate::statement::PublishStatement;
+use crate::statement::stated_on;
 
 /// Options for `z_put` (`zenoh_commons.h:927-970`).
 #[repr(C)]
@@ -351,7 +351,7 @@ pub unsafe extern "C" fn z_put(
             key_expr,
             payload,
             options,
-            Ok(PublishStatement::default()),
+            Ok(PublishOptions::default()),
         )
     }
 }
@@ -367,9 +367,34 @@ pub(crate) unsafe fn put_stated(
     key_expr: *const z_loaned_keyexpr_t,
     payload: *mut z_moved_bytes_t,
     options: *mut z_put_options_t,
-    statement: Result<PublishStatement, ZResult>,
+    statement: Result<PublishOptions<'static>, ZResult>,
 ) -> ZResult {
-    guarded(|| {
+    // SAFETY: the caller's contract, delegated.
+    match unsafe { put_published(session, key_expr, payload, options, statement) } {
+        Ok(Ok(_)) => Z_OK,
+        // The only fan-out failure is a message too large to send (a payload
+        // past the session's cap, or a key the bounded codec cannot carry): a
+        // condition of the value, not of the network, and it has a code of its
+        // own. Nothing left and no sequence number was used.
+        Ok(Err(why)) => publish_refusal(why),
+        Err(refused) => refused,
+    }
+}
+
+/// The body of [`put_stated`], answering what the session's fan-out made of the put, or the code
+/// the put was refused with before the session was asked: a caller that tells a congestion drop
+/// from a put sent reads it here, where the door answers both alike.
+///
+/// # Safety
+/// As [`z_put`].
+pub(crate) unsafe fn put_published(
+    session: *const z_loaned_session_t,
+    key_expr: *const z_loaned_keyexpr_t,
+    payload: *mut z_moved_bytes_t,
+    options: *mut z_put_options_t,
+    statement: Result<PublishOptions<'static>, ZResult>,
+) -> Result<Result<usize, wz_capi_port::FanoutError>, ZResult> {
+    guard_val(Err(Z_EINVAL), || {
         // The payload is taken FIRST and unconditionally: zenoh-c specifies it as
         // consumed on return, so leaving it alive on an error path would hand the
         // caller a value upstream would have invalidated — a divergence that only
@@ -378,33 +403,27 @@ pub(crate) unsafe fn put_stated(
         let payload = unsafe { take_outbound(payload) };
         // SAFETY: the caller's contract for the options struct.
         let (publish, attachment) = unsafe { resolve_put_options(options) };
-        let publish = match publish {
-            Ok(publish) => attached(publish, attachment.as_deref()),
-            Err(refusal) => return refusal,
-        };
-        let statement = match statement {
-            Ok(statement) => statement,
-            Err(refusal) => return refusal,
-        };
+        let publish = attached(publish?, attachment.as_deref());
+        let statement = statement?;
         let (Some(held), Some(keyexpr), Some(payload)) = (
             // SAFETY: the caller's contract for both handles.
             unsafe { session_handle(session) },
             unsafe { keyexpr_str(key_expr) },
             payload,
         ) else {
-            return Z_ENULL;
+            return Err(Z_ENULL);
         };
         // A closed session sends nothing: zenoh's put finds no primitives to send through
         // (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's put
         // names (`zenoh-c/src/put.rs` @
         // `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
         if held.engine_ref().is_closed() {
-            return crate::result::Z_ESESSION_CLOSED;
+            return Err(crate::result::Z_ESESSION_CLOSED);
         }
         // The QoS the configuration gives the key, over what the call states, and what the call
         // states beside it. An engine that does not carry a statement (a node, which writes to its
         // faces by its own tables) refuses the publish by name before anything is sent.
-        let publish = statement.apply(held.publication_options(keyexpr, publish));
+        let publish = stated_on(held.publication_options(keyexpr, publish), &statement);
         // R311y564 — a keyexpr that carries a DECLARATION publishes aliased, the
         // bandwidth saving `z_declare_keyexpr` exists to enable. Undeclared
         // views take the literal path, which is every keyexpr this crate could
@@ -419,19 +438,21 @@ pub(crate) unsafe fn put_stated(
             not(feature = "zenoh-c-no-unstable-api")
         ))]
         if let Some(handle) = crate::shm::promoted_put(held, &payload) {
-            return match publish_promoted(held.engine_ref(), keyexpr, mapping, handle, &publish) {
-                Ok(_) => Z_OK,
-                Err(why) => publish_refusal(why),
-            };
+            return Ok(publish_promoted(
+                held.engine_ref(),
+                keyexpr,
+                mapping,
+                handle,
+                &publish,
+            ));
         }
-        match publish_outbound(held.engine_ref(), keyexpr, mapping, payload, &publish) {
-            Ok(_) => Z_OK,
-            // The only fan-out failure is a message too large to send (a payload
-            // past the session's cap, or a key the bounded codec cannot carry): a
-            // condition of the value, not of the network, and it has a code of its
-            // own. Nothing left and no sequence number was used.
-            Err(why) => publish_refusal(why),
-        }
+        Ok(publish_outbound(
+            held.engine_ref(),
+            keyexpr,
+            mapping,
+            payload,
+            &publish,
+        ))
     })
 }
 
@@ -485,7 +506,7 @@ pub unsafe extern "C" fn z_delete(
     options: *mut z_delete_options_t,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated; a delete that states nothing beyond its options.
-    unsafe { delete_stated(session, key_expr, options, Ok(PublishStatement::default())) }
+    unsafe { delete_stated(session, key_expr, options, Ok(PublishOptions::default())) }
 }
 
 /// The body of [`z_delete`], for a delete that may state more than the options do; `statement`
@@ -497,7 +518,7 @@ pub(crate) unsafe fn delete_stated(
     session: *const z_loaned_session_t,
     key_expr: *const z_loaned_keyexpr_t,
     options: *mut z_delete_options_t,
-    statement: Result<PublishStatement, ZResult>,
+    statement: Result<PublishOptions<'static>, ZResult>,
 ) -> ZResult {
     guarded(|| {
         // A delete owns nothing to consume, so the refusal is read first: it does not depend on
@@ -525,7 +546,7 @@ pub(crate) unsafe fn delete_stated(
         };
         // The QoS the configuration gives the key, over what the call states, as on a put, and
         // what the call states beside it, which an engine that does not carry it refuses.
-        let publish = statement.apply(held.publication_options(keyexpr, publish));
+        let publish = stated_on(held.publication_options(keyexpr, publish), &statement);
         // The DEL half of the same aliasing choice — see `z_put`.
         // SAFETY: the caller's contract for the handle.
         let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr, held.engine_ref()) };

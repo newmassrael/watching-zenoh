@@ -72,4 +72,4 @@ the same-feature DLL without them about 1.4 MB on x64, ratio about 3.5.
 - `pico-release-windows-*` stays a ratchet that keeps the shipped DLL from growing.
 - std ships nowhere and has no row.
 
-The release DLL's composition and its first step are `docs/size/win-budget/release-dll-2026-11-25.md`.
+The release DLL's composition and its first step are `docs/size/win-budget/all-doors-dll-by-crate-2026-11-25.md`.

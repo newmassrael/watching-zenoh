@@ -2853,6 +2853,22 @@ impl PushParts<'_> {
     pub fn takes_head(&self, key: crate::named_key::NamedKey<'_>) -> bool {
         matches!(self.form(key), Some(PushForm::Head(_)))
     }
+
+    /// The head the Push is written from on `key`, kept for every plain Put of its publisher
+    /// there ([`SessionLinkActions::send_kept`]): what the one judgement of its form
+    /// ([`Self::form`]) answers, the same over every link. `None` for a Push not written from its
+    /// head. A session that rewrites the keys it originates
+    /// ([`SessionLinkActions::rewrites_originated_keys`]) writes none from it, which its caller
+    /// asks of the session.
+    pub fn kept_head(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+    ) -> Option<crate::lent_push::KeptHead> {
+        match self.form(key)? {
+            PushForm::Head(head) => Some(crate::lent_push::KeptHead(*head)),
+            _ => None,
+        }
+    }
 }
 
 /// The QoS byte a Push is sent with: the one its sender gave, and the default one where it gave
@@ -11086,7 +11102,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and advances THAT channel's counter by one — zenoh-pico
     /// `_z_sn_increment` parity, closing the R121e explicit-modulo carry.
     /// R311y214 — the reliable and best-effort channels are independent
-    /// rings ([`ConduitTxSn`](crate::transport_tx::ConduitTxSn)); `reliable` picks which.
+    /// rings ([`ConduitSn`](crate::sn::ConduitSn)); `reliable` picks which.
     ///
     /// The first call on each channel returns `params.initial_sn & sn_mask`
     /// (both channels are seeded by `new_session_actions`; a conforming
@@ -11721,7 +11737,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-lowlatency")]
                 lean,
             },
-            crate::transport_tx::FrameEmit {
+            &mut crate::transport_tx::FrameEmit {
                 class: crate::transport_tx::FrameClass::of(wire_reliability),
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
@@ -14664,7 +14680,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::send_put`]'s body, for a Push asked as `ask` says: a promised Push
     /// ([`Self::send_promised_push`]) is sent at its stage under the room it holds, its gate asked
     /// when the room was.
+    // Out of line: the one frame a Push its form is judged for passes before the dispatch, the
+    // tail it shares with a kept put inlined in it (`Self::put_written`).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
     fn put_by(
         &self,
         key: crate::named_key::NamedKey<'_>,
@@ -14743,8 +14762,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one tail of every Push's send, from a Push its form was judged for ([`Self::put_by`])
     /// or kept with ([`Self::send_kept`]): `write` sized and handed to the transport's one send
     /// of a network message, counted in `class`, at the stage `ask` names, as [`Self::put_by`]
-    /// says.
+    /// says. Inlined in each of the two, so a Push passes one frame of the session's between its
+    /// leg and the dispatch.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
     fn put_written(
         &self,
         write: &PushWire<'_>,
@@ -14831,30 +14852,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The head `parts` write their Put on `key` from over this link, kept for every plain Put of
-    /// their publisher there ([`Self::send_kept`]): what the one judgement of a Push's form
-    /// (`PushParts::form`) answers, where this link writes a Push from borrowed parts at all,
-    /// which a link that rewrites the keys it originates does not
-    /// ([`Self::rewrites_originated_keys`]). `None` for a Push not written from its head.
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub fn kept_head(
-        &self,
-        key: crate::named_key::NamedKey<'_>,
-        parts: &PushParts<'_>,
-    ) -> Option<crate::lent_push::KeptHead> {
-        match parts.form(key)? {
-            PushForm::Head(head) if !self.rewrites_originated_keys() => {
-                Some(crate::lent_push::KeptHead(*head))
-            }
-            _ => None,
-        }
-    }
-
-    /// A Put of `value` on `key` from the head [`Self::kept_head`] kept, sent as `send` says and
+    /// A Put of `value` on `key` from the head [`PushParts::kept_head`] kept, sent as `send` says and
     /// asked as `how` says, as [`Self::send_put`] sends one: the head written as it was judged,
     /// its form not asked again. Where the link's egress gate may refuse the Put or give it
     /// another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
+    // Out of line: the one frame a kept put passes between its face's leg, which inlines its call
+    // in every pass that sends one, and the dispatch.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
     pub fn send_kept(
         &self,
         key: crate::named_key::NamedKey<'_>,

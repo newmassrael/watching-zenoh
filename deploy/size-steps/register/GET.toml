@@ -1,0 +1,17 @@
+title = "a get written once into its row by one door, run by the row its wait found"
+design = "docs/size/steps/get.md"
+section = "10"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+# The structural replacement of the get's own cells (section 10), judged when finished, Ir a get
+# by opcount (package form, tcp, 8 B) against zenoh-pico's:
+# entry at most 200 (zenoh-pico 258, wz 536 at GET-4); register at most 900 (1,031, 1,117);
+# executor at most 165 asking (173, 391) and 155 answering (161, 418);
+# answering send with its reply-encode at most 2,400 (3,319, 2,650), the send alone at most 900
+# (945) once the rules count the message's write where zenoh-pico counts its own.
+# Steps: GET-S1, GET-S1b and GET-S3 (entry), GET-S2 and GET-S4 (register), GET-X (executor,
+# through l3-W2 and RD-1-P2), GET-T (send, through LC-7's send_on_place). The read and the decode
+# are the receive-decode lane's.
+deletes = ["get::state_defaults, stated_by's QueryAsk, write_query, lend_value, COMPOSED", "querier ask_into's copy into QueryAsk", "wz_capi_coop GetAsked", "PendingGetAsk as the issue's copy", "GetSend's request cells", "Session::issue_order and ask_legs as two bodies", "settle_pass and end_pass on a wake of one row", "step_owed's tests the wait's answer decides"]

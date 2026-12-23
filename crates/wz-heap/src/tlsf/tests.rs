@@ -317,6 +317,40 @@ fn the_control_is_carved_from_the_span() {
     assert_eq!(tlsf.area_bytes(), 137_024 - 432);
 }
 
+/// Turned red by a tag written for the block that ends the area, which no block after it reads,
+/// or by a free block before a held one left without the tag the held one joins it by.
+#[test]
+fn the_block_that_ends_the_area_is_written_no_tag() {
+    const MARK: u8 = 0xA5;
+    let (_memory, at) = span(4096);
+    // SAFETY: the span is the test's, 4,096 bytes of it.
+    unsafe { at.as_ptr().write_bytes(MARK, 4096) };
+    // SAFETY: as above, alive to the test's end.
+    let mut tlsf = unsafe { Tlsf::<3, 0>::new(at, 4096) }.expect("an allocator");
+    let marked = usize::from_ne_bytes([MARK; WORD]);
+    let last_word = |tlsf: &Tlsf<3, 0>| {
+        // SAFETY: the area's last word, inside the span and aligned, as the area is in granules.
+        unsafe {
+            tlsf.area()
+                .as_ptr()
+                .add(tlsf.area_bytes() - WORD)
+                .cast::<usize>()
+                .read()
+        }
+    };
+    assert_eq!(last_word(&tlsf), marked);
+    let (first, _) = tlsf.take(100).expect("a block");
+    let (second, _) = tlsf.take(100).expect("a block");
+    assert_eq!(last_word(&tlsf), marked);
+    // SAFETY: blocks this allocator handed out, read by nothing after.
+    unsafe {
+        tlsf.give(first).expect("a held block");
+        tlsf.give(second).expect("a held block");
+    }
+    assert_eq!(free_blocks(&tlsf), [(0, tlsf.area_bytes())]);
+    assert_eq!(last_word(&tlsf), marked);
+}
+
 /// A small generator of the tests' sequences: SplitMix64, the same numbers on every machine.
 pub(super) struct Draw(pub(super) u64);
 

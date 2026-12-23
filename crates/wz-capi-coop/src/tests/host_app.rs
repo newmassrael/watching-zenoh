@@ -507,6 +507,7 @@ mod puts_beside_a_group {
 
     use super::*;
     use crate::tests::group_stack::{member_config, GROUP};
+    use crate::tests::DoorPut;
 
     const KEY: &str = "demo/app/beside";
 
@@ -563,7 +564,7 @@ mod puts_beside_a_group {
             )),
         );
         let prepared = || publisher.takes.prepared.load(Ordering::SeqCst);
-        let put = || publisher.publish_filtered(filter, b"v", bare());
+        let put = || publisher.put_as_door(filter, b"v", bare());
         let ready = prepared();
         for _ in 0..4 {
             assert_eq!(put(), FilteredPut::Sent(Ok(0)));
