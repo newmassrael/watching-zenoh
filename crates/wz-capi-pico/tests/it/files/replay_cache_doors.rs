@@ -902,7 +902,10 @@ fn a_publisher_is_asked_after_its_link_is_told_the_subscriber() {
                     .iter()
                     .filter(|told| matches!(told, Told::Subscriber(_)))
                     .count();
-                assert_eq!(subscribers, 13, "{pacing:?}, link {at}: each told once");
+                assert_eq!(
+                    subscribers, 13,
+                    "{pacing:?}, link {at}: each told once: {link:?}"
+                );
             }
             for mut other in others {
                 assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut other)), Z_OK);
