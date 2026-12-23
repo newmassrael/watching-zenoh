@@ -536,7 +536,7 @@ mod place {
     use super::*;
     use core::ffi::c_int;
     use core::net::{IpAddr, Ipv4Addr};
-    use wz_runtime_coop::erased_socket::{ErasedSocket, OneOf};
+    use wz_runtime_coop::erased_socket::{ErasedSocket, OneOf, OneStream};
     use wz_runtime_coop::session_drive::LinkProto;
     use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket};
 
@@ -600,16 +600,16 @@ mod place {
             core::mem::size_of::<WidestPlatformStream>(),
             core::mem::size_of::<Widest>(),
         );
-        assert!(ErasedSocket::<OneOf<WidestPlatformStream, Widest>>::fits::<
-            Widest,
-        >());
-        assert!(ErasedSocket::<OneOf<HostStream, Host>>::fits::<Host>());
+        assert!(ErasedSocket::<
+            OneOf<OneStream<WidestPlatformStream>, OneStream<Widest>>,
+        >::fits::<Widest>());
+        assert!(ErasedSocket::<OneOf<OneStream<HostStream>, OneStream<Host>>>::fits::<Host>());
         assert!(
-            !ErasedSocket::<WidestPlatformStream>::fits::<Widest>(),
+            !ErasedSocket::<OneStream<WidestPlatformStream>>::fits::<Widest>(),
             "the channel keeps state beside the widest stream"
         );
         assert!(
-            !ErasedSocket::<HostStream>::fits::<Host>(),
+            !ErasedSocket::<OneStream<HostStream>>::fits::<Host>(),
             "the channel keeps state beside this host's stream"
         );
     }

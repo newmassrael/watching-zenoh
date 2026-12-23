@@ -176,7 +176,8 @@ mod unixsock {
     use crate::{ComposedLinks, EngineHold};
 
     /// The place of the host's sockets with a family's socket beside them.
-    type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, PosixSockStream>;
+    type Place =
+        crate::OneOf<<HostLinks as ComposedLinks>::Place, crate::OneStream<PosixSockStream>>;
 
     /// The host's links placed in [`Place`], with `unixsock-stream/` links beside them.
     type Links =
@@ -223,7 +224,10 @@ mod quic {
     use crate::{ComposedLinks, EngineHold};
 
     /// The place of the host's sockets with a QUIC connection beside them.
-    type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, QuicConnection<host::UdpSocket>>;
+    type Place = crate::OneOf<
+        <HostLinks as ComposedLinks>::Place,
+        crate::OneStream<QuicConnection<host::UdpSocket>>,
+    >;
 
     /// The host's links placed in [`Place`], with `quic/` links beside them.
     type Links = QuicLinks<

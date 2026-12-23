@@ -30,6 +30,30 @@ use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 type Place =
     crate::OneOf<<HostLinks as ComposedLinks>::Place, DtlsSockets<host::UdpSocket, host::Clock>>;
 
+/// Every socket the host's links and the `dtls/` links beside them hold has a rank in [`Place`],
+/// each read off the stack that holds it, so neither opens a link the place refuses. Turned red
+/// by a place that leaves out the sockets of either stack.
+#[test]
+fn every_socket_the_links_hold_has_a_rank_in_their_place() {
+    use crate::held_sockets::{unranked, HeldSockets};
+    let host = HostLinks::held();
+    let dtls = crate::tls::dtls::held::<host::UdpSocket, host::Clock>();
+    let held = [host.as_ref(), dtls.as_slice()].concat();
+    assert_eq!(held.len(), 5);
+    assert_eq!(
+        unranked::<Place>(&held).collect::<Vec<_>>(),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        unranked::<<HostLinks as ComposedLinks>::Place>(&held).collect::<Vec<_>>(),
+        [
+            "a dtls/ dial's sealed socket",
+            "a dtls/ port's peer's socket"
+        ],
+        "CONTROL: the host's place alone ranks no dtls/ socket"
+    );
+}
+
 /// The host's links placed in [`Place`], with `dtls/` links beside them.
 type Links = WithDtls<<HostLinks as ComposedLinks>::PlacedIn<Place>, host::UdpSocket, host::Clock>;
 

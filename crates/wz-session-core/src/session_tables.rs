@@ -8361,9 +8361,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// when `calls` had no room for a row reached, where `reach` is left so that the next pin
     /// begins with that row, or when a verdict's listener was taken. The calls are what the record
     /// is handed to once the tables are let go: a row declared after this pin is not among them,
-    /// and a row undeclared after it keeps its slot until its call here has ended. End each call
-    /// with [`RowCall::end`]; when it was the last call of a row undeclared meanwhile, let the row
-    /// go with [`Self::release_entity_over`].
+    /// and a row undeclared after it keeps its slot until its call here has ended. A walk that stops
+    /// at a full room is fenced there, at the last entity id the tables handed out, and its later
+    /// pins pass every row declared since: the walk reaches the rows its first pin saw, as
+    /// zenoh-pico's delivery reaches the subscriptions it took under its lock
+    /// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_get_infos`), at any count
+    /// of rows and any room. End each call with [`RowCall::end`]; when it was the last call of a row
+    /// undeclared meanwhile, let the row go with [`Self::release_entity_over`].
     pub fn pin<C>(
         &mut self,
         mut reach: PinReach<'_, '_>,
@@ -8376,6 +8380,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let Some(rows) = self.reach_rows(&mut reach) else {
             return true;
         };
+        let fence = reach.fence();
         let mut cursor = reach.next();
         loop {
             let place = cursor;
@@ -8383,11 +8388,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 reach.resume_at(cursor);
                 return reach.whole();
             };
-            if !reach.reaches(self, handle.place(), row, &rows) {
+            if row.id > fence || !reach.reaches(self, handle.place(), row, &rows) {
                 continue;
             }
             if calls.room_left() == 0 {
                 reach.resume_at(place);
+                reach.fence_at(self.next_entity.given);
                 return false;
             }
             if let Some(call) = begin(&row.callback) {
@@ -9609,23 +9615,33 @@ pub struct PinnedFanOut<'k> {
     face: FaceLink,
     /// The place the next row is looked for from: the one after the row pinned last.
     next: usize,
+    /// The last entity id a row the walk reaches holds, set where a pin first stopped at a full
+    /// room: a row declared since holds a later one. `EntityId::MAX`, which passes no row, until
+    /// then.
+    fence: EntityId,
 }
 
 /// The calls of the rows one message or one peer token reaches, pinned in one hold of the tables
-/// ([`SessionTables::pin_subscribers`]), in the table's order: room for a call on every row of
-/// one kind the table can hold, so one pin takes them all.
+/// ([`SessionTables::pin_subscribers`]), in the table's order: room for a chunk of them, a walk
+/// past it pinned again from where it stopped once the chunk's calls were made.
 ///
 /// A fixed array the delivery holds in its own frame while it makes the calls with the tables let
 /// go of, so it takes no heap; its cost is stack: [`PINNED_ROWS`] calls and a length. A call is a
-/// row's address, of whatever kind the row is (100 rows, 808 bytes on a 64-bit target): the
+/// row's address, of whatever kind the row is (8 rows, 80 bytes on a 64-bit target): the
 /// delivery reads the kind off the row. A callback that puts on its
 /// own session from inside the call holds a second one in a frame above the first: the put's own
 /// pin of the subscribers it reaches.
 pub type PinnedSubscribers<F> = PinnedRoom<RowCall<SubscriberCallback<F>>>;
 
-/// Room for the calls of the most rows of one kind one pin reaches in the one table of entities:
-/// the subscribers a message reaches, the liveliness subscribers a token reaches, or the
-/// queryables a query reaches (a query's pin, [`SessionTables::pin`], fills the same room).
+/// The most calls one pin takes: a walk that reaches more stops there and is pinned again, fenced
+/// at that first stop ([`SessionTables::pin`]), so the room in the frame of every delivery holds a
+/// chunk of rows and not every row of a kind.
+const PIN_CHUNK: usize = 8;
+
+/// Room for the calls of one pin in the one table of entities: a chunk of the subscribers a
+/// message reaches, the liveliness subscribers a token reaches, or the queryables a query reaches
+/// (a query's pin, [`SessionTables::pin`], fills the same room), and no more than the most rows of
+/// one kind the tables hold.
 pub type PinnedRoom<T> = crate::bounded::PinnedCalls<
     T,
     {
@@ -9641,12 +9657,15 @@ pub type PinnedRoom<T> = crate::bounded::PinnedCalls<
         if QUERYABLE_ROWS_BUILT && queryables > most {
             most = queryables;
         }
+        if most > PIN_CHUNK {
+            most = PIN_CHUNK;
+        }
         most
     },
 >;
 
-/// The most rows of one kind one pin reaches in the one table of entities, the room of a pin
-/// ([`PinnedRoom`]): what one pin takes at once ([`PinnedSubscribers`]).
+/// The most rows one pin takes in the one table of entities, the room of a pin ([`PinnedRoom`]):
+/// what one pin takes at once ([`PinnedSubscribers`]).
 pub const PINNED_ROWS: usize = PinnedRoom::<()>::ROWS;
 
 /// Whether a peer token on `key` reaches the liveliness subscriber `row`: a row whose pattern
@@ -9832,6 +9851,29 @@ impl PinReach<'_, '_> {
         }
     }
 
+    /// The last entity id a row the walk reaches holds: a row past it was declared after the walk
+    /// first stopped at a full room. `EntityId::MAX`, which passes no row, for a walk that has not
+    /// stopped, and for a verdict's, which looks for the listeners owed at every pin.
+    fn fence(&self) -> EntityId {
+        match self {
+            Self::Fan(fan) => fan.fence,
+            #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+            Self::Query(query) => query.fence(),
+            Self::Verdict { .. } => EntityId::MAX,
+        }
+    }
+
+    /// Fence the walk at `given`, the last entity id the tables handed out, where it is not
+    /// fenced yet.
+    fn fence_at(&mut self, given: EntityId) {
+        match self {
+            Self::Fan(fan) => fan.fence_at(given),
+            #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+            Self::Query(query) => query.fence_at(given),
+            Self::Verdict { .. } => {}
+        }
+    }
+
     /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that took a
     /// listener is pinned again, for the next listener owed.
     fn whole(&self) -> bool {
@@ -9908,6 +9950,7 @@ impl<'k> PinnedFanOut<'k> {
             reaches_none: false,
             face: FaceLink::UNNAMED,
             next: 0,
+            fence: EntityId::MAX,
         }
     }
 
@@ -9936,19 +9979,21 @@ impl<'k> PinnedFanOut<'k> {
     /// told, one read off its key's plan, which the tables hold, and a peer's message not put to
     /// the gate yet where the gate asks something of it, since asking counts on the gate, which
     /// only the tables' holder writes. The caller pins those with the tables held.
-    pub fn pin_published<'r, Key, S, L, T, Q, M, Lt, C>(
+    pub fn pin_published<'r, Key, S, L, T, Q, M, Lt, C, R>(
         &mut self,
         gate_open: bool,
-        rows: impl IntoIterator<
+        rows: R,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        mut begin: impl FnMut(&Latched<Listener<S, L, T, Q, M>, Lt>) -> Option<C>,
+    ) -> Option<bool>
+    where
+        R: IntoIterator<
             Item = (
                 usize,
                 &'r SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
             ),
         >,
-        calls: &mut impl crate::bounded::PinRoom<C>,
-        mut begin: impl FnMut(&Latched<Listener<S, L, T, Q, M>, Lt>) -> Option<C>,
-    ) -> Option<bool>
-    where
+        R::IntoIter: Clone,
         Key: KeyBacking + 'r,
         S: 'r,
         L: 'r,
@@ -9972,12 +10017,17 @@ impl<'k> PinnedFanOut<'k> {
         if self.reaches_none {
             return Some(true);
         }
+        let rows = rows.into_iter();
+        let told = rows.clone();
         for (place, row) in rows {
             if place < self.next || !fan_reaches(self, row) {
                 continue;
             }
             if calls.room_left() == 0 {
                 self.next = place;
+                // The rows told are every subscriber the tables held as the list was read, so one
+                // declared since holds a later id than each of them.
+                self.fence_at(told.map(|(_, row)| row.id).max().unwrap_or(0));
                 return Some(false);
             }
             if let Some(call) = begin(&row.callback) {
@@ -9987,6 +10037,14 @@ impl<'k> PinnedFanOut<'k> {
             self.next = place.saturating_add(1);
         }
         Some(true)
+    }
+
+    /// Fence the walk at `given`, the last entity id a row it reaches may hold, where it is not
+    /// fenced yet.
+    fn fence_at(&mut self, given: EntityId) {
+        if self.fence == EntityId::MAX {
+            self.fence = given;
+        }
     }
 
     fn from_origin(key: &'k str, remote: bool, class: Option<ClassId>) -> Self {
@@ -10000,6 +10058,7 @@ impl<'k> PinnedFanOut<'k> {
             reaches_none: past_matcher_depth(key, facts),
             face: FaceLink::UNNAMED,
             next: 0,
+            fence: EntityId::MAX,
         }
     }
 }

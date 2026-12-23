@@ -24,7 +24,7 @@ use super::{client_config, config_zid, host_links, HostLinks, LOOPBACK};
 use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 
 /// The place of the host's sockets with a family's socket beside them.
-type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, PosixSockStream>;
+type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, crate::OneStream<PosixSockStream>>;
 
 /// The host's links placed in [`Place`], with `unixsock-stream/` links beside them.
 type Links = PosixUnixsockLinks<<HostLinks as ComposedLinks>::PlacedIn<Place>, crate::LinkCount>;
