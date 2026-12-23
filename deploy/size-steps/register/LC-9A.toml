@@ -1,0 +1,18 @@
+title = "one take of the conduit for a send, and a leg's failure handed back in one register"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-o0-main-1224"
+change = "Ifa6a0af97354e96a9ad5c6bc3ecc811c9619e349"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# Step O-0 of LC-9. A send takes its conduit in one place, whose wait is an argument
+# (Runtime::take_mutex_mut), and calls its write there alone; a leg's failure goes up to the put's
+# door as Option<FanoutError>, of which the door makes the publish's Result.
+# SIMULATED by site, 11e22c8a976 against 8aaf09df93f, which is this branch before the step over an
+# earlier main: TxRoute::push keeps no closure's symbol, 18 stores and its closure's 37 became 40;
+# legs_unheld 57 to 48; a put's 965 to 943 and its instructions 5,629 to 5,532, the same at 64 B.
+# The sending session's stack 9,144 B to 9,032.
+deletes = ["TxRoute::push's write called from two places", "a leg's Result lent as &mut"]
+after = ["LC-7", "LC-8", "LC-8P"]
