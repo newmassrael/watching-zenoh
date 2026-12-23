@@ -13,6 +13,10 @@ owner = "one-owner"
 # The open call's instructions, measured at 783cb3c1e25 by the measuring session, sessions 1 and 2:
 # main bd71270436 69,861 and 69,304, RL-10 68,640 and 68,017, this 59,549 and 60,701; so 9,091 and
 # 7,316 are this step's, estimated 7,300. Its bytes are judged with the whole of 7.3.1.
+# The payback of the stack, 98e2efa972d and f5ce91e428b: a RowText is its text alone, 16 B, its
+# scheme and whether its text is made told by the text; ReadEndpoints is filled where the caller
+# holds it. Its images at f5ce91e428b against main 4b5e47a8740: nostd +496, pdef +480, api +416, RAM
+# +0; api's 416 stay owed. The stack over it is not measured yet.
 # Owed, paid back before step F: the one-session stack 6,488 -> 6,880 B, over the reference's 6,624
 # (two sessions 9,768, under its 9,776). Read in the nostd image: a RowText is 24 B where the view
 # was a &str of 16, and the row listened on stands beside them, in place_session's frame (920 ->
