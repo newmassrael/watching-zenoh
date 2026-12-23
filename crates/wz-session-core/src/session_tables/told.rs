@@ -1300,7 +1300,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
                 DeclaredRow::of(handle)
             };
-            *said = self.declared_as(row, telling);
+            self.say_declared(row, telling, said);
             if said.is_some() {
                 return Some(row);
             }
@@ -1313,35 +1313,60 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// for one told to no peer, and for a kind the build declares to no peer. The one reader of a
     /// declaration: the walk of the rows that stand ([`Self::next_declared`]) and a declaration
     /// told as it is made read a row by it.
-    // Out of line: each copy inlined held the three tables' reads.
-    #[inline(never)]
+    #[inline(always)]
     pub fn declared_as<'t, X: OwedAs<'t>>(
         &'t self,
         row: DeclaredRow,
         telling: Telling,
     ) -> Option<X> {
-        match ToldTable::of(row.table)? {
-            ToldTable::Keyexprs => {
-                let found = self.keyexpr(super::KeyexprHandle::from_bits(row.row)?)?;
-                found.told().then(|| X::keyexpr(found.id(), found.key()))
-            }
-            ToldTable::Entities => {
-                let found = self.subscriber(super::SubscriberHandle::from_bits(row.row)?)?;
-                let kind = found.callback().kind();
-                if !told_entity(kind, found.stated.origin.get(), untold_entity(found)) {
-                    return None;
+        let mut said = None;
+        self.say_declared(row, telling, &mut said);
+        said
+    }
+
+    /// [`Self::declared_as`], written into `said` where it is made; `said` is left as the caller
+    /// hands it, empty, where the row tells nothing.
+    // Out of line: each copy inlined held the three tables' reads. Its answer is no return: the
+    // walk would keep it on its stack beside the `said` it goes into.
+    #[inline(never)]
+    fn say_declared<'t, X: OwedAs<'t>>(
+        &'t self,
+        row: DeclaredRow,
+        telling: Telling,
+        said: &mut Option<X>,
+    ) {
+        match ToldTable::of(row.table) {
+            Some(ToldTable::Keyexprs) => {
+                let found = super::KeyexprHandle::from_bits(row.row)
+                    .and_then(|handle| self.keyexpr(handle))
+                    .filter(|found| found.told());
+                if let Some(found) = found {
+                    *said = Some(X::keyexpr(found.id(), found.key()));
                 }
-                self.entity_as(DeclaredTable::of_listener(kind), found, telling)
             }
-            ToldTable::Filters => {
-                let filters = self.kept_write_filters()?;
-                let found = filters.get(super::WriteFilterHandle::from_bits(row.row)?)?;
-                X::filter(
-                    found.plane(),
-                    self.filter_interest(found),
-                    self.filter_group_ask(found),
-                )
+            Some(ToldTable::Entities) => {
+                let found = super::SubscriberHandle::from_bits(row.row)
+                    .and_then(|handle| self.subscriber(handle));
+                let Some(found) = found else {
+                    return;
+                };
+                let kind = found.callback().kind();
+                if told_entity(kind, found.stated.origin.get(), untold_entity(found)) {
+                    *said = self.entity_as(DeclaredTable::of_listener(kind), found, telling);
+                }
             }
+            Some(ToldTable::Filters) => {
+                let found = super::WriteFilterHandle::from_bits(row.row)
+                    .and_then(|handle| self.kept_write_filters()?.get(handle));
+                if let Some(found) = found {
+                    *said = X::filter(
+                        found.plane(),
+                        self.filter_interest(found),
+                        self.filter_group_ask(found),
+                    );
+                }
+            }
+            None => {}
         }
     }
 
