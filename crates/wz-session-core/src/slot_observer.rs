@@ -1938,7 +1938,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
     /// session reads the peer's declarations for (`Told::moves`): a declaration or an
     /// undeclaration whose key meets none of the session's own write filters moves nothing their
-    /// verdicts or listeners read.
+    /// verdicts or listeners read, nor does a key's own record, which no plane is handed.
     #[inline(never)]
     #[cfg(all(wz_lent_records, feature = "codec-declare"))]
     pub fn dispatch_declare_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
@@ -1950,9 +1950,16 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: TakenAhead,
     ) -> bool {
-        peers
+        // A key's own record is the aliases' alone: a row keeps the text its key resolved to as it
+        // was declared, so an alias bound or unbound after it moves no row. What it says beside
+        // its body, that the peer answers Interests, is read of it as of any Declare.
+        if peers
             .subscribers
-            .take_declare(&peers.keys, &mut self.tables, declare);
+            .take_declare(&peers.keys, &mut self.tables, declare)
+        {
+            let interest_id = declare.view().interest_id.as_option().copied();
+            return peers.remote.interest_named(interest_id);
+        }
         self.declarations_of_record(
             cx,
             peers,
@@ -3524,7 +3531,9 @@ mod tests {
     /// a move whatever key it read, tables that read every key as met
     /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
     /// (`SessionTables::filter_moves`), or a declaration naming a key of our own space handed none
-    /// of it (`LentDeclare::names_own_space`), or a key's record read as one that may move a row.
+    /// of it (`LentDeclare::names_own_space`), or a key's record handed to the planes
+    /// (`SlotObserverOf::dispatch_declare_record` without its return), or returned before its alias
+    /// is bound.
     #[cfg(feature = "rx-control")]
     #[test]
     fn a_declares_own_entry_moves_the_filters_only_where_its_key_meets_one() {
@@ -3626,6 +3635,21 @@ mod tests {
         assert!(
             moves(&mut observer, kexpr(10), Some(5)),
             "the first record that tells the peer answers Interests"
+        );
+        let on_ten = DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+            id: 6,
+            keyexpr: WireexprView {
+                body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: 10,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
+                }),
+            },
+            ..Default::default()
+        });
+        assert!(
+            moves(&mut observer, on_ten, None),
+            "the key was bound: a subscriber named by its id is on the filter's key"
         );
         assert!(
             !moves(&mut observer, subscriber(4, "other/d"), Some(5)),

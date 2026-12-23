@@ -356,10 +356,11 @@ pub(crate) trait RecordActions {
     #[cfg(any(feature = "queryable", feature = "interest-answer"))]
     fn sink(&self) -> Option<&Self::Sink>;
 
-    /// Whether the face's peer is a client, which a session that asks its faces tells only what
-    /// the FUTURE Interests it keeps ask for (`EngineHalf::asks_faces`), and so keeps them of.
+    /// Whether the face's peer is a client the session holds south of it, which a session that
+    /// asks its faces tells only what the FUTURE Interests it keeps ask for
+    /// (`EngineHalf::asks_faces`), and so keeps them of.
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
-    fn peer_is_client(&self) -> bool;
+    fn holds_client_south(&self) -> bool;
 
     /// Note on the face's session what `record`, a Declare of its peer's, says of the end of the
     /// peer's initial declarations (`SessionLinkActions::note_peer_final_in`), which the
@@ -413,8 +414,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
-    fn peer_is_client(&self) -> bool {
-        self.peer_whatami_wire() == Some(wz_session_core::WhatAmI::Client.to_wire())
+    fn holds_client_south(&self) -> bool {
+        LinkActions::holds_client_south(self)
     }
 
     #[inline(always)]
@@ -486,9 +487,9 @@ where
     }
 
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
-    fn peer_is_client(&self) -> bool {
+    fn holds_client_south(&self) -> bool {
         match self {
-            FaceSink::Link(link) => link.peer_is_client(),
+            FaceSink::Link(link) => link.holds_client_south(),
             FaceSink::Group(_) => false,
         }
     }
@@ -1215,17 +1216,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 return;
             };
-            let _ = wz_session_core::network_message::lend_kept_request(
+            let walk = wz_session_core::driver_loop::LentWalk::kept(
                 lent.wire,
                 lent.key,
                 lent.reliable,
                 lent.priority,
-                |record| {
-                    if let Some(held) = engine.live() {
-                        self.request(held, record);
-                    }
-                },
             );
+            let _ = self.lend_request(walk);
             drop(lent);
             if let Some(to) = self.records.refused.take() {
                 self.keep_refused(to);
@@ -2662,10 +2659,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owes_unkept()
     }
 
-    /// A link's Request is lent once the walk of its frame has returned
-    /// (`wz_session_core::drive`), so what its queryables and subscribers are called with runs on
-    /// none of the walk's frames. A group's walk lends none apart: it hands its members' Requests
-    /// as it reads them.
+    // Handed to the session's queryables as its read would have handed it, and to nothing else of
+    // a record's arm: its key's note, its judging and its keeping were done as it was first read.
+    #[cfg(wz_owes_answers)]
+    fn kept_request(&mut self, record: InPlaceRecord<'_, '_>) {
+        if let Some(held) = self.engine.live() {
+            self.request(held, &record);
+        }
+    }
+
+    // A session that keeps no Request lends no kept one; without this the default's hand of a record
+    // would be linked for one.
+    #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
+    fn kept_request(&mut self, _record: InPlaceRecord<'_, '_>) {}
+
+    /// A link's Request, and a group member's, is lent once the walk of its frame has returned
+    /// (`wz_session_core::drive`, `wz_session_core::multicast_rx`), so what its queryables and
+    /// subscribers are called with runs on none of the walk's frames.
     #[cfg(any(feature = "queryable", feature = "push"))]
     fn hands_requests_apart(&self) -> bool {
         true
@@ -13765,8 +13775,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
     /// its own, its read slot held as `slot`.
-    // Out of line: the view each kept Request is read into lies in this frame, apart from the
-    // turn's, which every record of the link's input is handed under.
+    // Out of line: the hand of each kept Request lies in this frame, apart from the turn's, which
+    // every record of the link's input is handed under.
     #[cfg(wz_owes_answers)]
     #[inline(never)]
     fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
@@ -14701,7 +14711,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *owed = super::replay::OwedAnswers::default();
             return;
         };
-        let keeps = held.0.engine.asks_faces() && answer.peer_is_client();
+        let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
         if let Some(record) = read {
@@ -14737,7 +14747,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &RecordsLent<'_, X, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) {
-        if held.0.engine.keeps_client_interests() && records.answer.peer_is_client() {
+        if held.0.engine.keeps_client_interests() && records.answer.holds_client_south() {
             held.0.hand().keep_client_interest(records.face, record);
         }
     }
@@ -16371,27 +16381,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Number the take of a publish that holds `core`, and read the places of the faces whose
     /// link is up and that `reach` takes the publish to: the faces the publish's legs go to, read
     /// once under the take that decides it (`Self::put_on_faces`), a set the publish keeps on its
-    /// own stack and its number the set's mark, so no take reads another's. The faces up are the
-    /// set the links' last change left (`FaceWires::faces_up`); a reach that takes every one of
-    /// them reads no face, and one that states a set, a filter, a node or a gate reads those alone.
+    /// own stack and its number the set's mark, so no take reads another's. A reach that takes
+    /// every face up (`Reach::takes_every_face`) reads the set the last such take kept
+    /// (`handed::FacesUp`) and no face, until a change of a link moves the generation the set is
+    /// kept at; that take, and one whose reach states a set, a filter, a node or a gate, walks the
+    /// faces, one walk for both.
     #[cfg(wz_reached_faces)]
     pub(super) fn faces_reached(
         &self,
         core: &EngineState<L, C, Abi>,
         reach: Reach<'_>,
     ) -> DroppedOn {
-        let up = core.faces_up();
-        let mut reached = up.stamped(self.next_put());
-        if !reach.takes_every_face() {
-            let mut from = 0;
-            while let Some(at) = up.next_from(from) {
-                from = at.saturating_add(1);
-                let goes = core
-                    .faces
-                    .face(at)
-                    .is_some_and(|face| core.reaches_face(&reach, face));
-                reached.set(at, goes);
+        let take = self.next_put();
+        let every = reach.takes_every_face();
+        let generation = core.engine.transport.links.generation();
+        if every {
+            if let Some(up) = core.engine.faces_up.kept(generation) {
+                // Every change of a face's link moves the generation: a test build reads the faces
+                // anew at every take, and finds them as the kept set holds them.
+                #[cfg(all(test, feature = "std"))]
+                {
+                    let mut fresh = DroppedOn::none(generation);
+                    for (at, _) in core.up_wires_on(reach) {
+                        fresh.insert(at);
+                    }
+                    assert!(
+                        up == fresh,
+                        "the faces up moved under a generation that stands"
+                    );
+                }
+                return up.stamped(take);
             }
+        }
+        let mut reached = DroppedOn::none(take);
+        for (at, _) in core.up_wires_on(reach) {
+            reached.insert(at);
+        }
+        if every {
+            core.engine.faces_up.keep(reached.stamped(generation));
         }
         reached
     }
@@ -16467,7 +16494,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// no parts, or a link it was given after the take, is not handed to `leg`. A pass made again
     /// for the faces `again` names passes over every other. What the last leg that failed came
     /// to, else `Ok(0)`. What a test counts the legs of a publish by.
-    #[cfg(all(wz_face_places, test, feature = "std"))]
+    #[cfg(all(wz_face_writes, test, feature = "std"))]
     #[inline(always)]
     pub(super) fn on_face_legs<P: ?Sized>(
         &self,
@@ -17986,7 +18013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell each row whose link is up whether that link holds input, as the row's read tells it.
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
     pub(crate) fn tell_input_held(&self, holds_input: bool) {
         for face in self.direct.walked() {
             let facts = face.site.facts();

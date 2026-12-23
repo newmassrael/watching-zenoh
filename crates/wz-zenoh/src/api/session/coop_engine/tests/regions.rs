@@ -23,6 +23,7 @@
 
 use zenoh_core::Wait;
 
+use super::heard;
 use crate::api::sim_world::{Node, World};
 
 /// The zids of the nodes `session` holds a transport to, in order.
@@ -97,4 +98,60 @@ fn the_peers_of_a_region_reach_each_other_and_none_of_another() {
     ] {
         assert_eq!(reached_by(peer), reaches);
     }
+}
+
+/// A client that keeps a south apart hands on a publication of the router it dials to the peer that
+/// dials it from that south, whose subscriber the peer told it unasked: a gateway asks the nodes
+/// south of it for nothing. The peer listens nowhere, so it is the session alone and no node. The
+/// CONTROL is the gateway's two links, without which no publication crosses it. Turned red by a peer that tells every client only what it asked for
+/// (`SessionLinkActions::holds_client_south` reading the role alone).
+#[test]
+fn a_peer_south_of_a_client_gateway_tells_it_its_subscriber_unasked() {
+    let world = World::new();
+    let at = |n: u16| format!("{:?}", World::locator(n));
+    let router = world.opened(
+        &format!(
+            r#"{{ mode: "router", listen: {{ endpoints: [{}] }} }}"#,
+            at(0)
+        ),
+        "the router",
+    );
+    let gateway = world.opened(
+        &format!(
+            r#"{{ mode: "client", listen: {{ endpoints: [{}] }}, connect: {{ endpoints: [{}] }},
+                 gateway: {{ south: [{{ filters: [{{ modes: ["peer"] }}] }}] }} }}"#,
+            at(1),
+            at(0)
+        ),
+        "the gateway",
+    );
+    let peer = world.opened(
+        &format!(
+            r#"{{ mode: "peer", listen: {{ endpoints: [] }}, connect: {{ endpoints: [{}] }} }}"#,
+            at(1)
+        ),
+        "the peer",
+    );
+    world.turns_to_rest();
+    assert_eq!(
+        reached_by(&gateway),
+        zids_of([&router, &peer]),
+        "CONTROL: the gateway holds the router north and the peer south"
+    );
+    let (told, data) = heard();
+    let _subscriber = peer
+        .declare_subscriber("gateway/data")
+        .callback(told)
+        .wait()
+        .expect("the subscriber stands");
+    world.turns_to_rest();
+    router
+        .put("gateway/data", "north")
+        .wait()
+        .expect("the put is taken");
+    world.turns_to_rest();
+    assert_eq!(
+        data.try_iter().collect::<Vec<_>>(),
+        ["gateway/data Put north"]
+    );
 }

@@ -1141,14 +1141,26 @@ impl Drop for Owned {
 /// Ask a get on `keyexpr` with `opts`, each reply recorded in what is returned and then handed
 /// to `inside`, from inside the call.
 fn ask_seen(
-    engine: &EngineHold<IpEngine>,
+    engine: &IpEngine,
     keyexpr: &str,
     opts: &QueryOptions,
     inside: impl Fn(&ReplyRef<'_>) + Send + Sync + 'static,
 ) -> (Result<usize, Refusal>, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
-    let owned = Owned(seen.clone());
-    let issued = engine.issue_get(
+    let issued = ask_seen_in(engine, keyexpr, opts, seen.clone(), inside);
+    (issued, seen)
+}
+
+/// [`ask_seen`], recorded in `seen`, which the caller reads whether or not the ask returns.
+fn ask_seen_in(
+    engine: &IpEngine,
+    keyexpr: &str,
+    opts: &QueryOptions,
+    seen: Arc<Seen>,
+    inside: impl Fn(&ReplyRef<'_>) + Send + Sync + 'static,
+) -> Result<usize, Refusal> {
+    let owned = Owned(seen);
+    engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
@@ -1164,8 +1176,7 @@ fn ask_seen(
                 .push((reply.kind, reply.payload.to_vec()));
             inside(reply);
         }),
-    );
-    (issued, seen)
+    )
 }
 
 /// A queryable on `keyexpr` that keeps each query it is handed in `kept`, after answering it
@@ -1281,6 +1292,60 @@ fn a_gets_deadline_hands_what_it_held_then_its_timeout_and_reads_no_other_row() 
             "no subscriber's or queryable's call"
         );
         engine.release_query(held);
+    });
+}
+
+/// A panic that unwinds out of a get's reply callback, where the get's caller catches it, ends the
+/// call the reply's admission began on the get's row, and the call of the queryable that made the
+/// reply, below it on the stack: no call of the session is left begun, and the close returns, the
+/// get's callback let go of. The CONTROL is the get's unwind, one reply handed. Turned red by a
+/// hand-out that ends a get's call only as its callback returns (`GetLeft`'s drop in
+/// `engine/pinned.rs`), or a queryable's (`CallsLeft`'s), whose close waits for good; the counts of
+/// the calls running fail first.
+#[cfg(any(feature = "push", feature = "listen"))]
+#[test]
+fn a_panic_inside_a_gets_callback_ends_its_call_and_the_close_returns() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(&sim, &router, &engine, Command::Silence);
+        answering(&engine, "demo/lq/**", Locality::Any, b"own");
+        let session = sim.hand(engine);
+        let slot: Mutex<Option<Arc<Seen>>> = Mutex::default();
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let seen = Arc::new(Seen::default());
+            *slot.lock().unwrap() = Some(seen.clone());
+            ask_seen_in(
+                &session,
+                "demo/lq/a",
+                &get_for(Locality::SessionLocal),
+                seen,
+                |_| panic!("the get's own panic"),
+            )
+        }));
+        assert!(
+            unwound.is_err(),
+            "CONTROL: the callback's panic unwinds the get"
+        );
+        let seen = slot.lock().unwrap().take().expect("the get was asked");
+        assert_eq!(seen.replies(), [(ReplyKind::Put, b"own".to_vec())]);
+        let running = session.read_tables(|tables| {
+            let entities = tables
+                .entity_rows()
+                .filter(|(_, row)| row.callback().running())
+                .count();
+            let gets = tables
+                .pending_gets()
+                .iter()
+                .filter(|(_, row)| row.callback().running())
+                .count();
+            (entities, gets)
+        });
+        assert_eq!(running, (0, 0), "every call begun is ended");
+        drop(session);
+        assert_eq!(seen.dropped(), 1, "the close returned, the get let go");
     });
 }
 
