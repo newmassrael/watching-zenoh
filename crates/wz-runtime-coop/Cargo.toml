@@ -849,6 +849,10 @@ wz-node-time = { path = "../wz-node-time", default-features = false, features = 
 [lints]
 workspace = true
 
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."
+
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
 # (scripts/lib/each_feature.py).

@@ -3455,6 +3455,7 @@ kconfig = "WZ_CAP_LISTEN_SET"
 # `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`), and zenoh-c's
 # session is zenoh's. Input-gated: only a config document that states a second listen address
 # reaches it, so it implies the document's door (docs/design/session-listen-set.md).
+basis = "upstream: zenoh binds every endpoint of listen/endpoints (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`)"
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
