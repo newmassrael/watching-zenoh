@@ -1,0 +1,18 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+A session's kept keys are ranked by the walk that finds them, so the bit count a rank was read with at run time is gone. This is a step of the structural replacement ST-8, ST-8d3; the replacement is judged when it is finished.
+'''
+changes = '''
+- wz-session-core: walk_pairs counts the keys it passes on its way to the one it looks for, and LinkKeys::rank reads that count
+- deleted: the bit count of the rank, and the ROW_KEYS turn of read_span in a build that reads no key with a row
+- row ST-8 and its note hold what the steps cost and register ST-8d3
+'''
+verification = '''
+- wz-session-core: named tests of the locator grammar 21 passed, with link times and stream socket buffers 23 passed, of the link settings 33 passed
+- clippy with warnings denied, every target, exit 0 in the default form, with all features and with the link settings
+- static gates an agent runs: exit 0; the entity listing of fact_owner_gate exits 1 with 18 groups and was not compared with main
+- size against main bd712704361 with ST-8d2 and RL-10 in it: flash nostd +208, pdef -248, api +24, ship -4, RAM +0 in all four; the function this step changes fell by 78 bytes in nostd, pdef and api and by 76 in ship
+'''
+carry = '''
+The step was estimated at 150 to 250 bytes and gave 78. What nostd still holds over main, +144 of ST-8d2 and +64 read as RL-10's, is owed by the next steps of the two replacements.
+'''
