@@ -20,10 +20,10 @@ use wz_platform::os::Mutex;
 pub(super) struct Answered {
     /// Whether a node may wait, so an answer of a session with none costs one atomic read.
     waits: AtomicBool,
-    nodes: Mutex<Nodes>,
+    nodes: Mutex<AnswerNodes>,
 }
 
-struct Nodes {
+struct AnswerNodes {
     /// The node kept last, null for none.
     last: *mut AfterAnswer,
     /// The session closed: a node kept from here would wait for good.
@@ -32,13 +32,13 @@ struct Nodes {
 
 // SAFETY: the nodes are reached under the list's lock alone, and each names what may be called on
 // any thread (`AfterAnswer::new`).
-unsafe impl Send for Nodes {}
+unsafe impl Send for AnswerNodes {}
 
 impl Answered {
     pub(super) fn new() -> Self {
         Self {
             waits: AtomicBool::new(false),
-            nodes: Mutex::new(Nodes {
+            nodes: Mutex::new(AnswerNodes {
                 last: core::ptr::null_mut(),
                 closed: false,
             }),
