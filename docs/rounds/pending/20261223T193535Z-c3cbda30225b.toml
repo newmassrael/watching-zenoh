@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine's test files are to go with the engine, so what they alone hold has to stand on the cooperative engine first, and its in-memory session tests have to give one verdict for one content. Fifteen test files that needed no second thread run on one. Six properties only the tokio tests held have a test in the simulated world. The reading of the host's load, which is the host's fact and not an engine's, moves to the platform crate, its parsers judged on text.
+'''
+changes = '''
+- wz-runtime-tokio tests/it: fifteen in-memory session files run on one thread; one test keeps two workers and its row
+- wz-capi-coop tests: a fragment lost, doubled or late under each preset's rules; a peer's bound from the router that dials it; two namespaces apart; the priority a frame names; an open beside a stalled handshake
+- wz-capi-coop scout/autoconnect.rs: an admitted node's dial is one function, with a test of a refused node
+- wz-platform host_load.rs: the CPU and thread readings, which wz-runtime-tokio's resource_snapshot_host.rs now asks for
+- docs/deterministic-tests and docs/zenoh-logic-as-sce-kinds: fifteen system-layer rows and one wall-clock row leave; the new file is placed
+'''
+verification = '''
+- wz-runtime-tokio, all features, the fifteen files by name: 158 ran, 157 passed, 1 failed (the_qos_band_rides_the_cookie_between_init_ack_and_open_syn, whose fixture opens with the acceptor's own zid)
+- wz-capi-coop, all features, the new tests and their neighbours by name: 17 passed, over two commits
+- wz-platform host_load: 5 passed; wz-runtime-tokio resource_snapshot_host, all features: 5 passed
+- Clippy with warnings denied, all targets: wz-capi-coop and wz-platform in the default and all-features forms, wz-runtime-tokio in those and with resource-snapshot, rc 0
+- The static gates pass but for the entity-holders verdict, red on groups that name nothing of this change
+'''
+carry = '''
+One mutation was seen red: a CPU reading that forgets its last counters. The mutations of the six cooperative tests, of the snapshot's period and of the moved session tests are written and wait for the fleet. The failing test's cause is read from the code and was not run on the base; the branch that repairs its fixture is not landed. No image was measured. The whole test suites were not run.
+'''

@@ -13447,6 +13447,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 settled = dials && settled_without_link(&place.life);
             }
+            // An up link's life has no wake of its own, and the turn of a replay that another write
+            // took leaves the next one to be armed here.
+            if wz_session_core::replay_pacing::ReplayPacing::REACHABLE
+                && !replays
+                && wake_us.is_none()
+            {
+                wake_us = place
+                    .replay
+                    .next_turn_ms()
+                    .map(|due_ms| due_ms.saturating_mul(1000));
+            }
         }
         // A group's place holds no link, and its life is read as a link's is.
         #[cfg(feature = "group")]
@@ -14703,6 +14714,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = self.send_owed_at(at);
             from = at.saturating_add(1);
         }
+        #[cfg(feature = "replay-cache")]
+        self.run_answered(None);
     }
 
     /// Send what place `at` is owed (`Self::write_owed`) under its face's send place: whether all

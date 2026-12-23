@@ -264,6 +264,9 @@ use {
 #[cfg(feature = "queryable")]
 mod query;
 
+// What the program runs once the Final of an answer left.
+#[cfg(feature = "replay-cache")]
+mod answered;
 #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 mod owed;
 #[cfg(wz_owes_answers)]
@@ -3080,6 +3083,9 @@ pub struct Session<
     /// read with no take of its lock, as `ingress` is.
     #[cfg(feature = "sample-verdict")]
     sample_judge: Option<SessionSampleJudge>,
+    /// What the program runs once the answers it waits for are over ([`answered`]).
+    #[cfg(feature = "replay-cache")]
+    answered: answered::Answered<Abi>,
     /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
     /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
     /// against the session's other faces, which it is still sent to, and a session held by a read
@@ -14366,7 +14372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The one link's first turn goes through its wire, which the read takes with the link's
         // place once the look that brought it up has let go of the session's lock
         // (`Session::turn_replay`). Where the dialect asks a new link nothing, its peer is asked of
-        // none of the liveliness subscribers numbered before now (`Replay::asked`).
+        // none of the liveliness subscribers numbered before now (`Asks::asked`).
         #[cfg(feature = "liveliness")]
         {
             let config = &self.engine.config;
@@ -16170,6 +16176,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).wire_dialect).write(wire_dialect);
             #[cfg(feature = "query")]
             addr_of_mut!((*at).query_form).write(query_form);
+            #[cfg(feature = "replay-cache")]
+            answered::Answered::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answered)));
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
@@ -16362,6 +16370,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wire_dialect: _,
                 #[cfg(feature = "query")]
                     query_form: _,
+                #[cfg(feature = "replay-cache")]
+                    answered: _,
                 sending_on: _,
                 #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
                     declares_run: _,
@@ -21541,6 +21551,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         if generation == router_role::ROUTED_QUERY {
             self.release_routed(rid, release);
+            #[cfg(feature = "replay-cache")]
+            self.run_answered(Some(wz_capi_port::QueryRow { generation, rid }));
             return;
         }
         // The session's own get is answered to its pending entry, which is the registry's.
@@ -21556,10 +21568,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             self.end_gets(ended);
+            #[cfg(feature = "replay-cache")]
+            self.run_answered(Some(wz_capi_port::QueryRow { generation, rid }));
             return;
         }
         #[cfg(wz_owes_answers)]
         self.end_answer(generation, rid, release, replies);
+        #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+        self.run_answered(None);
         #[cfg(not(wz_owes_answers))]
         self.end_answer(
             generation,
@@ -21571,6 +21587,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if replies {
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The session's [`SessionApi::after_answer`].
+    ///
+    /// # Safety
+    /// The trait's.
+    #[cfg(feature = "replay-cache")]
+    pub unsafe fn after_answer(
+        &self,
+        row: wz_capi_port::QueryRow,
+        node: NonNull<wz_capi_port::AfterAnswer>,
+    ) -> Result<(), wz_capi_port::AfterRefused> {
+        // SAFETY: the caller's.
+        unsafe { self.answered.keep(node, row, |row| self.answers(row)) }
+    }
+
+    /// Run what waits for the answer to `query`, where that is over: the answer whose end is told
+    /// here, its Final sent by this call. Without one, what waits for any query of a link whose
+    /// answer is over: where a Final a link had no room for waits in its row, its row going is what
+    /// says it left. A query no row says that of (the session's own get's, the router's) is named by
+    /// the call that ends it alone. Called with nothing of the session held.
+    #[cfg(feature = "replay-cache")]
+    #[inline(never)]
+    fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
+        let names = |row: wz_capi_port::QueryRow| match query {
+            Some(query) => row == query,
+            #[cfg(feature = "router")]
+            None if row.generation == router_role::ROUTED_QUERY => false,
+            #[cfg(feature = "local-queryable")]
+            None if row.generation == query::LOCAL_QUERY => false,
+            None => true,
+        };
+        self.answered.run(&|row| names(row) && !self.answers(row));
+    }
+
+    /// Whether the query `row` names is being answered: a callback runs on it, the program keeps
+    /// it, or its Final waits for its link's room.
+    #[cfg(feature = "replay-cache")]
+    fn answers(&self, row: wz_capi_port::QueryRow) -> bool {
+        #[cfg(feature = "router")]
+        if row.generation == router_role::ROUTED_QUERY {
+            return self.answers_routed(row.rid);
+        }
+        self.plane
+            .with_holds(|holds| holds.has_row(row.generation, row.rid))
     }
 
     /// Let go of the hold `release` names on the query `rid` of `generation`, under the session's
@@ -21742,6 +21803,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(_) if owes.get().is_some() => self.plane.note_stale(),
             Some(_) => {}
         }
+        #[cfg(feature = "replay-cache")]
+        self.run_answered(Some(wz_capi_port::QueryRow { generation, rid }));
     }
 
     /// Send `to`, the Final of a Request whose dispatch is over, read from the link or the group of
@@ -23709,16 +23772,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_capi_port::RedeclareRefusal;
         // Every kind is a row of the one table of entities; a word no row writes names none, and
         // one of a session closed before names that session's close.
-        self.planned(|core, legs| {
-            let declared = tables(&core.app)
-                .row_of_entity_word(row.bits())
-                .map_err(|stale| match stale {
-                    StaleWord::EarlierSession => RedeclareRefusal::Closed,
-                    StaleWord::Unknown => RedeclareRefusal::Undeclared,
-                })?;
-            core.reannounce(declared, legs)
-        })
-        .unwrap_or(Err(RedeclareRefusal::Closed))
+        self.planned(|core, legs| core.reannounce(Self::told_row(core, row)?, legs))
+            .unwrap_or(Err(RedeclareRefusal::Closed))
+    }
+
+    /// The row `row` names in the tables of `core`, for a telling of its declaration.
+    #[inline(always)]
+    fn told_row(
+        core: &EngineState<L, C, Abi>,
+        row: EntityRow,
+    ) -> Result<DeclaredRow, wz_capi_port::RedeclareRefusal> {
+        use wz_capi_port::RedeclareRefusal;
+        tables(&core.app)
+            .row_of_entity_word(row.bits())
+            .map_err(|stale| match stale {
+                StaleWord::EarlierSession => RedeclareRefusal::Closed,
+                StaleWord::Unknown => RedeclareRefusal::Undeclared,
+            })
+    }
+
+    /// The session's [`SessionApi::tell_entity_ahead`].
+    #[cfg(feature = "replay-cache")]
+    pub fn tell_entity_ahead(&self, row: EntityRow) -> Result<(), wz_capi_port::RedeclareRefusal> {
+        self.planned(|core, legs| core.tell_ahead(Self::told_row(core, row)?, legs))
+            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
     }
 
     /// The session's [`SessionApi::entity_settings`]: read off the row of the subscriber or the
@@ -24669,6 +24746,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "query")]
         self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
         self.let_go_of_rows(joins);
+        // No Final leaves from here on, so what waits for one waits for nothing.
+        #[cfg(feature = "replay-cache")]
+        self.answered.close();
         // Last, what the session's rows left owed on other threads: a get its deadline retired
         // whose last call runs, a column's let-go deferred behind a delivery in flight.
         self.join_owed();
@@ -25999,6 +26079,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::redeclare_entity(self, row)
     }
 
+    #[cfg(feature = "replay-cache")]
+    #[inline(always)]
+    fn tell_entity_ahead(&self, row: EntityRow) -> Result<(), wz_capi_port::RedeclareRefusal> {
+        Session::tell_entity_ahead(self, row)
+    }
+
     #[cfg(feature = "entity-change")]
     #[inline(always)]
     fn entity_settings(
@@ -26031,6 +26117,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     unsafe fn defer_let_go(&self, node: core::ptr::NonNull<wz_capi_port::DeferredLetGo>) -> bool {
         unsafe { Session::defer_let_go(self, node) }
+    }
+
+    #[cfg(feature = "replay-cache")]
+    #[inline(always)]
+    unsafe fn after_answer(
+        &self,
+        row: wz_capi_port::QueryRow,
+        node: NonNull<wz_capi_port::AfterAnswer>,
+    ) -> Result<(), wz_capi_port::AfterRefused> {
+        // SAFETY: the caller's.
+        unsafe { Session::after_answer(self, row, node) }
     }
 
     #[inline(always)]

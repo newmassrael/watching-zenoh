@@ -458,6 +458,10 @@ struct NetState {
     /// those (`Sim::rewrite_next`).
     #[cfg(feature = "query")]
     rewrites: Vec<(Vec<u8>, Vec<u8>)>,
+    /// What is to befall one `Fragment` a datagram end sends (`Sim::fault_fragment`); `None`
+    /// once it befell.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    fragment_fault: Option<FaultedFragment>,
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
@@ -530,6 +534,30 @@ struct NetState {
         feature = "connectivity"
     ))]
     tapped: Option<StreamTap>,
+}
+
+/// What befalls one datagram on its way, as UDP may deliver it (`Sim::fault_fragment`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FragmentFault {
+    /// It reaches nothing.
+    Lost,
+    /// It arrives twice, the second right after the first.
+    Twice,
+    /// It arrives right after the next datagram to the same end.
+    AfterTheNext,
+}
+
+/// The `Fragment` a fault is to befall (`Sim::fault_fragment`).
+#[cfg(all(feature = "push", feature = "listen"))]
+struct FaultedFragment {
+    /// The address of the end that sends it.
+    from: SocketAddr,
+    /// How many `Fragment`s that end sends before it.
+    before: usize,
+    fault: FragmentFault,
+    /// It, once sent, while it waits for the datagram it arrives after.
+    held: Option<Vec<u8>>,
 }
 
 /// What the streams of one stream address carried since the test tapped it ([`Sim::tap_streams_at`]):
@@ -842,6 +870,66 @@ impl NetState {
         Some(bytes)
     }
 
+    /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
+    /// queued there. A datagram for an end nobody bound is lost.
+    fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
+        if let Some(queue) = self.queues.get_mut(&to) {
+            let at = queue
+                .len()
+                .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
+            queue.insert(
+                at,
+                Datagram {
+                    from,
+                    bytes: bytes.to_vec(),
+                },
+            );
+        }
+    }
+
+    /// Deliver `bytes` as the fault set for its sender's fragments has it (`Sim::fault_fragment`):
+    /// whether the fault took it, which is then not delivered otherwise.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    fn faulted(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) -> bool {
+        use wz_session_core::wire_const::T_MID_FRAGMENT;
+        let Some(faulted) = self
+            .fragment_fault
+            .as_mut()
+            .filter(|faulted| faulted.from == from)
+        else {
+            return false;
+        };
+        if let Some(held) = faulted.held.take() {
+            self.fragment_fault = None;
+            self.arrive(from, to, bytes, 0);
+            self.arrive(from, to, &held, 0);
+            return true;
+        }
+        if bytes
+            .first()
+            .is_none_or(|head| head & 0x1f != T_MID_FRAGMENT)
+        {
+            return false;
+        }
+        if faulted.before > 0 {
+            faulted.before -= 1;
+            return false;
+        }
+        match faulted.fault {
+            FragmentFault::AfterTheNext => {
+                faulted.held = Some(bytes.to_vec());
+                return true;
+            }
+            FragmentFault::Lost => {}
+            FragmentFault::Twice => {
+                self.arrive(from, to, bytes, 0);
+                self.arrive(from, to, bytes, 0);
+            }
+        }
+        self.fragment_fault = None;
+        true
+    }
+
     /// The connection first in line at the listener `listener`: its end's handle and its two
     /// addresses. `None` when none waits.
     fn accept(&mut self, listener: usize) -> Option<(usize, SocketAddr, SocketAddr)> {
@@ -1119,18 +1207,11 @@ impl Net {
         let rewritten = state.rewritten(bytes);
         #[cfg(feature = "query")]
         let bytes = rewritten.as_deref().unwrap_or(bytes);
-        if let Some(queue) = state.queues.get_mut(&to) {
-            let at = queue
-                .len()
-                .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
-            queue.insert(
-                at,
-                Datagram {
-                    from,
-                    bytes: bytes.to_vec(),
-                },
-            );
+        #[cfg(all(feature = "push", feature = "listen"))]
+        if state.faulted(from, to, bytes) {
+            return;
         }
+        state.arrive(from, to, bytes, ahead);
     }
 
     /// The datagram first in line at `at`, written into the front of `buf` (cut to it, as a
@@ -4302,6 +4383,24 @@ impl Sim {
     pub(super) fn rewrite_next(&self, of: &[u8], into: &[u8]) {
         assert_eq!(of.len(), into.len(), "a message's length is kept");
         self.net.state().rewrites.push((of.to_vec(), into.to_vec()));
+    }
+
+    /// Have `fault` befall one `Fragment` the datagram end at `from` sends: the one it sends after
+    /// `before` others from now on.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn fault_fragment(&self, from: SocketAddr, before: usize, fault: FragmentFault) {
+        self.net.state().fragment_fault = Some(FaultedFragment {
+            from,
+            before,
+            fault,
+            held: None,
+        });
+    }
+
+    /// Whether the fault of [`Self::fault_fragment`] befell its fragment.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn fragment_faulted(&self) -> bool {
+        self.net.state().fragment_fault.is_none()
     }
 
     /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone

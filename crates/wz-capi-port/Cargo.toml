@@ -129,6 +129,12 @@ entity-change = []
 # out, and an engine without it refuses one by name (`StatementNotHonoured::LinkHistory`). A
 # build without it holds neither in the session's table of operations.
 link-history-gate = []
+# What the replay cache of a message asks of its engine: the sends its publisher held while it
+# answered let go of behind the answer's Final (`SessionApi::after_answer`), and its subscriber's
+# declaration told a new link before the link's publisher is asked
+# (`SessionApi::tell_entity_ahead`). The cooperative engine's `replay-cache` carries it out, and an engine without it answers that it does not. A
+# build without it holds none of it in the session's table of operations.
+replay-cache = ["wz-session-core/replay-cache"]
 
 [dependencies]
 # The lock, the mutex, the condition variable and the threads the port's state is held under and
@@ -168,6 +174,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-wildcard-single",
     "keyexpr-wildcard-double",
 ] }
+
+# What each feature that no upstream has is for (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+replay-cache = "use: A publisher that answers a late subscriber with what it last sent has its engine tell it when the answer has gone out, so that its live samples follow."
 
 [lints]
 workspace = true
