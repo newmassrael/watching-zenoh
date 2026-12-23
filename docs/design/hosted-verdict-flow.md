@@ -480,7 +480,9 @@ night runs `AUDIT_SHARE` of the lanes it would reuse anyway (one constant, first
 when an audit red appears), chosen by the key and the night so each lane is audited within a bounded
 number of nights, and a run that fails a lane the manifest holds as a pass
 under the same K is a red of its own: the lane's declaration is incomplete, named with both runs.
-The audited lane's pass is not reused until its declaration is repaired.
+The audited lane's pass is not reused until its declaration is repaired. A flaky lane fails the same
+way with its declaration whole, so its key is marked flaky too, and a unit with a red on record is
+run again every night and not by the draw (`docs/design/flake-zero.md`, 5.3).
 
 **Running.** The owner asked on 2026-12-09 that the nights run only what they need, so the plan
 moved from observing after the run to the head of each run. Measured on a workstation that day: a
