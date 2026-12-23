@@ -178,9 +178,13 @@ becomes a thin callback by the rule of 3.2.2, its signature moved in every crate
 | `Peers::declares_at` | 40 | `OnFace` | RL-9b |
 | `Dispatch::lend_push` | 40 | `OnFace`, `OnRetracting` | RL-9b |
 | `Dispatch::step_link_answer` | 40 | `OnLinkInterest`, `OnOwedInterest` | RL-9b |
-| `Session::reached` (2) | 48 + 48 | - | RL-9c |
-| `direct::refuse_with_reason` | 40 | - | RL-9c |
-| `StreamFlow::receive_lent` | 40 | - | RL-9c |
+| `Session::reached` (2) | 48 + 48 | `HoldSession`, `MakeSet` | RL-9c |
+| `direct::refuse_with_reason` | 40 | `OnUnit` | RL-9c |
+| `StreamFlow::receive_lent` | 40 | `OnDatagram` | RL-9c |
+
+`receive_lent` is on the path of a message received over a socket that lends (lwIP's, a `dtls/`
+link's): the call stays one call by address, which was read out of the closure's table and is now
+handed. The other three are passed at a session's start, at its owners' and at a refused link.
 
 ### 3.3 The socket a place holds, matched (RL-3)
 
@@ -231,8 +235,18 @@ match hands, never laid. The scout port's call table is step 2.
 
 #### 3.3.2 The scout port, by its type (RL-3, step 2)
 
-The scout port's call table (96 B on the shared library), one implementor per build, called by its
-type as 3.3 states.
+The scout port's call table held seven call addresses and two layouts (96 B on the shared library).
+The ABI names the sockets' type, and the engine holds the look, so a call by the type would put a
+parameter on every session. A port is instead the one function of its type (`LookupPort`), handed by
+value, an address the code makes. The call it is asked (`PortCall`) is matched inside it, each arm the
+type's own method. The layout of a look's place is one of the calls,
+and a constant for a build's regions (`lookup_place_of`).
+
+What a look keeps lies first in its place and the sockets after it, at an offset that is the same for
+every type: a session with a look reads its deadline each turn, and asks the sockets nothing for it.
+No message passes through the port; a scout and an open's lookup do.
+
+Deleted: `LookupPort`'s table and its forwards, `PortPlace::beside`, the port as a `static`.
 
 #### 3.3.3 A place that states its types (RL-3, step 3)
 
@@ -274,6 +288,20 @@ written one, member by member.
 
 Deleted: the walk's `&'static [Member]` and `&'static Member`, and every `Member` and `&str` the
 image held for it.
+
+#### 3.4.2 The names left (RL-4b)
+
+Read on the shared library of main `8a91d32cad`, 272 B of `.data.rel.ro` in four places.
+
+- **The runtime roles** (120 B). The table of the names `ZENOH_RUNTIME` takes is a match on the word.
+- **The locator keys** (72 B). A `NumberKey` handed whole to its one reader is passed by the address
+  of a constant. The reader takes the row's fields. A `WordKey` is read the same way, and its words
+  are one text.
+- **The path tasks** (48 B). Each kind's name is handed where the tasks of that kind are made.
+- **Two lent texts** (32 B). A `&str` constant lent to a log line is a constant holding an address:
+  one is formatted, the other copied to a local first.
+- **Deleted.** `Role::ALL`, the table `KINDS`, the readers that took a key's row by its address,
+  `WordKey::words` as a table.
 
 ### 3.5 Entity descriptors by index (RL-5)
 

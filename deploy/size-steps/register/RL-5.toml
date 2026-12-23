@@ -17,7 +17,7 @@ owner = "rl8-3-1223"
 #   whose one writer takes a row's fields by value there, so nothing of the 960 is claimed here.
 estimate = [0, 624]
 deletes = [
-    "door::OrderOf and FilterOf, the functions a door's facts held",
+    "door::AskOf, the functions a door's facts held",
     "the reference of Declare::Entity and the function of Declare::Written",
     "row_pool::RowShape's drop and drop_item",
 ]

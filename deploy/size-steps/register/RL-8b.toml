@@ -4,9 +4,11 @@ section = "3.6.2"
 status = "branch"
 branch = "rl8-3-1223"
 change = "I1da9b709f9d9be19e3740df73ae1cd75b5213401"
+measured = ["nostd=-80", "pdef=-56", "api=-240", "ship=-472"]
 families = ["payload", "rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
+# Measured at 5724da9cfb4 against the merge base 36bbdf6af4, RAM +0 in every image.
 # Read on the shared library of main 8a91d32cad: 10 of the 26 tables of wz's traits, 520 B of
 # .data.rel.ro. The text of the one function each keeps is not in the estimate.
 estimate = [0, 520]

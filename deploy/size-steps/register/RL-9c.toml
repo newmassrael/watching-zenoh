@@ -1,7 +1,9 @@
 title = "the last borrowed closures called by their code address"
 design = "docs/size/steps/reloc-free.md"
 section = "3.2.3"
-status = "not-started"
+status = "branch"
+branch = "rl5b-1223"
+change = "Ib691777105ac55f05654f26fe548afa035e312b7"
 families = ["payload", "rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
@@ -10,6 +12,6 @@ estimate = [0, 176]
 deletes = [
     "the two closures Session::reached borrows",
     "refuse_with_reason's borrowed closure",
-    "receive_lent's borrowed closure",
+    "receive_lent's borrowed closure, and the dyn FnMut of DatagramSocket::lend_recv",
 ]
 after = ["RL-9b"]
