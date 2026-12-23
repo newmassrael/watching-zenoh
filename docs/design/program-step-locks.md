@@ -136,7 +136,7 @@ under `_mutex_tx` alone. Read against the code, the one shape that takes neither
 row's send in a word the sender reaches with no lock: OPEN (the link open, no call of the program's
 out, nothing due) and OUT (a send let through by the word), the gate an exchange OPEN to OUT, a
 whole `Wrote` an exchange back, and every hold of the table that moves the row's state, its dues or
-its calls out (`Link::drive`, `Link::note_read`, `AppLinkTable::event`, `begin_send`,
+its calls out (`Link::drive`, `Link::note_read`, `HeldTable::event`, `begin_send`,
 `send_answered`, `release`) taking the bits back first, an OUT read as a call out.
 
 It is not taken, for what it costs against the finished replacement's terms:
