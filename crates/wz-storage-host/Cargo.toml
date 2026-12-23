@@ -67,6 +67,11 @@ storage-mgr-dynamic-volume-loading = ["wz-storage-volumes/storage-mgr-dynamic-vo
 # Where the node places a storage its admin space adds without a volume (the API's wz-only
 # `storage-placement` door), which this crate's plugin tests set.
 storage-placement = ["plugins", "zenoh/storage-placement"]
+# The model checker (`wz-host-sync`'s `model`): the locks, waits and threads of the drivers are its,
+# so a test searches every schedule of a driver's thread beside its owner up to the search's bound,
+# on a clock of the search's own. Outside a search each is the host's. The crate's tests turn it on;
+# no library a program links carries it.
+model = ["wz-host-sync/model"]
 
 [dependencies]
 # The session the storage is hosted on: wz's Rust API, the crate named `zenoh` in this workspace. The
