@@ -91,9 +91,9 @@ None of these is deleted by step 1, which only stops the default build from nami
   and the engine's `OnceRows` tables of faces and rooms.
 - `link_cells::OnHeap`, `sync::LinksOnHeap`, `link_storage::HeapBuffers` with the heap arms of the
   link records (section 4 of `docs/size/steps/listener-face-at-open.md` lists them, line by line).
-  The replacement `AO` names `OnHeap` and `HeapBuffers` in its row today; whichever row deletes them,
-  the other drops them.
-- In `wz-session-core`: `bounded::OnUse`, `FirstUse`, `HeapBytes`, `HeapKey`, `KeyBudget`,
+  They are bodies of the on-use form, so `ALLOC-2` deletes `OnHeap` and `HeapBuffers` and `AO` does
+  not.
+- In `wz-session-core`: `FirstUse`, `HeapBytes`, `HeapKey`, `KeyBudget`,
   `BudgetKeys`, `CountedIdMap`, `CountedSeq`, `OnUseTable`, `PagedRows` and the `counted` and
   `count_to` constructors of the tables.
 - In `wz-capi-pico`: the feature, its arms, and the allocator's arm of `PRESET_MEMORY` where only
@@ -108,13 +108,13 @@ Three things have another user, so the module `on_use` does not leave by deletin
 | item | its other user | what step 2 does |
 |---|---|---|
 | `page_of`, `page_shift`, `page_size`, `locate_row` | `slot_map::Chunked`, the growable policy's pages | they move beside `Chunked` |
-| `bounded::OnUse` | `wz-runtime-tokio` (`QueryFinals`) and the chains that grow (`ChainGrowth for GrowingTable`, `grow-with-peers`) | `QueryFinals` takes another policy; the growing chains need an answer first (below) |
+| `bounded::OnUse` | `wz-runtime-tokio` (`QueryFinals`) and the chains that grow (`ChainGrowth for GrowingTable`, `grow-with-peers`) | it stays (below) |
 | `on_use::Block` | `wz-runtime-tokio/src/loop_peers.rs` | it names `wz_heap::Block`, which this one re-exports |
 
 `grow-with-peers` is not `tables-on-use`: `wz-capi-c` and `wz-zenoh` name it so that what remote
 peers add may pass the rows the build fixes, on the allocator, after the open. It is outside this
-replacement, and it stands against the same ruling. Until it is decided, the storage its chains use
-stays, and the note of step 2 says under which name.
+replacement. `bounded::OnUse` stays while those two crates name it, for `ChainGrowth for
+GrowingTable`, and is decided where they are built again (T7).
 
 ## 5. The target
 
@@ -174,6 +174,85 @@ The counts of the build's limits that make it, from the rows `tests/region_pages
 | 3 reassembly buffers, and 2 | `REASSEMBLY_CHAINS` | 12,288 | 8,192 |
 | the session's keys | `KEY_ARENA_BYTES` | 11,984 | 11,984 |
 | 8 held replies | `MAX_PENDING_REPLIES` | 11,456 | 11,456 |
+
+### 6.1 The pages a session writes, and why there are more of them
+
+Resident memory grew at step 1, so step 1 does not land with the block laid as it is. The
+measurement session read private anonymous memory, KiB, the median of five, base 28cedd45878:
+
+| | open, before | open, after | declared, before | declared, after |
+|---|---:|---:|---:|---:|
+| listener | 152 | 164 | 176 | 216 |
+| dialler | 160 | 172 | 176 | 196 |
+
+`the_pages_an_open_and_each_entity_write_measured` (`crates/wz-capi-pico/tests/region_pages.rs`)
+reads the pages of the block: pdef, release, one run of each form, the listener with no face yet,
+then two key expressions, two subscribers and two publishers on each session.
+
+| pages of the block | before | after | bytes written, after |
+|---|---:|---:|---:|
+| listener, open | 2 | 7 | 1,312 |
+| listener, declared | 2 | 12 | 1,788 |
+| dialler, open | 3 | 7 | 2,337 |
+| dialler, declared | 4 | 12 | 2,699 |
+
+Before, what the block does not hold lies on heap pages shared with the rest of the process, so
+its cost is not in this table. The listener's ten pages more are the 40 KiB of the reading above;
+the dialler's eight are 32 KiB, 12 of them given back by heap pages it no longer writes. The pages:
+
+| page | what is written there | listener, B | dialler, B | breaks |
+|---|---|---:|---:|---|
+| 0 | the image's count, the key space's state, the first keys' text | 165 | 165 | 2 |
+| 2, 3 | the registry, the state's places, the heads of the application's tables | 820 | 853 | 2 |
+| 6 | declared keys: the end of page 6 holds both columns' first entries | 113 | 113 | 4 |
+| 9 | entities, the metadata column | 2 | 2 | 4 |
+| 10 | entities, the rows column | 105 | 104 | 4 |
+| 19 | write filters, the metadata column | 2 | 2 | 4 |
+| 20 | write filters, the rows column | 110 | 110 | 4 |
+| 28 to the end | the arena rows the open writes: 28, 36, 37, 49, and 28 to 31 | 471 | 1,350 | 1 |
+
+What each page breaks, by the principles of `docs/size/steps/listener-face-at-open.md` 8.11 to 8.13:
+
+1. *The rows an open writes lie at the head.* Broken: the application's rows, pages 6 to 27, which
+   no open writes, stand between the state and the arena's rows.
+2. *Bodies no open writes lie after them.* Broken: the key space's blocks, 11,984 B, stand between
+   its state and the registry.
+3. *A laying writes no link per place.* Held: a table's slots and the pools' chunks past the first
+   untouched one are read as free from zero, and no page above is of a list laid at the open.
+4. *The first rows of the tables lie together.* No step of that note has it as a rule of all
+   tables. Broken: a table is two columns apart, and the next table starts past the whole room of
+   the last, so 332 bytes of first entries take five pages.
+
+A declaration writes the key's text, its table's metadata and its row; a publisher's is the write
+filters' table, and a subscriber's, a queryable's, a token's or a listener's the entities'.
+
+**The layout.** In one block, in this order: the state with the key space's state in it; the arena
+rows the open writes; the metadata columns, the shortest first; the first rows of each table; then
+the links' buffers, the rest of each table's rows, the reassembly buffers and the keys' blocks.
+
+| the pages written | listener, open | listener, declared | dialler, open | dialler, declared |
+|---|---:|---:|---:|---:|
+| now | 7 | 12 | 7 | 12 |
+| the keys' blocks past the rows (`AO-head`) | 6 | 12 | 6 | 12 |
+| and the open's arena rows after the state | 2 | 8 | 4 | 10 |
+| and the metadata together, the first rows together | 2 | 3 | 4 | 5 |
+| KiB against now | -20 | -36 | -12 | -28 |
+| the reading above, less that, against its base | -8 | +4 | 0 | -8 |
+
+These are counts off the plan and not a measurement. The keys' text takes a page of its own once
+its blocks lie last, which is why `AO-head` alone gains nothing after a declaration. The listener
+stays one page over its base by this count, so the layout must take one more: the first blocks of
+the key space beside the first rows, its page then written by both.
+
+**What of it exists.** `AO-head` (branch `ao-head-1222`, not on main) takes the keys' blocks out
+of the state and gives the key space its two halves apart; the last line needs that hand-over of
+the blocks' place. `AO-block-rows` is the third line, for the same rows, and is not started; one of
+the two rows builds it. `ChunkTable::lay` and its order table lay the process's pools, which are one
+page already, and no column of a session's table is a chunk of theirs, so they do not serve here.
+The first rows apart from the rest are a paged column, `slot_map::Paged`, whose pages grow from one
+row: the body stands, and only its list of pages would name places of the block. It is built with
+`alloc` alone today and finds a row by one load more, so its text on nostd and its cost on the
+receive path are read before it is chosen.
 
 ## 7. The steps
 
