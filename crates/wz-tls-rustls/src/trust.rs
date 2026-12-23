@@ -5,19 +5,24 @@
 //! chain and key an end presents ([`Identity`]), the authorities a peer's chain must reach
 //! ([`Roots`]), and how a dial or a listener puts them together ([`RustlsTrust`]).
 
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 use core::time::Duration;
 
+use rustls::crypto::ring::sign::any_supported_type;
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
+use rustls::pki_types::pem::{Error as PemError, PemObject, SectionKind};
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+    UnixTime,
+};
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{ParsedCertificate, VerifierBuilderError, WebPkiClientVerifier};
 use rustls::sign::CertifiedKey;
 use rustls::time_provider::TimeProvider;
-use rustls::RootCertStore;
+use rustls::{InconsistentKeys, RootCertStore};
 use wz_session_core::credential_identity::{zid_from_spki_der, CREDENTIAL_ZID_BYTES};
 
 /// The zid a peer's key names, the one the stream's (`tls_stream::Zid`) is.
@@ -40,7 +45,7 @@ pub enum MaterialPart {
 #[derive(Debug)]
 pub enum MaterialCause {
     /// The PEM did not parse, or held no section of the kind read, as the PEM reader states it.
-    Pem(rustls::pki_types::pem::Error),
+    Pem(PemError),
     /// What the PEM held is not usable as asked, as rustls refused it: a key that is not the end
     /// certificate's or of no kind it signs with, or a certificate that is no authority.
     Unusable(rustls::Error),
@@ -122,10 +127,59 @@ impl TimeProvider for Clock {
 #[cfg(any(unix, windows))]
 pub const WALL_CLOCK: Clock = Clock(wz_host_sync::wall_clock);
 
-/// The certificate chain an end presents and the key it proves, read from PEM.
+/// The certificate chain an end presents and the key it proves, read from PEM. The key is held as
+/// the provider signs with it and in no other form: the bytes it was read from are wiped.
 pub struct Identity {
-    chain: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
+    certified: Arc<CertifiedKey>,
+}
+
+/// An identity counted by what presents it: each config made of it holds it, and so each session
+/// of that config, so it ends with the last of them.
+pub type SharedIdentity = Arc<dyn AsRef<Identity> + Send + Sync>;
+
+impl AsRef<Identity> for Identity {
+    fn as_ref(&self) -> &Identity {
+        self
+    }
+}
+
+/// The bytes of a PEM's private key, wiped when they are let go of: the library's own type of them
+/// (`PrivateKeyDer`) gives its block back as it is.
+struct KeyBytes {
+    kind: SectionKind,
+    der: Vec<u8>,
+}
+
+impl KeyBytes {
+    /// The first private key of `pem`, as `PrivateKeyDer::from_pem_slice` finds it.
+    fn first_of(pem: &[u8]) -> Result<Self, PemError> {
+        for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(pem) {
+            let (kind, der) = section?;
+            let bytes = Self { kind, der };
+            if bytes.key().is_some() {
+                return Ok(bytes);
+            }
+        }
+        Err(PemError::NoItemsFound)
+    }
+
+    /// The key these bytes are, read where they lie; `None` for a section that is no key.
+    fn key(&self) -> Option<PrivateKeyDer<'_>> {
+        let der = self.der.as_slice();
+        match self.kind {
+            SectionKind::RsaPrivateKey => Some(PrivatePkcs1KeyDer::from(der).into()),
+            SectionKind::EcPrivateKey => Some(PrivateSec1KeyDer::from(der).into()),
+            SectionKind::PrivateKey => Some(PrivatePkcs8KeyDer::from(der).into()),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for KeyBytes {
+    fn drop(&mut self) {
+        self.der.clear();
+        wz_host_sync::wipe_room(self.der.spare_capacity_mut());
+    }
 }
 
 impl Identity {
@@ -139,35 +193,52 @@ impl Identity {
         let chain = CertificateDer::pem_slice_iter(chain)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| MaterialError::of(MaterialPart::Chain, MaterialCause::Pem(error)))?;
-        let key = PrivateKeyDer::from_pem_slice(key)
+        let key = KeyBytes::first_of(key)
             .map_err(|error| MaterialError::of(MaterialPart::Key, MaterialCause::Pem(error)))?;
-        CertifiedKey::from_der(chain.clone(), key.clone_key(), &provider()).map_err(|error| {
+        let certified = certify(chain, &key).map_err(|error| {
             let part = match error {
                 rustls::Error::NoCertificatesPresented => MaterialPart::Chain,
                 _ => MaterialPart::Key,
             };
             MaterialError::of(part, MaterialCause::Unusable(error))
         })?;
-        Ok(Self { chain, key })
+        Ok(Self {
+            certified: Arc::new(certified),
+        })
     }
 
     /// The zid the end certificate's key names: the one a peer that verified this chain computes
     /// from it, so a program that made its identity reads the zid it presents.
     pub fn zid(&self) -> Result<Zid, RustlsError> {
-        self.chain
+        self.certified
+            .cert
             .first()
             .and_then(zid_of)
             .ok_or(RustlsError::NoTrust)
     }
 
-    /// The chain, for a config that presents it.
-    pub fn chain(&self) -> Vec<CertificateDer<'static>> {
-        self.chain.clone()
+    /// The chain and the key as rustls presents and proves them, shared.
+    #[cfg(feature = "channel")]
+    pub(crate) fn certified(&self) -> Arc<CertifiedKey> {
+        Arc::clone(&self.certified)
     }
+}
 
-    /// The key, for a config that proves it.
-    pub fn key(&self) -> PrivateKeyDer<'static> {
-        self.key.clone_key()
+/// `chain` with `key`, as `CertifiedKey::from_der` makes them: refused when the provider reads no
+/// key in the bytes, when the chain holds no certificate, and when the key is not the one the end
+/// certificate names. That call takes the key's bytes to keep and gives them back unwiped, so the
+/// provider reads them here where they lie.
+fn certify(
+    chain: Vec<CertificateDer<'static>>,
+    key: &KeyBytes,
+) -> Result<CertifiedKey, rustls::Error> {
+    let der = key
+        .key()
+        .ok_or(rustls::Error::General(String::from("no private key")))?;
+    let certified = CertifiedKey::new(chain, any_supported_type(&der)?);
+    match certified.keys_match() {
+        Ok(()) | Err(rustls::Error::InconsistentKeys(InconsistentKeys::Unknown)) => Ok(certified),
+        Err(error) => Err(error),
     }
 }
 
@@ -266,11 +337,11 @@ fn read_roots(pem: &[u8]) -> Result<(RootCertStore, RootCertStore), MaterialErro
 /// What a chain-verified channel presents and verifies against: the material of a zenoh-pico
 /// `tls/` link (`Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_*`, `ENABLE_MTLS`, `VERIFY_NAME_ON_CONNECT`,
 /// the certificate and key of the end) and the clock its dates are read against.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct RustlsTrust {
     /// The chain and key this end presents: always by a listener, by a dialer only under mutual
     /// TLS.
-    pub identity: Option<&'static Identity>,
+    pub identity: Option<SharedIdentity>,
     /// The roots a peer's chain verifies against: always by a dialer, by a listener only under
     /// mutual TLS.
     pub roots: Option<&'static Roots>,

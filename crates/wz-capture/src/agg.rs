@@ -64,6 +64,7 @@ use wz_codecs::wireexpr::{WireexprOwnedVariant, WireexprStorage};
 use wz_session_core::wire::parts::WireexprOwnedVariant as WireKeyexpr;
 
 use crate::filter::{Content, Filter, RecordKind, RecordView, Selection, Truth};
+use crate::list_moves::ListMoves;
 
 /// What one keyexpr carried, on one side of one flow.
 ///
@@ -840,6 +841,26 @@ pub struct KeyexprSpaces {
 }
 
 impl KeyexprSpaces {
+    /// Name every space by what `moves` says its owner is named now.
+    ///
+    /// The tables are made again and not renamed where they stand: the sides of
+    /// two sessions may change their order.
+    pub(crate) fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            tables,
+            sides,
+            at: _,
+            fixed: _,
+        } = self;
+        *tables = core::mem::take(tables)
+            .into_iter()
+            .map(|(owner, table)| (moves.owner(owner), table))
+            .collect();
+        for side in sides.iter_mut().flatten() {
+            *side = moves.owner(*side);
+        }
+    }
+
     /// Two empty spaces, on an anonymous flow.
     ///
     /// The pre-R2457 behaviour exactly, and it is the right default for the
@@ -1591,6 +1612,41 @@ impl ThroughputTable {
     /// An empty table.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Name every anchor space and every id space by what `moves` says it is
+    /// named now.
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            anchor_space,
+            anchor_kind: _,
+            rows,
+            unresolved,
+            declarations: _,
+            undeclarations: _,
+            records: _,
+            unattributed: _,
+            unsized_payloads: _,
+            payloads_elsewhere: _,
+            payloads_unresolved: _,
+            unresolved_at_most_bytes: _,
+            source_ahead_of_observer: _,
+            unlocatable_records: _,
+            capture_origin_ms: _,
+            gaps: _,
+            chains: _,
+            selection: _,
+        } = self;
+        *anchor_space = moves.anchor_space(*anchor_space);
+        for row in rows.values_mut() {
+            row.space = moves.anchor_space(row.space);
+            for interval in &mut row.anchor_intervals {
+                interval.token = moves.anchor_space(interval.token);
+            }
+        }
+        for alias in unresolved.values_mut() {
+            alias.owner = moves.owner(alias.owner);
+        }
     }
 
     /// R311y616 (§1.1f) — the same fold, over the records a selector picks.
@@ -2915,6 +2971,16 @@ impl crate::ordered_fold::OrderedFold for AggFold {
 
     fn reads_tree(&self) -> bool {
         self.filter.reads_tree()
+    }
+
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            table,
+            spaces,
+            filter: _,
+        } = self;
+        table.relist(moves);
+        spaces.relist(moves);
     }
 
     fn feed(

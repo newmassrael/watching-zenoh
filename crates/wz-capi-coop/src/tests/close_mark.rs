@@ -43,14 +43,14 @@ fn a_reader_up_between_the_close_mark_and_its_release_leaves_the_rows_to_the_clo
         let reader = std::thread::current().id();
         let held = held_in_the_seat.clone();
         let told = stood.clone();
-        *engine.takes.seated_let_go.lock().unwrap() = Some(Box::new(move |_| {
+        engine.takes.seated_let_go.set(Box::new(move |_| {
             if std::thread::current().id() == reader {
                 held.store(true, SeqCst);
                 told.send(()).expect("the close waits for the reader");
                 let _ = close_returned.recv();
             }
         }));
-        *engine.takes.close_marked.lock().unwrap() = Some(Box::new(move |_| {
+        engine.takes.close_marked.set(Box::new(move |_| {
             stand.send(()).expect("the reader sits");
             stood_up.recv().expect("the reader stands up");
         }));
