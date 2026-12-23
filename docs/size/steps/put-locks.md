@@ -265,19 +265,28 @@ among the sender's a 64 B put's cycles, 864 against 959.
 
 What each step takes from them. A put's instructions are one count at 8 and at 64 B, so a step takes its locked
 operations and stores from both sizes. Locked operations are read in the code, a lock's take and its release being two;
-cycles are estimated; no step's stores are estimated yet, and each is counted at its tip.
+stores are counted by site in one put's executed instructions but where marked (E), and cycles are estimated.
 
-| step | locked operations, both sizes | cycles, 8 B | stores, both sizes |
+| step, in order | locked operations | stores | cycles, 8 B |
 |---|---|---|---|
-| 7c-6, the conduit's lock | 2 | 40 | counted at the tip |
-| 7c-3/4 | 0 | 19 to 33 | counted at the tip |
-| 7c-8, `prepared_lock` | 2 | 40 | counted at the tip |
-| 7c-7, the sender's name | 1 | 20 | counted at the tip |
-| P-1, the static buffer's door | 0 | 35 | the payload's words written once where they were made and copied |
-| W, the walk's state | 0 | 45 | `UnheldLegs` and `PlaceWalk`, not built before a wait |
-| D, the message's form | 0 | 30 | `TxRoute`, `FrameEmit` and the push's arguments |
-| all | 5, leaving 4.1 and 4.3 | 229 to 243, leaving 459 to 473 | to take: 125.5 at 8 B, 97.9 at 64 B |
+| 7c-6, the conduit's lock | 2 | with the two below: 9 | 40 |
+| 7c-3w and 7c-3/4, the answer in a register, the place's one wire | 0 | 14 | 19 to 33 |
+| 7c-8, `prepared_lock` | 2 | counted with 7c-6 | 40 |
+| M, with 7c-8: the kept put's one copy made as the record the encoder reads | 0 | 23 | 15 |
+| 7c-7, the sender's name | 1 | counted with 7c-6 | 20 |
+| W, the walk's state made only for a wait | 0 | 21 to 28 | 45 |
+| D, the message's form held by the plan | 0 | 26 | 30 |
+| N, a head laid in one slice | 0 | 20 (E) | 12 |
+| P-1, the static buffer's door | 0 | 8 (E) | 35 |
+| R, `write_family`'s frame for a bare put | 0 | 10 (E) | 24 |
+| all | 5, leaving 4.1 at 8 B and 4.3 at 64 B | 131 to 138, leaving 188 to 195 and 194 to 201 | 280 to 294 |
 
-7c-6 and 7c-8 alone bring the locked operations under both bounds. The stores have no estimate that reaches
-theirs: after W and D what is left is counted by line, and names the next step. Then both throughput cells are run,
-30 runs each, won when the whole interval is above 1; at 8 B that is expected at 548 cycles or less (estimated).
+The kept put is written down again at each level it passes, where the compared stack makes its message once and
+passes the address. M ends that: a kept put and a take's make one record, `send_kept` has nothing left to make, and
+`PushWire` and `OutboundMessage` are not built below it. It is one step with 7c-8, which writes the same copy anew
+under its sequence word. N and R are another lane's, in `head.write` and `write_family`.
+
+7c-6 and 7c-8 alone bring the locked operations under both bounds. The stores come under theirs at 8 B by 6 to 13
+only, and without M, N and R stay at about 245; so each tip carries its stores, locked operations and cycles counted on
+pc5. Then both throughput cells are run, 30 runs each, won when the whole interval is above 1; at 8 B that is
+expected at 548 cycles or less (estimated).
