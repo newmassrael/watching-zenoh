@@ -542,7 +542,7 @@ fn a_subscriber_of_remote_samples_alone_is_handed_none_of_the_sessions_own() {
 /// many, and a get of the default target is answered by one. The Request says so where the
 /// session's `request-target` carries a target, and says nothing where it omits one. Turned red
 /// by a get whose target is left to the default.
-#[cfg(feature = "advanced")]
+#[cfg(all(feature = "advanced", any(feature = "push", feature = "link-sets")))]
 #[test]
 fn the_startup_get_names_every_cache_as_its_target() {
     use wz_session_core::policy::RequestTarget;
