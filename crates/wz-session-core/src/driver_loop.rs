@@ -2368,6 +2368,22 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
     }
 
+    /// Whether it declares a key under an id, of whichever space: the wire says no space for a
+    /// declared key's scope, so a dispatch lends the reader's own for one that has a scope. A key
+    /// spelt out and an undeclaration have none.
+    #[inline(always)]
+    pub fn declares_under_an_id(self) -> bool {
+        use wz_codecs::wireexpr::WireexprViewVariant;
+        let wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(decl) = &self.declare.body
+        else {
+            return false;
+        };
+        match &decl.keyexpr.body {
+            WireexprViewVariant::WireexprLocal(key) => key.id != 0,
+            WireexprViewVariant::WireexprNonlocal(key) => key.id != 0,
+        }
+    }
+
     /// The record it is, for a reader of every kind.
     #[inline(always)]
     pub fn record(self) -> &'r InPlaceRecord<'a, 'f> {
@@ -4116,6 +4132,10 @@ mod record_view_tests {
         assert!(
             !told.names_own_space(),
             "a key spelt out names no id of the reader's"
+        );
+        assert!(
+            !told.declares_under_an_id(),
+            "a subscriber's declaration declares no key"
         );
         match record.to_message() {
             Some(crate::network_message::NetworkMessage::Declare(declare)) => {

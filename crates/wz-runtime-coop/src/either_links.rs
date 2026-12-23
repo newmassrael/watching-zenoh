@@ -32,8 +32,8 @@ use crate::link_cells::CountKind;
 #[cfg(feature = "link-settings")]
 use crate::session_drive::LOOK_US;
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkBody, LinkListener, LinkWait, LinkWaits, LinksShape, Locator,
-    PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
+    BodyPlace, DialBegun, LinkBody, LinkHolds, LinkListener, LinkWait, LinkWaits, LinksShape,
+    Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
 };
 use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -510,6 +510,20 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    const TELLS: bool = V::TELLS || W::TELLS;
+
+    // Each link by the stack it is a link of, as its room is waited on.
+    fn holds(&self, on: WaitOn) -> LinkHolds {
+        match (&self.0, on) {
+            (Sides::System(system), _) => system.holds(on),
+            (Sides::Program(program), _) => program.holds(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(_, program), WaitOn::AppLink(_)) => program.waits.holds(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(system, _), _) => system.holds(on),
+        }
+    }
+
     type Wake = StackWake;
 
     // One stack's own wake, counted; over both, the one wake the program's links wake as well, so
@@ -581,10 +595,6 @@ where
 
     fn link_cells(&self) -> N::Cells {
         on_side!(EitherDial, self, dial => dial.link_cells())
-    }
-
-    fn answered_between_steps(&self) -> bool {
-        on_side!(EitherDial, self, dial => dial.answered_between_steps())
     }
 
     fn answer_wait(&self) -> Option<WaitOn> {
@@ -1534,6 +1544,47 @@ mod tests {
                 "none beside the program's links"
             );
             assert!(joined.ready_set().is_none(), "and none made");
+        }
+    }
+
+    /// Waits that tell every entry holds nothing.
+    struct Tells;
+    impl LinkWaits for Tells {
+        type Wake = crate::session_drive::StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        const TELLS: bool = true;
+        fn holds(&self, _on: WaitOn) -> LinkHolds {
+            LinkHolds::Nothing
+        }
+    }
+
+    /// What an entry holds is its own stack's to tell, and a session over two stacks may ask where
+    /// either of them tells it. The CONTROL is a session over stacks that tell nothing. Turned red by an entry asked of the other stack, which answers for a socket it
+    /// does not hold.
+    #[test]
+    fn what_an_entry_holds_is_told_by_the_stack_of_the_entry() {
+        type Mute = Room<true>;
+        let (link, socket) = (WaitOn::AppLink(5), WaitOn::Socket(5));
+        let mute: JoinedWaits<Mute, Mute> = JoinedWaits::program(Room);
+        assert_eq!(mute.holds(link), LinkHolds::Untold, "CONTROL");
+        const {
+            assert!(!<JoinedWaits<Mute, Mute> as LinkWaits>::TELLS);
+            assert!(<JoinedWaits<Mute, Tells> as LinkWaits>::TELLS);
+            assert!(<JoinedWaits<Tells, Mute> as LinkWaits>::TELLS);
+        }
+        let system: JoinedWaits<Mute, Tells> = JoinedWaits::system(Room);
+        assert_eq!(system.holds(socket), LinkHolds::Untold, "the system's");
+        let program: JoinedWaits<Mute, Tells> = JoinedWaits::program(Tells);
+        assert_eq!(program.holds(link), LinkHolds::Nothing, "the program's");
+        #[cfg(feature = "link-settings")]
+        {
+            let joined: JoinedWaits<Mute, Tells> = JoinedWaits::joined(Room, Tells);
+            assert_eq!(joined.holds(link), LinkHolds::Nothing, "a program's link");
+            assert_eq!(joined.holds(socket), LinkHolds::Untold, "a socket");
         }
     }
 

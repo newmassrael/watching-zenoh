@@ -4253,10 +4253,8 @@ layer_c0_test_discipline() {
     _runci_leg lanes_gate.selftest --after lane_decl.selftest,lane_graph.selftest -- python3 scripts/lib/lanes_gate.py --selftest
     _runci_leg lanes_gate --after lanes_gate.selftest -- python3 scripts/lib/lanes_gate.py --check
     # D(L, t), the digest a lane's verdict is keyed by: its fixtures (each input kind moves it, a
-    # file outside its inputs does not), then every declared lane of this tree, with the opaque ones
-    # counted.
+    # file outside its inputs does not). Every declared lane of this tree read by it is Layer C0ld.
     _runci_leg lane_digest.selftest --after lanes_gate.selftest -- python3 scripts/lib/lane_digest.py --selftest
-    _runci_leg lane_digest --after lane_digest.selftest,lanes_gate -- python3 scripts/lib/lane_digest.py --check
     # The plan by which a hosted run reuses a unit's pass at the key it was judged at
     # (docs/design/hosted-verdict-flow.md, 2.7): its reading of the workflows and of the records,
     # on fixtures. It reads the lanes' keys, so it runs after their reader's own fixtures.
@@ -6629,6 +6627,23 @@ layer_c0det_python_selftest_determinism() {
     # needs the pinned zig, as in Layer C0, and fails without it where the interpreter is required.
     _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
     _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest,zig -- bash scripts/wz-verify.sh python_selftest_determinism --check
+    _runci_legs_close
+}
+
+# ─── Layer C0ld — every declared lane's digest ──────────────────────
+#
+# Every lane scripts/lib/lanes.toml declares has a digest at this tree, no presubmit lane is
+# opaque, and three planned changes move the lanes they may move and no other
+# (scripts/lib/lane_digest.py, `check`).
+#
+# A lane of its own, judged by the change run (nightly.yml, `lane-digests`): as a leg of C0 it took
+# 1143 and 1291 s of the 1800 of `gate-provenance` (hosted runs 51349712913 and 51379115088), which
+# was cut there with C0's other legs unjudged. What a push still judges of the class: the
+# digest's own fixtures (`lane_digest.py --selftest`) and the declaration held to the dispatch
+# table and the jobs (`lanes_gate.py`), both in C0.
+layer_c0ld_lane_digests() {
+    _runci_legs_open C0ld || return 1
+    _runci_leg lane_digest -- python3 scripts/lib/lane_digest.py --check
     _runci_legs_close
 }
 
@@ -13651,8 +13666,9 @@ layer_c1ch_capi_c_config_surface() {
     # as in zenoh-c's own build. So are the doors of the program's own drive (`app-transport`,
     # `config-drive`, `session-step`) and the router's lent reassembly (`reassembly-router`). So is
     # the door an advanced publisher states its link gate through
-    # (`wz_capi_c_declare_advanced_publisher_ext`), which is `advanced`'s, off by default.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router,advanced"
+    # (`wz_capi_c_declare_advanced_publisher_ext`), which is `advanced`'s, off by default. So are
+    # the doors of a transfer protocol's endpoint (`transfer-endpoint`), off by default too.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router,advanced,transfer-endpoint"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.
@@ -13728,6 +13744,16 @@ layer_c1ch_capi_c_config_surface() {
         python3 scripts/lib/capi_c_abi_pin.py \
         "$WZ_ARTIFACTS/target/debug/libwz_capi_c.so" \
         "$WZ_ARTIFACTS/target/release/libwz_capi_c.so"
+    # What the engine under the library carries is what the library names, which only a graph of the
+    # library's own features says: Layer C1's workspace build turns the engine's features on for its
+    # other members, so these two are ignored there and run here, in the crate's default. A leg
+    # each: a leg fails when its name selects no test, and one leg of both would pass on either.
+    _runci_leg engine-carries-the-router-the-library-names -- _runci_guarded_test "C1ch the Router the library names" \
+        cargo test -p wz-capi-c --lib -- --ignored --exact \
+        session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
+    _runci_leg engine-closes-as-the-library-names -- _runci_guarded_test "C1ch the lease's Close the library names" \
+        cargo test -p wz-capi-c --lib -- --ignored --exact \
+        session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
     local drop_in_forms form_name form_args
     drop_in_forms="$(python3 scripts/lib/wz_config.py --drop-in-forms c)" || drop_in_forms=""
     if [[ -z "$drop_in_forms" ]]; then
@@ -23856,6 +23882,11 @@ PY
     _runci_leg cooperative-groups-on-the-host-s-sockets -- _runci_guarded_test "M cooperative groups on the host's sockets" \
         cargo test -p wz-capi-coop --features group-host,group-shared-port --lib host_group:: \
         -- --ignored --test-threads=1
+    # The same groups where a link's records are its pipeline's, as the zenoh-c preset builds the
+    # engine: a group's frames are then of the heap, of the length the session states.
+    _runci_leg cooperative-groups-on-the-host-s-sockets-pipeline -- _runci_guarded_test "M cooperative groups on the host's sockets, a link's records its pipeline's" \
+        cargo test -p wz-capi-coop --features group-host,link-pipeline --lib host_group:: \
+        -- --ignored --test-threads=1
     # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
     # `group-destinations`): two links on one port each read their own group's datagram, and a
     # link whose socket also joined another group drops that group's, each judged beside its
@@ -31361,6 +31392,7 @@ run_layer Bc layer_bc_c11_freestanding || overall=1
 run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
+run_layer C0ld layer_c0ld_lane_digests || overall=1
 run_layer C1det layer_c1det_simulated_world_seeds || overall=1
 run_layer C1mq layer_c1mq_model_checked_doors || overall=1
 run_layer C1mc layer_c1mc_model_checked_sessions || overall=1

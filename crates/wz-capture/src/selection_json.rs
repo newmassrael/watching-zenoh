@@ -132,6 +132,7 @@ use crate::census_json::dir_name;
 use crate::fields_json::{
     judged_by, PlaneReadings, RenderedLists, RowCoordinates, RowJudgement, RowVerdict,
 };
+use crate::list_moves::ListMoves;
 use crate::ordered_fold::OrderedFold;
 use crate::payload::RowKey;
 
@@ -726,6 +727,27 @@ impl SelectionFold {
 }
 
 impl OrderedFold for SelectionFold {
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            judged: _,
+            planes,
+            ambiguities: _,
+        } = self;
+        let Some(planes) = planes else {
+            return;
+        };
+        let SelectionPlanes {
+            filter: _,
+            origin: _,
+            payloads,
+            exchanges,
+            rows,
+        } = planes;
+        payloads.relist(moves);
+        exchanges.relist(moves);
+        rows.relist(moves);
+    }
+
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.planes
             .as_ref()
@@ -957,6 +979,25 @@ pub struct SelectionMemory {
 }
 
 impl SelectionMemory {
+    /// Name the rows this memory keeps beside the fold by where their lists
+    /// stand since the fold's last call, as the fold named its own.
+    fn name_rows_as_the_fold_does(&mut self) {
+        let moves = self.fold.moves();
+        if moves.lists_stand() {
+            return;
+        }
+        self.kept_open = core::mem::take(&mut self.kept_open)
+            .into_iter()
+            .map(|row| row.relisted(moves))
+            .collect();
+        if let Some(left) = &mut self.left {
+            left.unsettled = core::mem::take(&mut left.unsettled)
+                .into_iter()
+                .map(|(row, placed)| (row.relisted(moves), placed))
+                .collect();
+        }
+    }
+
     /// How many rows' words are remembered.
     pub fn len(&self) -> usize {
         self.said.len()
@@ -1375,7 +1416,7 @@ pub fn selection_since_json_coordinated(
         fold.read_judged(judged.cloned());
     }
     let restarts = memory.work.fold.restarts;
-    let fold = memory
+    memory
         .fold
         .advance_across_trims(
             d,
@@ -1387,6 +1428,11 @@ pub fn selection_since_json_coordinated(
         )
         .expect("a walk nobody can stop runs to its end");
     let resumed = memory.work.fold.restarts == restarts;
+    memory.name_rows_as_the_fold_does();
+    let fold = memory
+        .fold
+        .fold()
+        .expect("the walk above left the fold it made or went on with");
     if !resumed {
         memory.kept_after_forget = fold.kept_entries();
     }

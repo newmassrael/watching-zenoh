@@ -284,6 +284,21 @@ impl<'a> ReplyParts<'a> {
         false
     }
 
+    /// Whether the reply carries a timestamp whose id names no clock
+    /// ([`crate::sample::names_a_clock`]), which no writer of a reply writes.
+    // Out of line: the engine's reply inlined the walk of the id's bytes. The writer of the reply
+    // walks them in place, where a call costs more than the walk.
+    #[inline(never)]
+    pub fn stamped_by_no_clock(&self) -> bool {
+        match &self.kind {
+            PartsKind::Reply {
+                timestamp: Some(stamp),
+                ..
+            } => cfg!(feature = "pubsub-timestamp") && !crate::sample::names_a_clock(stamp.zid),
+            _ => false,
+        }
+    }
+
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
     /// none for a Del or for a buffer of shared memory, which is not copied, and its attachment's.
     /// What a reply is refused by as too large ([`ReplyBounds`]).
@@ -572,6 +587,42 @@ mod tests {
                 source_info: None,
             },
         )
+    }
+
+    /// A reply is stamped by no clock where its timestamp's id has no set bit, in a build that
+    /// writes the timestamp, and one with no timestamp is not. Turned red by a build that refuses
+    /// a reply over a field it leaves out.
+    #[test]
+    fn a_reply_is_stamped_by_no_clock_where_its_id_has_no_set_bit() {
+        let stamped = |zid: Option<&[u8]>| {
+            ReplyParts::new(
+                1,
+                "a/b",
+                None,
+                QosLevel::DEFAULT,
+                PartsKind::Reply {
+                    body: PartsBody::Del,
+                    encoding: None,
+                    timestamp: zid.map(|zid| TimestampParts { time: 1, zid }),
+                    attachment: None,
+                    source_info: None,
+                },
+            )
+            .stamped_by_no_clock()
+        };
+        assert!(!stamped(None));
+        for len in [0, 1, 15, 16] {
+            let mut zid = [0_u8; 16];
+            assert_eq!(
+                stamped(Some(&zid[..len])),
+                cfg!(feature = "pubsub-timestamp"),
+                "an id of {len} zero bytes"
+            );
+            if let Some(last) = zid[..len].last_mut() {
+                *last = 1;
+                assert!(!stamped(Some(&zid[..len])), "{len} bytes, the last set");
+            }
+        }
     }
 
     /// An Err goes at the QoS its form states: under `data-block` at the data priority, blocking
