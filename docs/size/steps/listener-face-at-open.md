@@ -657,9 +657,14 @@ Tests: a layout test that the key space's blocks lie past the last row the open 
 ### 8.13 The completion condition on pc5, and what each step moves there
 
 The verdict of AO's cells is read on pc5, the measurement host: the peak resident set (VmHWM) of
-wz over the reference product's, the kernel's fault-around at 4,096 B (one page a fault), 30 runs,
-CPUs 6 and 7, at main. **AO is complete when all four roles are at or under 1.0 there.** The pc5
-reading at main, before `AO-pools` and `AO-head`:
+wz over the reference product's, the kernel's fault-around at 65,536 B, 30 runs, CPUs 6 and 7, at
+main. **AO is complete when the upper bound of the ratio's interval is at or under 1.0 in all four
+roles there.** The condition was read at a fault-around of 4,096 B until 2026-12-23. It moved
+because one library under one setting read 130 KiB apart there, by the shape of the page cache:
+more than any step of AO moves, so no ratio read there tells a step's gain or loss.
+
+The pc5 reading at 4,096 B at main, before `AO-pools` and `AO-head`, kept for what each step was
+estimated to move and not judged by:
 
 | | pub | sub | ping | pong |
 |--|---:|---:|---:|---:|
@@ -690,11 +695,11 @@ is of 30 runs):
 | engine mapping with it | 108 | 132 | 124 | 148 |
 
 The mapping lost 20 KiB in every role, the pools' five pages, and the same at a fault-around of
-4,096 B. Every role is under the reference product at 65,536 B. The peaks at 4,096 B are no verdict:
-one library read 130 KiB apart under one setting there, by the shape of the page cache, so the
-4,096 B ratios of this section, the first table's among them, are not judged by.
+4,096 B. Every role's ratio is under 1.0 at 65,536 B; the condition is judged on the upper bounds
+of their intervals, which this table does not hold.
 
-By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
+The rest of this section reasons from the first table's 4,096 B ratios, and holds as far as they
+do. By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
 ping stay over by about 59 and 45 KiB once every AO step has landed. The stack lane's and the
 reloc-free lane's cells (RELRO 12, `.bss` 4, a 4 KiB mapping and the main thread's stack, 24 to 32
 KiB a role, section 8.11) do not close that gap either. pc6 read pub at 0.985, where its
