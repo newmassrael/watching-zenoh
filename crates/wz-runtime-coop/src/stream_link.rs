@@ -8295,7 +8295,8 @@ mod tests {
         let full = batch(&[1; POOL_BUFFER_BYTES - 2]);
         let buffers = pool(2);
         let link: StreamFlow =
-            StreamFlow::over(Posting::default(), RxRegion::pooled(buffers), slots());
+            StreamFlow::over(Posting::default(), RxRegion::pooled(buffers), slots())
+                .expect("the place holds the socket's type");
         let socket = link.held::<Posting>();
         socket.arriving.borrow_mut().extend(full.iter().copied());
         assert_eq!(posting_received(&link), Some(full[2..].to_vec()));
