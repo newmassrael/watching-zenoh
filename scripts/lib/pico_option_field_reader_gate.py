@@ -73,6 +73,8 @@ A struct read through a FACTS TABLE is read where the table names its fields: a
 each field so named in the static's initializer is read. A `const` of a `*Facts` type that the
 static's initializer names (`levels: Some(PUT_LEVELS)`) is part of the table, its fields read as
 the static's own, and so is a const that one names; a const no such static reaches reads nothing.
+A door's row (`static QUERIER: DeclareRow = ..`) holds its kind's facts and is such a static: the
+declare door reads the program's options by the facts the row names.
 A default's row
 (`static PUT_DEFAULTS: Defaults = ..`, `crate::option_defaults`) is no facts table: it
 names the fields a default WRITES, and reads nothing. An `offset_of!` anywhere else, a
@@ -789,8 +791,9 @@ def form_reads(code, structs, methods):
     return out
 
 
-# A `static` of a facts table, up to its `=`, and a field one names by its offset.
-FACTS_STATIC_RE = re.compile(r"\bstatic\s+\w+\s*:\s*(?:\w+\s*::\s*)*\w*Facts\s*=")
+# A `static` of a facts table or of a door's row, which holds its kind's facts, up to its `=`, and
+# a field one names by its offset.
+FACTS_STATIC_RE = re.compile(r"\bstatic\s+\w+\s*:\s*(?:\w+\s*::\s*)*(?:\w*Facts|DeclareRow)\s*=")
 # A `const` of a facts type, the part of a table a static names.
 FACTS_CONST_RE = re.compile(r"\bconst\s+(\w+)\s*:\s*(?:\w+\s*::\s*)*\w*Facts\s*=")
 FACTS_FIELD_RE = re.compile(
@@ -1777,6 +1780,13 @@ def selftest():
     _, _, unread = analyse({"f.rs": nested.replace("Some(LEVELS)", "None")})
     assert unread == {"a_options_t.y", "a_options_t.z"}, (
         f"a facts const no facts static names reads nothing: {unread}"
+    )
+    by_row = nested.replace("static A: SendFacts = SendFacts {", "static A: door::DeclareRow = DeclareRow {")
+    _, _, unread = analyse({"f.rs": by_row})
+    assert unread == set(), f"a door's row reads the facts it names, and its own: {unread}"
+    _, _, unread = analyse({"f.rs": by_row.replace("door::DeclareRow", "door::Row")})
+    assert unread == {"a_options_t.x", "a_options_t.y", "a_options_t.z"}, (
+        f"a static of another row reads nothing: {unread}"
     )
     _, _, unread = analyse({"f.rs": nested.replace("LEVELS: LevelFacts", "LEVELS: Levels")})
     assert unread == {"a_options_t.y", "a_options_t.z"}, (
