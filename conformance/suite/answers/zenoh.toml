@@ -111,7 +111,7 @@ why = "A session states patch 1, the patch that marks the first and the dropped 
 item = "N-QUERY"
 answer = "yes"
 cites = [
-    '`zenoh/src/api/session.rs` @ `pub fn get<'a, 'b: 'a, TryIntoSelector>(`',
+    "`zenoh/src/api/session.rs` @ `pub fn get<'a, 'b: 'a, TryIntoSelector>(`",
 ]
 why = "A session sends a Request for each get."
 
@@ -119,7 +119,7 @@ why = "A session sends a Request for each get."
 item = "N-QUERYABLE"
 answer = "yes"
 cites = [
-    '`zenoh/src/api/session.rs` @ `pub fn declare_queryable<'b, TryIntoKeyExpr>(`',
+    "`zenoh/src/api/session.rs` @ `pub fn declare_queryable<'b, TryIntoKeyExpr>(`",
 ]
 why = "A session declares queryables and answers the Requests they match."
 
@@ -127,7 +127,7 @@ why = "A session declares queryables and answers the Requests they match."
 item = "N-TOKEN"
 answer = "yes"
 cites = [
-    '`zenoh/src/api/liveliness.rs` @ `pub fn declare_token<'b, TryIntoKeyExpr>(`',
+    "`zenoh/src/api/liveliness.rs` @ `pub fn declare_token<'b, TryIntoKeyExpr>(`",
 ]
 why = "A session declares liveliness tokens."
 
