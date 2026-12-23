@@ -1587,19 +1587,24 @@ fn the_credit_stage_and_its_view_can_be_shared_between_threads() {
     >();
 }
 
-/// A put of the node's own session that may not be dropped waits for room without the tables.
-/// The route is made with the tables read, and the wait used to be made inside it, so that while a
-/// publisher waited for room (up to `wait_before_close`, 5 s) nothing could take the tables for
-/// writing: a face could not come up, a topology list could not be taken in, a dial that had
-/// completed could not be registered. With a publisher that puts without pause that was the whole
-/// time. The wait is the publisher's own now, made after the tables are released, and the node
-/// goes on while it waits.
+/// A put of the node's own session waits for room without the tables, one that may be dropped as one
+/// that may not. The route is made with the tables read, and while a publisher waits inside it (up
+/// to `wait_before_close`, or for each fragment of a droppable chain) nothing can take the tables
+/// for writing: a face cannot come up, a topology list cannot be taken in, a dial that has
+/// completed cannot be registered. Turned red by a `defers` that leaves either put its send
+/// inside the route.
 #[test]
-fn a_blocking_local_put_waits_for_room_without_the_tables() {
+fn a_local_put_waits_for_room_without_the_tables() {
+    for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+        a_put_waits_for_room_without_the_tables(congestion);
+    }
+}
+
+fn a_put_waits_for_room_without_the_tables(congestion: CongestionControl) {
     let rig = Rig::new(true);
     rig.link.stall_waits();
     let mut options = PublishOptions::put();
-    options.qos = Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block));
+    options.qos = Some(QosLevel::DEFAULT.with_congestion(congestion));
 
     let mut node_went_on = false;
     std::thread::scope(|scope| {
@@ -1630,11 +1635,12 @@ fn a_blocking_local_put_waits_for_room_without_the_tables() {
     });
     assert!(
         node_went_on,
-        "the tick, which writes the tables, waited for a publisher that was waiting for room"
+        "the tick, which writes the tables, waited for a publisher that was waiting for room \
+         ({congestion:?})"
     );
     assert!(
         rig.link.sent() > rig.baseline,
-        "the put left once the link had room: the wait was moved, not dropped"
+        "the put left once the link had room: the wait was moved, not dropped ({congestion:?})"
     );
 }
 
