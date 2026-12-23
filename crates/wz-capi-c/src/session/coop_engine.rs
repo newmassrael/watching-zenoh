@@ -3616,12 +3616,16 @@ mod tests {
     }
 
     /// How many samples a subscriber's closure was handed, and how many bytes the last carried.
+    // Its users are each gated by a link or a door of their own, and a build may have none of them.
+    #[allow(dead_code)]
     #[derive(Default)]
     struct Heard {
         samples: std::sync::atomic::AtomicUsize,
         bytes: std::sync::atomic::AtomicUsize,
     }
 
+    // As `Heard`.
+    #[allow(dead_code)]
     unsafe extern "C" fn hear(
         sample: *const crate::abi::z_loaned_sample_t,
         context: *mut std::ffi::c_void,
@@ -3639,6 +3643,8 @@ mod tests {
     }
 
     /// A subscriber of `key` on `session` whose samples `heard` counts.
+    // As `Heard`.
+    #[allow(dead_code)]
     unsafe fn subscribe(
         session: &z_owned_session_t,
         key: *const crate::abi::z_loaned_keyexpr_t,
@@ -3687,6 +3693,8 @@ mod tests {
     /// Send by `send` until `heard` counts a sample, within a bound that only names a stall:
     /// the subscriber's declaration reaches the sender's session after the declaring call
     /// returns, and a sample sent before it arrives is routed to no one.
+    // As `Heard`.
+    #[allow(dead_code)]
     fn send_until_heard(heard: &Heard, mut send: impl FnMut() -> ZResult) -> bool {
         let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < stall {
@@ -5370,7 +5378,11 @@ mod tests {
 
     /// Whether `check` holds within a bound that only names a stall: a declaration reaches the
     /// other session after the declaring call returns.
-    #[cfg(any(feature = "interceptors", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "transport_multilink",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
     fn within_stall(check: impl Fn() -> bool) -> bool {
         let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < stall {
