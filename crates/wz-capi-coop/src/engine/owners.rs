@@ -459,6 +459,14 @@ impl PoolSeat {
         self.number.saturating_mul(RUN_PLACES).saturating_add(slot)
     }
 
+    /// Whether the run `run` holds the place `place` still, where the session is in the list.
+    fn holds(&self, place: usize, run: usize) -> bool {
+        self.linked
+            && self.runs.iter().enumerate().any(|(slot, held)| {
+                self.place(slot) == place && held.is_some_and(|held| held.run == run)
+            })
+    }
+
     /// The run `run` in the place `place`, where the session is in the list.
     fn run_at(&mut self, place: usize, run: usize) -> Option<&mut Option<RunPlace>> {
         let number = self.number;
@@ -1529,8 +1537,8 @@ impl OwnerPool {
     /// one of those the session's start made (`Self::open_owners`): the row is marked that
     /// owner's and the owner told, which takes the row in (`Self::sync`) and holds its link in its
     /// set at its first turn of it. `of`'s `reach` holds the session for the pool while one of its
-    /// faces is owned. `false` where no owner runs or the session's run places hold two other
-    /// runs: the face stays with the seat.
+    /// faces is owned. `false` where no owner runs or the session has no place for the run
+    /// (`seat_run`): the face stays with the seat.
     pub(crate) fn give(&'static self, of: SessionReach<'_>, run: usize, at: usize) -> bool {
         let SessionReach {
             session,
@@ -1807,11 +1815,7 @@ impl OwnerPool {
         unmarked(&mut state, |_, _| true);
         for entry in entries.iter_mut() {
             let (owners, run) = (entry.reach.owners(), entry.run);
-            let seat = owners.seat(&state);
-            let same = seat.linked
-                && seat.runs.iter().enumerate().any(|(slot, held)| {
-                    seat.place(slot) == entry.place && held.is_some_and(|held| held.run == run)
-                });
+            let same = owners.seat(&state).holds(entry.place, run);
             entry.mine.faces.retain(|owned| {
                 if same && owners.owns(owned.at, me, run) {
                     return true;
@@ -1874,6 +1878,9 @@ impl OwnerPool {
             let Some(mut state) = self.lock() else {
                 return;
             };
+            // A run leaves its place once no row is marked its own, so a mark that reads as its
+            // run's after that is a later run's (`marked_alike`), not this owner's to release.
+            let placed = owners.seat(&state).holds(entry.place, run);
             entry.mine.faces.retain(|owned| {
                 if !which(owned.at) {
                     return true;
@@ -1881,7 +1888,7 @@ impl OwnerPool {
                 if let (Some(set), Some(on)) = (set, owned.on) {
                     set.let_go(on);
                 }
-                if release_registered(&state.register, of, owners, owned.at, me) {
+                if placed && owners.release(owned.at, me, run) {
                     back.lend(owned.at);
                     released = released.saturating_add(1);
                 }
@@ -2269,7 +2276,9 @@ fn unlink_unneeded(state: &mut State) -> Option<Reach> {
 
 /// Place the run `run` of the session `session` whose record is `owners`, putting the session in
 /// the list held by `reach` where it is not: whether the run is placed, `false` where the
-/// session's run places hold two other runs or `reach` holds nothing.
+/// session's run places hold two other runs, or a run the marks read as this one
+/// (`marked_alike`: under the pool's lock a placed run's rows are read by their marks alone), or
+/// where `reach` holds nothing.
 fn seat_run(
     state: &mut State,
     session: usize,
@@ -2280,6 +2289,14 @@ fn seat_run(
     let seat = owners.seat(state);
     if seat.runs.iter().flatten().any(|held| held.run == run) {
         return true;
+    }
+    if seat
+        .runs
+        .iter()
+        .flatten()
+        .any(|held| marked_alike(held.run, run))
+    {
+        return false;
     }
     let Some(slot) = seat.runs.iter().position(Option::is_none) else {
         return false;
@@ -3871,6 +3888,95 @@ mod tests {
         let wrapped = RUN + super::RUN_MARKS;
         owners.give(7, 1, wrapped);
         assert!(owners.release(7, 1, RUN), "a run past the bits wraps");
+    }
+
+    /// A run of a session whose mark reads as a placed run's of that session (`RUN_MARKS` runs
+    /// apart) is given no row, its row left with the seat: under the pool's lock a placed run's
+    /// rows are read by their marks alone. A run of other bits, and another session's run of the
+    /// same bits, are given theirs. CONTROL: the placed run's row is given. Turned red by a place
+    /// given to a run by its full value alone (`marked_alike` not asked in `seat_run`).
+    #[test]
+    fn a_run_marked_as_a_placed_runs_of_its_session_is_given_no_row() {
+        let pool = pool(2);
+        let (session, other) = (Fake::new(), Fake::new());
+        assert!(
+            session.give(pool, 0, RUN),
+            "CONTROL: the run's row is given"
+        );
+        assert!(
+            !session.give(pool, 1, RUN + super::RUN_MARKS),
+            "a run the marks read as the placed one"
+        );
+        assert_eq!(session.owners.owner_of(1), None, "its row stays the seat's");
+        assert!(session.give(pool, 2, RUN + 1), "a run of other bits");
+        assert!(
+            other.give(pool, 1, RUN + super::RUN_MARKS),
+            "another session's run of the same bits"
+        );
+        stop_all(pool, &[&session, &other]);
+    }
+
+    /// An owner lets go of a row of its run where that run holds its place still: a run leaves its
+    /// place once no row is marked its own, so a row marked as its run's after that is a later
+    /// run's of the same bits, which stays that run's. CONTROL: the mark alone reads the later run's
+    /// row as the earlier run's, and the later run's owner releases it. Turned red by a leave that
+    /// reads the mark alone (`OwnerPool::leave` not asking `PoolSeat::holds`).
+    #[test]
+    fn an_owner_releases_no_row_of_a_later_run_its_mark_reads_as_its_own() {
+        use super::{seat_run, seated};
+
+        let pool = pool(1);
+        let session = Fake::new();
+        let later = RUN + super::RUN_MARKS;
+        let place = {
+            let mut state = pool.lay().lock();
+            let reach = || Some(Reach::of(session.clone()));
+            assert!(seat_run(
+                &mut state,
+                session.at(),
+                later,
+                &reach,
+                &session.owners
+            ));
+            let place = seated(&state).next().map(|(_, seat)| seat.place(0));
+            place.expect("the later run's place")
+        };
+        session.owners.give(1, 0, later);
+        assert!(
+            session.owners.owns(1, 0, RUN),
+            "CONTROL: the mark alone reads it as the earlier run's"
+        );
+        let entry = |run: usize| Entry {
+            place,
+            session: session.at(),
+            run,
+            base: 0,
+            reach: Reach::of(session.clone()),
+            mine: OwnedRun {
+                faces: std::vec![super::Owned {
+                    at: 1,
+                    on: None,
+                    room: false,
+                    owed: false,
+                }],
+                ..OwnedRun::default()
+            },
+            over: true,
+        };
+        pool.leave(0, &mut entry(RUN), |_| true);
+        assert_eq!(
+            session.owners.owner_of(1),
+            Some(0),
+            "the later run's row stays"
+        );
+        assert_eq!(session.given_back.load(Ordering::SeqCst), 0);
+        pool.leave(0, &mut entry(later), |_| true);
+        assert_eq!(
+            session.owners.owner_of(1),
+            None,
+            "CONTROL: the later run's owner releases it"
+        );
+        assert_eq!(session.given_back.load(Ordering::SeqCst), 1);
     }
 
     /// A session goes into the pool's list at the smallest number no session in it holds, at its
