@@ -143,20 +143,18 @@ impl BoxedLinkDriver for RoomLink {
         *self.waker.lock().expect("waker") = waker;
     }
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        if self.stalls.load(Ordering::SeqCst) {
-            if wait.wait_us() > 0 {
-                self.waiting.store(true, Ordering::SeqCst);
-                let (released, signal) = &self.released;
-                let mut released = released.lock().expect("released");
-                while !*released {
-                    released = signal.wait(released).expect("released");
-                }
-                self.waiting.store(false, Ordering::SeqCst);
-                return RoomAnswer {
-                    room: LinkRoom::Free,
-                    waited_us: 1,
-                };
+        if self.stalls.load(Ordering::SeqCst) && wait.wait_us() > 0 {
+            self.waiting.store(true, Ordering::SeqCst);
+            let (released, signal) = &self.released;
+            let mut released = released.lock().expect("released");
+            while !*released {
+                released = signal.wait(released).expect("released");
             }
+            self.waiting.store(false, Ordering::SeqCst);
+            return RoomAnswer {
+                room: LinkRoom::Free,
+                waited_us: 1,
+            };
         }
         let control_has_room =
             priority == Priority::Control && self.control_open.load(Ordering::SeqCst);
