@@ -2714,20 +2714,6 @@ mod tests {
             .collect()
     }
 
-    /// The payloads of the replies a get of `key` from `from` is handed, once they number
-    /// `count` or after five seconds: a session that has just met another may ask before the
-    /// other's queryable is declared to it.
-    fn answers_once(from: &crate::Session, key: &str, count: usize) -> Vec<String> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let answered = answers(from, key);
-            if answered.len() >= count || Instant::now() > deadline {
-                return answered;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
     /// A peer that listens on `listen` and whose document enables the runtime admin space under
     /// the permissions `read` and `write`.
     #[cfg(feature = "plugins")]
@@ -4071,6 +4057,20 @@ mod tests {
             );
             subscriber.undeclare().wait().expect("undeclares");
             close_and_end(&driven, &ended);
+        }
+
+        /// The payloads of the replies a get of `key` from `from` is handed, once they number
+        /// `count` or after five seconds: a session that has just met another may ask before the
+        /// other's queryable is declared to it.
+        fn answers_once(from: &crate::Session, key: &str, count: usize) -> Vec<String> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let answered = answers(from, key);
+                if answered.len() >= count || Instant::now() > deadline {
+                    return answered;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
 
         /// D4 for a driven session: a wait for a get's replies inside a callback, which runs
