@@ -9369,6 +9369,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn stands_quiet(&self, quiet: QuietLook, at: &mut StepRead) -> bool {
         use wz_runtime_coop::session_drive::LinkWaits;
+        #[cfg(test)]
+        if self.takes.hooks_a_wait() {
+            return false;
+        }
         if quiet.due_us == 0
             || self.rooms.waits().marks() & quiet.marks != 0
             || self.stirred.is_stirred()
