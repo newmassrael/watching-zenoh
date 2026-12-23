@@ -680,6 +680,16 @@ beside the images.
 - **The static library** the same command writes holds the same C, which any linker takes. A build
   that does not name the file, an MCU image's among them, is as it was.
 
+### 3.10 The instructions the steps added (RL-17)
+
+- **A path's tasks.** With the table of their names gone, `PathTasks::of` calls one closure for each
+  kind of task, and each call walked the session's paths. An open whose paths ask no task calls it
+  no more.
+- **The verdicts of the write filters.** Nearly every turn finds them where they stand. The compare
+  is in line at the callers of `publish_verdicts_at`, and the body that writes them
+  (`write_verdicts_at`) is called where an input moved, so an idle turn pays no frame of it.
+- **Left.** The declaring doors, the open's assembly and copies, and `serve_session`.
+
 ## 4. What does not change
 
 The C ABI's surface and every door's answers; the static images' tables except as each step

@@ -1,0 +1,18 @@
+title = "what an open and an idle turn gained in instructions, given back"
+design = "docs/size/steps/reloc-free.md"
+section = "3.10"
+status = "branch"
+branch = "rl17-1224"
+change = "Iaa8e5cb03641d3823042054982e5c1fc031e9b79"
+families = ["rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read at 2420b5cb13e: PathTasks::of's closure 87 instructions an open, six calls that make no
+# task; publish_verdicts_at 2 more a call, 2,027 calls in a link reopened, 33 a call before it,
+# 15 of them its frame. No byte is claimed. Not measured yet.
+estimate = [0, 0]
+deletes = [
+    "the walks of the paths for a task none asks",
+    "the call of the verdicts' body where nothing moved",
+]
+after = ["RL-16"]
