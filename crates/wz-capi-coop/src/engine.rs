@@ -485,6 +485,8 @@ mod aggregation;
 mod faces_added;
 #[cfg(feature = "listen")]
 use faces_added::AddedFaces;
+#[cfg(feature = "liveliness-to-self")]
+use pinned::HeldKeys;
 // A peer's gossip: the session's core under its lock, and what its answers are carried out by;
 // its rows are laid out by the session's plan (`crate::arena`).
 #[cfg(feature = "gossip")]
@@ -1590,7 +1592,10 @@ pub struct NodeAsk {
 pub enum NodeAsk {}
 
 /// What [`CoopConfig::liveliness_to_self`] holds: the session's own tokens are told to its own
-/// liveliness subscribers and answer its own liveliness gets (`liveliness-to-self`).
+/// liveliness subscribers and answer its own liveliness gets (`liveliness-to-self`), and a
+/// subscriber is told of a key once however many faces hold a token on it, as zenoh's tables tell a
+/// session: its `Put` when the first comes and its `Delete` when the last goes. zenoh-pico's
+/// session, which states none, tells each token a peer declares.
 #[cfg(feature = "liveliness-to-self")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LivelinessToSelf;
@@ -19668,7 +19673,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The id of the session's own token this declares, told to its own liveliness subscribers
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
-        let mut own_token: Option<u64> = None;
+        let mut own_token = None;
+        // The keys alive that a liveliness subscriber with history is declared among, where the
+        // session is told of keys (`Self::tell_history`).
+        #[cfg(feature = "liveliness-to-self")]
+        let mut known = None;
         // Whether the entity is a subscriber standing on an aggregate, which the router does not
         // host, and the aggregate's row made with it, which it does.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -19823,7 +19832,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness-to-self")]
             if row.table == DeclaredTable::Tokens && core.engine.config.liveliness_to_self.is_some()
             {
-                own_token = Some(u64::from(declared.id));
+                let id = u64::from(declared.id);
+                own_token = Some((id, core.key_holders(key, Some(registry::TokenAt::Own(id)))));
+            }
+            #[cfg(feature = "liveliness-to-self")]
+            if interest && history {
+                known = core.known_keys(u64::from(declared.id));
             }
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest && !history) {
@@ -19888,12 +19902,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         #[cfg(feature = "liveliness-to-self")]
-        if let Some(token_id) = own_token {
-            self.hand_own_token(LivelinessSample {
-                kind: LivelinessSampleKind::Put,
-                keyexpr: key,
-                token_id,
-            });
+        if let Some((token_id, holders)) = own_token {
+            self.hand_own_token(
+                LivelinessSample {
+                    kind: LivelinessSampleKind::Put,
+                    keyexpr: key,
+                    token_id,
+                },
+                holders,
+            );
         }
         if self.counted_locally(made.0.table) {
             self.tell_matching(matched);
@@ -19902,8 +19919,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness")]
         let word = match made.0.table {
             DeclaredTable::LivelinessSubscribers => {
-                self.liveliness_subscriber_declared(Declared { id: word }, history)?
-                    .id
+                self.liveliness_subscriber_declared(
+                    Declared { id: word },
+                    history,
+                    #[cfg(feature = "liveliness-to-self")]
+                    known,
+                )?
+                .id
             }
             _ => word,
         };
@@ -19974,7 +19996,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The session's own token this retracts, by id and key, told to its own liveliness
         // subscribers once the lock is let go where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
-        let mut own_token: Option<u64> = None;
+        let mut own_token = None;
         #[cfg(feature = "liveliness-to-self")]
         let mut own_key =
             wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
@@ -19997,7 +20019,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if let Some(token) =
                         token.filter(|token| own_key.push_str(token.key().as_str()).is_ok())
                     {
-                        own_token = Some(u64::from(token.id()));
+                        let id = u64::from(token.id());
+                        let but = Some(registry::TokenAt::Own(id));
+                        own_token = Some((id, core.key_holders(own_key.as_str(), but)));
                     }
                 }
                 let removed = core.undo(row, word, Going::Told, joins, legs);
@@ -20084,17 +20108,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
         #[cfg(feature = "liveliness-to-self")]
-        if let Some(token_id) = own_token.filter(|_| {
+        if let Some((token_id, holders)) = own_token.filter(|_| {
             matches!(
                 retraction,
                 wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
             )
         }) {
-            self.hand_own_token(LivelinessSample {
-                kind: LivelinessSampleKind::Delete,
-                keyexpr: own_key.as_str(),
-                token_id,
-            });
+            self.hand_own_token(
+                LivelinessSample {
+                    kind: LivelinessSampleKind::Delete,
+                    keyexpr: own_key.as_str(),
+                    token_id,
+                },
+                holders,
+            );
         }
         if self.counted_locally(row.table) {
             self.tell_matching(matched);
@@ -21764,17 +21791,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made
     /// where this engine hands the call: a side row's is walked through the column of the row its
-    /// route names, a callback's handed to it, through the leg `leg` names where the token came
-    /// through one, neither once the subscriber was undeclared (`retired`): no call follows a
-    /// liveliness subscriber's undeclaration.
+    /// route names, a callback's handed to it, neither once the subscriber was undeclared
+    /// (`retired`): no call follows a liveliness subscriber's undeclaration.
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_token(
         &self,
         row: &LivelinessRow<Abi>,
         retired: bool,
         sample: LivelinessSample<'_>,
-        leg: Option<u64>,
     ) {
+        #[cfg(feature = "advanced")]
         use wz_capi_port::PortLiveliness as _;
         use wz_session_core::callbacks::LivelinessCallback as _;
         if retired {
@@ -21789,10 +21815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             return;
         }
-        match leg {
-            Some(leg) => row.sink.hand_through(leg, sample),
-            None => row.sink.hand(sample),
-        }
+        row.sink.hand(sample);
     }
 }
 
@@ -22875,6 +22898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         declared: Declared<EntityRow>,
         history: bool,
+        #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         let gone = DeclareRefusal::Entity(Declined::Closed);
         // The row is a liveliness subscriber's, named by its handle's bits.
@@ -22885,7 +22909,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // on this thread, one at a time, with the session let go of while each is handed. A token
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
         if history {
-            self.tell_history(handle);
+            self.tell_history(
+                handle,
+                #[cfg(feature = "liveliness-to-self")]
+                known,
+            );
             self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
                 .ok_or(gone)?;
         }

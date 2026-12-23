@@ -568,6 +568,11 @@ mod tokens {
             }
         }
 
+        /// Whether another node holds a token on `key`, as the router told it.
+        pub fn holds(&self, key: &str) -> bool {
+            self.remote.values().any(|held| held == key)
+        }
+
         /// The liveliness get `get` asked a router above under `interest`, handed `told`
         /// already.
         pub fn ask(&mut self, interest: u64, get: PendingGetHandle, told: Vec<String>) {
@@ -711,6 +716,21 @@ mod tokens {
             owed.clear();
             tokens.up(42, "demo/b".to_owned(), None, &mut owed);
             assert!(owed.is_empty(), "a subscriber gone is told nothing");
+        }
+
+        /// A key is held while a token of another node is alive on it, whether or not a subscriber
+        /// hears it. Turned red by `RoutedTokens::holds` reading what the subscribers count.
+        #[test]
+        fn a_key_is_held_while_a_token_stands_on_it() {
+            let mut tokens = RoutedTokens::default();
+            let mut owed = Vec::new();
+            tokens.up(40, "demo/a".to_owned(), None, &mut owed);
+            tokens.up(41, "demo/a".to_owned(), None, &mut owed);
+            tokens.down(40, None, &mut owed);
+            assert!(tokens.holds("demo/a"));
+            assert!(!tokens.holds("demo/b"));
+            tokens.down(41, None, &mut owed);
+            assert!(!tokens.holds("demo/a"));
         }
 
         /// A get is handed each key once, and ends once; an interest no get asked under answers

@@ -9,6 +9,24 @@ use zenoh_core::Wait;
 use super::heard;
 use crate::api::sim_world::{Node, World};
 
+/// A node of `world` in `mode`, which listens at the first locator and dials the others.
+fn opened(world: &World, named: &str, mode: &str, listens: Option<u16>, dials: &[u16]) -> Node {
+    let locators = |ns: &[u16]| {
+        ns.iter()
+            .map(|&n| format!("{:?}", World::locator(n)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    world.opened(
+        &format!(
+            r#"{{ mode: "{mode}", listen: {{ endpoints: [{}] }}, connect: {{ endpoints: [{}] }} }}"#,
+            locators(listens.as_slice()),
+            locators(dials)
+        ),
+        named,
+    )
+}
+
 /// A peer that comes to two peers which each hold a token of one key, dialling one and told by the
 /// router of the other, hears the key's end only once neither holds it: a subscriber without
 /// history is told nothing of the tokens it finds, and still counts them. Turned red by a peer
@@ -16,22 +34,8 @@ use crate::api::sim_world::{Node, World};
 #[test]
 fn a_token_two_faces_know_ends_with_the_last_of_them() {
     let world = World::new();
-    let opened = |named: &str, mode: &str, listens: Option<u16>, dials: &[u16]| -> Node {
-        let locators = |ns: &[u16]| {
-            ns.iter()
-                .map(|&n| format!("{:?}", World::locator(n)))
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        world.opened(
-            &format!(
-                r#"{{ mode: "{mode}", listen: {{ endpoints: [{}] }}, connect: {{ endpoints: [{}] }} }}"#,
-                locators(listens.as_slice()),
-                locators(dials)
-            ),
-            named,
-        )
-    };
+    let opened =
+        |named: &str, mode, listens, dials: &[u16]| opened(&world, named, mode, listens, dials);
     let _router = opened("the router", "router", Some(0), &[]);
     let near = opened("the near peer", "peer", Some(1), &[0]);
     let near = near
@@ -78,4 +82,60 @@ fn a_token_two_faces_know_ends_with_the_last_of_them() {
         .expect("the far token is undeclared");
     world.turns_to_rest();
     assert_eq!(tokens.try_iter().collect::<Vec<_>>(), ["two/faces Delete "]);
+}
+
+/// A node of a role hears a key it holds itself and a peer of its holds as one: its history tells
+/// it once, neither end is told while the other holds it, and the last is told, whichever goes
+/// last. A router's own token and its client's are held in two places, a peer's in one. Turned red
+/// by a history that tells each token, by `EngineState::key_holders` not reading the session's own
+/// tokens, by `Session::hand_own_token` not asking the router, or by the router's tokens handed
+/// past the session's own.
+#[test]
+fn a_key_the_node_and_its_neighbour_hold_is_told_once_and_ends_with_the_last() {
+    for (mode, own_first) in [
+        ("peer", true),
+        ("peer", false),
+        ("router", true),
+        ("router", false),
+    ] {
+        let case = format!("{mode}, own token first to go: {own_first}");
+        let world = World::new();
+        let node = opened(&world, "the node", mode, Some(0), &[]);
+        let beside = opened(&world, "the neighbour", "client", None, &[0]);
+        let alive = |of: &Node| {
+            let token = of.liveliness().declare_token("one/key").wait();
+            world.turns_to_rest();
+            token.expect("the token stands")
+        };
+        let own = alive(&node);
+        let theirs = alive(&beside);
+        let (told, tokens) = heard();
+        let _subscriber = node
+            .liveliness()
+            .declare_subscriber("one/key")
+            .history(true)
+            .callback(told)
+            .wait()
+            .expect("the liveliness subscriber stands");
+        world.turns_to_rest();
+        let since = || tokens.try_iter().collect::<Vec<_>>();
+        assert_eq!(since(), ["one/key Put "], "{case}: the history");
+
+        let (first, last) = if own_first {
+            (own, theirs)
+        } else {
+            (theirs, own)
+        };
+        first.undeclare().wait().expect("the first token goes");
+        world.turns_to_rest();
+        assert_eq!(since(), Vec::<String>::new(), "{case}: one holds it still");
+        let again = alive(if own_first { &node } else { &beside });
+        assert_eq!(since(), Vec::<String>::new(), "{case}: a second holder");
+        again.undeclare().wait().expect("the token goes again");
+        world.turns_to_rest();
+        assert_eq!(since(), Vec::<String>::new(), "{case}: one still");
+        last.undeclare().wait().expect("the last token goes");
+        world.turns_to_rest();
+        assert_eq!(since(), ["one/key Delete "], "{case}: none holds it");
+    }
 }

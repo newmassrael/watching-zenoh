@@ -1710,6 +1710,11 @@ declare-relay = ["codec-declare", "declare-final", "alloc"]
 # `_z_liveliness_unregister_pending_query`).
 liveliness-token = ["codec-declare", "declare-final", "rx-control"]
 liveliness-subscriber = ["codec-declare", "rx-control"]
+# A liveliness subscriber told of a key and not of each token on it, as zenoh's tables tell a
+# session: the news of a token carries which other links hold its key
+# (`link_restriction::KeyHolders`), and reaches the rows none of them reaches. zenoh-pico's session
+# tells each token, so its images name none.
+liveliness-by-key = ["liveliness-subscriber"]
 # liveliness-get — requester-side snapshot get. The CURRENT Interest +
 # the inbound DeclToken / DeclFinal reply decode are the declaration
 # plane, so the dependency is `codec-declare` (NOT the query / Request

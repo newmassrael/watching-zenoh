@@ -245,7 +245,7 @@ fn heard_before<Abi: EngineCallbacks>(
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
     let mut cursor = HistoryCursor::default();
-    while let Some((next, _, token, key)) = registry::next_history_token(app, faces, id, cursor) {
+    while let Some((next, token, key)) = registry::next_history_token(app, faces, id, cursor) {
         heard.hear(key, token);
         cursor = next;
     }
@@ -1655,9 +1655,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_routed_tokens(owed);
     }
 
+    /// Whether the session's router told it a token of another node on `key` that is alive still.
+    #[cfg(feature = "liveliness-to-self")]
+    pub(super) fn routes_token_on(&self, key: &str) -> bool {
+        self.router
+            .get()
+            .is_some_and(|role| role.local.tokens().holds(key))
+    }
+
     /// Hand each sample `owed` to its liveliness subscriber's row, in order, by the one hand-out
     /// every token takes (`Self::call_pinned`): its call begun under the session's lock, made after
-    /// it. A row undeclared since, and a closed session, are handed nothing.
+    /// it. A row undeclared since, and a closed session, are handed nothing, and so is every row
+    /// of a session that holds the key itself and tells its rows its own tokens: they hear it
+    /// alive through that one.
     #[cfg(feature = "liveliness")]
     fn hand_routed_tokens(&self, owed: Vec<TokenSample>) {
         const {
@@ -1672,6 +1682,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(held) = self.live() else {
                     return;
                 };
+                #[cfg(feature = "liveliness-to-self")]
+                if held.0.engine.config.liveliness_to_self.is_some()
+                    && tables(&held.0.app)
+                        .tokens()
+                        .iter()
+                        .any(|(_, row)| row.key().as_str() == keyexpr)
+                {
+                    continue;
+                }
                 let Some(call) = tables(&held.0.app).begin_entity(row) else {
                     continue;
                 };
@@ -1684,12 +1703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr: &keyexpr,
                 token_id,
             };
-            self.call_pinned(
-                Some(&mut calls),
-                true,
-                Walk::Token(sample, None, None),
-                false,
-            );
+            self.call_pinned(Some(&mut calls), true, Walk::Token(sample, None), false);
         }
     }
 

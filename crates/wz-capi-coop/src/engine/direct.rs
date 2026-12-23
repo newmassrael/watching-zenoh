@@ -2366,10 +2366,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 true
             }
             TokenLent::News => {
+                // Read under the hold that bound the token or let go of it, so of two faces' news
+                // on one key one alone is the first or the last.
+                #[cfg(feature = "liveliness-to-self")]
+                let holders = held.0.news_holders(&token.news, face.at());
                 drop(held);
                 self.engine.hand_peer_token(
                     &token.news,
-                    super::registry::face_leg(face.at()),
+                    #[cfg(feature = "liveliness-to-self")]
+                    holders,
                     false,
                 );
                 true

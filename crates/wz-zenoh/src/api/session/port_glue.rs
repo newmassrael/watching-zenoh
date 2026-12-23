@@ -24,9 +24,7 @@
 //! crate's. The engines name the same types (`wz-session-core`, `wz-capi-port`), so the one
 //! reading serves both.
 
-use wz_capi_port::{
-    FanoutError, FilterPlane, MatchingSink, SharedLivelinessFn, SubscriberSink, WireKey,
-};
+use wz_capi_port::{FanoutError, FilterPlane, MatchingSink, SubscriberSink, WireKey};
 use wz_open_plan::session_defaults::PublicationQos;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::InterestAsk;
@@ -729,41 +727,25 @@ pub(super) fn publish_error(
     }
 }
 
-// What a liveliness subscription is handed by either engine: a callback minted for each leg the
-// engine tells it through, and the sample a token coming or going is made into.
+// What a liveliness subscription is handed by either engine: a callback told of keys, and the
+// sample a key coming alive or going is made into.
 
-/// What the engine hands the changes of a liveliness subscription to: a callback minted for
-/// each leg the engine tells the subscription through, called once for each token that comes
-/// alive (a put) or is retracted (a delete) there, from whichever thread the engine delivers
-/// on. The legs share what the subscription holds, and the notifier is let go with the last of
-/// them.
-pub(super) fn liveliness_legs(
+/// What either engine hands the changes of a liveliness subscription to: a callback told of a key,
+/// a put when it comes alive and a delete when nothing holds a token on it any longer, from
+/// whichever thread the engine delivers on. The notifier is let go with it.
+pub(super) fn liveliness_sink(
     callback: Callback<Sample>,
     notifier: Option<SyncGroupNotifier>,
-) -> impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static {
-    struct Delivery {
-        ordered: Arc<Ordered<Sample>>,
-    }
-    let delivery = Arc::new(Delivery {
-        ordered: Ordered::new(callback, notifier),
-    });
-    let presence = wz_capi_port::KeyPresence::shared();
-    move || -> Box<SharedLivelinessFn> {
-        let delivery = Arc::clone(&delivery);
-        let leg = presence.leg();
-        Box::new(move |change: LivelinessSample<'_>| {
-            // A key is told once however many sources hold a token on it.
-            if !leg.tells(&change) {
-                return;
+) -> wz_capi_port::LivelinessSink {
+    let ordered = Ordered::new(callback, notifier);
+    wz_capi_port::LivelinessSink::per_key(move |change: LivelinessSample<'_>| {
+        match liveliness_sample_of(&change) {
+            Ok(sample) => ordered.deliver(sample),
+            Err(error) => {
+                tracing::error!("a liveliness change could not be delivered: {error}")
             }
-            match liveliness_sample_of(&change) {
-                Ok(sample) => delivery.ordered.deliver(sample),
-                Err(error) => {
-                    tracing::error!("a liveliness change could not be delivered: {error}")
-                }
-            }
-        })
-    }
+        }
+    })
 }
 
 /// The sample a token coming alive or going is: its key, with no payload, as upstream makes
