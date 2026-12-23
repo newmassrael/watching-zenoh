@@ -1837,6 +1837,21 @@ impl SessionGrouping {
             && self.moving_facts_hold(later, moving)
     }
 
+    /// Whether a reader that judged messages under `self` may go on under
+    /// `later`: nothing it judged by moved ([`Self::continues_as`]), or, for one
+    /// that `regroups`, a session was given to lists it took no network message
+    /// of ([`Self::regroups_as`]). The one question every memory kept between
+    /// calls asks of the grouping.
+    pub(crate) fn goes_on_as(
+        &self,
+        later: &Self,
+        moving: crate::filter::MovingFacts,
+        regroups: bool,
+        quiet: impl Fn(usize) -> bool,
+    ) -> bool {
+        self.continues_as(later, moving) || (regroups && self.regroups_as(later, moving, quiet))
+    }
+
     /// Whether a fold made under `self` may go on under `later` though the two
     /// differ, because nothing a message already folded was judged by has moved:
     /// every list `self` attributed has the same owners and zids under
@@ -1848,11 +1863,13 @@ impl SessionGrouping {
     ///
     /// The named zids are not compared: only a selector's `zid` terms read
     /// them, and a fold whose selector has one does not ask
-    /// (`OrderedFold::regroups`). Nor is the session count, which no
+    /// (`OrderedFold::regroups`): its transport messages, which a quiet list
+    /// does carry, are judged by nothing else of the grouping that moves
+    /// (`Term::reads_of_the_census`). Nor is the session count, which no
     /// fold reads. The words count as for [`Self::continues_as`]. A list whose
     /// owners moved (a link named before the links of earlier lists renumbers
     /// theirs) is a change, and the fold begins again.
-    pub(crate) fn regroups_as(
+    fn regroups_as(
         &self,
         later: &Self,
         moving: crate::filter::MovingFacts,

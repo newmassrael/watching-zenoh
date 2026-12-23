@@ -450,6 +450,7 @@ impl PlannedOpen {
             idle_wait_ms: choices.idle_wait_ms,
             listen: engine_count(&plan.listen),
             accept_pending,
+            listen_shares: Default::default(),
             max_faces,
             groups: plan.groups.len(),
             clock_moves: choices.clock_moves,

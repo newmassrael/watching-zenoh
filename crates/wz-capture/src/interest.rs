@@ -1452,6 +1452,11 @@ impl crate::ordered_fold::OrderedFold for InterestFold {
         crate::filter::MovingFacts::default()
     }
 
+    /// Under no selector, it reads a list's owners for its declarations alone.
+    fn regroups(&self) -> bool {
+        true
+    }
+
     /// Under no selector, so it reads no record's tree either.
     fn reads_tree(&self) -> bool {
         false
