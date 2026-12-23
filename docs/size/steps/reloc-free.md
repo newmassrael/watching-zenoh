@@ -40,7 +40,7 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 | `[&str]` arrays (30) | 960 | 60 | one text and offsets (3.4) | 0 | RL-4 |
 | `switch.table` (made of a `match` that answers a `&str`) | 656 | 82 | one text and offsets (3.4) | 0 | RL-4 |
 | scout port's call table | 96 | 7 | the port's calls by name (3.3) | 0 | RL-3 |
-| pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | an index into one table of plain values; the order function a match (3.5) | 0 | RL-5 |
+| pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | a row of plain values; the order function a match (3.5) | 0 | RL-5 |
 | codec `*_EXTENSIONS_ADMIT` (10 x 64 B, generated) | 640 | 20 | asked of the code generator (3.7) | 0 | RL-7 |
 | small fn-pointer structs, slice tables | 400 | ~30 | read with the step that owns each | 0 | RL-2, RL-5 |
 | panic `Location`s | 72 | 3 | kept: the compiler's | 72 | - |
@@ -210,10 +210,20 @@ image held for it.
 
 ### 3.5 Entity descriptors by index (RL-5)
 
-The pico doors' descriptors (`SUBSCRIBER`, `QUERYABLE`, `TOKEN`, the listeners, their `*_FACTS` and
-the option defaults) hold the address of a facts record and of an order function. The facts become
-one table of plain values indexed by the entity's kind, the order function a match on that kind,
-and the defaults' text an offset into one text (3.4).
+Read on the shared library of main `f296cfbac0f`: 18 records of the pico doors (24 B each, 432 B of
+`.data.rel.ro`) and 6 row shapes of the pools (32 B each, 192 B).
+
+- **The doors.** A door's row (`SUBSCRIBER`, `QUERYABLE`, `TOKEN`, the listeners) held the address of
+  its kind's `*_FACTS`, which held the address of the kind's order function. The row holds the facts
+  themselves, plain values, and the kind is an enum (`ListenerKind`, `FilterKind`, `WrittenKind`) whose match
+  calls the kind's function. A build matches the kinds its features have.
+- **The pools.** A kind's `RowShape` held the address of its drop. The drop is `RowKind::DROP`,
+  handed by the typed table to the three operations that drop rows; the shape is plain values, and
+  still says in its layout word whether the item is dropped.
+- **The option defaults** (`*_DEFAULTS`) are in no table of that library: their one writer takes a
+  row's fields by value there. They are left as they are.
+- **Deleted.** The types `OrderOf` and `FilterOf`, the two function fields of `AskOf`, the reference in
+  `Declare::Entity`, the function in `Declare::Written`, `RowShape::drop` and `row_pool::drop_item`.
 
 ### 3.6 Many-method traits (RL-8)
 
