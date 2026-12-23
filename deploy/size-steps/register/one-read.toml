@@ -10,5 +10,8 @@ owner = "rx-session-1223"
 # from its table, job by job (note 3.4), and not proved. Instructions of a step of a session its
 # program steps: 3689 to at most 1190 (note 3.1).
 estimate = [6500, 16100]
+# Its step 5, which writes pump and row_turn again, owes back what IDLE-1 leaves of rxs-W3's cost to a
+# receive: 116 instructions and 28 L1 misses of receive/8, 25 of a receive of 1,024 B (note
+# rx-session.md 2.4). Judged from 5,186 and 242.25.
 deletes = ["Session::lead_read for a sole read", "Session::step_lent for a sole read", "Session::turn_rows", "Session::walk_rows", "Session::one_face_turn", "Session::one_face_wait", "Session::pass_books", "Session::session_turn", "Session::serve_stepped", "Session::pass_reading", "Session::row_turn", "Session::walk", "Session::walk_read", "Session::step_due", "Session::step_owed", "FaceStep", "Looked", "RowRx::take_held", "RowRx::serve", "LinkRx::stepped", "FaceRead::walk_beside", "walk::run_rx for a link", "ReadInput", "ThroughInput", "InputTurn", "OnUnit", "Asked", "EventSink::runs_on", "DirectSink::loud", "AfterRecord"]
 after = ["one-drive-3b"]
