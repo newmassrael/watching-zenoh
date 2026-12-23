@@ -1,0 +1,22 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+The shared library's constants hold 26 tables of wz's own traits, 1,408 bytes, each word of which the loader writes at every load. Ten of them, 520 bytes, are replaced: a trait whose implementors are a closed set is an enum of them, and any other is the value's address and one function that matches what is asked, which is two words as the trait object was. No caller is copied per implementor. This is a step of the replacement RL, RL-8b; the replacement is not finished and is judged when it is.
+'''
+changes = '''
+- wz-session-core thin_call.rs: thin_fn! and thin_fn_mut! gain over, a thin callee made of a value and one function that captures nothing, held at build time
+- wz-session-core: KeyexprOut is an enum of the key buffer's places; StepClock and SendClock are thin callees; options lend a report as link_report::ReportRef
+- wz-capi-coop: an Interest's answer is one thin callee and an enum of where it goes; the legs of a plan and the send place of a group's row are thin callees
+- wz-node-time: a node reads its registry of clocks through one function and holds the standing's own address
+- deleted: the traits KeyexprOut, InterestAnswer, LegsOf, StepClock, GroupRowPlace, SendClock and ClockSources with their dyn places, RowPlaceRef, and every &dyn LinkReport; the trait LinkReport stays what a caller's report implements
+- scripts/lib/feature_gate_diagnostic.py says what carries-keep-alive-after-send gates: a field and statements, no public item
+- docs/size/steps/reloc-free.md names every trait and closure table left; rows RL-8b, RL-8c and RL-9b
+'''
+verification = '''
+- named tests on the tip, all features unless said: wz-session-core 65 passed; wz-capi-coop 203 passed; wz-router-core 602 passed, 7 ignored; wz-node-time with every feature but model, the tests of its clocks, 88 passed; wz-capi-pico with a wide host form, 34 passed
+- clippy with warnings denied on the tip, every target: exit 0 for the five crates in their default form, for three with all features, and for wz-node-time and wz-capi-pico in the wide forms named above
+- static gates on the tip: exit 0, but for the listing of the entities' holders, which exits 1; it names no type of this change and was not compared with main's
+- not measured: the bytes of the tables, the images, and the instructions of a put, which calls the clock of a paced keep-alive through one function as it did through the trait object
+'''
+carry = '''
+Sixteen of the trait tables, 888 bytes, and seven closure tables, 296 bytes, are left: RL-8c, RL-9b and RL-3 hold them. The tests of wz-node-time do not compile with every feature on: two interleaving tests move a time base to another thread, which the model checker's cells do not let it do. No line of that file is changed here.
+'''
