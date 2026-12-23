@@ -205,7 +205,10 @@ pub async fn static_peer_sources<S: AsRef<str>>(
     let mut listeners = Vec::new();
     if let Some(endpoint) = resolved.listen.as_ref() {
         let endpoint = endpoint.as_str();
-        log::info!("wz static deploy: binding listen endpoint {endpoint:?} (peer mode)");
+        log::info!(
+            "wz static deploy: binding listen endpoint {:?} (peer mode)",
+            crate::ShownEndpoint(endpoint)
+        );
         let bound = bind_endpoint_with_config(endpoint, accept_cfg)
             .await
             .map_err(|source| StaticPeerError::Bind {

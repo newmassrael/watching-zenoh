@@ -1083,7 +1083,10 @@ async fn run_router(
         match wz_runtime_tokio::session_open::resolve_mesh_dial_target(endpoint).await {
             Ok(target) => dial_targets.push(target),
             Err(error) => {
-                log_open_failure(&format!("connect endpoint {endpoint}"), &error);
+                log_open_failure(
+                    &format!("connect endpoint {}", ShownEndpoint(endpoint)),
+                    &error,
+                );
                 let _ = tx.send(Err(OpenError::of_endpoint(
                     endpoint,
                     &std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a dial target"),

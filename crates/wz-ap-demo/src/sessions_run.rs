@@ -51,6 +51,7 @@ use wz::runtime_tokio::session_open::{
     DEFAULT_OPEN_TICK_MS,
 };
 use wz::runtime_tokio::zid_hex::{zenoh_hex_to_zid, zid_to_zenoh_hex};
+use wz::runtime_tokio::ShownEndpoint;
 
 use crate::args::{
     resolve_node_zid, session_init_params_for, session_zid_of, ScoutSocketArgs, TransportTuning,
@@ -308,9 +309,9 @@ async fn run_connect(
         match opened {
             Ok(opened) => {
                 eprintln!(
-                    "wz-ap-demo session {name}: READY {} unicast connected to {endpoint} \
-                     peer {}",
+                    "wz-ap-demo session {name}: READY {} unicast connected to {} peer {}",
                     whatami_name(whatami),
+                    ShownEndpoint(endpoint),
                     opened
                         .peer_zid()
                         .map(|z| zid_to_zenoh_hex(&z))
@@ -333,7 +334,7 @@ async fn run_connect(
                     }
                 };
             }
-            Err(e) => why.push(format!("{endpoint}: {e}")),
+            Err(e) => why.push(format!("{}: {e}", ShownEndpoint(endpoint))),
         }
     }
     eprintln!(
@@ -470,7 +471,10 @@ async fn run_listen(
     let mut listener = match bind_endpoint_with_config(endpoint, &accept).await {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("wz-ap-demo session {name}: failed: cannot listen on {endpoint}: {e}");
+            eprintln!(
+                "wz-ap-demo session {name}: failed: cannot listen on {}: {e}",
+                ShownEndpoint(endpoint)
+            );
             return SessionEnd::Failed;
         }
     };
@@ -610,11 +614,17 @@ async fn run_group(
     let read = match parse_group_locator(endpoint, PairRule::OF_THE_BUILD) {
         Ok(GroupLocator::Udp(read)) => read,
         Ok(_) => {
-            eprintln!("wz-ap-demo session {name}: failed: {endpoint} is not a udp group endpoint");
+            eprintln!(
+                "wz-ap-demo session {name}: failed: {} is not a udp group endpoint",
+                ShownEndpoint(endpoint)
+            );
             return SessionEnd::Failed;
         }
         Err(e) => {
-            eprintln!("wz-ap-demo session {name}: failed: {endpoint} is not a group endpoint: {e}");
+            eprintln!(
+                "wz-ap-demo session {name}: failed: {} is not a group endpoint: {e}",
+                ShownEndpoint(endpoint)
+            );
             return SessionEnd::Failed;
         }
     };

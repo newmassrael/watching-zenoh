@@ -3384,12 +3384,40 @@ pub struct SessionResources {
 /// dictionary, the session's form, the forms stated for the endpoints it dials and listens on,
 /// and those endpoints in the order the faces are numbered by.
 #[cfg(feature = "shared-key-ids")]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct KeyIdPlan {
     ids: Option<wz_session_core::shared_key_ids::SharedKeyIds>,
     forms: wz_session_core::shared_key_ids::LinkKeyForms,
     connect: Vec<String>,
     listen: Vec<String>,
+}
+
+/// The endpoints are shown as [`ShownEndpoint`](wz_session_core::endpoint::ShownEndpoint) shows
+/// them.
+#[cfg(feature = "shared-key-ids")]
+impl core::fmt::Debug for KeyIdPlan {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use wz_session_core::endpoint::ShownEndpoint;
+
+        let Self {
+            ids,
+            forms,
+            connect,
+            listen,
+        } = self;
+        let shown = |texts: &[String]| -> Vec<String> {
+            texts
+                .iter()
+                .map(|text| ShownEndpoint(text).to_string())
+                .collect()
+        };
+        f.debug_struct("KeyIdPlan")
+            .field("ids", ids)
+            .field("forms", forms)
+            .field("connect", &shown(connect))
+            .field("listen", &shown(listen))
+            .finish()
+    }
 }
 
 #[cfg(feature = "shared-key-ids")]

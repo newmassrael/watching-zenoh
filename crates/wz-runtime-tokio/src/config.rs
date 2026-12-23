@@ -2701,7 +2701,7 @@ impl WzConfig {
             #[cfg(feature = "router-connect-reconcile")]
             "connect/endpoints" => {
                 self.connect_endpoints = match source {
-                    Some(ingest) => ingest.config.connect.clone(),
+                    Some(ingest) => ingest.config.connect.to_vec(),
                     None => Self::default().connect_endpoints,
                 };
                 true

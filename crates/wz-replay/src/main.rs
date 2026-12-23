@@ -17,6 +17,7 @@
 use std::process::ExitCode;
 
 use wz_replay::{plan, render, Mutation, Schedule, Selection, Timing};
+use wz_session_core::endpoint::ShownEndpoint;
 
 const USAGE: &str = "\
 wz-replay -- re-publish a capture's samples into a new session
@@ -465,7 +466,10 @@ fn run_live(connect: &str, plan: wz_replay::Plan) -> ExitCode {
     let total = plan.emissions.len();
     match wz_replay::live::run(connect, plan) {
         Ok(sent) => {
-            println!("replay: {sent} of {total} emission(s) sent to {connect}");
+            println!(
+                "replay: {sent} of {total} emission(s) sent to {}",
+                ShownEndpoint(connect)
+            );
             ExitCode::SUCCESS
         }
         Err(why) => {
@@ -486,9 +490,10 @@ fn run_live(connect: &str, plan: wz_replay::Plan) -> ExitCode {
 #[cfg(not(feature = "live"))]
 fn run_live(connect: &str, _plan: wz_replay::Plan) -> ExitCode {
     eprintln!(
-        "wz-replay: --connect {connect} needs the `live` feature, and this \
+        "wz-replay: --connect {} needs the `live` feature, and this \
          binary was built without it. Nothing was sent. Rebuild with \
-         `--features live` (it is on by default)."
+         `--features live` (it is on by default).",
+        ShownEndpoint(connect)
     );
     ExitCode::from(2)
 }

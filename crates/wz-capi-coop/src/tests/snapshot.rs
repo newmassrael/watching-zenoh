@@ -547,8 +547,8 @@ mod under_a_document {
         let plan = OpenPlan::resolve::<CoopBuild>(
             dial_role::<CoopBuild>(Some("client")),
             StatedEndpoints {
-                connect: vec!["udp/127.0.0.1:7447".into()],
-                listen: Vec::new(),
+                connect: vec![String::from("udp/127.0.0.1:7447")].into(),
+                listen: Default::default(),
             },
             Some(&format!(r#"{{ mode: "client"{routing} }}"#)),
             Original::ZenohC,

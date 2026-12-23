@@ -256,7 +256,7 @@ fn zenohd_refuses_every_config_the_validator_rejects() {
 
     // (label, the config, the defect the validator must report)
     let mut unknown_protocol = ZenohNodeConfig::default().with_multicast_scouting(false);
-    unknown_protocol.listen = vec![String::from("carrier-pigeon/127.0.0.1:1")];
+    unknown_protocol.listen = vec![String::from("carrier-pigeon/127.0.0.1:1")].into();
     let unknown_expected = ConfigDefect::UnknownProtocol {
         endpoint: String::from("carrier-pigeon/127.0.0.1:1"),
         protocol: String::from("carrier-pigeon"),

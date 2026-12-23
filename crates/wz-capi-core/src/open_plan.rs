@@ -94,8 +94,8 @@ impl IntoArguments for OpenPlan {
             }
         }
         OpenArguments {
-            connect: self.connect,
-            listen: self.listen,
+            connect: self.connect.into(),
+            listen: self.listen.into(),
             tls: self.tls,
             role: self.role,
             dial: self.dial,
@@ -262,8 +262,8 @@ mod without_interceptors {
             let plan = OpenPlan::resolve::<TokioEngine>(
                 WhatAmI::Client,
                 StatedEndpoints {
-                    connect: vec!["tcp/127.0.0.1:1".to_owned()],
-                    listen: Vec::new(),
+                    connect: vec!["tcp/127.0.0.1:1".to_owned()].into(),
+                    listen: Default::default(),
                 },
                 Some(document),
                 wz_runtime_tokio::policy::Original::ZenohC,
@@ -1144,8 +1144,8 @@ mod tests {
         let plan = OpenPlan::resolve_under::<TokioEngine>(
             WhatAmI::Client,
             StatedEndpoints {
-                connect: vec!["tcp/127.0.0.1:7447".to_owned()],
-                listen: Vec::new(),
+                connect: vec!["tcp/127.0.0.1:7447".to_owned()].into(),
+                listen: Default::default(),
             },
             Some("{}"),
             |_| Resolved::unchanged(handed),
@@ -1449,8 +1449,8 @@ mod tests {
             OpenPlan::resolve::<TokioEngine>(
                 WhatAmI::Client,
                 StatedEndpoints {
-                    connect: vec!["tcp/127.0.0.1:1".to_owned()],
-                    listen: Vec::new(),
+                    connect: vec!["tcp/127.0.0.1:1".to_owned()].into(),
+                    listen: Default::default(),
                 },
                 None,
                 Original::ZenohC,
