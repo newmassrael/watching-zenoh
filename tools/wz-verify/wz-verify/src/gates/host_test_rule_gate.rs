@@ -509,6 +509,14 @@ impl Reader<'_> {
         }
     }
 
+    /// The site of a function of the clock named and not called, which what it is handed to calls:
+    /// `at.get_or_insert_with(Instant::now)`.
+    fn handed(&mut self, path: &[String], place: (usize, usize)) {
+        if let Some(act @ (Act::Clock | Act::Sleep)) = self.act_at(path) {
+            self.acted(act, place);
+        }
+    }
+
     /// A condition whose answer is a verdict: one site where the wall clock decides it.
     fn condition(&mut self, exprs: &[&syn::Expr], line: usize) {
         let decided = exprs
@@ -573,6 +581,11 @@ impl Reader<'_> {
                     joined = false;
                 }
             }
+        }
+        // A path that ends its group is an argument, not a call.
+        if let (Some(last), false) = (tokens.last(), method || joined || path.is_empty()) {
+            let start = last.span().start();
+            self.handed(&path, (start.line, start.column));
         }
     }
 
@@ -901,8 +914,18 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         }
         let guard = act == Some(Act::Guard);
         self.guarded += usize::from(guard);
-        visit::visit_expr_call(self, node);
+        // A path that is called is the call's, read above; one that is not is read as a value.
+        if !matches!(&*node.func, syn::Expr::Path(_)) {
+            self.visit_expr(&node.func);
+        }
+        for arg in &node.args {
+            self.visit_expr(arg);
+        }
         self.guarded -= usize::from(guard);
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+        self.handed(&idents(&node.path), at(node));
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
@@ -1827,6 +1850,10 @@ fn reads_and_sleeps() {
     // std::thread::sleep(D)
     let _ = "std::thread::sleep(D)";
     let _ = |d: Duration| nap(d); // sleep
+    let _ = std::cell::OnceCell::new().get_or_init(Clock::now); // clock
+    let _: fn(Duration) = nap; // sleep
+    odd!(a => at.get_or_init(Clock::now)); // clock
+    odd!(a => at.get_or_init(clock));
 }
 
 #[test]
