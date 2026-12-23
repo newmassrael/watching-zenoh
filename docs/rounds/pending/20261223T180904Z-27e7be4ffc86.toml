@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A node of the boxed key expression tree now holds a pointer to its parent that it may write by. The pointer was made from a shared reference, and removing a leaf or asking for a mutable parent wrote through it, which the language does not allow under either borrow model. It is now made from a mutable reference, and the node is not Unpin, so that a later walk down the tree does not end the right of the pointers its children hold. Upstream 1.10.2 has the same code and the same defect.
+'''
+changes = '''
+- crates/wz-zenoh-keyexpr: keyexpr_tree/box_tree.rs, the parent pointer and the marker field of a node; four tests of the module, one of which removes two leaves of one parent
+- scripts/lib/miri_inventory.py: UNREAD_CEILING is 114, the module now having tests
+'''
+verification = '''
+- the interpreter has not run on this change: neither borrow model has judged the old form or the new one; the defect is a reading of the code
+- cargo test: zenoh-keyexpr, the key expression tree tests, 17 passed; the four of the boxed tree, less the added removal, also passed before the fix, so an ordinary run does not tell the two forms apart
+- cargo clippy: zenoh-keyexpr in its default form and with every feature, all targets, warnings denied, passed
+'''
+carry = '''
+- read the verify-miri job of the first nightly run that holds this commit: its unit for the key expression crate runs these four tests and the twelve before them; a refusal there is a defect to fix
+- whether a compiler of today makes wrong code of the old form is not known; no wrong result was seen
+- the crate's public traits let safe code remove a node from its parent's children while it still holds a reference to that node (parent_mut, children_mut, remove), as upstream 1.10.2 does; read in the code, not run, and not changed here
+'''
