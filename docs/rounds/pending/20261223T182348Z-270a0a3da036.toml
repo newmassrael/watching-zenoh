@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Safe calls on the boxed key expression tree can free a node that is still borrowed. This is filed as a debt and not repaired: the calls have upstream's public form, and a repair departs from it.
+'''
+changes = '''
+- docs/.atomic/workspace.atomic.json: the inventory entry debt-keyexpr-tree-parent-mut-frees-its-node, with the calls that show it, upstream's places and what pays it
+'''
+verification = '''
+- mnemosyne-cli validate-workspace: exit 0, one inventory entry more and no other line changed
+- the calls of the entry compile (cargo check at 27e7be4ffc8); they were not run
+'''
+carry = '''
+Nothing beside the entry itself.
+'''
