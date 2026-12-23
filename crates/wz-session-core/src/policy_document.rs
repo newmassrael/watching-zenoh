@@ -241,17 +241,12 @@ impl PolicySet {
     /// holds the value, the resolution judges, as it judges a statement of a slice.
     pub fn state<'a>(&mut self, statement: Statement<'a>) -> Result<(), Reason<'a>> {
         let (policy, value) = (statement.policy, statement.value);
-        let Some((entry, held)) = POLICIES
-            .iter()
-            .zip(self.values.iter_mut())
-            .find(|(entry, _)| entry.is_named(policy))
-        else {
+        let Some((entry, held)) = self.row_of(policy) else {
             return Err(Reason::UnknownPolicy { policy, value });
         };
-        let place = entry.values().position(value);
-        match place.and_then(|place| u8::try_from(place.checked_add(1)?).ok()) {
-            Some(place) => {
-                *held = place;
+        match byte_of(entry, value) {
+            Some(byte) => {
+                *held = byte;
                 Ok(())
             }
             None => Err(Reason::UnknownValue {
@@ -262,12 +257,32 @@ impl PolicySet {
         }
     }
 
-    /// Whether the set states the policy whose id is `policy`.
-    pub fn holds(&self, policy: &str) -> bool {
+    /// `value` stated for the policy whose id is `policy`, for a reader whose text states each
+    /// policy once: `false`, the set left as it was, for a policy the set states already as for
+    /// what [`Self::state`] refuses. One search of the build's policies finds the policy, whether
+    /// it is stated and where it is held.
+    pub fn state_once(&mut self, policy: &str, value: &str) -> bool {
+        let Some((entry, held)) = self.row_of(policy) else {
+            return false;
+        };
+        if *held != 0 {
+            return false;
+        }
+        match byte_of(entry, value) {
+            Some(byte) => {
+                *held = byte;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The build's policy whose id is `policy`, and the byte the set holds its value in.
+    fn row_of(&mut self, policy: &str) -> Option<(&'static PolicyEntry, &mut u8)> {
         POLICIES
             .iter()
-            .zip(self.values.iter())
-            .any(|(entry, held)| *held != 0 && entry.is_named(policy))
+            .zip(self.values.iter_mut())
+            .find(|(entry, _)| entry.is_named(policy))
     }
 
     /// The id of the value the set states for the policy whose id is `policy`, which is the
@@ -339,6 +354,13 @@ impl PolicySet {
             next: 0,
         }
     }
+}
+
+/// The byte a [`PolicySet`] holds for `value` of the policy `entry`: one more than its place among
+/// the policy's values; `None` for a value the policy does not have.
+fn byte_of(entry: &PolicyEntry, value: &str) -> Option<u8> {
+    let place = entry.values().position(value)?;
+    u8::try_from(place.checked_add(1)?).ok()
 }
 
 /// One more than the place of `word` among `values`, the byte a [`PolicySet`] holds for it; none
@@ -2884,7 +2906,7 @@ mod tests {
                 .expect("the build has the policy and the value");
         }
         assert_eq!(set.len(), 2);
-        assert!(set.holds("event-ring-full") && !set.holds("key-set"));
+        assert!(set.value_of("event-ring-full").is_some() && set.value_of("key-set").is_none());
         let resolved = |statements| {
             resolve(
                 SessionPolicy::defaults(),
@@ -2903,6 +2925,30 @@ mod tests {
             from_set.provenance.origin("subscriber-overload"),
             Some(Origin::Api)
         );
+    }
+
+    /// A set stated once a policy takes the first value of each and refuses the second, the same
+    /// one again too, and refuses a policy or a value the build does not have, each time left as
+    /// it was; a policy refused for its value may be stated after it. Turned red by a second value
+    /// that replaces the first, or by a refused one that is held.
+    #[test]
+    fn a_set_stated_once_refuses_the_second_value_of_a_policy() {
+        let mut set = PolicySet::new();
+        assert!(!set.state_once("key-set", "ajar"));
+        assert!(!set.state_once("no-such-policy", "open"));
+        assert!(set.is_empty());
+        assert!(set.state_once("key-set", "closed"));
+        assert!(!set.state_once("key-set", "open"));
+        assert!(!set.state_once("key-set", "closed"));
+        assert_eq!((set.len(), set.value_of("key-set")), (1, Some("closed")));
+        for entry in &POLICIES {
+            let mut own = PolicySet::new();
+            let mut values = entry.values().iter();
+            let first = values.next().expect("a policy has a value");
+            assert!(own.state_once(entry.id(), first), "{}", entry.id());
+            assert!(!values.any(|value| own.state_once(entry.id(), value)));
+            assert_eq!(own.value_of(entry.id()), Some(first));
+        }
     }
 
     /// A set keeps the last value stated of a policy, where a slice refuses the second statement;
