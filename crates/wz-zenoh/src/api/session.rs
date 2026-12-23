@@ -3098,7 +3098,7 @@ mod tokio_engine {
         callback: Callback<zenoh_config::wrappers::Hello>,
     ) -> ZResult<Box<dyn Send>> {
         use wz_capi_core::{
-            runtime::zenoh_config::ZenohNodeConfig,
+            runtime::zenoh_config::{SecretText, ZenohNodeConfig},
             scouting_node::{ScoutStream, ScoutingPlan},
         };
         use zenoh_protocol::{
@@ -3109,7 +3109,7 @@ mod tokio_engine {
         let expanded = config.0.clone().expanded();
         let document =
             super::open_document::document_of(&expanded, EngineWhatAmI::Peer, &expanded.id())?;
-        let node = ZenohNodeConfig::from_json5(&document.to_string())
+        let node = ZenohNodeConfig::from_json5(SecretText::of(&document).expose())
             .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
             .config;
         let asked = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
