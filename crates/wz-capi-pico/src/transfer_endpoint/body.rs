@@ -37,7 +37,7 @@ use super::{
     adopt_in, behind, bytes_arg, clear_refusal, guarded, locked, read_in, utf8_arg, write_refusal,
     z_id_t, z_owned_string_t, Bound, Out, SizedIn, SizedOut,
 };
-use crate::option_defaults::{preset, Defaults};
+use crate::option_defaults::{defaults, preset, Defaults};
 
 /// What a message of a transfer is (`zext_transfer_put_t`'s kind).
 pub type zext_transfer_class_t = u8;
@@ -828,23 +828,22 @@ pub(super) unsafe fn new_in(
 }
 
 /// The defaults the options default door of each ABI writes: those of the endpoint.
-pub(super) static ENDPOINT_DEFAULTS: Defaults =
-    Defaults::sized::<zext_transfer_endpoint_options_t>(crate::option_defaults::image!(&[
-        preset!(zext_transfer_endpoint_options_t, first: u64 = 1),
-        preset!(zext_transfer_endpoint_options_t, answer_ms: u32 = 1000),
-        preset!(zext_transfer_endpoint_options_t, offers: u32 = 3),
-        preset!(zext_transfer_endpoint_options_t, busy_retries: u32 = 3),
-        preset!(zext_transfer_endpoint_options_t, retry_min_ms: u32 = 100),
-        preset!(zext_transfer_endpoint_options_t, retry_max_ms: u32 = 1000),
-        preset!(zext_transfer_endpoint_options_t, end_ms: u32 = 1000),
-        preset!(zext_transfer_endpoint_options_t, ends: u32 = 3),
-        preset!(zext_transfer_endpoint_options_t, lease_ms: u32 = 5000),
-        preset!(zext_transfer_endpoint_options_t, linger_ms: u32 = 5000),
-        preset!(zext_transfer_endpoint_options_t, put_bytes: u32 = PUT_BYTES),
-        preset!(zext_transfer_endpoint_options_t, stall_ms: u32 = STALL_MS),
-        preset!(zext_transfer_endpoint_options_t, decide_ms: u32 = DECIDE_MS),
-        preset!(zext_transfer_endpoint_options_t, judge_ms: u32 = JUDGE_MS),
-    ]));
+pub(super) const ENDPOINT_DEFAULTS: Defaults = defaults!(sized zext_transfer_endpoint_options_t, &[
+    preset!(zext_transfer_endpoint_options_t, first: u64 = 1),
+    preset!(zext_transfer_endpoint_options_t, answer_ms: u32 = 1000),
+    preset!(zext_transfer_endpoint_options_t, offers: u32 = 3),
+    preset!(zext_transfer_endpoint_options_t, busy_retries: u32 = 3),
+    preset!(zext_transfer_endpoint_options_t, retry_min_ms: u32 = 100),
+    preset!(zext_transfer_endpoint_options_t, retry_max_ms: u32 = 1000),
+    preset!(zext_transfer_endpoint_options_t, end_ms: u32 = 1000),
+    preset!(zext_transfer_endpoint_options_t, ends: u32 = 3),
+    preset!(zext_transfer_endpoint_options_t, lease_ms: u32 = 5000),
+    preset!(zext_transfer_endpoint_options_t, linger_ms: u32 = 5000),
+    preset!(zext_transfer_endpoint_options_t, put_bytes: u32 = PUT_BYTES),
+    preset!(zext_transfer_endpoint_options_t, stall_ms: u32 = STALL_MS),
+    preset!(zext_transfer_endpoint_options_t, decide_ms: u32 = DECIDE_MS),
+    preset!(zext_transfer_endpoint_options_t, judge_ms: u32 = JUDGE_MS),
+]);
 
 /// The options `options` states (null: the defaults) as the endpoint takes them;
 /// `UNSUPPORTED` for a reserved byte set, so a later field can take those bytes without

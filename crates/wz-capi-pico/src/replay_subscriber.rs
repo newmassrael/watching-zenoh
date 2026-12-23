@@ -100,7 +100,7 @@ use crate::get::{
 };
 use crate::get_end::{zext_get, zext_get_options_default, zext_get_options_t};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
-use crate::option_defaults::{preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, z_sample_payload, z_subscriber_move,
@@ -925,10 +925,9 @@ unsafe fn handle_of<'a>(this_: *const zext_loaned_replay_subscriber_t) -> Option
 }
 
 /// The defaults [`zext_replay_subscriber_options_default`] writes.
-static SUBSCRIBER_DEFAULTS: Defaults =
-    Defaults::sized::<zext_replay_subscriber_options_t>(crate::option_defaults::image!(&[
-        preset!(zext_replay_subscriber_options_t, depth: usize = 1),
-    ]));
+const SUBSCRIBER_DEFAULTS: Defaults = defaults!(sized zext_replay_subscriber_options_t, &[
+    preset!(zext_replay_subscriber_options_t, depth: usize = 1),
+]);
 
 /// Fill in the default subscriber options: no storage, a depth of 1, the querier's bound, stream
 /// 0, the library's clock, and no deadlines (the program states them).
@@ -941,7 +940,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
     this_: *mut zext_replay_subscriber_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(this_.cast(), &SUBSCRIBER_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), SUBSCRIBER_DEFAULTS) };
 }
 
 /// A replay subscriber of `keyexpr` on `session`: it subscribes to the key, watches for the
@@ -1361,7 +1360,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &SUBSCRIBER_DEFAULTS,
+            SUBSCRIBER_DEFAULTS,
             &zext_replay_subscriber_options_t::default(),
             |a, b| {
                 (

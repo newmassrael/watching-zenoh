@@ -408,7 +408,7 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_options_default(
     this_: *mut wz_capi_c_transfer_endpoint_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(this_.cast(), &ENDPOINT_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), ENDPOINT_DEFAULTS) };
 }
 
 /// An endpoint of the transfer protocol `protocol_json` describes, holding as much at once as
@@ -765,7 +765,7 @@ pub unsafe extern "C" fn wz_capi_c_transfer_binding_options_default(
     this_: *mut wz_capi_c_transfer_binding_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(this_.cast(), &binding::BINDING_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), binding::BINDING_DEFAULTS) };
 }
 
 /// Bind the endpoint to `session`, which then carries its samples and keeps its time: the pico
@@ -1292,7 +1292,7 @@ mod tests {
     #[test]
     fn the_options_default_to_the_endpoint_s() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &ENDPOINT_DEFAULTS,
+            ENDPOINT_DEFAULTS,
             &wz_capi_c_transfer_endpoint_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
