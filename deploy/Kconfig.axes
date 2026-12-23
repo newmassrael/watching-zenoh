@@ -52,7 +52,7 @@ config WZ_TABLE_MEMORY_AT_OPEN
 	bool "At the open, from the session's limits, and nothing after (D12)"
 	help
 	  The session's tables are laid out at its open (a region the build lays out, or lent from the
-	  arena the open reserves), and no allocation is made after it. The release's form.
+	  arena the open reserves), and no allocation is made after it. The package form.
 
 config WZ_TABLE_MEMORY_ON_USE
 	bool "At each table's first row and each declaration's key, as the originals allocate"
