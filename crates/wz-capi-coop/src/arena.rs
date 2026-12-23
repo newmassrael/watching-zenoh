@@ -3606,7 +3606,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             (_, _, Some(_)) => self.transport.program_queues_at.offset(),
             _ => end,
         };
-        At::BODY.past(end.saturating_sub(At::START.past(bytes).offset()))
+        At::ending_in_body(end, bytes)
     }
 
     /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
