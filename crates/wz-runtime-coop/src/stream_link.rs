@@ -455,7 +455,8 @@ pub trait StreamSocket: Sized {
     /// End the stream's sending direction: the peer reads every byte written before, then the end
     /// of the stream (a TCP stream's FIN). The receiving direction stays open, so what the peer
     /// still sends is read rather than refused, and the connection ends whole when the stream is
-    /// let go of.
+    /// let go of. It may come beside a wait for room of another thread
+    /// ([`Self::wait_writable`]), which it ends, and the write behind that wait fails.
     fn shutdown(&self);
 
     /// Whether every byte written before the stream's sending direction ended
@@ -2752,7 +2753,7 @@ mod tx_half {
         ))]
         locks: crate::lockset::Lockset,
         /// What the last frame written to the stream found of its room, and a question of room since:
-        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`].
+        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], and [`WAITS`] while one of them waits.
         #[cfg(not(feature = "keeps-rest"))]
         full: AtomicU8,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
@@ -2774,6 +2775,10 @@ mod tx_half {
     /// The stream took nothing for a whole wait (`TxHalf::full`).
     #[cfg(not(feature = "keeps-rest"))]
     const WAIT_SPENT: u8 = 2;
+
+    /// A sender waits for the stream's room now (`TxHalf::full`).
+    #[cfg(not(feature = "keeps-rest"))]
+    const WAITS: u8 = 3;
 
     /// A hold of the half stands (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
@@ -2912,6 +2917,19 @@ mod tx_half {
         #[cfg(not(feature = "keeps-rest"))]
         pub(super) fn note_spent(&self) {
             self.full.store(WAIT_SPENT, Ordering::Relaxed);
+        }
+
+        /// Note that a sender waits for the stream's room from here ([`Self::waits`]), until what
+        /// it found is noted.
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn note_waits(&self) {
+            self.full.store(WAITS, Ordering::Relaxed);
+        }
+
+        /// Whether a sender waits for the stream's room now.
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn waits(&self) -> bool {
+            self.full.load(Ordering::Relaxed) == WAITS
         }
 
         /// Note whether the stream was found full ([`Self::met_full`]).
@@ -4647,10 +4665,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // The link's peer went quiet past its lease: its close waits for no room.
+    // The link's peer went quiet past its lease: its close waits for no room, and neither does a
+    // send that waits for it now.
     pub(crate) fn peer_gone(&self) {
         if let Some(state) = self.stream() {
             state.wait_no_more();
+            #[cfg(not(feature = "keeps-rest"))]
+            self.end_wait();
         }
     }
 
@@ -5738,7 +5759,12 @@ mod tests {
             self.room_waits.borrow_mut().push(timeout_us);
             let beside = self.beside_wait.borrow_mut().take();
             if let Some(beside) = beside {
+                let was_shut = self.shut.get();
                 beside();
+                // The end of the sending half ends the wait, as a socket's poll answers it.
+                if self.shut.get() && !was_shut {
+                    return (true, 0);
+                }
             }
             if let Some(takes) = self.trickle.get() {
                 self.takes.set(Some(takes));
@@ -9943,6 +9969,32 @@ mod tests {
             assert_eq!(send_lent(&link, b"late", Some(0)), no_room);
             let given_back = [WAIT_US, 0, WAIT_US];
             assert_eq!(*link.pipe().room_waits.borrow(), given_back);
+        }
+
+        /// A send that waits for its stream's room when the link's peer is told gone ends there, its
+        /// stream's sending half ended: the send answers the writer gone. CONTROL: one wait was made,
+        /// of the whole wait. A peer told gone with no send waiting leaves the stream its sending
+        /// half, for the link's Close. Turned red by a `peer_gone` that leaves the wait to its
+        /// bound, or that ends the stream of a link no send waits on.
+        #[test]
+        fn a_send_waiting_for_room_ends_as_its_peer_is_told_gone() {
+            let link = std::rc::Rc::new(shaped(WAIT_US));
+            let told = std::rc::Rc::clone(&link);
+            *link.pipe().beside_wait.borrow_mut() =
+                Some(std::boxed::Box::new(move || told.peer_gone()));
+            assert_eq!(
+                send_lent(&link, b"first", Some(0)),
+                LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+            );
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+            assert_eq!(link.pipe().shutdowns.get(), 1);
+
+            let link = shaped(WAIT_US);
+            link.pipe().room_after_wait.set(Some(64));
+            assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+            link.peer_gone();
+            assert_eq!(link.pipe().shutdowns.get(), 0, "no send waits");
+            assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
         }
 
         /// A failure of the stream ends the link with the stream's own cause. Turned red by a write

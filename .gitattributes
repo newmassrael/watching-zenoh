@@ -67,6 +67,7 @@ scripts/lib/nondefault_test_legs.toml merge=wz-row-table
 scripts/lib/feature_surface_rows.toml merge=wz-row-table
 scripts/lib/lane_forms.toml merge=wz-row-table
 deploy/test-sets/removed.toml merge=wz-row-table
+deploy/neutral-basis-owed.toml merge=wz-row-table
 docs/crossimpl/links.toml merge=wz-row-table
 
 # A derived file is a function of other files: a Cargo.lock of its workspace's manifests, and each
