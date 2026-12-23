@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two deployment builds did not compile on main and are repaired: the Zephyr application and the host slot node with its multicast feature. The test build of the Windows serial link held an escape clippy denies, and is repaired too. The Zephyr admin loopback image, broken on the same main, is repaired by the landing this one stands on. Layer C2 lints the three Zephyr images at each push and had named the admin loopback one; no declared build compiles the group node, and none was found that lints the Windows serial tests.
+'''
+changes = '''
+- deploy/zephyr-app/rust/src/lib.rs: the board application answers a link that holds no socket of its type
+- deploy/host-slot-node/Cargo.toml: the multicast form names the feature that carries its hop limit
+- crates/wz-runtime-posix/src/windows/serial.rs: a serial path's NUL in a test is written as one byte
+'''
+verification = '''
+- on main at 4b5e47a8740, cargo check of zephyr-app, zephyr-admin-loopback and host-slot-node with multicast: each exit 101
+- at c21f80bbaf6, over that main and the landing this one follows, the same three: each exit 0
+- at 1a64ffa7e7b, whose serial.rs is the same file, clippy of wz-runtime-posix with serial for x86_64-pc-windows-msvc, all targets, warnings denied: exit 0; the finding was read on main, not run there
+- not run: any test, the Windows serial tests among them, clippy of the deployment crates, image sizes
+'''
+carry = '''
+Two forms are held by no leg from here on: the host slot node with multicast (a row of scripts/lib/form_coverage_gaps.txt) and the Windows build of the serial link under clippy. A leg of Layer C2 for each is the next step; the Zephyr images have theirs.
+'''
