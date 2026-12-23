@@ -1,0 +1,24 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+This is a step of the structural replacement one-read, the receive note's step IDLE-1. A step that waits for nothing asks its links' stack what each link holds and reads the rows' dues once, in one walk. With nothing held, owed or due it ends there: no wait is gathered, no row turned and no lock taken. A stack that keeps no word of an entry, as a system socket's, says so, and the step then gathers its wait as before. The step takes the open's settle, the recover and the warm open under their targets. It does not take a receive under main's over sockets, and it adds code; both are accepted here, written in the register rows, and owed by one-read's next steps.
+'''
+changes = '''
+- wz-runtime-coop session_drive.rs, app_link.rs, either_links.rs: LinkWaits::holds answers whether an entry holds something, nothing, or is one the stack keeps no word of
+- wz-capi-coop engine/direct.rs: Session::step_asks asks the links and reads the dues in one walk, and hands the report the time left; an entry with no word is remembered until the links move
+- wz-capi-coop engine/direct.rs: a row said to hold no link is asserted, in a debug build, to have no pump
+- docs/size/steps/rx-session.md and deploy/size-steps/register: the measured values, what is owed, and the next step, in which the walk that asks turns the row
+- tests of the idle step over the program's transport and over sockets, of ten sessions that dial at once, and of a link that waits in a loop of its own
+'''
+verification = '''
+- wz-capi-coop with all features, the named tests of the step, the quiet read, the redial, the receive, the listener and the group: 305 passed, 0 failed, 2 ignored on 5eab584748c; bd583812519 adds a note to it and no code
+- clippy with warnings denied on 5eab584748c: exit 0 for wz-capi-coop in its default form and with all features; wz-runtime-coop with app links and the listener: exit 0 on 2bbc838b3b7, and its two named tests passed on 12b9af43127, whose files of that crate are the tip's
+- red without the change: with every entry whose stack keeps no word of it read as holding input, 50 idle steps over sockets turned 50 rows, made 50 reads and asked 50 times, where the test holds each at 0
+- red without the change: with a gather that passes a look by, the two tests of a link that waits in a loop of its own fail
+- in the simulator, instructions, main bd712704361 to 12b9af43127: the open's settle 160,653 to 81,793, the recover 3,487,112 to 822,088, the warm open 34,779 to 30,521, each now under its target; a receive of 8 bytes 5,184 to 4,308, a put 5,838 to 4,346, a query 35,319 to 31,548, a declaration 46,439 to 42,915; the stack of two sessions 10,360 to 9,208 bytes
+- over real TCP sockets, instructions, the same two: an idle dialler 1,102 to 1,022; an idle listener of one face 1,303 to 1,179 and of eight 3,333 to 2,922; a receive of 8 bytes with one face 3,365 to 3,466 and with eight 6,616 to 6,808
+- the static gates and the ported gates on 5eab584748c: exit 0; the entity holders' verdict: exit 1, 5 of 10 entities in one place
+- the four images of the size verdict were not measured on this tip
+'''
+carry = '''
+Over real TCP sockets a receive of 8 bytes still costs more than main bd712704361: 3,466 against 3,365 with one face and 6,808 against 6,616 with eight. The C library's code is 4,288 bytes more than main's and its read-only data 640, and a receive on the program's transport misses 25 first-level lines more at 8 bytes, 27 at 64 and 28 at 1,024; the cause of the misses is not found. The register row of one-read names each of these, and one-read is complete only when they are given back. The whole wait of a read still lies twice in the library: one body for both was measured, raised two of the three idle steps over sockets, and was left out of this step. The next step is written in the receive note: the walk that asks the links turns the row it finds owed, so the row's due and facts are read once.
+'''
