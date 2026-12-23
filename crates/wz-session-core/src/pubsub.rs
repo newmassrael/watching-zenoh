@@ -2271,7 +2271,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             crate::driver_loop::RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
                 if let Some(declare) = record.lent_declare() {
-                    self.take_declare(keys, subs, declare);
+                    let _ = self.take_declare(keys, subs, declare);
                 }
                 0
             }
@@ -2287,7 +2287,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
     /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
     /// it resolve through. Any other declaration binds nothing here, and the session's own key
-    /// space is not read for it.
+    /// space is not read for it. Whether the Declare was a key's, which no plane after it reads.
     #[cfg(all(
         feature = "codec-declare",
         feature = "storage-profile",
@@ -2299,15 +2299,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
-    ) {
+    ) -> bool {
         use wz_codecs::declare::DeclareViewVariant as V;
         let body = &declare.view().body;
-        if matches!(
+        let of_key = matches!(
             body,
             V::CodecZenohDeclKexpr(_) | V::CodecZenohUndeclKexpr(_)
-        ) {
+        );
+        if of_key {
             self.absorb_declare_view(keys, body, subs.own_space().as_ref(), declare.sender());
         }
+        of_key
     }
 
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
