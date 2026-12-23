@@ -38,7 +38,9 @@ use wz_session_core::WhatAmI;
 
 use super::get::remote_get;
 use super::get::{ask, Leg};
-use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
+use super::sim::{
+    each_seed, HandedSession, IpEngine, SetClock, Sim, SimStream, SimTcpDial, SESSION_HOST,
+};
 #[cfg(all(
     feature = "push",
     any(
@@ -53,8 +55,7 @@ use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial,
 ))]
 use super::DoorPut;
 use super::{client_config, config_zid};
-use crate::CoopConfig;
-use crate::EngineHold;
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// A session of the world that listens on a `tcp/` port the world's stack picks on the host `at`
 /// and dials nothing, with the endpoint it is bound to, held by the test: handed to the world
@@ -142,9 +143,9 @@ fn world_reader(
 /// What `arrive` brings to `listener`, a session the test reads on its own thread: the listener is
 /// handed to the world while a client's open waits on its answer, until it holds `faces` faces and
 /// the world rests, and is then the test's to read again.
-pub(super) fn arrived<T>(
+pub(super) fn arrived<T, L: CoopLinks + 'static>(
     sim: &Sim,
-    listener: &EngineHold<IpEngine>,
+    listener: &EngineHold<Session<L, SetClock>>,
     faces: usize,
     arrive: impl FnOnce() -> T,
 ) -> T {
@@ -159,7 +160,10 @@ pub(super) fn arrived<T>(
 }
 
 /// A subscriber on `key` of `session`, and how many samples it has heard.
-pub(super) fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
+pub(super) fn counting<L: CoopLinks + 'static>(
+    session: &Session<L, SetClock>,
+    key: &'static str,
+) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
@@ -243,7 +247,7 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
 }
 
 /// `peer` puts `payload` on `key`, remote only.
-pub(super) fn put(peer: &IpEngine, key: &str, payload: &[u8]) {
+pub(super) fn put<L: CoopLinks + 'static>(peer: &Session<L, SetClock>, key: &str, payload: &[u8]) {
     peer.publish_on_wire_all(
         key,
         &WireKey::literal(),
@@ -4231,7 +4235,10 @@ fn quiet_beside_a_keeping_client(
 
 /// `listener` read as its read task reads it (`Session::read_as_task`) until its `faces` faces
 /// are found quiet.
-pub(super) fn read_until_quiet(listener: &IpEngine, faces: usize) {
+pub(super) fn read_until_quiet<L: CoopLinks + 'static>(
+    listener: &Session<L, SetClock>,
+    faces: usize,
+) {
     const READS: usize = 64;
     let mut reads = 0;
     while listener.quiet_faces() != faces {
