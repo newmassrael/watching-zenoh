@@ -441,7 +441,8 @@ use crate::linkstate_routes::{
     QueryCandidate,
 };
 #[cfg(feature = "routing-token-tables")]
-use crate::persistent_map::{AssignedKeyMap, PersistentMap, PersistentSet};
+use crate::persistent_map::PersistentSet;
+use crate::persistent_map::{AssignedKeyMap, PersistentMap};
 #[cfg(feature = "router-multicast-faces")]
 use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
