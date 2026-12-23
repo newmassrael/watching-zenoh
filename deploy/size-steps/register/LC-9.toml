@@ -21,6 +21,11 @@ owner = "lc8-n-r-1223"
 # came out in full (LC-8P 8 counted, 10 measured).
 # So a leg answers its failure alone, one byte in a register, and the row is done only with no
 # closure's symbol below the send.
+# RULE, the answer that fits two registers, for every row that deletes a record: a body answers by
+# value and in at most two words, best in one (an Option of a one-byte enum). A record replaced by a
+# Result lent as &mut, or copied frame by frame, is the same stores under another name.
+# The first step, O-0, is built and not measured: one take of the conduit with its wait an argument
+# (Runtime::take_mutex_mut), and Option<FanoutError> from the send to the door.
 # Every other count here is an ESTIMATE, by site in the executed stores of an 8 B put and weighted by
 # those kinds: 67 stores for it and 21 for LC-10, on 244.4 left by the steps before them. That is 177
 # with this row alone against 199.1. With the closure left as a body it is 208, a loss.
