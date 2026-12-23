@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The library tests of wz-capi-coop build where std is left out. The refusal's test took to_string from std's prelude, and 20 bodies that the std tests alone read were compiled in every test build, dead code where those tests are not built. Two cells of a further session's memory are opened as rows proposed to the open's lane, which decides whether to take them. The step AO-rx-stack is read again before it is begun: five chains of the receive thread reach its third page, where the row had counted one, so the row's two deletes alone take no page.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/runtime_variable.rs: its tests bring in the crate's prelude, as the crate's other modules do
+- crates/wz-capi-coop/src arena.rs, engine.rs, engine/direct.rs, engine/owners.rs, engine/deliveries.rs, engine/path_tasks.rs, engine/path_tasks/reads.rs: a body the std tests alone read is compiled with std
+- deploy/size-steps/register: AO-engine-tail, the engine's fields the open leaves zero gathered at its end; AO-face-front, the fields a face's placing writes gathered at its row's front; AO-rx-stack names the five chains
+- docs/size/steps/listener-face-at-open.md: the two rows named where the cells are counted; section 8.14, the receive thread's chains with each frame's bytes
+'''
+verification = '''
+- The submitted tip is 97210d52fed, which stands on a8cac6893a1; its code is that of 9c8da4ff6c9, which each result below was read at
+- cargo test of wz-capi-coop with no default features, runtime_variable by name: 4 passed with host-sys, listen and read-team, and 4 passed with the comparison library's features without std; without the change neither form compiles
+- clippy of wz-capi-coop, all targets, warnings denied, exit 0: in its default form and with all features
+- Fifteen static gates, among them size_register_gate --check, and four wz-verify checks at the tip: exit 0
+- Section 8.14's figures: one run of region_pages in the comparison library's form, release, by a commit on a8cac6893a1 that printed the thread's return addresses and the machine code of their functions and was thrown away
+- No image is built of the changed lines: they are compiled in test builds alone; the size verdict was not run
+- Not run: the other tests of wz-capi-coop, in any form; fact_owner_gate --entities; size_register_gate --unfiled
+'''
+carry = '''
+- No leg builds the library tests of wz-capi-coop without std, so nobody saw that they did not compile, and nothing holds them from here on.
+- In release two calls of listen_host.rs still do not compile: they name a body of a debug build. The branch flake-coop-1224 moves that test to a search that does not call it; no leg builds that form either.
+- AO-rx-stack takes its page only when five chains are under 8,192 B; two of them are bodies of the stack lane and of the declaration lane, and who takes each is not settled.
+- AO-engine-tail and AO-face-front are estimates, not measured, and wait for the open's lane.
+'''

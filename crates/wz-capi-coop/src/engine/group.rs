@@ -5346,11 +5346,6 @@ mod place_tests {
     impl EventSink for Quiet {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -5381,10 +5376,6 @@ mod place_tests {
 
         fn takes_another(&mut self) -> bool {
             self.0.takes_another()
-        }
-
-        fn runs_on(&mut self) -> bool {
-            self.0.runs_on()
         }
 
         fn takes_units(&mut self, begun: bool) {
@@ -5629,11 +5620,6 @@ mod place_tests {
             }
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -5728,11 +5714,6 @@ mod place_tests {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
             fn takes_another(&mut self) -> bool {
-                false
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
                 false
             }
 
@@ -5848,11 +5829,6 @@ mod place_tests {
                 if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
                     self.0.borrow_mut().push("arrived");
                 }
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

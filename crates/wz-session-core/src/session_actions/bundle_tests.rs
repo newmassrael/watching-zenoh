@@ -6087,11 +6087,6 @@ mod chain_cut_without_a_stop_fragment {
                 walked
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -9359,10 +9354,6 @@ mod link_stamps {
                 true
             }
 
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -9412,10 +9403,6 @@ mod link_stamps {
                     step.call();
                 }
                 !self.held
-            }
-
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -12291,11 +12278,6 @@ mod unicast_transport {
                 false
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12391,11 +12373,6 @@ mod unicast_transport {
                 !self.closed
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -12488,11 +12465,6 @@ mod unicast_transport {
 
             fn leaves_request(&mut self) -> bool {
                 self.leaves
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -12617,11 +12589,6 @@ mod unicast_transport {
 
             fn hands_requests_apart(&self) -> bool {
                 self.apart
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -12799,11 +12766,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 !self.closed
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

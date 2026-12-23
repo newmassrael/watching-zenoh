@@ -4461,10 +4461,16 @@ impl<
         session.serve_due(Some(&mut self.cap), transport, now_ms, on_event)
     }
 
-    /// One unit of the link's input handed to the session at `now_ms`
-    /// ([`LinkRecord::take_input_now`]): whether a unit was taken.
-    pub fn take_input_now<F: EventSink>(&mut self, now_ms: u64, on_event: &mut F) -> bool {
-        self.record.take_input_now(&self.peer, now_ms, on_event)
+    /// Up to `most` units of the link's input handed to the session at `now_ms`
+    /// ([`LinkRecord::take_input_now`]): how many were taken.
+    pub fn take_input_now<F: EventSink>(
+        &mut self,
+        now_ms: u64,
+        most: usize,
+        on_event: &mut F,
+    ) -> usize {
+        self.record
+            .take_input_now(&self.peer, now_ms, most, on_event)
     }
 
     /// The first instant at which this session's bookkeeping falls due ([`LinkRecord::due_ms`]).
@@ -4592,16 +4598,17 @@ impl<
             .service_due(&mut self.transport, now_ms, on_event)
     }
 
-    /// One unit of the link's input handed to the session at `now_ms`
-    /// ([`LinkSession::take_input_now`]): whether a unit was taken.
+    /// Up to `most` units of the link's input handed to the session at `now_ms`
+    /// ([`LinkSession::take_input_now`]): how many were taken.
     pub fn take_input_now<F: EventSink>(
         &mut self,
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
+        most: usize,
         on_event: &mut F,
-    ) -> bool {
+    ) -> usize {
         self.session
-            .take_input_now(&mut self.transport, peer, now_ms, on_event)
+            .take_input_now(&mut self.transport, peer, now_ms, most, on_event)
     }
 
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
@@ -4812,19 +4819,24 @@ impl<
         None
     }
 
-    /// One unit of the link's input handed to the session at `now_ms` through `transport`, with
-    /// none of the bookkeeping of [`Self::service_due`] ([`UnicastTransport::input_at`]): whether
-    /// a unit was taken. None is taken while the Router is not lent to the receive, when the link
+    /// The link's input handed to the session at `now_ms` through `transport`, a unit and on for
+    /// as long as the link holds the next whole, up to `most` units (`Self::take_input`), with none
+    /// of the bookkeeping of [`Self::service_due`] ([`UnicastTransport::input_at`]): how many were
+    /// taken. None is taken while the Router is not lent to the receive, when the link
     /// holds nothing, or when the link is gone, which the session is then told.
     pub fn take_input_now<R: RxReassembly, F: EventSink>(
         &mut self,
         transport: &mut UnicastTransport<R>,
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
+        most: usize,
         on_event: &mut F,
-    ) -> bool {
+    ) -> usize {
         let turn = transport.input_at(now_ms);
-        turn.ready() && matches!(self.take_or_lose(turn, peer, on_event), Some((_, true)))
+        if !turn.ready() {
+            return 0;
+        }
+        self.take_or_lose(turn, peer, most, on_event)
     }
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's
@@ -4997,38 +5009,38 @@ impl<
         self.link.service_within(session_us.min(runtime_us));
     }
 
-    /// Hand the session one unit of input through `turn`, and when the link had none and is gone
-    /// (a stream whose peer closed it), tell the session, after everything queued before the end
-    /// was read, which ends the turn: `None`. Otherwise the turn back, with whether a unit was
-    /// taken.
-    fn take_or_lose<'t, R: RxReassembly, F: EventSink>(
+    /// Hand the session up to `most` units of input through `turn` ([`Self::take_input`]), and
+    /// when the link had none and is gone (a stream whose peer closed it), tell the session, after
+    /// everything queued before the end was read. How many units were taken.
+    fn take_or_lose<R: RxReassembly, F: EventSink>(
         &mut self,
-        mut turn: InputTurn<'t, R>,
+        mut turn: InputTurn<'_, R>,
         peer: &PeerCommon<K::Word>,
+        most: usize,
         on_event: &mut F,
-    ) -> Option<(InputTurn<'t, R>, bool)> {
-        let took = self.take_input(&mut turn, peer, on_event);
-        if took {
-            return Some((turn, true));
+    ) -> usize {
+        let taken = self.take_input(&mut turn, peer, most, on_event);
+        if taken == 0 {
+            if let Some(cause) = self.link.lost() {
+                turn.lose(&mut self.engine, cause, on_event);
+            }
         }
-        if let Some(cause) = self.link.lost() {
-            turn.lose(&mut self.engine, cause, on_event);
-            return None;
-        }
-        Some((turn, false))
+        taken
     }
 
     /// Hand the session one unit of input through `turn`, when the link has one: the datagram the
     /// link lends, read where the link holds it and its records dispatched one at a time, each
-    /// outcome reported as it happens. An established session's sink that runs on
-    /// ([`EventSink::runs_on`]) is handed the next unit the link holds as well, in the same lend.
-    /// Whether a unit was handed.
+    /// outcome reported as it happens. An established session's sink that reads on
+    /// ([`EventSink::reads_on`]) is handed the next whole unit the link holds as well, in the same
+    /// lend, at the walk's one reading of the clock, up to `most` units: a link's buffer holds more
+    /// small units than one face's turn may take. How many units were handed.
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
         peer: &PeerCommon<K::Word>,
+        most: usize,
         on_event: &mut F,
-    ) -> bool {
+    ) -> usize {
         // Inside the lend: what the observer does runs on the stack above the receive. A Push
         // record arrives as `IterationEvent::InPlace`, lent where the datagram lies; a Fragment is
         // staged into its slot from where the link holds it. Which path the unit took is counted.
@@ -5042,7 +5054,9 @@ impl<
         if runs {
             on_event.takes_units(true);
         }
-        let took = link.lend(OnUnit::new(&mut |unit: &[u8]| {
+        let mut units = 0_usize;
+        link.lend(OnUnit::new(&mut |unit: &[u8]| {
+            units = units.wrapping_add(1);
             // Whether another record is taken is the session's sink's to say; whether the
             // datagram stays where it lies is the link's, read once for the datagram.
             let datagram =
@@ -5061,14 +5075,14 @@ impl<
                 link.keep();
                 return;
             }
-            if runs && on_event.runs_on() {
+            if runs && units < most && on_event.reads_on() {
                 link.read_on();
             }
         }));
         if runs {
             on_event.takes_units(false);
         }
-        took
+        units
     }
 }
 
@@ -5097,9 +5111,9 @@ impl<
         R: RxReassembly,
     > FaceRx for PumpRx<'_, C, L, D, K, R>
 {
-    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
         self.session
-            .take_input_now(self.transport, self.peer, now_ms, sink)
+            .take_input_now(self.transport, self.peer, now_ms, most, sink)
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -6424,12 +6438,12 @@ mod wake_budget_tests {
         let (_hold, mut pump, actions, now_ms) = still_pump();
         actions.set_app_wake_deadline_ms(Some(now_ms));
         let mut wakes = 0;
-        let taken = pump.take_input_now(now_ms, &mut |event: IterationEvent<'_, '_>| {
+        let taken = pump.take_input_now(now_ms, 1, &mut |event: IterationEvent<'_, '_>| {
             if matches!(event, IterationEvent::AppWake) {
                 wakes += 1;
             }
         });
-        assert!(!taken, "a link with nothing gave a unit");
+        assert_eq!(taken, 0, "a link with nothing gave a unit");
         assert_eq!(wakes, 0, "the take of input raised the deadline");
         assert!(
             actions.app_wake_deadline_ms().is_some(),
@@ -6656,8 +6670,9 @@ mod wake_budget_tests {
             !link.budgets.borrow().is_empty(),
             "the holder's service stepped the link"
         );
-        assert!(
-            !pump.take_input_now(&peer, now_ms, &mut |_event: IterationEvent<'_, '_>| {}),
+        assert_eq!(
+            pump.take_input_now(&peer, now_ms, 1, &mut |_event: IterationEvent<'_, '_>| {}),
+            0,
             "a link with nothing gave a unit"
         );
         let running = Rc::strong_count(&link);

@@ -14,8 +14,10 @@ owner = "ao-1222"
 # under 1.0 in all four roles on pc5 (section 8.13: fault-around 65,536 B, 30 runs, CPUs 6 and 7;
 # moved from 4,096 B on 2026-12-23, where one library read 130 KiB apart under one setting). Met
 # at 6a5fb28f9dd, with AO-pools: upper bounds pub 0.9363, sub 0.9708, ping 0.9553, pong 0.9574.
-# Closed by one more reading at the main that holds AO-head. AO-pools took 20 KiB off the engine
-# mapping of every role at both settings; AO-head is estimated at 8.
+# Closed by one more reading at a main that holds AO-head (4b5e47a8740 is the first). AO-pools took
+# 20 KiB off the engine mapping of every role at both settings; AO-head takes 8 by its pages. What
+# a further session of one process adds is not judged by this condition: section 8.13 has its
+# cells and the steps that take them.
 # The target (section 8.11), KiB of anonymous memory, the four roles of d9's R4 (pub, sub, ping,
 # pong): the process under the reference product's 148, 168, 148, 168, where it is 276, 296,
 # 296, 316 (+128, +128, +148, +148). AO's cells, the receive thread's stack, the session's block
