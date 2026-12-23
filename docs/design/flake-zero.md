@@ -235,8 +235,8 @@ cooperative engine's simulation, `crates/wz-capi-coop/src/tests`:
   lane's key holds: the verdict stays a function of the key (class D), and each change of the
   crate tries seeds no earlier run tried. The lane prints them before the first run.
 - A run takes them from `WZ_SIM_SEEDS` (decimal or `0x` hexadecimal, between commas or white
-  space), read once per process where the world takes its seeds (`run_seeds` in
-  `sim.rs`) and handed to each test as a value. A value that does not read fails the test that
+  space), read once per process where every world takes its seeds (`run_seeds` in
+  `crates/wz-host-test-support/src/seeds.rs`) and handed to each test as a value. A value that does not read fails the test that
   asked, so a lane that named seeds never passes on the fixed ones alone.
 
 Still to come, in this order: a digest of each run's trace compared between the two runs of one
