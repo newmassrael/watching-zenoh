@@ -1,0 +1,15 @@
+title = "a Push's sample worked where its lend wrote it"
+design = "docs/size/steps/answer-path.md"
+section = "4"
+status = "branch"
+branch = "st5-1222"
+change = "I8e6f3aaf75f85153c2225dc88cf1a8678ba2f38a"
+families = ["publish-tx", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st5-1222"
+# lend_view of a Push made a SampleRef from the lend and copied it twice (its payload's cell, its
+# stamp and its link's peer), and copied the apart hand's FaceKept (56 B); the sample is written
+# where the lend made it, the stamp in one body for both hands. Read once with another step of its
+# branch, which built nothing in nostd: nostd -32 there.
+estimate = [0, 80]
+deletes = ["the second and third SampleRef of lend_view<PushRead>", "the copy of the apart hand's FaceKept", "the stamp's second body"]
