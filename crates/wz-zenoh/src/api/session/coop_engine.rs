@@ -43,8 +43,8 @@ use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{
     EngineBuild, EngineCarries, OpenPlan, SessionReach, StatedEndpoints,
 };
-#[cfg(all(feature = "unstable", feature = "shared-memory"))]
 use wz_open_plan::secret_text::SecretText;
+#[cfg(all(feature = "unstable", feature = "shared-memory"))]
 use wz_open_plan::session_defaults::ShmPromotion;
 use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
 use wz_session_core::policy::SessionPolicy;
