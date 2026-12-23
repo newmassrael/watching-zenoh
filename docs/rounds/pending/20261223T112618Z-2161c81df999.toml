@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+S2's steps S2Q-1b, 1c, 1d, 2a, 1e and S2Q-5 land as one branch, with the repair of the debt debt-row-call-left-begun-by-an-unwind-hangs-close. Every Request is lent by the one lend its sink has, a delivery's pin holds a chunk of 8 rows and not the most rows of a kind, and a dial over the program's transport is handed its endpoint's own text. S2Q-1e pays back part of what the others added to the images: a kept Request is handed in the Request's read alone, where every kind's read asked for one and carried its hand. The debt is paid as its own commit: a panic inside a callback ends the call in hand and the calls left in the room, so a close no longer waits for ever.
+'''
+changes = '''
+- wz-session-core: a rejoined, a kept and a group member's Request are read by the sink's one lend of it (S2Q-1b, S2Q-1c, S2Q-1d); the walk's Request arm and lend_kept_request are gone
+- wz-session-core, wz-capi-coop: the pin's room is a chunk of 8 rows, its walk fenced at the last entity id of its first stop, and an aggregate's holders are pinned a room at a time (S2Q-2a)
+- wz-runtime-coop: the address written again as text under a program's dial is gone (S2Q-5), and an endpoint's refusal is compiled only in the builds whose dials ask it
+- wz-session-core: the read of a kind other than a Request asks for no kept record, the walk of a sink that hands Requests apart lends none in place, and walk_lending_requests is one body out of line for each sink (S2Q-1e)
+- wz-capi-coop: the calls of a room, of a get and of a column's walk are ended by a guard as a panic unwinds; QueryableCall and EntityCall are gone; a build that keeps no Request links no hand of a kept one
+- size steps: the rows of these steps, and in the design note the target of each body that grew
+'''
+verification = '''
+- clippy at 2161c81df99, rc 0 in each: wz-session-core in its default form and with all features, wz-runtime-coop in its default form and with all features, and wz-session-mcu with session-slot alone
+- cargo test -p wz-session-core at 2161c81df99, lending_walk_tests and namespace by name: rc 0, ran 43
+- cargo test by name at 42c44964a27, one commit before: wz-session-core rc 0, ran 9; wz-capi-coop, router and advanced form, rc 0, ran 6; at 3bb1d7749c0, wz-capi-coop in that form rc 0, ran 14
+- red proof: with the guards ending nothing, the 3 unwind tests fail on their own assertions; before the aggregate's repair, its counting test fails on its own
+- ten static gates at 2161c81df99: rc 0; the others were read at 42c44964a27, rc 0 but size_register_gate, which refuses the row LC-7 of main, and fact_owner_gate --entities, rc 1
+- the whole library test run of wz-capi-coop with all features at 42c44964a27: 2,296 passed, 8 failed, the eight heap tests that are red on the base
+- not out when this was submitted: the clippy of wz-capi-coop in the router and advanced form at 2161c81df99
+- the sizes and the stack below are of 42c44964a27 and 3bb1d7749c0 against cd00a9bd7de; 2161c81df99 was not measured
+- flash at 3bb1d7749c0: nostd +2328, pdef +3780, api +3700, ship +4140, static RAM +0 in each; at 42c44964a27: nostd +800, pdef +1648, static RAM +0 in both, and api and ship were not measured
+- the full-feature shared library's .text: 1343206 at cd00a9bd7de, 1358854 at 3bb1d7749c0, 1347686 at 42c44964a27
+- the stack peak in that library: session 2 10664 at cd00a9bd7de, 9608 at 3bb1d7749c0 and at 42c44964a27; session 1 6632 at each
+'''
+carry = '''
+The images are still over cd00a9bd7de, nostd by 800 B and pdef by 1648 B of flash, and the full-feature shared library by 4480 B of .text. The next step's target is no growth in any of the four images nor in that library: the Request's read holds the hand of every kind there, which is why hand_push_apart stands apart. The readers of a JOIN and lend_member_request are not touched yet. S2Q-2b, S2Q-3 and S2Q-4 are left in S2, whose images are judged at its completion. The guards do not cover a panic between a pin and its calls, nor what else an unwind leaves (a query's Final, a router's hold, a history gate). The guard's use in the router's hand of a query has no test of its own.
+'''
