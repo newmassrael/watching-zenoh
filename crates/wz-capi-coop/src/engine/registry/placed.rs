@@ -24,6 +24,8 @@ use wz_capi_port::EngineCallbacks;
 use wz_heap::late_commit::{LateRef, OpenCommit};
 #[cfg(wz_rows_late)]
 use wz_session_core::bounded::{commit_laid_out, late_room};
+#[cfg(all(feature = "host-pages", not(wz_on_use)))]
+use wz_session_core::bounded::{first_slot_bytes, write_first_slots, FirstSlots};
 use wz_session_core::bounded::{
     laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
 };
@@ -64,6 +66,56 @@ pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
         match folded {
             Ok(bytes) => bytes,
             Err(_) => 0,
+        }
+    }
+}
+
+/// The run the first slots of the tables of a session of callback set `Abi` lie in together, its
+/// peers' pools' among them (`ArenaPlan::lay_first_slots`): a page of the block that every table's
+/// first declarations write, in place of the page each table starts on.
+#[cfg(all(feature = "host-pages", not(wz_on_use)))]
+pub(crate) struct FirstRun<Abi>(core::marker::PhantomData<Abi>);
+
+#[cfg(all(feature = "host-pages", not(wz_on_use)))]
+impl<Abi: EngineCallbacks> FirstRun<Abi> {
+    /// The rounds of the run, each the slots one declaration of each kind takes: as many as a page
+    /// holds, and one where it holds none, so the first declaration of a kind never opens a page of
+    /// its table's own.
+    const ROUNDS: u16 = match wz_host_sync::pages::ALIGN.checked_div(Self::bytes_of(1)) {
+        Some(0) | None => 1,
+        Some(rounds) if rounds < u16::MAX as usize => rounds as u16,
+        Some(_) => u16::MAX,
+    };
+
+    /// The bytes of the run's slots, from a page's start.
+    pub(crate) const BYTES: usize = Self::bytes_of(Self::ROUNDS);
+
+    /// The bytes `rounds` rounds take: the application's tables' in the order of their description
+    /// and, where the session's faces share them, the peers' pools' after them.
+    const fn bytes_of(rounds: u16) -> usize {
+        let own = first_slot_bytes(app_lines::<Abi>().seq_lines(), rounds);
+        #[cfg(wz_face_spans)]
+        let own = own.saturating_add(wz_session_core::peer_tables::first_pool_bytes(rounds));
+        own
+    }
+
+    /// The run in the span its plan laid out at `span`, and the place right past it, where the
+    /// blocks of the session's keys start.
+    ///
+    /// # Safety
+    /// `span` starts the bytes `ArenaPlan::lay_first_slots` laid out for [`Self::BYTES`], lent to
+    /// this alone, in the block the tables' rows lie in and standing as long.
+    pub(in crate::engine) unsafe fn at(span: NonNull<u8>) -> (FirstSlots, NonNull<u8>) {
+        const IN_PAGE: usize = wz_host_sync::pages::ALIGN.wrapping_sub(1);
+        let to_page = (span.as_ptr() as usize).wrapping_neg() & IN_PAGE;
+        // SAFETY: the caller's contract: the span is longer than the run by what an arena's
+        // alignment leaves to a page's start, so the run ends inside it, aligned as it starts.
+        unsafe {
+            let first = span.add(to_page);
+            (
+                FirstSlots::over(first, Self::ROUNDS),
+                first.add(Self::BYTES),
+            )
         }
     }
 }
@@ -146,6 +198,26 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
         unsafe {
             let app = &mut *half.cast::<AppHold<Abi>>();
             app.tables.keep_keys_in(LentKeys::from(keys));
+        }
+    }
+
+    /// Lay the first slots of the half's tables in `first`, the rest where the open lent them, in
+    /// `rows` ([`Self::open`]).
+    ///
+    /// # Safety
+    /// `at` points at a `RegistryRegion` [`Self::open`] lent `rows`, before any table adds a row;
+    /// `first` is a run of [`FirstRun`] no table took of.
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    pub(in crate::engine) unsafe fn lay_first_slots(
+        at: NonNull<Self>,
+        rows: NonNull<u8>,
+        first: &mut FirstSlots,
+    ) {
+        // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
+        // its rows by these very writes, and the run counts its lines.
+        unsafe {
+            let half = addr_of_mut!((*at.as_ptr()).app).cast::<u8>();
+            write_first_slots(NonNull::new_unchecked(half), Self::APP_LAID, rows, first);
         }
     }
 
@@ -336,6 +408,38 @@ mod tests {
         unsafe {
             core::ptr::drop_in_place(row);
             std::alloc::dealloc(block, layout);
+        }
+    }
+
+    /// The run of the tables' first slots starts on a page wherever its span lies, holds the most
+    /// rounds that fit the page and at least one, and ends inside the bytes its plan adds, where the
+    /// keys' blocks start. Turned red by a run off its page, by a round past the page while one
+    /// fits, or by a span too short for a run that starts at its end.
+    #[cfg(feature = "host-pages")]
+    #[test]
+    fn the_run_of_the_first_slots_is_a_pages_whole_rounds() {
+        use wz_host_sync::pages::ALIGN;
+        use wz_session_core::bounded::ARENA_ALIGN;
+        type Run = FirstRun<wz_capi_port::PortCallbacks>;
+        let rounds = usize::from(Run::ROUNDS);
+        assert!(rounds >= 1);
+        assert!(rounds == 1 || Run::BYTES <= ALIGN, "{} bytes", Run::BYTES);
+        assert!(
+            Run::bytes_of(Run::ROUNDS + 1) > ALIGN - Run::bytes_of(1),
+            "no round is left out that fits"
+        );
+        let mut memory = std::vec![0_u128; (Run::BYTES + 3 * ALIGN) / 16];
+        let base = NonNull::from(&mut *memory).cast::<u8>();
+        for off in [0, ARENA_ALIGN, ALIGN - ARENA_ALIGN] {
+            // SAFETY: the span and the run in it lie in the memory, which no table takes of.
+            let (span, (_, end)) = unsafe {
+                let span = base.add(off);
+                (span, Run::at(span))
+            };
+            let from = end.as_ptr() as usize - Run::BYTES;
+            assert!(from.is_multiple_of(ALIGN), "off {off}");
+            let into = from - span.as_ptr() as usize;
+            assert!(into <= ALIGN - ARENA_ALIGN, "off {off}: {into} bytes in");
         }
     }
 

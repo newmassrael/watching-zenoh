@@ -81,7 +81,9 @@ use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of, MaybeUninit};
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
-use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow, ARENA_ALIGN};
+use crate::bounded::{
+    Arena, BoundedVec, CapacityFull, FirstSlots, LendRefused, SeqsGrow, ARENA_ALIGN,
+};
 #[cfg(feature = "alloc")]
 use crate::bounded::{SeqBacking, SeqGrow};
 use crate::slot_map::{ChainCounts, ChainSlots};
@@ -155,6 +157,13 @@ impl RowShape {
             return None;
         }
         ChainSlots::bytes(rows, self.slot_bytes)
+    }
+
+    /// The bytes `rounds` rounds of `each` of the rows take where the first of every table lie
+    /// together ([`FirstSlots`]).
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) const fn first_bytes(&self, rounds: u16, each: u16) -> usize {
+        ChainSlots::first_bytes(rounds, each, self.slot_bytes)
     }
 
     /// The bytes of [`Self::pool_bytes`] past the head: the rows and their metadata, which a pool
@@ -814,7 +823,10 @@ impl<K: RowKind> RowPool<K> {
     ) -> Result<Self, LendRefused> {
         Ok(Self {
             // SAFETY: the caller's.
-            pool: unsafe { Pool::lent_at(head, arena, rows, K::SHAPE.slot_bytes) }?,
+            pool: unsafe {
+                let first = (0, &mut FirstSlots::none());
+                Pool::lent_at(head, arena, rows, K::SHAPE.slot_bytes, first)
+            }?,
             _kind: PhantomData,
         })
     }
@@ -2076,15 +2088,16 @@ impl SlotSpace {
     ///
     /// # Safety
     ///
-    /// As [`RowPool::lent_at`]'s.
+    /// As [`ChainSlots::lent_at`]'s, the rows those `shape` lays out.
     pub(crate) unsafe fn lent_at(
         head: NonNull<u8>,
         arena: &mut Arena,
         shape: &'static RowShape,
         rows: usize,
+        first: (u16, &mut FirstSlots),
     ) -> Result<Self, LendRefused> {
         // SAFETY: the caller's.
-        let pool = unsafe { Pool::lent_at(head, arena, rows, shape.slot_bytes) }?;
+        let pool = unsafe { Pool::lent_at(head, arena, rows, shape.slot_bytes, first) }?;
         Ok(Self {
             raw: RawSpace(Some(pool)),
             shape,

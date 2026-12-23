@@ -5345,6 +5345,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// keep write filters.
     const MATCHING_ROWS: bool = <F::FilterPresence as Presence>::KEPT;
 
+    /// How many kinds of entity the one table of entities holds rows of: the rows a session that
+    /// declares one of each takes of it.
+    const ENTITY_KINDS: u16 = 1_u16
+        .saturating_add(Self::LIVELINESS_ROWS as u16)
+        .saturating_add(Self::TOKEN_ROWS as u16)
+        .saturating_add(Self::QUERYABLE_ROWS as u16)
+        .saturating_add(Self::MATCHING_ROWS as u16);
+
     /// Whether the one table of entities holds rows of a kind besides the subscribers'.
     const OTHER_ROWS: bool =
         Self::LIVELINESS_ROWS || Self::TOKEN_ROWS || Self::QUERYABLE_ROWS || Self::MATCHING_ROWS;
@@ -9258,14 +9266,17 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
                 <Subscribers<F, P>>::place(
                     at.wrapping_add(core::mem::offset_of!(Self, subscribers)),
                 )
-                .counted(subscriber_rows),
+                .counted(subscriber_rows)
+                .first_slots(Self::ENTITY_KINDS),
             );
         if <F::FilterPresence as Presence>::KEPT {
             lines = lines.seq(
                 <WriteFilters<P>>::place(
                     at.wrapping_add(core::mem::offset_of!(Self, write_filters)),
                 )
-                .counted(RowCount::WriteFilters),
+                .counted(RowCount::WriteFilters)
+                // A publisher's and a querier's.
+                .first_slots(2),
             );
         }
         if <F::GetPresence as Presence>::KEPT {

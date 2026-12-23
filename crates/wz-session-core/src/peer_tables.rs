@@ -45,7 +45,8 @@
 //! bounded already ([`crate::caps::MAX_PENDING_QUERIES`]).
 
 use crate::bounded::{
-    Arena, At, Laid, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage, ZeroEmpty,
+    Arena, At, FirstSlots, Laid, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage,
+    ZeroEmpty,
 };
 use crate::declare::remote::{
     kinds, DeclKind, RemoteDeclPeer, RemoteQueryables, RemoteSubscribers, RemoteTokens,
@@ -818,6 +819,38 @@ const fn peer_shape(place: usize) -> Option<&'static crate::row_pool::RowShape> 
     }
 }
 
+/// How many rows of the pool at `place` a peer that declares one of each kind takes: none of a
+/// repeat's, which it takes as it declares an id again.
+#[cfg(feature = "peer-row-pools")]
+const fn first_of(place: usize) -> u16 {
+    match place {
+        4 | 5 => 0,
+        _ => 1,
+    }
+}
+
+/// The bytes `rounds` rounds of the pools' rows take of the run the first slots of a session's
+/// tables lie in ([`FirstSlots`]), which [`lay_peer_pools`] is handed.
+pub const fn first_pool_bytes(rounds: u16) -> usize {
+    #[cfg(feature = "peer-row-pools")]
+    {
+        let mut bytes = 0_usize;
+        let mut place = 0;
+        while place < PeerSlot::COUNT {
+            if let Some(shape) = peer_shape(place) {
+                bytes = bytes.saturating_add(shape.first_bytes(rounds, first_of(place)));
+            }
+            place += 1;
+        }
+        bytes
+    }
+    #[cfg(not(feature = "peer-row-pools"))]
+    {
+        let _ = rounds;
+        0
+    }
+}
+
 /// How many pools [`lend_peer_pools`] lends: the places with a shape.
 #[cfg(feature = "peer-row-pools")]
 const PEER_POOLS: usize = {
@@ -870,21 +903,23 @@ pub fn lend_peer_pools(
 ) -> Result<(), LendRefused> {
     let at = arena.lend_span(Some(DIRECTORY_SPAN))?;
     // SAFETY: the span was just lent, to this alone, of the arena's memory.
-    unsafe { lend_rows_named_at(at, arena, keys, rows) }
+    unsafe { lend_rows_named_at(at, arena, keys, rows, &mut FirstSlots::none()) }
 }
 
 /// [`lend_peer_pools`] with its directory and the pools' heads written at `at` and the rows alone
-/// lent from `arena`.
+/// lent from `arena`, the first of each from `first`.
 ///
 /// # Safety
 /// `at` is `DIRECTORY_SPAN` bytes on [`ARENA_ALIGN`](crate::bounded::ARENA_ALIGN), lent to nothing
-/// else and alive as long as `arena`'s memory.
+/// else and alive as long as `arena`'s memory; `first` holds the pools' rounds
+/// ([`first_pool_bytes`]) in the block that memory is of.
 #[cfg(feature = "peer-row-pools")]
 unsafe fn lend_rows_named_at(
     at: core::ptr::NonNull<u8>,
     arena: &mut Arena,
     keys: KeySpace,
     rows: PeerPoolRows,
+    first: &mut FirstSlots,
 ) -> Result<(), LendRefused> {
     // The directory holds each pool at its slot's place, the places in the slots' order.
     const {
@@ -924,7 +959,8 @@ unsafe fn lend_rows_named_at(
             // span's start so aligned to `ARENA_ALIGN`, lent to no other pool and alive as long as
             // the arena's memory. Stepping past it lands at most at the span's end.
             Some(shape) => unsafe {
-                let space = SlotSpace::lent_at(head, arena, shape, rows.rows_at(place))?;
+                let first = (first_of(place), &mut *first);
+                let space = SlotSpace::lent_at(head, arena, shape, rows.rows_at(place), first)?;
                 head = head.add(HEAD);
                 space
             },
@@ -965,7 +1001,9 @@ pub fn lend_peer_pools(
 /// [`lend_peer_pools`] in `laid`, where the plan the arena was reserved by laid the pools `rows`
 /// states out: the directory and the pools' heads at `directory`, of the bytes
 /// [`PeerPoolRows::directory_bytes`] counts, and the rows in the `bytes` at `at`, which
-/// [`PeerPoolRows::row_bytes`] does, so what an open writes lies apart from the rows it does not.
+/// [`PeerPoolRows::row_bytes`] does, so what an open writes lies apart from the rows it does not. The
+/// first rows of each pool lie in `first`, its next [`first_pool_bytes`], beside the first slots of
+/// the session's own tables.
 /// Nothing is refused, by that plan, and the open that lays the pools out has no refusal past its
 /// take. Out of line, so every open calls the one body.
 #[cfg(feature = "peer-row-pools")]
@@ -976,6 +1014,7 @@ pub fn lay_peer_pools(
     (at, bytes): (At, usize),
     keys: KeySpace,
     rows: PeerPoolRows,
+    first: &mut FirstSlots,
 ) {
     debug_assert!(
         rows.row_bytes().is_some_and(|whole| whole <= bytes),
@@ -983,8 +1022,9 @@ pub fn lay_peer_pools(
     );
     let named = laid.span(directory, DIRECTORY_SPAN);
     // SAFETY: the plan laid the directory's span out for the pools alone, on an arena's alignment,
-    // in the arena the rows lie in.
-    let lent = unsafe { lend_rows_named_at(named, &mut laid.arena_at(at, bytes), keys, rows) };
+    // in the arena the rows lie in; the caller's first slots hold the pools' rounds.
+    let lent =
+        unsafe { lend_rows_named_at(named, &mut laid.arena_at(at, bytes), keys, rows, first) };
     debug_assert!(lent.is_ok(), "the span its plan laid out holds the pools");
 }
 
@@ -996,8 +1036,9 @@ pub fn lay_peer_pools(
     (at, bytes): (At, usize),
     keys: KeySpace,
     rows: PeerPoolRows,
+    first: &mut FirstSlots,
 ) {
-    let _ = (laid, directory, at, bytes, keys, rows);
+    let _ = (laid, directory, at, bytes, keys, rows, first);
 }
 
 /// What each pool `keys`, a session's key arena, names holds now; `None` where the session lent
@@ -1961,7 +2002,14 @@ mod lent_tests {
         // SAFETY: the pools' two spans lie inside the arena, apart, and are laid once.
         let laid = unsafe { Laid::over(&arena, blocks * ARENA_ALIGN) };
         let space = keys(1024);
-        lay_peer_pools(&laid, directory, (At::START, bytes), space, rows);
+        lay_peer_pools(
+            &laid,
+            directory,
+            (At::START, bytes),
+            space,
+            rows,
+            &mut FirstSlots::none(),
+        );
         let from = laid.span(At::START, bytes + ARENA_ALIGN);
         // SAFETY: the bytes lie in the arena, zero as it was taken, and nothing writes them here.
         let unwritten = unsafe { core::slice::from_raw_parts(from.as_ptr(), bytes + ARENA_ALIGN) };

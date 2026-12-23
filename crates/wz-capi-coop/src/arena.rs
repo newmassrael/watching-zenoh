@@ -484,6 +484,10 @@ pub enum ArenaPart {
     /// The one wake the session's links park on ([`ArenaPlan::lay_links_wake`]).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     LinksWake,
+    /// The first slots of the session's tables and its peers' pools
+    /// ([`ArenaPlan::lay_first_slots`]).
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    FirstSlots,
     /// The blocks of the session's keys, whose space's state the session's region keeps
     /// ([`ArenaPlan::lay_keys`]).
     #[cfg(not(wz_on_use))]
@@ -536,6 +540,8 @@ impl ArenaPart {
             Self::Lookup => true,
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             Self::ProgramLinkQueues => true,
+            #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+            Self::FirstSlots => true,
             #[cfg(not(wz_on_use))]
             Self::SessionKeys => true,
             _ => false,
@@ -618,6 +624,8 @@ impl ArenaPart {
             ),
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             Self::LinksWake => (c"links wake", c""),
+            #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+            Self::FirstSlots => (c"first rows of the tables", c""),
             #[cfg(not(wz_on_use))]
             Self::SessionKeys => (c"session keys", c"KEY_ARENA_BYTES"),
         }
@@ -761,6 +769,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ENTROPY_ROWS
     + PROGRAM_QUEUE_ROWS
     + LINKS_WAKE_ROWS
+    + FIRST_SLOT_ROWS
     + KEY_ROWS;
 
 /// The span of a table's record in the head: the record's bytes on an arena's alignment, so every
@@ -877,6 +886,9 @@ const PROGRAM_QUEUE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_
 /// program's transport, whose links make no wake of their own, lays none out, nor does a session
 /// whose tables take their memory on use, whose links' wake lies in a cell of the heap.
 const LINKS_WAKE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_use))) as usize;
+/// The run of the tables' first slots (`ArenaPlan::lay_first_slots`): none but where the block's
+/// untouched pages are the system's to keep.
+const FIRST_SLOT_ROWS: usize = cfg!(all(feature = "host-pages", not(wz_on_use))) as usize;
 /// The blocks of the session's keys (`ArenaPlan::lay_keys`): none where the tables take their
 /// memory on use, whose keys take their own blocks as they are made.
 const KEY_ROWS: usize = !cfg!(wz_on_use) as usize;
@@ -2265,6 +2277,10 @@ pub struct SessionRows {
     /// Where it laid the face table's places out and their bytes ([`ArenaPlan::lay_face_rows`]).
     #[cfg(wz_face_spans)]
     face_rows_at: (At, usize),
+    /// Where it laid the run of the tables' first slots out, and its bytes
+    /// ([`ArenaPlan::lay_first_slots`]).
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    first_at: (At, usize),
     /// Where it laid the blocks of the session's keys out ([`ArenaPlan::lay_keys`]).
     #[cfg(not(wz_on_use))]
     keys_at: At,
@@ -2294,6 +2310,8 @@ impl SessionRows {
         pools_at: (At::START, 0),
         #[cfg(wz_face_spans)]
         face_rows_at: (At::START, 0),
+        #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+        first_at: (At::START, 0),
         #[cfg(not(wz_on_use))]
         keys_at: At::START,
     };
@@ -2326,6 +2344,13 @@ impl SessionRows {
     #[cfg(wz_face_spans)]
     pub(crate) const fn face_rows_at(&self) -> (At, usize) {
         self.face_rows_at
+    }
+
+    /// Where the plan laid the run of the tables' first slots out, and its bytes
+    /// ([`ArenaPlan::lay_first_slots`]).
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    pub(crate) const fn first_at(&self) -> (At, usize) {
+        self.first_at
     }
 
     /// Where the plan laid the blocks of the session's keys out ([`ArenaPlan::lay_keys`]).
@@ -3606,6 +3631,18 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if bytes > 0 {
             self.places.links_wake = (self.put(ArenaPart::LinksWake, 1, bytes), bytes);
         }
+    }
+
+    /// Lay out the run the first slots of the session's tables and its peers' pools lie in together
+    /// (`wz_session_core::bounded::FirstSlots`), `bytes` of them from a page's start, which the lend
+    /// finds in the run: the plan knows no address, so the run is a page's alignment longer. Laid
+    /// right before the keys' blocks (`Self::lay_keys`), which the lend starts at the slots' end: a
+    /// session's first declarations then write that page and no other of its tables' or its keys'.
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    pub(crate) const fn lay_first_slots(&mut self, bytes: usize) {
+        const TO_A_PAGE: usize = wz_host_sync::pages::ALIGN.saturating_sub(ARENA_ALIGN);
+        let bytes = bytes.saturating_add(TO_A_PAGE);
+        self.session.first_at = (self.put(ArenaPart::FirstSlots, bytes, 1), bytes);
     }
 
     /// Lay out the blocks of the session's keys, the `KEY_ARENA_BYTES` `limits` states, in the

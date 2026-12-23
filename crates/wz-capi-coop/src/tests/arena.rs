@@ -3483,7 +3483,10 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     // Their one wake, a place of the arena too.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(64);
-    // The blocks of the session's keys, whose space's state its region keeps.
+    // The run of the tables' first slots, before the blocks of the session's keys, whose space's
+    // state its region keeps.
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    plan.lay_first_slots(64);
     #[cfg(not(wz_on_use))]
     plan.lay_keys(&SessionLimits::defaults());
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -4891,6 +4894,16 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
     let (rows, _) = session.face_rows_at();
     assert!(rows.is_body() && session.keys_at().is_body());
     assert!(rows.offset() < session.keys_at().offset());
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    {
+        let (first, bytes) = session.first_at();
+        assert!(first.is_body(), "the open writes no slot of the run");
+        assert_eq!(
+            first.offset() + bytes,
+            session.keys_at().offset(),
+            "the keys' blocks follow the first slots with nothing between"
+        );
+    }
     if wz_session_core::peer_tables::SHARES_ROWS {
         let (pools, bytes) = session.pools_at();
         assert!(bytes > 0, "CONTROL: the plan lays the pools' rows out");

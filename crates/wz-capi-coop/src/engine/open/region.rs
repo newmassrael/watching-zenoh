@@ -306,20 +306,37 @@ pub(in crate::engine) fn lend_session<
     let claim_room = unsafe {
         direct::ClaimRoom::<L, C, Abi>::laid(&laid, plan.places().claims_at(), plan.face_sets())
     };
+    let key_blocks = laid.span(plan.session().keys_at(), limits.key_arena_bytes());
+    // The run of the tables' first slots, from a page's start, and the keys' blocks from its end.
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    // SAFETY: the plan laid the run's span out for these slots alone, in the block the tables' rows
+    // lie in, which stands as long as they do.
+    let (mut first, key_blocks) = unsafe {
+        let (at, bytes) = plan.session().first_at();
+        let (first, end) = registry::placed::FirstRun::<Abi>::at(laid.span(at, bytes));
+        debug_assert!(end <= key_blocks, "the run ends before the keys' own span");
+        (first, end)
+    };
+    #[cfg(all(wz_face_spans, not(feature = "host-pages")))]
+    let mut first = wz_session_core::bounded::FirstSlots::none();
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
     // the image's, after its arena, of the bytes its description lays out, which stand as long; the
-    // keys' blocks are the span the plan laid out for them (`ArenaPlan::lay_keys`), of the
-    // arena the image holds, which stands as long.
-    let keys = unsafe {
-        StateLayout::place(
-            state.as_ptr(),
-            limits,
+    // keys' blocks are the span the plan laid out for them (`ArenaPlan::lay_keys`), started at the
+    // end of the run right before it where there is one, of the arena the image holds, which stands
+    // as long.
+    let keys = unsafe { StateLayout::place(state.as_ptr(), limits, app_rows, key_blocks) };
+    // SAFETY: the registry was lent its rows above, no table of it holds one yet, and the run is the
+    // plan's for it and the pools.
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    unsafe {
+        RegistryRegion::lay_first_slots(
+            StateRegion::registry_at(state.as_ptr()),
             app_rows,
-            laid.span(plan.session().keys_at(), limits.key_arena_bytes()),
-        )
-    };
+            &mut first,
+        );
+    }
     // Where the memory commits its pages in parts, the rows are committed here, before any table
     // adds one: every page before and after them was as the block was taken.
     #[cfg(wz_rows_late)]
@@ -401,6 +418,7 @@ pub(in crate::engine) fn lend_session<
             plan.session().pools_at(),
             keys,
             plan.peers().pools,
+            &mut first,
         );
         registry::Sets::laid(
             &laid,

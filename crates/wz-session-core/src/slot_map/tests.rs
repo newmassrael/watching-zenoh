@@ -2259,6 +2259,118 @@ fn a_lent_tables_slots_are_the_front_of_its_span() {
     assert!(rest.iter().all(|byte| *byte == 0), "no slot past them");
 }
 
+/// A table whose first slots lie apart from its rest makes them there, the first two of a table lent
+/// two rounds of one, and each slot after at the place it has among the rest: every row is found by
+/// its handle and by its address, a slot given back is taken again where it lay, and each value is
+/// dropped once. Turned red by a slot found among the rest while it lies apart, by the rest moved
+/// up to where the first would lie, by an address in the run apart read as no row's, or by a drop
+/// that reads the span's first places.
+#[test]
+fn a_tables_first_slots_lie_apart_from_its_rest() {
+    use crate::bounded::{
+        first_slot_bytes, fold_laid_out, write_first_slots, write_laid_out, FirstSlots, LaidLine,
+    };
+    use std::rc::Rc;
+    type Rows = RegionMap<Rc<u32>, 8>;
+    const SLOT: usize = SpanSlots::<RowCell<(), Rc<u32>>, 8>::SLOT;
+
+    let lines = Rows::lines();
+    let mut laid = [LaidLine::EMPTY; 2];
+    let bytes = fold_laid_out(&lines, &mut laid).expect("a small table");
+    let near = first_slot_bytes(&lines, 2);
+    assert_eq!(near, Arena::span(2 * SLOT).unwrap(), "two rounds of one");
+    let mut memory = std::vec![0_u128; (near + bytes) / 16];
+    let apart = NonNull::from(&mut *memory).cast::<u8>();
+    let mut map: Rows = unlent();
+    let base = map.block.cast::<u8>();
+    // SAFETY: the table is the fixture's and holds nothing; the memory holds its first slots and
+    // then its rows, aligned, and is dropped after the table (declared before it).
+    let rest = unsafe {
+        let rest = apart.add(near);
+        write_laid_out(base, &laid, rest);
+        write_first_slots(base, &laid, rest, &mut FirstSlots::over(apart, 2));
+        rest
+    };
+    let value = Rc::new(7);
+    let rows = [(); 5].map(|()| map.insert(Rc::clone(&value)).unwrap());
+    let marks = map.table().cols.cols.marks(map.lend(), SLOT).unwrap();
+    for (at, row) in rows.into_iter().enumerate() {
+        let lies = core::ptr::from_ref(map.get(row).unwrap()) as usize;
+        let from = if at < 2 { apart } else { rest };
+        let slot = from.as_ptr() as usize + at * SLOT;
+        assert!(
+            (slot + MARK_BYTES..slot + SLOT).contains(&lies),
+            "the row at {at} lies elsewhere"
+        );
+        // SAFETY: the table made a row for each slot of `marks`.
+        let over = unsafe { InSlot.place_over(marks, lies, SLOT) };
+        assert_eq!(over, Some(at));
+    }
+    assert!(map.remove(rows[1]).is_some());
+    assert_eq!(map.get(rows[1]), None, "its generation moved on");
+    let again = map.insert(Rc::clone(&value)).unwrap();
+    assert_eq!(again.place(), 1, "the slot given back");
+    assert_eq!(Rc::strong_count(&value), 6);
+    drop(map);
+    assert_eq!(Rc::strong_count(&value), 1, "each dropped once");
+}
+
+/// A chain table's first rows lie in the run it was handed and the rest in its own span, each at the
+/// place it would have among them all. Turned red by a chain table that takes none of the run, or
+/// that finds a row by its span alone.
+#[test]
+fn a_chain_tables_first_rows_lie_in_the_run() {
+    use crate::bounded::FirstSlots;
+    const ROW: usize = 24;
+    const SLOT: usize = slot_stride(ROW);
+    let run = FirstSlots::bytes(2, 1, SLOT);
+    let bytes = ChainSlots::column_bytes(4, ROW).unwrap();
+    let mut memory = std::vec![0_u128; (CHAIN_HEAD_BYTES + run + bytes) / 16];
+    let head = NonNull::from(&mut *memory).cast::<u8>();
+    // SAFETY: the head, the run and the span lie one after another in the memory, aligned, reached by
+    // this table alone, which no call reaches past the memory.
+    let (chain, apart, rest) = unsafe {
+        let apart = head.add(CHAIN_HEAD_BYTES);
+        let rest = apart.add(run);
+        let mut arena = Arena::over(rest, bytes);
+        let mut first = FirstSlots::over(apart, 2);
+        let chain = ChainSlots::lent_at(head, &mut arena, 4, ROW, (1, &mut first));
+        (chain.unwrap(), apart, rest)
+    };
+    for at in 0..4_u16 {
+        assert_eq!(chain.take(ROW), Some(at));
+        let from = if at < 2 { apart } else { rest };
+        let place = from.as_ptr() as usize + usize::from(at) * SLOT + MARK_BYTES;
+        assert_eq!(chain.row(at, ROW).as_ptr() as usize, place, "row {at}");
+    }
+    assert_eq!(chain.take(ROW), None, "its four rows are all it has");
+}
+
+/// The run the first slots of the tables lie in hands each table its next bytes, at most the slots
+/// the table has room for, and none to a table farther than its 32 bits say. Turned red by a table
+/// handed more slots than its room, by one that starts where another's lie, or by a distance cut to
+/// its low bits.
+#[test]
+fn the_first_slots_of_the_tables_follow_one_another() {
+    use crate::bounded::FirstSlots;
+    let mut memory = [0_u128; 32];
+    let base = NonNull::from(&mut memory).cast::<u8>();
+    // SAFETY: the tables below take 160 bytes of the memory, which nothing else reaches.
+    let mut first = unsafe { FirstSlots::over(base, 2) };
+    // SAFETY: within the memory.
+    let among = unsafe { base.add(256) };
+    assert_eq!(first.take(1, 24, 9, among), (-256, 2));
+    assert_eq!(first.take(3, 16, 4, among), (48 - 256, 4), "its room");
+    assert_eq!(first.take(0, 16, 4, among), (0, 0), "a table of none");
+    #[cfg(target_pointer_width = "64")]
+    {
+        let far = NonNull::new(among.as_ptr().wrapping_add(1 << 40)).unwrap();
+        assert_eq!(first.take(1, 16, 4, far), (0, 0), "past 32 bits");
+    }
+    assert_eq!(first.take(1, 16, 4, among), (112 - 256, 2));
+    assert_eq!(FirstSlots::none().take(4, 16, 4, among), (0, 0));
+}
+
 /// A table's one-call read (`SlotMap::get_in`) finds what a read through its lend finds, on every
 /// policy: a live row of a narrow and of a wide type where it lies, and nothing for a stale handle,
 /// for a retired row a pin still holds, or in a table lent no rows. Turned red by

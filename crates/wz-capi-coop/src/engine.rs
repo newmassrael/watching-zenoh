@@ -10861,6 +10861,10 @@ pub(crate) struct OpenHolds {
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
     pub(crate) rooms: usize,
+    /// The bytes of the first slots of the session's tables (`registry::placed::FirstRun::BYTES`),
+    /// which the arena holds together where its untouched pages are the system's to keep.
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    pub(crate) first_slots: usize,
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
     pub(crate) places: &'static [PlaceRow],
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
@@ -11064,8 +11068,11 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_port_rows(holds.port_rows);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links_wake);
-    // The blocks of the session's keys, in the body past every row the open writes: the open writes
-    // their space's state in the session's region and none of them.
+    // The first slots of the tables, in the body past every row the open writes, and the blocks of
+    // the session's keys after them: the open writes the keys' space's state in the session's region
+    // and none of either.
+    #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+    plan.lay_first_slots(holds.first_slots);
     #[cfg(not(wz_on_use))]
     plan.lay_keys(limits);
     // The program's queues are the last row: a memory that gives each link its own queues takes
@@ -14684,6 +14691,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links_in_place: false,
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
+            #[cfg(all(feature = "host-pages", not(wz_on_use)))]
+            first_slots: registry::placed::FirstRun::<Abi>::BYTES,
             places: Self::PLACE_ROWS,
             #[cfg(not(wz_on_use))]
             runtime,

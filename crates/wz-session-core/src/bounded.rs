@@ -3205,10 +3205,10 @@ pub struct LaidLine {
     seq: u32,
     at: u32,
     room: u32,
-    /// The bytes of a row of a column whose rows may be committed late ([`SeqPlace::late`]); zero
-    /// for any other line.
-    #[cfg(feature = "commit-rows")]
-    late_stride: u32,
+    /// The bytes of a slot of a slot map's column; zero for any other line.
+    slot: u32,
+    /// The line's own ([`SeqPlace::first`]).
+    first: u16,
 }
 
 impl LaidLine {
@@ -3222,8 +3222,8 @@ impl LaidLine {
         seq: 0,
         at: 0,
         room: 0,
-        #[cfg(feature = "commit-rows")]
-        late_stride: 0,
+        slot: 0,
+        first: 0,
     };
 }
 
@@ -3253,8 +3253,8 @@ pub const fn fold_laid_out(
                 seq: line.seq,
                 at: 0,
                 room: LaidLine::HANDLE,
-                #[cfg(feature = "commit-rows")]
-                late_stride: 0,
+                slot: 0,
+                first: 0,
             },
             Shape::Column => {
                 if bytes > u32::MAX as usize || line.room == LaidLine::HANDLE {
@@ -3272,8 +3272,8 @@ pub const fn fold_laid_out(
                     seq: line.seq,
                     at: start,
                     room: line.room,
-                    #[cfg(feature = "commit-rows")]
-                    late_stride: if line.late { line.stride } else { 0 },
+                    slot: if line.first != 0 { line.stride } else { 0 },
+                    first: line.first,
                 }
             }
             Shape::Seq => return Err(LayoutRefused::OwnSequence),
@@ -3369,8 +3369,117 @@ pub unsafe fn write_laid_out(base: NonNull<u8>, laid: &[LaidLine], rows: NonNull
     }
 }
 
+/// Where the first slots of a session's tables lie together, apart from the rest of each: what the
+/// session's first declarations write is then one run of its block and not the front of every
+/// table, on a host that makes memory resident a page at a time. A round of it is the slots a
+/// session that declares one of each kind takes; the open hands it to the tables in the order it
+/// lays them, and each takes the next bytes of it ([`Self::take`]). A slot apart leaves its place
+/// among the rest unused, so only a host whose untouched pages cost nothing lays any out.
+#[derive(Debug)]
+pub struct FirstSlots {
+    at: NonNull<u8>,
+    rounds: u16,
+}
+
+impl FirstSlots {
+    /// None: every slot of a table lies among its rest.
+    pub const fn none() -> Self {
+        Self {
+            at: NonNull::dangling(),
+            rounds: 0,
+        }
+    }
+
+    /// `rounds` rounds of the tables' slots from `at`.
+    ///
+    /// # Safety
+    /// The bytes from `at` are those of `rounds` rounds of every table this is handed to
+    /// ([`Self::bytes`]), aligned to [`ARENA_ALIGN`], in the block the tables' rows lie in, reached by
+    /// nothing but them and standing as long as they do.
+    pub const unsafe fn over(at: NonNull<u8>, rounds: u16) -> Self {
+        Self { at, rounds }
+    }
+
+    /// The bytes `rounds` rounds take of a table that takes `each` slots of `stride` bytes a round,
+    /// on an arena's alignment; `usize::MAX` past the address space.
+    pub const fn bytes(rounds: u16, each: u16, stride: usize) -> usize {
+        match Arena::stride_bytes((rounds as usize).saturating_mul(each as usize), stride) {
+            Some(bytes) => bytes,
+            None => usize::MAX,
+        }
+    }
+
+    /// The first slots of the next table, which takes `each` of `stride` bytes a round and has `room`
+    /// slots, the first of them `among` the rest: how far they lie from where they would there and
+    /// how many they are, at most the table's room. None where the distance passes the 32 bits a
+    /// table keeps it in.
+    pub(crate) fn take(
+        &mut self,
+        each: u16,
+        stride: usize,
+        room: u32,
+        among: NonNull<u8>,
+    ) -> (i32, u16) {
+        let near = self.rounds.saturating_mul(each);
+        let near = u16::try_from(room).map_or(near, |room| near.min(room));
+        let apart = (self.at.as_ptr() as isize).wrapping_sub(among.as_ptr() as isize);
+        match i32::try_from(apart) {
+            Ok(apart) if near != 0 => {
+                // SAFETY: within the bytes `over` was handed, or one past them: at most a round's
+                // slots for each round of this table.
+                self.at = unsafe { self.at.add(Self::bytes(near, 1, stride)) };
+                (apart, near)
+            }
+            _ => (0, 0),
+        }
+    }
+}
+
+/// The bytes `rounds` rounds of the slots `lines` describe take ([`FirstSlots`]).
+pub const fn first_slot_bytes(lines: &[SeqPlace], rounds: u16) -> usize {
+    let mut bytes = 0_usize;
+    let mut rest = lines;
+    while let [line, tail @ ..] = rest {
+        if line.first != 0 {
+            bytes =
+                bytes.saturating_add(FirstSlots::bytes(rounds, line.first, line.stride as usize));
+        }
+        rest = tail;
+    }
+    bytes
+}
+
+/// Lay the first slots of the slot maps `laid` describes apart from their rest, each the next of
+/// `first` in the lines' order. Run once after [`write_laid_out`] wrote the sets, before any table
+/// makes a slot.
+///
+/// # Safety
+/// As [`write_laid_out`]'s of `base`, `laid` and `rows`; `first` holds [`first_slot_bytes`] of the
+/// lines `laid` was folded from.
+#[inline(never)]
+pub unsafe fn write_first_slots(
+    base: NonNull<u8>,
+    laid: &[LaidLine],
+    rows: NonNull<u8>,
+    first: &mut FirstSlots,
+) {
+    for line in laid {
+        if line.slot == 0 {
+            continue;
+        }
+        // SAFETY: the caller's contract: the column's rows lie so far into the rows' bytes.
+        let among = unsafe { rows.add(line.at as usize) };
+        let (apart, near) = first.take(line.first, line.slot as usize, line.room, among);
+        // SAFETY: the caller's contract: `seq` is the rows' span of a slot map's columns
+        // ([`SeqPlace::first`]), which made no slot, and the slots taken are that table's alone.
+        unsafe {
+            crate::slot_map::write_first_slots(base.add(line.seq as usize), apart, near);
+        }
+    }
+}
+
 /// Commit the rows `laid` lends its sets, by `walk`, which has walked to the first of them: each
-/// column whose rows may be committed late (`SeqPlace::late`) its first `kept` rows and what it
+/// column whose rows may be committed late (`SeqPlace::first`) its first `kept` rows and what it
 /// keeps of the rest written beside its span, every other column whole, and each in its place, so
 /// the walk is at the last late column's end. `false`, the walk stopped there, when the memory has no
 /// page to give. Run once after [`write_laid_out`], before any table makes a slot.
@@ -3388,13 +3497,13 @@ pub unsafe fn commit_laid_out(
     walk: &mut wz_heap::late_commit::OpenCommit,
 ) -> bool {
     for line in laid {
-        if line.late_stride == 0 {
+        if line.slot == 0 {
             continue;
         }
         let at = rows_at.saturating_add(line.at as usize);
         // SAFETY: the caller's contract: the columns lie in the block in the lines' order, each on
         // a span's alignment.
-        let late = unsafe { walk.column(at, line.late_stride as usize, line.room as usize, kept) };
+        let late = unsafe { walk.column(at, line.slot as usize, line.room as usize, kept) };
         let Some(late) = late else {
             return false;
         };
@@ -3403,7 +3512,7 @@ pub unsafe fn commit_laid_out(
             .wrapping_add(line.seq as usize)
             .wrapping_add(crate::slot_map::LATE_AFTER_ROWS);
         // SAFETY: the caller's contract: `seq` is the rows' span of a slot map's columns, which keep
-        // what is written here beside it ([`SeqPlace::late`]), through the raw pointer.
+        // what is written here beside it ([`SeqPlace::first`]), through the raw pointer.
         unsafe { place.cast::<wz_heap::late_commit::LateRows>().write(late) };
     }
     true
@@ -3416,7 +3525,7 @@ pub const fn late_room(laid: &[LaidLine]) -> usize {
     let mut most = 0;
     let mut rest = laid;
     while let [line, tail @ ..] = rest {
-        if line.late_stride != 0 && line.room > most {
+        if line.slot != 0 && line.room > most {
             most = line.room;
         }
         rest = tail;
@@ -3641,11 +3750,11 @@ pub struct SeqPlace {
     pub count: RowCount,
     /// What the line writes at `seq`.
     pub shape: Shape,
-    /// Whether the column is a slot map's rows, which its table reaches one slot after another, so
-    /// the rows past a guaranteed count may be committed as the table first adds a slot there
-    /// ([`commit_laid_out`]).
-    #[cfg(feature = "commit-rows")]
-    pub late: bool,
+    /// How many slots of the column a session that declares one of each kind takes, where it is a
+    /// slot map's, which its table reaches one slot after another: so the first of them may lie
+    /// apart, beside the other tables' ([`FirstSlots`]), and the rows past a guaranteed count may be
+    /// committed as the table first adds a slot there (`commit_laid_out`). Zero for any other line.
+    pub first: u16,
 }
 
 /// What a line of a description ([`SeqPlace`]) writes where it names: the one walk of a
@@ -3682,8 +3791,7 @@ impl SeqPlace {
             stride: Self::offset(core::mem::size_of::<T>()),
             count: RowCount::Bound,
             shape: Shape::Seq,
-            #[cfg(feature = "commit-rows")]
-            late: false,
+            first: 0,
         }
     }
 
@@ -3709,8 +3817,7 @@ impl SeqPlace {
             stride: 0,
             count: RowCount::Bound,
             shape: Shape::Handle,
-            #[cfg(feature = "commit-rows")]
-            late: false,
+            first: 0,
         }
     }
 
@@ -3724,10 +3831,10 @@ impl SeqPlace {
         at as u32
     }
 
-    /// This line, its rows committed as its table first reaches them where `late` ([`Self::late`]).
-    #[cfg(feature = "commit-rows")]
-    pub(crate) const fn late(self, late: bool) -> Self {
-        Self { late, ..self }
+    /// This line, of a slot map's slots, `first` of which a session that declares one of each kind
+    /// takes ([`Self::first`]).
+    pub(crate) const fn first_slots(self, first: u16) -> Self {
+        Self { first, ..self }
     }
 
     /// This line, lent by a plan the rows `count` states, at most its room.
@@ -4172,8 +4279,7 @@ impl<const MAX: usize> RegionLines<MAX> {
             stride: 0,
             count: RowCount::Bound,
             shape: Shape::Seq,
-            #[cfg(feature = "commit-rows")]
-            late: false,
+            first: 0,
         }; MAX],
         seq_count: 0,
         keys: [0; MAX],

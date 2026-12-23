@@ -66,9 +66,8 @@ use core::marker::PhantomData;
 use core::num::{NonZeroU16, NonZeroU32};
 
 use crate::bounded::{
-    drop_row, drop_rows_from, set_column, take_row_at, Arena, BoundedVec, CapacityFull, Described,
-    LendRefused, Profile, SeqPlace, SeqsGrow, SetHandle, Span, Storage, ZeroEmpty, ZeroSeqs,
-    ARENA_ALIGN,
+    drop_row, set_column, Arena, BoundedVec, CapacityFull, Described, FirstSlots, LendRefused,
+    Profile, SeqPlace, SeqsGrow, SetHandle, Span, Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
 };
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -402,7 +401,7 @@ pub(crate) const MARK_BYTES: usize = core::mem::size_of::<Meta>();
 /// ([`MarkedCell`]).
 const fn slot_stride(cell: usize) -> usize {
     let unaligned = core::mem::align_of::<Meta>().wrapping_sub(1);
-    cell.saturating_add(MARK_BYTES + unaligned) & !unaligned
+    cell.saturating_add(MARK_BYTES).saturating_add(unaligned) & !unaligned
 }
 
 /// A slot of a table whose set lends it its rows: the slot's metadata and then its cell, so the
@@ -420,31 +419,39 @@ struct MarkedCell<C> {
 #[derive(Clone, Copy, Debug)]
 pub struct MarksAt {
     first: NonNull<u8>,
-    slots: u32,
     stride: u32,
+    /// How far the first `near` slots lie from where they would among the rest
+    /// ([`FirstSlots`](crate::bounded::FirstSlots)).
+    apart: i32,
+    slots: u16,
+    near: u16,
 }
 
 impl MarksAt {
     /// The metadata of no slot.
     const NONE: Self = Self {
         first: NonNull::dangling(),
-        slots: 0,
         stride: 0,
+        apart: 0,
+        slots: 0,
+        near: 0,
     };
 
     /// The metadata of `slots` slots one after another from `first`.
     fn column(first: NonNull<Meta>, slots: usize) -> Self {
         Self {
             first: first.cast(),
-            // At most `MAX_SLOTS`, of a few bytes each.
-            slots: slots as u32,
+            // At most `MAX_SLOTS`, a `u16`.
+            slots: slots as u16,
             stride: MARK_BYTES as u32,
+            apart: 0,
+            near: 0,
         }
     }
 
     /// The slots made.
     fn len(self) -> usize {
-        self.slots as usize
+        usize::from(self.slots)
     }
 
     /// The place of the metadata of the slot at `at`.
@@ -453,8 +460,17 @@ impl MarksAt {
     /// `at` is a slot made.
     #[inline(always)]
     unsafe fn place(self, at: usize) -> NonNull<u8> {
-        // SAFETY: the caller's: the slot lies in the block its table's slots do.
-        unsafe { self.first.add(at.wrapping_mul(self.stride as usize)) }
+        let apart = if at < usize::from(self.near) {
+            self.apart as isize
+        } else {
+            0
+        };
+        // SAFETY: the caller's: the slot lies in the block its table's slots do, among the rest or
+        // apart from them.
+        unsafe {
+            self.first
+                .offset((at.wrapping_mul(self.stride as usize) as isize).wrapping_add(apart))
+        }
     }
 }
 
@@ -828,11 +844,7 @@ struct ChainHead {
 impl ChainHead {
     /// Where the metadata of the slots made lies.
     fn marks_at(&self) -> MarksAt {
-        MarksAt {
-            first: self.column,
-            slots: self.cols.slots,
-            stride: self.stride,
-        }
+        self.cols.marks_from(self.column, self.stride)
     }
 
     /// The core and the metadata of the slots made.
@@ -894,6 +906,13 @@ impl ChainSlots {
         }
     }
 
+    /// The bytes `rounds` rounds of `each` slots of rows of `stride` bytes take apart from the rest
+    /// ([`FirstSlots`]).
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) const fn first_bytes(rounds: u16, each: u16, stride: usize) -> usize {
+        FirstSlots::bytes(rounds, each, slot_stride(stride))
+    }
+
     /// The bytes of `rows` slots, each its metadata and its row of `stride` bytes: what a table takes
     /// of its arena beside its head ([`Self::lent_at`]).
     pub(crate) const fn column_bytes(rows: usize, stride: usize) -> Option<usize> {
@@ -917,13 +936,16 @@ impl ChainSlots {
     /// # Safety
     ///
     /// `head` is `CHAIN_HEAD_BYTES` bytes aligned to [`ARENA_ALIGN`], lent to nothing else and
-    /// alive as long as `arena`'s memory.
+    /// alive as long as `arena`'s memory; `first`, where the first slots lie, holds
+    /// [`FirstSlots::bytes`] of `each` slots a round for this table, in the block `arena`'s memory
+    /// is of.
     #[inline(never)]
     pub(crate) unsafe fn lent_at(
         head: NonNull<u8>,
         arena: &mut Arena,
         rows: usize,
         stride: usize,
+        (each, first): (u16, &mut FirstSlots),
     ) -> Result<Self, LendRefused> {
         const {
             assert!(
@@ -933,6 +955,7 @@ impl ChainSlots {
             )
         };
         let column = arena.lend_span(Self::column_bytes(rows, stride))?;
+        let (apart, near) = first.take(each, slot_stride(stride), rows as u32, column);
         // SAFETY: `head` is the caller's head span, aligned to `ARENA_ALIGN` (at least the head's)
         // and as long as a head; the column is the arena's next span, aligned to `ARENA_ALIGN` (at
         // least a slot's metadata's), `column_bytes` long and lent to nothing before: `rows` slots,
@@ -942,6 +965,8 @@ impl ChainSlots {
                 core: Core::new(rows),
                 cols: SpanCols {
                     rows: Span::new(0, rows as u32).unwrap_or_default(),
+                    apart,
+                    near,
                     ..SpanCols::default()
                 },
                 column,
@@ -1046,7 +1071,7 @@ impl ChainSlots {
             rows: head.cols.room() as usize,
             used: usize::from(head.core.held),
             peak: usize::from(head.peak),
-            untouched: head.cols.room().saturating_sub(head.cols.slots) as usize,
+            untouched: head.cols.room().saturating_sub(u32::from(head.cols.slots)) as usize,
             refused: u32::from(head.refused),
         })
     }
@@ -1123,7 +1148,17 @@ impl RowLayout for InSlot {
     }
 
     unsafe fn place_over(self, marks: MarksAt, at: usize, _stride: usize) -> Option<usize> {
-        place_in(marks.first.as_ptr(), marks.len(), at, marks.stride as usize)
+        let (first, stride) = (marks.first.as_ptr(), marks.stride as usize);
+        let near = usize::from(marks.near).min(marks.len());
+        // The rows apart from the rest first: no address of a row lies in the places they leave
+        // among the rest.
+        place_in(
+            first.wrapping_offset(marks.apart as isize),
+            near,
+            at,
+            stride,
+        )
+        .or_else(|| place_in(first, marks.len(), at, stride))
     }
 }
 
@@ -1889,10 +1924,10 @@ pub trait SlotColumns<C> {
     /// own pointer.
     const ROWS_STAY_APART: bool;
 
-    /// Whether the columns keep how far their rows are committed beside the rows' span
-    /// (`LATE_AFTER_ROWS`): those whose rows their set lends.
-    #[cfg(feature = "commit-rows")]
-    const LATE: bool = false;
+    /// Whether the columns are [`SpanCols`], whose set lends their slots: beside the rows' span they
+    /// keep where the first of them lie apart from the rest ([`write_first_slots`]) and how far the
+    /// rest are committed (`LATE_AFTER_ROWS`).
+    const SET_LENT: bool = false;
 
     /// Columns of no slot.
     fn empty() -> Self;
@@ -2080,7 +2115,13 @@ impl<C: SlotCell, const N: usize, P: SeqsGrow, R: RowColumn<C>> SlotColumns<C>
 #[derive(Debug, Default)]
 pub struct SpanCols {
     rows: Span,
-    slots: u32,
+    /// How far the first `near` slots lie from where they would in the span.
+    apart: i32,
+    /// How many of the first slots lie apart from the rest: none unless the open wrote it
+    /// ([`write_first_slots`]).
+    near: u16,
+    /// How many slots the table has made.
+    slots: u16,
     /// How far the rows are committed, asked where a slot is added and nowhere else.
     #[cfg(feature = "commit-rows")]
     late: LateRows,
@@ -2091,6 +2132,26 @@ pub struct SpanCols {
 #[cfg(feature = "commit-rows")]
 pub(crate) const LATE_AFTER_ROWS: usize =
     core::mem::offset_of!(SpanCols, late) - core::mem::offset_of!(SpanCols, rows);
+
+/// Write, in the columns whose rows' span lies at `span`, where the first `near` of their slots
+/// lie: `apart` from where they would in the span.
+///
+/// # Safety
+/// `span` is the `rows` of a [`SpanCols`] that made no slot, valid for writes of the whole of it and
+/// reached by nothing else during the call; `near` slots of the table's stride, lent to it alone, lie
+/// `apart` from the span's first, in the block it lies in, standing as long as the span.
+pub(crate) unsafe fn write_first_slots(span: NonNull<u8>, apart: i32, near: u16) {
+    // SAFETY: the caller's contract, each field in the columns the span lies in, written through the
+    // pointer with no reference to the table made.
+    unsafe {
+        let cols = span
+            .as_ptr()
+            .wrapping_sub(core::mem::offset_of!(SpanCols, rows))
+            .cast::<SpanCols>();
+        core::ptr::addr_of_mut!((*cols).apart).write(apart);
+        core::ptr::addr_of_mut!((*cols).near).write(near);
+    }
+}
 
 impl SpanCols {
     /// The most slots the table makes: those its span holds. A slot's index is bounded apart
@@ -2104,9 +2165,13 @@ impl SpanCols {
     /// when the memory has none to give, and then the table makes no slot.
     ///
     /// # Safety
-    /// `rows` is the first slot, of slots of `stride` bytes, and `at` is below their room.
+    /// `rows` is the span's first slot, of slots of `stride` bytes, and `at` is below their room.
     #[cfg(feature = "commit-rows")]
     unsafe fn row_committed(&mut self, rows: NonNull<u8>, at: usize, stride: usize) -> bool {
+        // The slots apart from the rest were committed with what they lie beside.
+        if at < usize::from(self.near) {
+            return true;
+        }
         let needed = at.saturating_add(1).saturating_mul(stride);
         // SAFETY: the caller's contract; what the columns keep was written by the walk that
         // committed their block, or is zero, a column committed whole.
@@ -2128,12 +2193,20 @@ impl SpanCols {
     /// one reading of where such a table's slots lie, for its rows as for their metadata.
     #[inline(always)]
     fn marks(&self, lend: SetHandle, stride: usize) -> Option<MarksAt> {
-        Some(MarksAt {
-            first: self.first(lend)?,
+        // The bytes of a type's cell and its metadata, far below 32 bits.
+        Some(self.marks_from(self.first(lend)?, stride as u32))
+    }
+
+    /// [`Self::marks`] of slots whose span starts at `first`.
+    #[inline(always)]
+    fn marks_from(&self, first: NonNull<u8>, stride: u32) -> MarksAt {
+        MarksAt {
+            first,
+            stride,
+            apart: self.apart,
             slots: self.slots,
-            // The bytes of a type's cell and its metadata, far below 32 bits.
-            stride: stride as u32,
-        })
+            near: self.near,
+        }
     }
 
     /// Where the slots of `stride` bytes lie from `lend`; none where the set lent none. One body
@@ -2218,8 +2291,7 @@ impl<C, const N: usize> SlotColumns<C> for SpanSlots<C, N> {
     const ROWS_AT: usize =
         core::mem::offset_of!(Self, cols) + core::mem::offset_of!(SpanCols, rows);
     const ROWS_STAY_APART: bool = true;
-    #[cfg(feature = "commit-rows")]
-    const LATE: bool = true;
+    const SET_LENT: bool = true;
 
     fn empty() -> Self {
         Self {
@@ -2229,11 +2301,11 @@ impl<C, const N: usize> SlotColumns<C> for SpanSlots<C, N> {
     }
 
     fn slots(&self) -> usize {
-        self.cols.slots as usize
+        usize::from(self.cols.slots)
     }
 
     fn has_room(&self) -> bool {
-        self.cols.slots < self.cols.room()
+        u32::from(self.cols.slots) < self.cols.room()
     }
 
     fn ceiling(&self, _bound: usize) -> usize {
@@ -2285,20 +2357,28 @@ impl<C, const N: usize> SlotColumns<C> for SpanSlots<C, N> {
     }
 
     unsafe fn drop_lent_rows(&mut self, lend: SetHandle) {
-        let Some(first) = self.cols.first(lend) else {
+        let Some(marks) = self.cols.marks(lend, Self::SLOT) else {
             return;
         };
+        // No slot is the table's from here, so a drop that panics leaks the rows after it.
+        self.cols.slots = 0;
         // SAFETY: each of the slots made holds a cell (`C`), its row's or a free slot's, which
-        // nothing reads after (the caller's contract); the count is this table's.
-        unsafe {
-            drop_rows_from(
-                first.as_ptr().wrapping_add(MARK_BYTES),
-                NonNull::from(&mut self.cols.slots),
-                0,
-                Self::SLOT,
-                drop_row::<C>,
-            );
-        }
+        // nothing reads after (the caller's contract).
+        unsafe { drop_slots(marks, drop_row::<C>) };
+    }
+}
+
+/// Drop the cell of each slot of `marks` by `drop_one`: one body for every table whose set lends it
+/// its rows.
+///
+/// # Safety
+/// Each slot of `marks` holds a cell led by its metadata, which `drop_one` drops and nothing reads
+/// after.
+#[inline(never)]
+unsafe fn drop_slots(marks: MarksAt, drop_one: unsafe fn(*mut u8)) {
+    for at in 0..marks.len() {
+        // SAFETY: a slot made, its cell past its metadata (the caller's contract).
+        unsafe { drop_one(marks.place(at).add(MARK_BYTES).as_ptr()) };
     }
 }
 
@@ -2317,42 +2397,32 @@ unsafe fn add_free_span_slot(
     cell: usize,
     write_none: unsafe fn(NonNull<u8>),
 ) {
-    let at = cols.slots as usize;
+    let at = usize::from(cols.slots);
     // A slot's index is a `u16` counted from one: the place past the last has none.
-    if core.held >= core.limit() || at >= MAX_SLOTS {
+    if core.held >= core.limit() || at >= MAX_SLOTS || at >= cols.room() as usize {
         return;
     }
-    let Some(first) = cols.first(handle) else {
+    let Some(mut marks) = cols.marks(handle, slot_stride(cell)) else {
         return;
     };
-    let (room, stride) = (cols.room(), slot_stride(cell));
-    // SAFETY: the first slot and the slots' stride (the caller's contract), the slot below their
-    // room.
+    // SAFETY: the span's first slot and the slots' stride (the caller's contract), the slot below
+    // their room.
     #[cfg(feature = "commit-rows")]
-    if cols.slots < room && !unsafe { cols.row_committed(first, at, stride) } {
+    if !unsafe { cols.row_committed(marks.first, at, slot_stride(cell)) } {
         return;
     }
-    let slots = NonNull::from(&mut cols.slots);
-    // SAFETY: the span holds `room` slots, those past the count holding nothing; the count is the
-    // table's, at most `room`, reached by nothing else while it is borrowed; the slot taken is the
-    // one at `at`, now counted.
-    let Some(slot) = (unsafe { take_row_at(first.as_ptr(), slots, room, stride) }) else {
-        return;
-    };
-    // SAFETY: the slot's place is the table's and held nothing: its metadata, then its cell, of which
-    // `write_none` writes a whole one (the caller's contract).
-    unsafe {
-        slot.cast::<Meta>().as_ptr().write(Meta::FREED);
-        write_none(slot.add(MARK_BYTES));
-    }
-    // SAFETY: the metadata of the slots made, the one just added among them, reached through the
+    // Below `MAX_SLOTS`, a `u16`.
+    cols.slots = cols.slots.wrapping_add(1);
+    marks.slots = cols.slots;
+    // SAFETY: the slot at `at`, now counted, lies below the table's room: its place is the table's and
+    // held nothing, its metadata and then its cell, of which `write_none` writes a whole one (the
+    // caller's contract); the metadata of every slot made is then written, reached through the
     // table's mutable borrow alone.
     let marks = unsafe {
-        MarksMut::over(MarksAt {
-            first,
-            slots: cols.slots,
-            stride: stride as u32,
-        })
+        let slot = marks.place(at);
+        slot.cast::<Meta>().as_ptr().write(Meta::FREED);
+        write_none(slot.add(MARK_BYTES));
+        MarksMut::over(marks)
     };
     core.adopt(marks, at);
 }
@@ -2992,10 +3062,11 @@ impl<K, T, const N: usize, P: Described, H: SlotHead> SlotMap<K, T, N, P, H> {
             ),
             N,
         );
-        #[cfg(feature = "commit-rows")]
-        let rows =
-            rows.late(<P::SlotColumns<RowCell<H, T>, N> as SlotColumns<RowCell<H, T>>>::LATE);
-        rows
+        if <P::SlotColumns<RowCell<H, T>, N> as SlotColumns<RowCell<H, T>>>::SET_LENT {
+            rows.first_slots(1)
+        } else {
+            rows
+        }
     }
 }
 
