@@ -135,6 +135,26 @@ impl<'w> Layout<'w> {
         }
     }
 
+    /// The next `len` bytes of the window, for a writer that knows what its message takes and lays
+    /// it in one run. `None` where the window holds fewer, which then takes no store after it, and
+    /// where there is no window: the writer hands its bytes store by store there, and each is
+    /// counted or written to the sink in turn.
+    #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
+    pub(crate) fn run(&mut self, len: usize) -> Option<&'w mut [u8]> {
+        let room = self.rest.len();
+        match core::mem::take(&mut self.rest).split_at_mut_checked(len) {
+            Some((run, rest)) => {
+                self.rest = rest;
+                Some(run)
+            }
+            None => {
+                self.whole = self.whole.saturating_sub(room);
+                None
+            }
+        }
+    }
+
     /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder where it
     /// lies in the window. The room is asked for once, for the longest encoding: a window with
     /// less left takes the value as one store ([`Self::vle_apart`]).
@@ -454,6 +474,36 @@ mod tests {
         let mut out = Layout::window(&mut large);
         out.bytes(&[0x22, 0x33]);
         assert_eq!(out.left(), Some(1), "a byte left over");
+    }
+
+    /// A run is the window's next bytes, and what follows goes after it. One the window has no room
+    /// for is refused with the window as it was, which takes no store after it, and a layout of no
+    /// window gives none. Turned red by a run that hands the part that fits, or by a refusal that
+    /// leaves the window open to a shorter store.
+    #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
+    #[test]
+    fn a_run_is_the_windows_next_bytes_or_none_of_them() {
+        let mut exact = [0u8; 4];
+        let mut out = Layout::window(&mut exact);
+        out.byte(0x11);
+        out.run(2)
+            .expect("two bytes")
+            .copy_from_slice(&[0x22, 0x33]);
+        out.byte(0x44);
+        assert_eq!(out.stored(), Ok(4));
+        assert_eq!(exact, [0x11, 0x22, 0x33, 0x44]);
+
+        let mut small = [0u8; 2];
+        let mut out = Layout::window(&mut small);
+        assert!(out.run(3).is_none());
+        out.byte(0x11);
+        assert_eq!(out.stored(), Err(CodecError::BufferOverflow));
+        assert_eq!(small, [0; 2], "nothing after the refusal");
+
+        let mut count = Layout::count();
+        assert!(count.run(1).is_none());
+        count.byte(0x11);
+        assert_eq!(count.counted(), 1);
     }
 
     /// A VLE is laid out as the codec runtime writes one, at each width it changes at and at the
