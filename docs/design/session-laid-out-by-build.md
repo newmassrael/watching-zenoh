@@ -139,7 +139,7 @@ plus thin typed wrappers"). It has four `#[inline(never)]` entry pairs over `(si
 | `image::take` / `give` | the session's image (and, with `runtime-plan`, its tail) | both |
 | `on_use::take_rows` / `give_rows` | a table's rows at its first row, all of its count, never moved | on-use |
 | `on_use::take_key` / `give_key` | a key counted against the session's key budget (`HeapKey`) | on-use |
-| `object::take` / `give` | a door's object zenoh-pico's API allocates (bytes, strings, a config) | both (a process pool behind it in the release) |
+| `object::take` / `give` | a door's object zenoh-pico's API allocates (bytes, strings, a config) | both (a process pool behind it in the package) |
 
 The pattern is the one `alloc::raw_vec` uses for its non-generic `finish_grow`. Here it is applied
 to every allocation of the image, not only to growth.
@@ -166,7 +166,7 @@ one call (2.3), and drop glue that gives back through an entry instead of each v
 
 ### 2.5 The two forms over one structure
 
-| | at-open (`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`, release, D12) | on-use (`CONFIG_WZ_TABLE_MEMORY_ON_USE`, zenoh-pico preset) |
+| | at-open (`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`, package, D12) | on-use (`CONFIG_WZ_TABLE_MEMORY_ON_USE`, zenoh-pico preset) |
 |---|---|---|
 | the open takes | one zeroed block: the image with every table's rows inline (and the `runtime-plan` tail) | the image with every table's head inline and no rows: a head is a zero pointer to a first-use block |
 | a table's first row | writes the row | `on_use::take_rows` of the table's count, then writes the row |
@@ -187,10 +187,10 @@ held by a check of the image itself (C9), never by the switch's name.
 
 | generality kept | who needs it | where it is cut from the zenoh-pico preset | check (C9) |
 |---|---|---|---|
-| two storage forms (at-open, on-use) | the release (at-open, D12), the preset (on-use) | one per build: `tables-on-use`, the cfg `wz_on_use` (`crates/wz-capi-coop/build.rs` @ `fn table_policy()`), the `Storage` type argument instantiated once (P5) | in the on-use cells: `on_use::take_column` REQUIRED; `lend_session`, `bounded::Region`, `link_cells::OnLent`, `HostPages` FORBIDDEN. The reverse in the at-open cells, which are the live controls of each pattern |
+| two storage forms (at-open, on-use) | the package (at-open, D12), the preset (on-use) | one per build: `tables-on-use`, the cfg `wz_on_use` (`crates/wz-capi-coop/build.rs` @ `fn table_policy()`), the `Storage` type argument instantiated once (P5) | in the on-use cells: `on_use::take_column` REQUIRED; `lend_session`, `bounded::Region`, `link_cells::OnLent`, `HostPages` FORBIDDEN. The reverse in the at-open cells, which are the live controls of each pattern |
 | a plan evaluated at the open (limits from a config) | wz's `runtime-plan`, `config-limits` | the features themselves, off in `configs/zenoh-pico_defconfig`; the plan an image reads is a `const` there, so no load of a plan value is compiled | the explain's owner rows of the run-time plan and of `wz_capi_pico::config_limits` are 0 bytes in the on-use cells; a `runtime-plan` case is the live control |
 | counts lowered below the build's bound (the difference fields of 2.2) | `config-limits` | a const-generic field that is zero-sized without the feature (`const _: () = assert!(size_of::<..>() == 0)` in the crate) | the assertion builds in every build without `config-limits`; `size_of` of the image equals the sum of its tables' with no difference field |
-| the process pools of door objects reserved before a session (P7, decision Q1) | the release (no heap after the open) | `object-pool`; in the preset `object::take` reaches the allocator directly, as `z_malloc` does | `process_pool` FORBIDDEN in the on-use cells where the preset names no `object-pool` (D5.0 reads whether it does) |
+| the process pools of door objects reserved before a session (P7, decision Q1) | the package (no heap after the open) | `object-pool`; in the preset `object::take` reaches the allocator directly, as `z_malloc` does | `process_pool` FORBIDDEN in the on-use cells where the preset names no `object-pool` (D5.0 reads whether it does) |
 | a callback in a Rust `Fn` form beside the C triple (P11) | the Rust ABIs, on the tokio engine | the pico ABI's rows hold the C triple only | no drop of `Arc<dyn ..>` in `wz-capi-coop`, `wz-session-core`, `wz-runtime-coop` (C3) |
 
 The patterns are names of out-of-line bodies. A path that is inlined everywhere has no symbol, so
@@ -214,7 +214,7 @@ unreached bytes. D5.0 records that figure beside the census.
 
 | contract | before | after | switch |
 |---|---|---|---|
-| no allocation after the open (D12) | held by the region form | held by the at-open image | `table-memory=at-open`, on in the release profiles (`host-peer`, `host-peer-ext`), off in the zenoh-pico preset |
+| no allocation after the open (D12) | held by the region form | held by the at-open image | `table-memory=at-open`, on in the host profiles (`host-peer`, `host-peer-ext`), off in the zenoh-pico preset |
 | the open refuses when the session's memory is missing | both forms reserve the state at the open | at-open: the whole image at the open; on-use: the image (heads only) at the open, each table at its first row | same switch |
 | a config lowers a session's limits (`config-limits`) | the plan laid out at the open (`runtime-plan`) | stored as differences from the build's bound; with `runtime-plan` the plan function evaluated at the open | `config-limits`, `runtime-plan`: wz's own, off in the zenoh-pico preset (`configs/zenoh-pico_defconfig`) |
 | a callback's drop runs once, after its last call (P11) | row latch plus drop glue | row latch alone; the close walks callback rows | none: kept in every form |
@@ -281,7 +281,7 @@ reverted.
 |---|---|---|
 | `pico-client-coop-nostd` | client | at-open |
 | `pico-client-coop-nostd-on-use` | client | on-use |
-| `pico-api-coop-nostd` | the release twin's | at-open |
+| `pico-api-coop-nostd` | the package twin's | at-open |
 | `pico-api-coop-nostd-on-use` | same features | on-use (added by D5.0) |
 
 **Rulers.** A step's readings are taken on main's ruler at the time of the step: the stripped
@@ -375,8 +375,8 @@ change a site's size (2.4).
   agent's addendum counts them, are 0.
 
 **C8 Contracts.** Each step keeps all of the following:
-- C1nh at 0 for the release form (`scripts/lib/no_heap_ratchet_gate.py`; the C1nh refusal of a
-  release profile resolved to on-use);
+- C1nh at 0 for the package form (`scripts/lib/no_heap_ratchet_gate.py`; the C1nh refusal of a
+  host profile resolved to on-use);
 - `subscriber_bound`, `no_heap_after_open`, `open_heap`, `allocation_faults` (a failed
   allocation at every point of `z_open` and of a declaration, answered and leaking nothing);
 - the key store's bound in both forms (`keyexpr::arena_key_tests`);

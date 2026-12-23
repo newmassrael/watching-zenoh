@@ -49,7 +49,7 @@ marks the key arena let go (`owner_lock_released`). During a put `let_go_moved` 
 holds per pass are taken and let go of having moved nothing (`LiveCore` 18 per op, `step_once` 8,
 `ReaderSeat::sit` 4, `lead_read` 4).
 
-### 1.1 The other form: the shipped library on the host's sockets
+### 1.1 The other form: the packaged library on the host's sockets
 
 The reading above is the DLL's two-session harness, in which both sessions run over the program's
 transport (`app-link`): a put crosses the transport's table and runs two engine passes. The

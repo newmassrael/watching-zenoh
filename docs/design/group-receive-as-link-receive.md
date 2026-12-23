@@ -170,7 +170,7 @@ The one walk is on main. These are the bytes it and the group's step still carry
    (`docs/size/steps/group-face-kind.md`, `group-turn`): first `begin`, 863 of `Session::group_step`
    (the carrier, the beacon and the tick, the sends held back), then the row's place, its check and
    what the step came to, 840.
-2. Done: the release DLL walked a member's datagram by two copies of the one walk. It carries both
+2. Done: the all-doors DLL walked a member's datagram by two copies of the one walk. It carries both
    places a member's fragments rejoin, the face's Router and the member's own buffers, and
    `ChosenChains` chose between them outside the walk: `GroupStep::read_one` was 12,053 B there, read
    at `9e87b15e86`, against 5,192 of the same reads in `pico-api-coop-nostd`, which carries one.
