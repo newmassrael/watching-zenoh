@@ -7237,6 +7237,16 @@
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc paced-window" = ""
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc switchboard" = ""
 
+# A stream link's ring that carries batches of several priorities, the one form in which a window's
+# open batch stands in front of a more urgent frame.
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f" = "wz-runtime-coop|hook|stream_link::tests::session_room::|"
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f switchboard" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f transport-batching" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f transport-keepalive" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f transport-qos" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f wz-session-core/transport-tx-lend" = ""
+
 # A session over a stream link whose KeepAlive is lent none of the room a promise holds
 # (`room-promises`, with the session's KeepAlive, `transport-keepalive`). The one test by name:
 # the module's others read a session that builds its frames apart, which a promise's lend is not.
@@ -8979,6 +8989,15 @@
 "wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 tx-lend-only" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4" = "wz-session-core|hook|session_actions::bundle_tests::chain_behind_a_window::|"
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 model" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-qos" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-tx-lend" = ""
 
 # The send's behaviours beyond zenoh-pico's transport left out (`tx-expiry-run`,
 # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset
@@ -9014,6 +9033,15 @@
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 tx-lend-only" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4" = "wz-session-core|hook|session_actions::bundle_tests::drain_at_close::|"
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 model" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 transport-qos" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 transport-tx-lend" = ""
 
 # The same egress gate in a build that cuts a message too long for a frame into a chain
 # (`transport-fragmentation`): the leg below has none, so the put promised room for a chain and

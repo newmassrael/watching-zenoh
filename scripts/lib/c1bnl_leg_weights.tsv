@@ -755,6 +755,7 @@ wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_writ
 wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 0  # wz-runtime-coop --features <2> stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer
 wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 0  # wz-runtime-coop --features <5> stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer
 wz-runtime-coop:stream_link::tests::paced_window:::193715cc 0  # wz-runtime-coop --features <3> stream_link::tests::paced_window::
+wz-runtime-coop:stream_link::tests::session_room:::7b6de42f 0  # wz-runtime-coop --features <6> stream_link::tests::session_room::
 wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 0  # wz-runtime-coop --features <4> stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds
 wz-runtime-coop:stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost:1c88c736 0  # wz-runtime-coop --features <4> stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost
 wz-runtime-coop:sync::face_place_tests:::8dc40fdd 0  # wz-runtime-coop --features <3> sync::face_place_tests::
@@ -901,7 +902,9 @@ wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it
 wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 0  # wz-session-core --features <24> session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule
 wz-session-core:session_actions::bundle_tests::action_trace:::1b29a388 0  # wz-session-core --features <2> session_actions::bundle_tests::action_trace::
 wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept
+wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 0  # wz-session-core --features <8> session_actions::bundle_tests::chain_behind_a_window::
 wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::chain_cut_without_a_stop_fragment::
+wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 0  # wz-session-core --features <8> session_actions::bundle_tests::drain_at_close::
 wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba 0  # wz-session-core --features <11> session_actions::bundle_tests::egress_gate::
 wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 0  # wz-session-core --features <10> session_actions::bundle_tests::egress_gate::
 wz-session-core:session_actions::bundle_tests::egress_gate::overwrite:::095eebaf 0  # wz-session-core --features <10> session_actions::bundle_tests::egress_gate::overwrite::
