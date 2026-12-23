@@ -1,0 +1,17 @@
+title = "the library's text a dialling role makes resident: no more pages than a listening one's past the reference's"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.13"
+status = "not-started"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "ao-1222"
+# AO's cell of the text pages a role's run makes resident. On pc5 (d9, the twin, the sample of
+# largest resident set) the library's text is +100 to +108 KiB against the reference for the
+# dialling roles (pub, ping) and +24 to +28 for the listening ones (sub, pong). Measured first:
+# the text pages resident at a dialling run's end (mincore or pagemap), each named by the symbols
+# it holds, on both sides. If code that runs once (the open, the handshake, the config's reading)
+# is spread over many pages, the step either deletes or merges that body (one body) or lays the
+# cold paths together. The step is chosen only once that table is read.
+estimate = [-128, 128]
+deletes = []
+after = ["AO"]
