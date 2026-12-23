@@ -22,8 +22,9 @@ owner = "lc8-n-r-1223"
 #     1,497.4, stores 330.9 / 286.1 / 225.5, locked operations 9.3 / 9.3 / 6.5
 #   1,024 B, main / the step: cycles 2,227 / 2,030, instructions 2,529.8 / 2,313.8, stores 551.2 /
 #     484.2
-# 64 B is ahead by the median and the ranges overlap, so it is no win yet. 8 B is short by 73
-# cycles, 82 stores and 3 locked operations.
+# 64 B is ahead by the median and the ranges overlap, so it is no win yet. 8 B is short of
+# the compared stack by 73 cycles, 82 stores and 3 locked operations, and by 78 cycles of the 548 at
+# which row LC-8 expects its throughput cell won.
 # Images against 4b5e47a8740 (dcbf11b893c, with R): nostd -128, pdef -128, api -96, the DLL -16;
 # RAM +0. The DLL gives back no publish_stated, whose body its write_family held in line.
 deletes = ["PutHead::write_front", "a kept put's two Layout::bytes calls and its front on the stack"]
