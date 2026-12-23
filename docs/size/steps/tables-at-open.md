@@ -350,6 +350,11 @@ What takes pages off, and what each figure comes to with it and all above it, Ki
 | a face's link's two buffers beside its row | pages 16 and 17 of a listener, onto the row's last page and the next | 76 | 132 | 140 | 160 |
 | on use | | 80 | 132 | 148 | 176 |
 
+A build of the first step read the same 84, 144, 156 and 232: page 1 was still written, with zeros
+alone. The step had left the tables as the image was taken, and the first let-go of a session, which
+publishes the verdicts, cleared the prepared puts' marks and laid the words' marks anew over sets
+that held no place. A mark is stored since where that changes it, and nowhere else.
+
 Page 1 of the block is the end of the engine's value: the words of the write filters' verdicts
 (`FilterVerdicts`, 528 B for the 132 filters of the build) from byte 3,680, which the open wrote
 with zeros over the zeros the image was taken with, so the reading of the bytes written does not
@@ -371,6 +376,45 @@ its first link writes 48 B on two pages of their own, where a dialler's lie righ
 Laid in the block of its face, one stride for the row and its two buffers, a link's buffers lie by
 the row whichever face it is. That is the ground of `AO-link-page`, which this replacement needs in
 that form.
+
+### 6.5 The measure is the release form against main and against zenoh-pico
+
+6.4 reads the test's process, with both sessions in it. What decides is one session in a process of
+its own, over the library as it is released: private anonymous memory, KiB, the median of five, and
+in brackets what it grew by since the process started.
+
+| reading | main bd712704361 | a6e2a7ef28c | zenoh-pico |
+|---|---:|---:|---:|
+| listener, open | 152 (+36) | 152 (+36) | 184 (+32) |
+| listener, joined | 164 (+48) | 164 (+48) | 192 (+40) |
+| listener, one of each of six kinds | 176 (+60) | 208 (+92) | 196 (+44) |
+| dialler, open | 160 (+40) | 160 (+44) | 184 (+32) |
+| dialler, one of each | 176 (+56) | 184 (+68) | 196 (+44) |
+
+The replacement is finished when every line is at or under main's, and its end is that every line
+grows by no more than zenoh-pico's.
+
+What lies outside the block, by the pages this test reads: the read task's stack, its thread's own
+data at its top, 2 pages of a listener and 3 of a dialler; the process's object pools, 1 page; and
+2 pages this test does not name, of the heap, the main thread's stack or the library's data. That is
+20 KiB for a listener and 24 for a dialler, and with the block's 4, 7 and 5 pages it comes to the
+36, 48 and 44 read. The deepest byte a dialler's read task writes lies 8,935 B under its stack's top,
+743 B past two pages; a listener's lies 6,440 B under.
+
+What each step comes to, an estimate in KiB grown, the pages outside the block held as they are:
+
+| step | listener open | joined | declared | dialler open | declared |
+|---|---:|---:|---:|---:|---:|
+| a6e2a7ef28c, read | 36 | 48 | 92 | 44 | 68 |
+| the engine's page 1, the face row's order | 28 | 44 | 88 | 40 | 64 |
+| the first rows of every table and pool together | 28 | 44 | 48 | 40 | 44 |
+| a face's row and its link's buffers one block | 28 | 36 | 40 | 36 | 40 |
+| zenoh-pico, read | 32 | 40 | 44 | 32 | 44 |
+
+One table in the form (c) leaves a declaration over main, so the tables land together. A dialler's
+open is left one page over, with two ways to it: the endpoints' texts (2,240 B) and the peers' row
+directory (672 B), of which the open writes little, laid after the face's block, so the row and its
+buffers end a page sooner; and the 743 B of its read task's stack.
 
 ## 7. The steps
 

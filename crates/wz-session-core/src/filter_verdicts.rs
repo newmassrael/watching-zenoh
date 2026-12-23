@@ -158,8 +158,42 @@ impl Places {
     /// No place left in the set. By the set's one writer.
     fn clear(&self) {
         for word in &self.0 {
-            word.store(0, Ordering::Relaxed);
+            set_mark_word(word, 0);
         }
+    }
+}
+
+/// Make the word `word` of a set of places `now`, stored only where that changes it, and answer
+/// what it was. By the set's one writer. The first let-go of a session clears sets that hold
+/// nothing: a store there would take the page such a set lies on, to say what it reads already.
+fn set_mark_word(word: &AtomicU32, now: u32) -> u32 {
+    let was = word.load(Ordering::Relaxed);
+    if was != now {
+        word.store(now, Ordering::Relaxed);
+        #[cfg(test)]
+        mark_stores::one();
+    }
+    was
+}
+
+/// How many words of sets of places were stored on this thread by a clear or a walk
+/// ([`set_mark_word`]), which a test reads.
+#[cfg(test)]
+mod mark_stores {
+    std::thread_local! {
+        static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One more.
+    pub(super) fn one() {
+        MADE.with(|made| made.set(made.get().wrapping_add(1)));
+    }
+
+    /// How many `path` makes.
+    pub(super) fn of(path: impl FnOnce()) -> usize {
+        let before = MADE.with(core::cell::Cell::get);
+        path();
+        MADE.with(core::cell::Cell::get).wrapping_sub(before)
     }
 }
 
@@ -207,8 +241,7 @@ fn lay_words<R>(
     }
     let mut base = 0usize;
     for (was, now) in written.0.iter().zip(now) {
-        let mut gone = was.load(Ordering::Relaxed) & !now;
-        was.store(now, Ordering::Relaxed);
+        let mut gone = set_mark_word(was, now) & !now;
         while gone != 0 {
             let at = base.wrapping_add(gone.trailing_zeros() as usize);
             // The lowest bit set, cleared.
@@ -516,6 +549,37 @@ pub use held::{HeldPuts, Kept};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A walk of no rows and a clear store no word of a set that holds no place, and store the one
+    /// word that changes of a set that holds one. Turned red by `set_mark_word` storing a word as
+    /// it reads it, which took a page of a session's image at its open.
+    #[test]
+    fn a_set_of_no_place_is_cleared_with_no_store() {
+        let words: [AtomicU32; FILTER_ROWS] = [const { AtomicU32::new(0) }; FILTER_ROWS];
+        let written = Places::new();
+        let lay = |rows: &[(usize, u32)]| {
+            mark_stores::of(|| {
+                lay_words(
+                    &words,
+                    &written,
+                    rows.iter().copied(),
+                    |&(place, _)| place,
+                    |(_, value)| value,
+                );
+            })
+        };
+        assert_eq!(lay(&[]), 0, "no place, none before");
+        assert_eq!(lay(&[(0, 5)]), 1, "CONTROL: a place put in is stored");
+        assert_eq!(lay(&[(0, 6)]), 0, "the set stands");
+        assert_eq!(lay(&[]), 1, "the place is taken out");
+        #[cfg(all(feature = "alloc", feature = "codec-push"))]
+        {
+            assert_eq!(mark_stores::of(|| written.clear()), 0);
+            lay(&[(0, 5)]);
+            assert_eq!(mark_stores::of(|| written.clear()), 1);
+            assert_eq!(written.0[0].load(Ordering::Relaxed), 0);
+        }
+    }
 
     /// Each row's word is stored at the row's place, a row past the table is written nowhere, and
     /// `write` makes the word of each placed row once; the next walk clears the places the one
