@@ -234,9 +234,10 @@ arrays the state and the engine hold inline, so it writes page 0 alone. The head
 page 3, and what is laid right after it has the 3,552 B left of that page.
 
 **For every form**: the arena rows the open writes come right after the head, the application's
-rows after them (`AO-block-rows`, which this lane builds). A listener's are 1,704 B (records, rooms,
-runtime, texts, pool directory, waits, port rows), so its open writes 2 pages and page 3 keeps about
-1.8 KB. A dialler's are 3,232 B, and its face's row and its link's two buffers take 2 pages more.
+rows after them (`AO-block-rows`, which this lane builds; section 6.3 is its reading). A listener's
+are 1,704 B (records, rooms, runtime, texts, pool directory, waits, port rows), so its open writes 2
+pages and page 3 keeps about 1.8 KB. A dialler's are 3,232 B, and its face's row and its link's two
+buffers take 2 pages more.
 
 A declaration writes seven places: the metadata column and the rows column of the declared keys, of
 the entities and of the write filters, and the keys' text. The metadata columns are 2,656, 1,856 and
@@ -281,6 +282,47 @@ With that page gone, (c) alone holds the listener to its base, and with no page 
 whose first rows pass 1.8 KB writes one page more. (c) is the form to build, on one table first,
 the entities'; it goes on to the others where the instructions of a receive, a put and a declare and
 the four images' bytes come to no more than before. `Paged` is not built.
+
+### 6.3 What the block's order gives, read at `AO-block-rows`
+
+The block after the step, in the order it lies: the image head, the arena's small rows with the
+directory of the peers' pools and the pools' heads, the ABI's places, the faces' rows, the links'
+buffers, the pools' rows, the keys, and last the application's rows. Every row an open writes lies
+in the first five.
+
+The same test, release, pdef with `session-memory`, one run of each: *on use* and *before* at
+8bdf1e31312, *after* at a2e872a285a, whose base is a later main. Each session declares, on one key,
+a key expression, a subscriber, a publisher, a queryable, a querier and a token; the count is how
+many of each.
+
+| pages of the block | listener, before | after | dialler, before | after |
+|---|---:|---:|---:|---:|
+| open, no face | 7 | 4 | | |
+| joined | 9 | 7 | 6 | 5 |
+| 1 of each | 18 | 18 | 10 | 12 |
+| 2 of each | 18 | 19 | 10 | 12 |
+| 4 of each | 19 | 19 | 11 | 12 |
+| 8 of each | 20 | 20 | 11 | 14 |
+
+| KiB of anonymous memory the test's process grew by | on use | before | after |
+|---|---:|---:|---:|
+| listener open | 80 | 96 | 84 |
+| listener joined | 132 | 160 | 148 |
+| dialler joined | 148 | 168 | 156 |
+| 1 of each on both | 176 | 224 | 236 |
+| 2 of each | 176 | 224 | 244 |
+| 4 of each | 208 | 240 | 248 |
+| 8 of each | 224 | 244 | 260 |
+
+The open and the join give back 12 KiB. A declaration gives back nothing and takes 1 to 2 pages
+more: a table's two columns lie where its room puts them, and the three tables that took three
+pages at the old offsets take four on the listener and six on the dialler at the new. No order of whole tables holds that figure, since
+the next count a build states moves it again; what does is the form (c), whose first rows lie at the
+head whatever the rooms are. A listener's peers' pools are the same case, their metadata and first
+rows on 6 pages, so the form is theirs as well.
+
+The fourth page of a listener's open is the end of the first face's row: the row is 4,640 B and the
+dial role's place writes its first 960 and its last 224.
 
 ## 7. The steps
 
