@@ -314,6 +314,15 @@ pub trait StreamSocket: Sized {
         false
     }
 
+    /// The session over the connection is established. A connection that carries more than its one
+    /// stream reads that stream alone until then, for the handshake is on it and nothing orders it
+    /// before what the peer sends beside it once it is established itself: upstream starts the
+    /// read tasks of a link and of its companion only then
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `associated_link.start_rx(transport, other_lease);`). The provided form reads one stream.
+    #[cfg(feature = "quic")]
+    fn session_established(&self) {}
+
     /// How long ago, in milliseconds, the connection last took a frame of [`Self::send_apart`],
     /// `None` before the first: the companion's last word, which the session keeps alive by its
     /// own clock since the peer leases it apart. The provided form never sent one.
@@ -4938,6 +4947,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(state) = self.stream() {
             state.keep_waits(&shape.pipeline);
         }
+        #[cfg(feature = "quic")]
+        self.stream_socket().session_established();
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         {
             // A frame carried apart counts no length in its batch (`Self::batch_length_prefixed_for`)
