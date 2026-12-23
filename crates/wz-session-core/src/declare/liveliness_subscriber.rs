@@ -397,6 +397,14 @@ impl TokenNews {
         self.historical
     }
 
+    /// The key's place, for a token that is no news and is handed out by its key alone: one that
+    /// answers a pending liveliness get. A record's token is one or the other, so a caller lends one
+    /// place for both.
+    #[cfg(feature = "liveliness-get")]
+    pub fn key_room(&mut self) -> &mut KeyexprRow {
+        &mut self.key
+    }
+
     /// The link of the face the token came over: the rows it reaches are those whose links admit
     /// it.
     pub fn face_link(&self) -> FaceLink {
