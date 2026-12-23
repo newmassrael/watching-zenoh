@@ -6017,12 +6017,7 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
             heard: heard.load(Ordering::SeqCst),
             owned: side.takes.faces_owned.load(Ordering::SeqCst)
                 > side.takes.owned_given_back.load(Ordering::SeqCst),
-            sites: side
-                .takes
-                .live_sites
-                .lock()
-                .map(|sites| sites.clone())
-                .unwrap_or_default(),
+            sites: side.takes.live_sites.lock().clone(),
         });
         if rest == trips + 1 {
             return false;

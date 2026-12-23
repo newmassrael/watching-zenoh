@@ -6535,7 +6535,7 @@ mod woken {
         let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
-        member.takes.live_sites.lock().unwrap().clear();
+        member.takes.live_sites.lock().clear();
         member.takes.track_sites.store(true, SeqCst);
         assert!(
             wz_capi_port::SessionApi::has_transport(&*member),
@@ -6560,7 +6560,7 @@ mod woken {
         );
         let doors = if cfg!(wz_one_lock) { 4 } else { 0 };
         member.takes.track_sites.store(false, SeqCst);
-        let sites = std::mem::take(&mut *member.takes.live_sites.lock().unwrap());
+        let sites = std::mem::take(&mut *member.takes.live_sites.lock());
         assert_eq!(
             member.takes.core.load(SeqCst) - takes,
             1 + doors,

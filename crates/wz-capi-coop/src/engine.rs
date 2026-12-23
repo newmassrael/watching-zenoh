@@ -3620,7 +3620,8 @@ pub(crate) struct Takes {
     /// The takes through `Session::live` while `track_sites` is set, by the file and line of
     /// the call: what a test of what a message costs reads site by site.
     #[cfg(feature = "std")]
-    pub(crate) live_sites: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
+    pub(crate) live_sites:
+        wz_host_sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
     /// The sends on a face marked as the session's holder's while they were made (`SendingOn`):
     /// read by the host's tests alone (`tests::plain_put`, `std`).
     #[cfg(all(feature = "push", feature = "std"))]
@@ -4118,7 +4119,7 @@ pub(crate) struct Takes {
     /// the session still held: where another thread comes to wait for it (`direct`,
     /// `DirectSink::end_declare`).
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
-    pub(crate) at_declares_end: std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
+    pub(crate) at_declares_end: crate::engine::once_call::OnceCall<Box<dyn FnMut() + Send>>,
     /// What a test runs once, with the session held, on the thread that is the next to take it.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     pub(crate) at_next_hold: AfterBringUp,
@@ -4132,7 +4133,7 @@ pub(crate) struct Takes {
         feature = "queryable",
         feature = "threads"
     ))]
-    pub(crate) link_ends: std::sync::Mutex<LinkEnds>,
+    pub(crate) link_ends: wz_host_sync::Mutex<LinkEnds>,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -4388,10 +4389,7 @@ impl Takes {
         feature = "threads"
     ))]
     pub(crate) fn note_link_end(&self, why: core::fmt::Arguments<'_>) {
-        self.link_ends
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .note(why);
+        self.link_ends.lock().note(why);
     }
 
     /// What [`Self::note_link_end`] kept, in the order it came: read by the listener tests that
@@ -4405,10 +4403,7 @@ impl Takes {
         feature = "threads"
     ))]
     pub(crate) fn link_ends(&self) -> std::vec::Vec<std::string::String> {
-        self.link_ends
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .texts()
+        self.link_ends.lock().texts()
     }
 
     /// Run, once, what a test set to run after a look that brought the one link up
@@ -4431,13 +4426,13 @@ impl Takes {
         }
     }
 
-    /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`).
+    /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`), taken
+    /// out before it runs and set again after, as the one thread that ends a Declare calls it.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
     fn declare_ends(&self) {
-        if let Ok(mut hook) = self.at_declares_end.lock() {
-            if let Some(hook) = hook.as_mut() {
-                hook();
-            }
+        if let Some(mut hook) = self.at_declares_end.take() {
+            hook();
+            self.at_declares_end.set(hook);
         }
     }
 
@@ -4536,7 +4531,7 @@ type SessionGuard<'a, T> = crate::form::StateGuard<'a, T>;
 #[derive(Default)]
 struct LockSites {
     on: AtomicBool,
-    taken: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
+    taken: wz_host_sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -4546,9 +4541,8 @@ impl LockSites {
     fn note(&self) {
         if self.on.load(Ordering::Relaxed) {
             let at = core::panic::Location::caller();
-            if let Ok(mut taken) = self.taken.lock() {
-                *taken.entry((at.file(), at.line())).or_default() += 1;
-            }
+            let mut taken = self.taken.lock();
+            *taken.entry((at.file(), at.line())).or_default() += 1;
         }
     }
 }
@@ -16606,12 +16600,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads"
     ))]
     pub(crate) fn lock_sites(&self) -> Vec<(&'static str, u32, usize)> {
-        let taken = self
-            .sites
-            .taken
-            .lock()
-            .map(|taken| taken.clone())
-            .unwrap_or_default();
+        let taken = self.sites.taken.lock().clone();
         let mut sites: Vec<_> = taken
             .into_iter()
             .map(|((file, line), count)| (file, line, count))
@@ -17825,9 +17814,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         if self.takes.track_sites.load(Ordering::Relaxed) {
             let at = core::panic::Location::caller();
-            if let Ok(mut sites) = self.takes.live_sites.lock() {
-                *sites.entry((at.file(), at.line())).or_insert(0) += 1;
-            }
+            let mut sites = self.takes.live_sites.lock();
+            *sites.entry((at.file(), at.line())).or_insert(0) += 1;
         }
         if self.closed.load(Ordering::Acquire) {
             return None;
