@@ -609,15 +609,15 @@ fn a_kernel_made_around_its_written_parameters_holds_them_as_a_value() {
         (7, 512),
         "the parameters written in place are the kernel's"
     );
+    let first = |actions: &Actions| {
+        actions
+            .core
+            .tx
+            .mint(crate::qos::Priority::DEFAULT, true, crate::sn::Sn::MAX)
+    };
     assert_eq!(
-        in_place
-            .core
-            .tx
-            .next_sn(crate::qos::Priority::DEFAULT, true),
-        of_a_value
-            .core
-            .tx
-            .next_sn(crate::qos::Priority::DEFAULT, true),
+        (first(&in_place), first(&of_a_value)),
+        (7, 7),
         "the kernel seeds its first sequence number from the parameters it was made around"
     );
 }
