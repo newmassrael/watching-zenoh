@@ -336,9 +336,23 @@ instructions and about 20 lines.
 
 **Tried and left out: one body of the wait.** The whole wait lies twice in the library, in
 `Session::pump` and in `Session::lead_read`. One body for both took 9 instructions of a receive on the
-program's transport and none of the misses, so the second body is not their cause. Over sockets it cost
-9 and 8 in the idle steps of a dialler and of a listener with one face, and 14 and 7 in the receives; the
-listener with eight faces gave 6 back. The second body goes with one-read 5.
+program's transport and none of the misses, so the second body is not their cause. Measured from
+`12b9af43127` to that form, which is kept as commit `0b7d7f07230` on `wait-apart-1224`:
+
+| what | change |
+|---|---:|
+| code, bytes | -512 |
+| read-only data, bytes | -32 |
+| stack of two sessions, bytes | +16 |
+| put, instructions | -4 |
+| receive of 8 B, the program's transport | -9 |
+| query | -34 |
+| declaration | +24 |
+| idle step over sockets, dialler; listener of 1 and 8 faces | +9; +8, -6 |
+| receive of 8 B over sockets, 1 and 8 faces | +14, +7 |
+
+No cell turns by it, and a receive over sockets is already over main's, so it does not land alone. It
+lands with the change that mends the receive, if that change takes away what the call costs.
 
 ### 2.6 What a step still reads twice
 
