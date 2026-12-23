@@ -776,6 +776,40 @@ fn a_node_at_rest_is_turned_once_a_tick() {
     });
 }
 
+/// A node stepped late, each time by less than its router's period, still ticks once for each
+/// period that passes: a tick's lateness moves none after it. The clock moves by seven tenths of a
+/// period at a time, so nearly every tick is judged late. Turned red by a tick counted from the
+/// turn that took the one before (`Session::router_turn`), which comes every other step: 35 ticks
+/// in these 49 periods.
+#[test]
+fn a_node_turned_late_still_ticks_once_a_period() {
+    const STEPS: u64 = 70;
+    const PERIODS: usize = 49;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, _) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let period_ms = hub.router_period_ms().expect("a node has a router");
+        assert_eq!(period_ms % 10, 0, "CONTROL: seven tenths of it is whole");
+        sim.advance_ms(period_ms);
+        sim.turns_to_rest();
+        let turns = || {
+            hub.takes
+                .session_turns
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let before = turns();
+        for _ in 0..STEPS {
+            sim.advance_ms(period_ms * 7 / 10);
+            sim.turns_to_rest();
+        }
+        let ticked = turns() - before;
+        assert!(
+            (PERIODS - 1..=PERIODS + 1).contains(&ticked),
+            "seed {seed:#x}: {ticked} ticks in {PERIODS} periods"
+        );
+    });
+}
+
 /// A routing session refuses a get that asks for a report of its sends link by link, by name, and
 /// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
 /// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
