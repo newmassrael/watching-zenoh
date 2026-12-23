@@ -1358,7 +1358,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     #[cfg(feature = "quic")]
     pub fn session_established(&self) {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.table().session_established)(self.place()) }
+        self.with_table(|table| unsafe { (table.session_established)(self.place()) })
     }
 
     /// How long ago the connection last took a frame apart (`StreamSocket::ms_since_apart`).
