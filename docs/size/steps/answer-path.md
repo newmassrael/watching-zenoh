@@ -1,9 +1,9 @@
 # Two values worked where they are kept: a link's owed answer and a Push's sample (replacement ST-5)
 
 Status: ST-5e and ST-5i on their branch, 2026-12-23, lane `st5-1222`. The rest of what this lane
-wrote for the stack of a query answered is another replacement's: S2 (`docs/size/steps/`
-`session2-stack.md`) hands a Request once its frame's walk returned, by one body, and pins a walk's
-rows a chunk at a time, so the steps of ST-5 that did the same (a to d, f, g, l to o) are not taken,
+wrote for the stack of a query answered is another replacement's: S2
+(`docs/size/steps/session2-stack.md`) hands a Request once its frame's walk returned, by one body,
+and pins a walk's rows a chunk at a time, so the steps of ST-5 that did the same (a to d, f, g, l to o) are not taken,
 and its steps not written (h, j, k) are S2's or their own lane's to read again. The two kept here
 touch no body of S2's. Figures are marked **M** where read off a built library.
 
