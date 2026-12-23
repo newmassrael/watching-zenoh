@@ -490,7 +490,7 @@ fn a_members_query_reaches_a_client_through_the_node() {
                 &wz_capi_port::GetOrder::plain(
                     "demo/grp/ask",
                     &WireKey::literal(),
-                    GetOf::Query(&opts.ask()),
+                    GetOf::Query(opts.ask()),
                 ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
@@ -629,7 +629,7 @@ fn a_peers_get_its_gate_answers_on_a_link_ends_with_its_groups_answer() {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let ends = Ends(Arc::clone(&seen));
         let issued = peer.issue_get(
-            &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), GetOf::Query(&opts.ask())),
+            &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), GetOf::Query(opts.ask())),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 ends.0.lock().unwrap().replies.push(view.keyexpr.to_owned());

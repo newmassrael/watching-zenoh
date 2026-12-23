@@ -1537,6 +1537,130 @@ fn the_plan_lays_out_the_key_arena_the_limits_state() {
     }
 }
 
+/// A refusal of the session's entity rows, judged before the walk, is kept where the walk kept
+/// it: after a refusal of the key arena met before it, and before one of the held queries met after
+/// it; and a walk handed the rows as judged lays the plan the walk that judges them lays. Turned
+/// red by a refusal of the entity rows kept ahead of the key arena's or behind the held queries',
+/// or by a walk that lays another plan once it is handed the judgement.
+#[test]
+fn the_entity_rows_judged_before_the_walk_keep_their_refusal_s_place() {
+    use crate::arena::PlanShape;
+    let shape = PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
+    let laid = |limits: &SessionLimits| ArenaPlan::planned(shape, limits);
+    let defaults = SessionLimits::defaults();
+    let mut judged = ArenaPlan::vacant();
+    assert_eq!(judged.lay_out_judged(shape, &defaults, None), Ok(()));
+    assert_eq!(Ok(judged), laid(&defaults));
+
+    let subscriptions = caps::MAX_SUBSCRIPTIONS + 1;
+    let mut over = SessionLimits::defaults();
+    if over
+        .select_max_subscriptions(Quota::at_most(subscriptions))
+        .is_err()
+    {
+        // A build that sizes the table by the limit has no such value in its domain.
+        return;
+    }
+    let entities = Err(ArenaRefused::Limit {
+        limit: ArenaLimit::MaxSubscriptions,
+        why: UnlentRows::OverCeiling {
+            value: subscriptions,
+            ceiling: caps::MAX_SUBSCRIPTIONS,
+        },
+    });
+    assert_eq!(laid(&over).err(), entities.err());
+    let mut handed = ArenaPlan::vacant();
+    assert_eq!(
+        handed.lay_out_judged(shape, &defaults, entities.err()),
+        entities
+    );
+    let key = caps::KEY_ARENA_BYTES + 1;
+    let mut both = over;
+    if both.select_key_arena_bytes(key).is_ok() {
+        assert_eq!(
+            laid(&both).err(),
+            Some(ArenaRefused::Limit {
+                limit: ArenaLimit::KeyArenaBytes,
+                why: UnlentRows::OverCeiling {
+                    value: key,
+                    ceiling: caps::KEY_ARENA_BYTES,
+                },
+            })
+        );
+    }
+    #[cfg(feature = "queryable")]
+    {
+        let finals = caps::MAX_PENDING_FINALS + 1;
+        let mut after = over;
+        if after
+            .select_max_pending_finals(Quota::at_most(finals))
+            .is_ok()
+        {
+            assert_eq!(laid(&after).err(), entities.err());
+        }
+    }
+}
+
+/// Each limit the plan's walk lends rows by and judges in a body of its own (`ArenaPlan::lent`),
+/// raised one past the build's value alone, refuses the plan under its own name and both values;
+/// the build's limits lay the plan out. Turned red by a limit the walk no longer judges, or one
+/// judged under another's name.
+#[test]
+fn a_limit_the_walk_lends_by_refuses_the_plan_by_its_name() {
+    let refused_by =
+        |limit: ArenaLimit, ceiling: usize, select: &dyn Fn(&mut SessionLimits, usize) -> bool| {
+            let value = ceiling + 1;
+            let mut over = SessionLimits::defaults();
+            if !select(&mut over, value) {
+                // A build that sizes the table by the limit has no such value in its domain.
+                return;
+            }
+            assert_eq!(
+                client_config().plan(&over).err(),
+                Some(ArenaRefused::Limit {
+                    limit,
+                    why: UnlentRows::OverCeiling { value, ceiling },
+                }),
+                "{limit:?}"
+            );
+        };
+    client_config()
+        .plan(&SessionLimits::defaults())
+        .expect("the build's limits lay the plan out");
+    refused_by(
+        ArenaLimit::ReassemblyChains,
+        caps::REASSEMBLY_CHAINS,
+        &|l, v| l.select_reassembly_chains(Quota::at_most(v)).is_ok(),
+    );
+    refused_by(ArenaLimit::KeyArenaBytes, caps::KEY_ARENA_BYTES, &|l, v| {
+        l.select_key_arena_bytes(v).is_ok()
+    });
+    if crate::arena::LINKS_SHARE_POOLS {
+        refused_by(ArenaLimit::RxPoolBuffers, caps::RX_POOL_BUFFERS, &|l, v| {
+            l.select_rx_pool_buffers(v).is_ok()
+        });
+    }
+    #[cfg(feature = "query")]
+    refused_by(
+        ArenaLimit::MaxPendingReplies,
+        caps::MAX_PENDING_REPLIES,
+        &|l, v| l.select_max_pending_replies(Quota::at_most(v)).is_ok(),
+    );
+    #[cfg(feature = "queryable")]
+    {
+        refused_by(
+            ArenaLimit::MaxPendingFinals,
+            caps::MAX_PENDING_FINALS,
+            &|l, v| l.select_max_pending_finals(Quota::at_most(v)).is_ok(),
+        );
+        refused_by(
+            ArenaLimit::MaxReplyPayloadBytes,
+            caps::MAX_REPLY_PAYLOAD_BYTES,
+            &|l, v| l.select_max_reply_payload_bytes(Quota::at_most(v)).is_ok(),
+        );
+    }
+}
+
 /// A listener lays out the peer tables of a face for each face it admits, a handshake
 /// among them, and for the dial role only when it dials; the buffers of a link for each of those
 /// and for each handshake it may take off its port besides; and the application's tables once,
@@ -4749,6 +4873,24 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums() {
     let mut taken = crate::arena::OpenPlan::blank();
     taken.take_on(&listed);
     assert_eq!(taken, open);
+}
+
+/// An open's blank plan made in the place the open keeps it is the blank plan, and the plan handed
+/// back is the one in that place, so the open lays its rows out there. Turned red by a
+/// `blank_in` that writes another plan, or hands back a plan other than the one it wrote.
+#[cfg(feature = "runtime-plan")]
+#[test]
+fn an_open_s_blank_plan_made_in_place_is_the_blank_plan() {
+    let mut place = core::mem::MaybeUninit::uninit();
+    let made: *const crate::arena::OpenPlan = crate::arena::OpenPlan::blank_in(&mut place);
+    assert_eq!(
+        made,
+        place.as_ptr(),
+        "the plan handed back is the one in the place"
+    );
+    // SAFETY: `blank_in` wrote the whole plan into `place`.
+    let made = unsafe { place.assume_init() };
+    assert_eq!(made, crate::arena::OpenPlan::blank());
 }
 
 /// Where sessions report their memory, an open's plan keeps every row it lays out, and the rows it

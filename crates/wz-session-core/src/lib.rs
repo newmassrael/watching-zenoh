@@ -734,6 +734,16 @@ mod feature_bits_generated {
     include!(concat!(env!("OUT_DIR"), "/feature_bits_generated.rs"));
 }
 
+// A struct written field by field where it is kept, so no frame holds a copy of the whole value:
+// the session's kernel and a transport table's rows are made so. Named by its textual scope
+// (`#[macro_use]`, declared before the modules that expand it), as the macro above is.
+#[cfg(any(
+    all(feature = "storage-profile", feature = "session-unicast"),
+    feature = "app-link"
+))]
+#[macro_use]
+mod write_fields;
+
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and
 // unconditional, in the way of `event_ring`: a build that instantiates no sampler carries no code of

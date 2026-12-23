@@ -56,10 +56,10 @@ import wz_config  # noqa: E402  the profile's resolved build
 ROOT = Path(__file__).resolve().parent.parent.parent
 HARNESS = ROOT / "crates" / "wz-fuzz" / "pico-dll" / "pico_transport.c"
 TARGET = "pico_transport"
-# The lane of docs/release-proof-pico-windows.md this run is; the selftest holds the ledger's row
+# The lane of docs/pico-windows-proof.md this run is; the selftest holds the ledger's row
 # to it.
 LANE = "L37"
-LEDGER = ROOT / "docs" / "release-proof-pico-windows.md"
+LEDGER = ROOT / "docs" / "pico-windows-proof.md"
 RECORDS = ROOT / "deploy" / "release_proof_builds.json"
 RECORDS_SCHEMA = "wz-release-proof-builds/1"
 RUN_SCHEMA = "wz-release-proof-fuzz-run/1"

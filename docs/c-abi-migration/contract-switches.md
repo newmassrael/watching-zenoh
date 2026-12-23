@@ -272,7 +272,7 @@ does too, or which are not behaviours:
   and its doors, the timers beside the read): at parity, zenoh-pico has each
   (`src/collections/sync_group.c`, its executor's tasks). K1 is C26 and C27 with section 2.1's proposal; K2 is C27.
 - **The undeclaration's join, and the undeclaration from the entity's own callback** (the
-  coordinator's ruling of 2026-12-02; `docs/design/d3-one-call-path.md` 11.2, K1 and K5): kept in
+  coordinator's ruling of 2026-12-02; `docs/design/one-call-path.md` 11.2, K1 and K5): kept in
   every build, no row and no switch.
   - The join is zenoh-pico's contract. Its undeclaration waits on the entity's callback-drop group
     (`src/net/primitives.c` @ `z_result_t wait_ret = _z_sync_group_check(&sub->_callback_drop_sync_group)`,

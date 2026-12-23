@@ -1505,8 +1505,12 @@ where
     let GroupDatagram { bytes, src, now_ms } = datagram;
     let GroupWalk { resume, may_stop } = walk;
     let from = resume.map(|resume| (resume.message, resume.record));
-    let (_, stop) =
-        crate::unit_walk::walk_units(bytes, from, may_stop, on_event, |msg, record, on_event| {
+    let (_, stop) = crate::unit_walk::walk_units(
+        bytes,
+        from,
+        may_stop,
+        on_event,
+        |msg: &[u8], record: Option<usize>, on_event: &mut F| {
             let message = GroupDatagram {
                 bytes: msg,
                 src,
@@ -1590,7 +1594,8 @@ where
                 Head::Lean => msg.len(),
             };
             ((), used, false)
-        });
+        },
+    );
     stop.map(|(message, record, _)| GroupResume { message, record })
 }
 

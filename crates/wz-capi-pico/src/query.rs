@@ -2877,7 +2877,7 @@ mod tests {
                 record.row_address(),
                 "slot 2 names the declaration's row, with no mark of a view's"
             );
-            let wire = crate::keyexpr::wire_key_of(lent, shared);
+            let wire = crate::keyexpr::wire_key_of(&*lent, shared);
             assert_eq!(
                 wire.mapping_id, mapping,
                 "named on the wire by the declaration the row holds"

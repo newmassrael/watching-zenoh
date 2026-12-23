@@ -601,3 +601,304 @@ are the one read of the plan, as 6e-3 set.
 Order: 6e-3, then 6d's form, then the push layer; each measured by d9. The let-go's question is
 the first step of 6d: it deletes two of the four atomics outside the locks and changes no body
 above the link.
+
+### 12.5 LC-7: a kept plan sent on its face's place, with no walk and no leg layers
+
+The owner's direction (2026-12-22) is structural wins only: the bit walk's shave (6d-3) is
+stopped, and the two large pieces left on a kept put are deleted by one structure. The put beats
+pico in its form (0.86, 12.1). This section sets it against the compared stack in the same form
+(the package's MT build, Release, batches of 2,048, the sending thread, a plain put with no
+metadata, Ir by opcount), by share and by layer.
+
+The compared stack's put and wz's are read in the same five shares (d9, lc-split, 2026-12-22):
+each instruction of the sending thread counted once, in the first share its rule names (the
+other object it lies in, a locked instruction, the function it is in, the body it was inlined
+from, else a compare or a branch to the judgement and the rest to the layers above). The
+compared stack's table has no frame lines, so wz's frames (line 0, pushes and pops, stack moves,
+the stack pointer and the return) are counted in the function they belong to. wz at `f4deaa53ae1`
+(the 6d-2 fix; 1,599.0 Ir a put at 8 B, 1,623.3 at 64 B):
+
+| share | the compared stack, 8 B / 64 B | wz now, 8 B / 64 B | wz target, 8 B / 64 B | how |
+|---|---:|---:|---:|---|
+| the layers above (entry, the row's choice, the wrappers; wz's frames between its layers) | 165 / 165 | 803.5 / 805.1 | 150 / 150 | the layers merged: frames deleted with the layers they are of |
+| encode (the frame's append, the integers, the payload's copy) | 253 / 249 | 231.5 / 240.6 | 231 / 240 | kept at or under what it is |
+| locks (the peer's lock and its let-go, the mutex, the tries) | 269 / 268 | 148.4 / 149.9 | 148 / 149 | kept at or under what it is |
+| judgements (route, admission, the send's own branches) | 560 / 558 | 383.8 / 386.4 | 300 / 300 | the dispatch's rows fixed by the put's facts made once at the keep |
+| socket (the batch's write) | 55 / 160 | 2.3 / 11.7 on the sending thread | 25 / 60 | counted with the engine turn's flush divided by the puts it carried (d9), so the share is the same work on both sides |
+| other | 21 / 80 | 29.5 / 29.5 | 26 / 30 | |
+| **a put** | **1,323 / 1,479** | **1,599.0 / 1,623.3** | **880 / 929** | |
+
+wz loses one share, the layers above, by 638 (803.5 against 165), and wins every other. Of the
+layers above, 638.9 Ir are frames (line 0 220.6, pushes and pops 170.7, stack moves 159.3, the stack
+pointer and the return 64.2, `lea` 24): the share is the number of layers a put passes, not their
+work. The layers it passes (put-lines3, 8 B, self Ir):
+
+| layer | self Ir |
+|---|---:|
+| the door: `z_publisher_put`, `write_family`, the payload's take | ~300 above the plan |
+| the plan's read: `publish_kept` (`put_prepared`, `HeldPuts::read`, `kept_leg`, `SendWait`) | 110 |
+| the pass: `legs_unheld` 84, `unheld_pass` 232 (the walk, `face_leg`, the leg's closure, line 0 72) | 316 |
+| the face's place: `leg_place_of` 32, its let-go 51 | 83 |
+| the leg's send: `KeptLeg::send_as`, `put_written` | 156 |
+| the dispatch: `dispatch_network_message_in` (81 of it the `FrameEmit` built on the stack) | 212 |
+| the push: `TxRoute::push` 127, `push_within` 91.5 | 218.5 |
+
+A kept put passes eleven frames from its door to its write (`z_publisher_put`, `write_family`,
+`publish_kept`, `legs_unheld`, `unheld_pass`, `leg_place_of`, `KeptLeg::send_as`, `put_written`,
+`dispatch_network_message_in`, `TxRoute::push`, `push_within`); the compared stack passes four
+(its entry, its row, its send body, its append). The target passes five: the door, the plan's read
+with the face's send inlined in it (`send_on_place`), the session's one send body, and the write.
+
+**The structure.** One body sends a message on one face: `Session::send_on_place`. It has two
+halves, each one body:
+
+- the place: the face's place held (`leg_place_of`, the one hold, tried for a droppable put), the
+  face read up under the hold, the put's mark on the row, and the place let go by its word (6d-1);
+- the link: the message sent on the held link, under the sender's name where one is named, and its
+  answer read where it is made into the leg's fate (`LegSent`). Today this half is `Leg::send_to`
+  with `send_alone` around it and `KeptLeg::send_as` or `LinkLeg::send_as` out of line under it.
+
+A form whose faces share one hold (the send lock), one link (`wz_one_link`) or the dial role's one
+face holds its own way and calls the link half; the link half is the only send of a leg in every
+form. Every sender on a face goes through it:
+
+- a kept plan of one face (the most of them) names its face's place (the lead place, the lowest of
+  `reached`, kept in `Kept`'s room past the head, its size pinned by a const assertion), and
+  `publish_kept` calls `send_on_place` on it with no pass and no walk;
+- a plan of more faces, the take's pass and the passes of the wait for room walk the set and call
+  the same body for each face; the pass's own bookkeeping (a chain owed before the leg, the faces
+  that had no room, the wait's answer) stays in the pass, around the call;
+- the get's Request, Reply and Final (GET-T) send by the same body, its message one more kind of
+  leg, made a trait then (the second use), not before;
+- a reply sent under a callback (ST-8i) asks the link half to write into the face's open batch and
+  leave the link's write to the face's turn once the receive returns, the batch handed over in place
+  by the same body where it fills: the flush point is one of the body's arguments (now, or at the
+  face's turn), not a second body.
+
+Below the link half, the session's one send body: `send_kept`, `put_written` and the body of
+`dispatch_network_message_in` are one layer, which takes a form (the dispatch's head: the stage,
+block-first, express, the Control barrier, the class, the conduit take's kind, the deadline's kind,
+12.4) and reads only the rows a put must read (the sends open, the deferred sends, a drop for room,
+the caller's window, the lease). A kept plan holds its form, made by the head once at the keep; a
+take, a get's message and a reply make theirs by the same head. `TxRoute::push` and `push_within`
+are one layer under it.
+
+**Deletes**, at the finish, from every form (each with the step that deletes it):
+
+| body | goes into | step |
+|---|---|---|
+| `face_leg`, the leg closure of `unheld_pass`, `send_alone` | `send_on_place`'s place half; the pass keeps its bookkeeping around the call | LC-7a |
+| `Leg::send_to` as a layer over `KeptLeg::send_as` and `LinkLeg::send_as` | `send_on_place`'s link half, the leg's two sends inlined in it | LC-7a |
+| the pass, the walk and `legs_unheld`'s hot part on a plan of one face; `SendWait` made and answered by a put that waits for nothing | `publish_kept` calls `send_on_place` on the lead place; the wait is made only where a face had no room | LC-7a |
+| `KeptLeg::send_as`, `put_written` as frames; `dispatch_network_message_in`'s head made per put | the session's one send body, its form made at the keep | LC-7b |
+| `FrameEmit` built on the stack between the dispatch and the push | the form and the message read where they lie | LC-7b |
+| `TxRoute::push` and `PlaceState::push_within` as two layers | one push layer | LC-7c |
+
+Kept as bodies: `leg_place_of` (the one hold), `unheld_pass` (the walk's loop over more faces, and the
+wait's passes), `until_room` (the cold wait), `write_message` (the write). No body is copied, and no
+old path is left beside a new one.
+
+**Steps**, each landed when ready and measured by d9 (the five shares at 8 B and 64 B, and the four
+images), its measured row written in `deploy/size-steps/register/LC-7.toml`; a step may grow an
+image for a while, and the replacement is judged when finished:
+
+| step | what | a put, 8 B, after it |
+|---|---|---:|
+| LC-7a | `send_on_place`, and the kept plan of one face sent by it from `publish_kept` | 1,150 |
+| LC-7b | the session's one send body, the form made at the keep | 960 |
+| LC-7c | the push one layer | 880 |
+
+**Tests**, deterministic, each in its step: a kept put to one face takes that face's place once and
+walks no set (the tests' place and walk counts); a plan whose lead face's link was replaced since is
+not sent on the new link (12.3); a kept put that finds no room on its face waits and is sent once room
+is made, as a take's put is; a plan of two faces is sent to both through the walk; a droppable kept
+put is dropped where another holder has the place, as a take's is; a reply written under a callback
+reaches the link at the face's turn, and one that fills the batch hands it over in place.
+
+**RAM**: none grows. The lead place lies in `Kept`'s room past the head, pinned by a const
+assertion on `Kept`'s size, and the form replaces the rows of `PlainPutParams` it is made from or
+lies in the same room; a step that would grow the slot does not land.
+
+### 12.6 LC-7c: one send place, its link told apart at the socket's write alone
+
+The target, as zenoh-pico holds it: one place (its state, its lender, its wire) is one concrete
+type, and a link and a group are told apart at one point, the socket's write. pico sends a network
+message of every transport through one body, `_z_transport_tx_send_n_msg`
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg(`),
+over one type, `_z_transport_common_t`: the unicast session calls it with its common part (same
+file @ `_z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, NULL);`) and the multicast
+session with its own (same file @ `_z_transport_tx_send_n_msg(&zn->_tp._transport._multicast._common,
+z_msg, reliability, cong_ctrl, NULL);`). The buffer (`_wbuf`), the numbers
+(`_z_transport_tx_get_sn`) and the batch state are fields of that one type; what differs per
+transport is reached under the batch's write alone (same file @
+`_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`), the link's write function.
+
+**What wz has.** Two places with one body, `PlaceState`, generic over its lender and numbers
+(`send_place.rs` `SendPlace<L, N>`). Where a build has both (`wz_place_one_body`, set by
+`wz-session-core/build.rs` where `session-multicast`, `session-unicast`, `storage-profile` and a
+data send are on: the pico DLL is such a build), the body is compiled once over `dyn` adapters
+(`as_body`, `as_numbers`) and kept out of line (`#[cfg_attr(wz_place_one_body, inline(never))]` on
+`PlaceState::push_within` and `PlaceState::push_lean`). In the measured put (put-lines3, lc6d4)
+the adapters were resolved to one type by LTO (`IoOf::claim`, `IoOf::keeps_open` and
+`ConduitTxSn::count` lie inlined in `push_within`), so the put pays no indirect call; it pays the
+frame the shared body was kept in: `push_within` 91.5 self, 15 of it its prologue and epilogue,
+240 B of stack. A build that sends to a group pays the indirect calls too.
+
+What each place asks of the body (one line a use):
+
+| use | the link's place (`wz-session-core`) | the group's place (`wz-session-mcu` `group_drive`) |
+|---|---|---|
+| the place | `SendPlace<PlaceLend, ConduitTxSn>` (`transport_tx.rs` `pub(crate) place:`) | `SendPlace<OwnBatch<GroupBatch>>`, numbers `MulticastTxConduits` (`tx_state.rs` `SendPlace::new(`) |
+| the lender | the link's ring record (`RingLend`, `wz_ring_place`) or a lent slot (`LinkLend`): bytes the link lends | bytes the place owns (`OwnBatch`), as pico's `_wbuf` |
+| the numbers | one conduit's (`ConduitTxSn`: the priority names the conduit, the ring is restated per send) | every conduit's (`MulticastTxConduits`: one `TxSn` a priority, or one) |
+| a push | `push_riding`, `push_lean` (`TxRoute::push`) | `push_riding` (`stage.rs`), `push_at_once` (`tx_state.rs`) |
+| a flush, a kept batch | `flush`, `offer_held` (`transport_tx.rs`) | `flush`, `offer_held` (`tx_state.rs`) |
+| a frame's limits | restated per send (`frame_by`, `numbers_mut().on_ring`, `lend_mut().size_next_frame`) | fixed at the open (`GroupTxLimits`) |
+| an unframed message | `TxRoute::send_unframed` (no place) | `send_unframed` (the JOIN) |
+| the JOIN's numbers | none | `advertise`, `start_at` |
+| the wire's offer (the socket's write) | `LinkWire::offer` (`link_place.rs`), or the lender's own offer of its record | `TxWire::offer` -> `GroupLinkDriver::offer` -> `GroupPort::send_now` |
+| the wait for room | none (`LinkWire::wait_room` answers at once) | `GroupLinkDriver::wait_room` (the host's tasks, then `wait_writable`) |
+| the frame's room | `LinkWire::frame_room` (the link's lanes) | none (the default: free at once) |
+| a chain's admission | `LinkWire::admit_chain`, `take_fragment` | the defaults |
+| loss | `TELLS_LOSS` true, `lost_messages`, `dropped_for_room` | `TELLS_LOSS` false, `lost_messages` counted in `GroupTxCounts` |
+| `KEEPS_CHAINS` | `!R::SENDS_END_IN_CALL` | `!R::SENDS_END_IN_CALL` (already said as the link says it) |
+
+**The structure.** One place type: one lender, one numbers type, and one wire whose only part that
+differs by transport is the socket's write and its wait for room, reached as pico reaches its link's
+write. `wz-session-core` cannot name `group_drive`'s socket (the group crate depends on it), so the
+group's write comes in as the one point of difference: a socket half the place holds (a function
+pair, or one `dyn` socket at the write alone), not an adapter around the whole body.
+
+- the lender: the group's batch lent from a one-record ring of the same type as the link's
+  (`RingLend` over a `TxRegion` the group owns), so the lender is one type and `OwnBatch` goes;
+- the numbers: one type, `PlaceSn`, a row for each conduit the place sends on (a link's one, a
+  group's one for each priority it carries), so `ConduitTxSn` and the `TxNumbers` trait go and no
+  link's place holds rows for priorities it does not send on (7c-2, below);
+- the wire: the link's room, admission and loss read from the place's facts (a group answers them as
+  the defaults do today), so `PlaceWire` shrinks to the socket half, and `TxWire`'s counting moves
+  to the group's socket half.
+
+**Bodies it deletes.** `PushIo`, `PlaceIo` and `Io` with their impls for `IoOf`; `as_body`,
+`as_numbers` and the `dyn` boundary; `IoOf`; the `TxNumbers` trait and its three impls (`TxSn`,
+`MulticastTxConduits`, `ConduitTxSn`) down to one type; `OwnBatch` and its `BatchLend`;
+`BatchLend`'s generic wire parameter; the `wz_place_one_body` cfg and its two
+`cfg_attr(.., inline(never))` (`push_within`, `push_lean`), whose reason (a body shared over
+`dyn` kept once) is gone with the `dyn`. `write_message` and `send_batch` are out of line for a
+reason of their own (each has several callers in the body, and the copies were measured larger than
+the call); each is kept or inlined as its callers count in the one type, measured.
+
+**The link's layers under the place** (`wz-runtime-coop` `stream_link.rs`: the record's lend
+`tx_lend` -> `lend_in`, the hand-over `tx_slot_send` / `tx_offer`, and the lock kind
+`LinksLent`): twelve `#[cfg_attr(all(feature = "alloc", not(feature = "session-slot")),
+inline(never))]` with no reason written at them. The cfg reads a heap build as one whose bodies
+have many callers; `b779936f799` already found that whether a build holds a heap says nothing of who
+calls a body, and inlined the close's turn where it has one caller. The same replacement asks each
+of the twelve who calls it in the one place type, inlines each with one caller and deletes the cfg.
+
+**Steps** (Ir a put at 8 B, against the step before; bytes of the pico DLL; d9 and c9 measure each):
+
+| step | what | deleted | Ir (estimate) | bytes (estimate) |
+|---|---|---|---:|---:|
+| 7c-1 | the leg's send inlined in the pass: `Leg::send_to` and the leg's closure one body under `send_on_place` | the closure's frame (69 self, 128 B), `Leg::send_to`'s frame (65 self, 64 B) | -60 to -90 | -100 to -300 |
+| 7c-2 | one numbers type | `TxNumbers`, `ConduitTxSn`'s impl, `as_numbers` | -5 to -15 | -200 to -600 |
+| 7c-3 | the group's batch lent from a ring record: one lender | `OwnBatch`, `BatchLend`'s wire parameter | 0 | -500 to +500 |
+| 7c-4 | the wire down to the socket half: one place type, no `dyn` | `PushIo`, `PlaceIo`, `Io`, `IoOf`, `as_body`, `wz_place_one_body` and its `inline(never)` | -40 to -70 (`push_within`'s frame, its spills) | -1,000 to -3,000 (the adapters, the vtables, the group's copy of the shims) |
+| 7c-5 | the link's layers under the place: the twelve `cfg_attr` asked by caller | the cfg; the frames of each body with one caller | -40 to -100 | -200 to +800 |
+
+The estimates are read from put-lines3 and the frames named there; the steps are judged by d9's runs,
+written in the register row as each lands. 7c-1 is apart from the rest and walks first.
+
+**7c-2, one numbers type.** A place's numbers are one type, `PlaceSn<T>` (sn.rs): the ring its
+sender stated last and, for each conduit the place sends on, the counts of its two channels, each
+read as its position on the ring. A link's place sends on its one conduit (`ConduitSn`, one row);
+a group's on each conduit the group carries (`GROUP_SN_CONDUITS`): one where the build carries no
+priorities, which every image the compared stack is measured against is, so a link's place and a
+group's number their frames from the same type there, and one per priority under
+`transport-qos`, where the place's body takes both as the counts' unsized form
+(`PlaceSn<[[Sn; 2]]>`), so the body stays one. A count is held in the build's sequence word, not in
+64 bits: masking a count of the word is the same ring walk, since every ring a build of 32-bit words
+runs is at most 28 bits wide and `from_wire` keeps the low bits. Deleted: the trait `TxNumbers`
+and its three implementations, `as_numbers` (both forms) and `ConduitTxSn`, with its tests moved
+to `PlaceSn`'s. `MulticastTxConduits` stays what a JOIN is encoded from, filled from the place
+(`SendPlace::advertise`), and is no place's numbers. RAM a place, in bytes, for a 32-bit and a
+64-bit word:
+
+| place | before | after |
+|---|---|---|
+| a link's conduit | 24 / 24 (`ConduitTxSn`: two `u64` counts and the ring) | 12 / 24 |
+| a group's, no priorities | 12 / 24 (`TxSn`: a mask and two numbers) | 12 / 24 |
+| a group's, priorities | 96 / 192 (eight `TxSn`, a mask each) | 68 / 136 |
+
+**7c-6, one lock a send (design; the audit below is the step's first deliverable).** A put in the
+pico DLL takes two locks: its face's send place (`FaceSite::hold_send`, a `RawLock` in place) and
+the conduit the push writes (`TxRoute::push` -> `take_conduit`). The DLL builds
+`wz-session-core` without `tx-conduit-lock` (`cargo tree -e features`), so the conduit is
+`R::Mutex<BatchTx>` (`transport_tx.rs` `type HeldConduit<R>`), which the cooperative runtime
+makes `LockKind::Mutex`, on a host `wz_host_sync::in_place::Mutex`: a second `RawLock` with its
+own lock and unlock, two of the eleven locked operations a put pays. The build's own words say why it
+need not be one: without `tx-conduit-lock` "the session makes every send, its read's own among them,
+under one transmit lock, as zenoh-pico does, and the conduit is a value of that lock's"
+(`wz-session-core/Cargo.toml` @ `tx-conduit-lock = []`), as zenoh-pico's one transmit mutex
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc,`). In the
+DLL that one transmit lock is the conduit's `R::Mutex`, and the face's place is a second lock above
+it. The place does not exclude every other holder of the conduit: a send of a program reaches the
+session's actions through its face's place (`direct.rs` `fn lend_actions`), but the read steps its
+pump "with nothing of the session held" (`direct.rs` `fn walk`), and its step's own writes reach
+the conduit without the place: the batch window's flushes and the dispatch's drains
+(`session_actions.rs` `dispatch_network_message_in`, `flush_open_batch`, `flush_express`,
+`try_flush_open_batch`), the session's periodic jobs, the link's end. The conduit's lock is what keeps
+those apart from a put on another thread.
+
+The structure: the face's place is the session's one transmit lock, as zenoh-pico's tx mutex is: in a
+build whose every send is made in its call (no `reader-never-waits`, no group, not the tokio
+engine), every write of the read's step that reaches a conduit takes its face's place for that write
+alone (not across a record's callback, whose send takes the place itself and would find it held), and
+the conduit is then a value of the place's (`LockKind::Mutex<T>` of such a session's kind: a cell
+the place's hold makes exclusive, no atomic of its own, a debug build checking the hold). A put then
+takes one lock; the read pays a take of the place on the writes it makes, which zenoh-pico's read
+task pays on its tx mutex for the same writes. The step is landable only on the audit, its first
+deliverable, of every reach of a session's `R::Mutex` values in such a build with the hold it runs
+under: the conduit's 21 takers (`transport_tx.rs` 18, `session_actions.rs` 3), each asked of its
+coop caller (a program's send under the place; the read's step, its jobs, the open and the link's end
+without it), and every other `R::Mutex` of the session's. A reach that cannot take the place for its
+write refuses the step. Deleted: the conduit's `RawLock` lock and unlock a put (2 locked
+operations, the out-of-line `RawLock::lock` d9 measured).
+
+**Completion.** 7c is complete when a put's send is one body over one place type as above, every
+body named deleted is gone, RAM does not grow, and a stream of 8 B puts goes at least as fast as the
+compared stack's. d9 split main's 8 B (`fc4d44604c0`, the publishing thread, pc6): the batch (145
+messages a write) and the waits are the same on both sides, and the receive is cheaper on wz, so the
+sending thread's cycles a message set the batch's period. A message costs 573 cycles against 306:
+1,637 instructions at an IPC of 2.89 against 1,318 at 4.22. Of the 267 cycles more, 192 are cycles
+the dispatch stalled on a full store queue (0.3 on the other side): wz issues 361 stores a message
+against 193, about 290 of them to the stack (arguments and answers passed as structures on the stack,
+registers saved by large frames), and 10.8 locked read-modify-writes against 6. Cache misses and
+mispredicted branches are not the cause (0.7 and 0.14 a message). The 8 B cell is therefore the
+send's, and its condition is cycles, not instructions: `I_send / IPC <= 306`. At today's IPC a
+message may cost at most 884 instructions; at the compared stack's, 1,291. Matching the instructions
+alone leaves 1.45 of the cycles (d9). The replacement answers both terms, each with a count d9 reads
+at every step beside the Ir:
+
+1. Stores a message at or under the compared stack's (193). Paid by the steps that build no passing
+   structure and use each value where it lies: the push's arguments to `push_within` (built on the
+   stack by `TxRoute::push`, 7c-4), the `PushWire` that `KeptLeg::send_as` builds for
+   `put_written` (7c-4, with the push one layer), the `Self { .. }` that `put_written` builds
+   (transport_tx.rs, 7c-4), and the copy of `UnheldLegs` the first pass made for the wait (7c-1c).
+2. Locked read-modify-writes a message at or under 6. Each of wz's eleven, why a put takes it, and
+   the step that deletes it where it can go, against zenoh-pico's put (its session's count taken and
+   given back, `vendor/zenoh-pico/src/api/api.c` @ `_z_session_weak_upgrade_if_open(&pub->_zn)`,
+   and its transmit mutex taken and let go,
+   `vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc,`):
+
+| # | where | what it holds for the put | the compared stack | step |
+|---|---|---|---|---|
+| 1, 2 | `DynCount::retain_live`, `DynCount::release` (wz-own count.rs) | the engine held for the put's length (`EngineHold::hold_at`, engine/hold.rs), so a close on another thread cannot free it under the put | pico's session count, the same two | kept |
+| 3, 4 | `FaceSite::hold_send`, `SiteSend::drop` (wz-runtime-coop faces.rs, `RawLock`) | the face's send place: the one transmit lock of the face | pico's transmit mutex, the same two | kept |
+| 5, 6 | `TxRoute::push` (the conduit's take), `RawLock::unlock` | the conduit's lock, taken under the face's place | none | 7c-4: where every taker of the conduit holds the face's place, the conduit takes no lock of its own; the takers that hold no place (the engine turn's flush, the keep-alive) are read first |
+| 7, 8 | `RawLock::lock`, `RawLock::unlock` | a third lock of the path: its caller to be named by d9 (call edge of the out-of-line `RawLock::lock`) | none | named once the caller is known |
+| 9 | `TxHalf::try_hold` (stream_link.rs, `fetch_or`) | the link's send half, held to write the record the push filled | none (pico's write is under its transmit mutex) | 7c-5: the half's hold folded into the place's, one hold a send |
+| 10 | `StreamFlow::owes_held` (`xchg`) | what the ring owes its stream, read and cleared at the hand-over | none | 7c-5, with 9 |
+| 11 | `Session::chain_sender` (`lock xadd`, room_wait.rs) | a name for the put's sender, minted for every put so a chain its link cut is gone on with by the same sender | none | a name minted when a chain is cut, not for every put: an 8 B put cuts none |
+
+The IPC each step wins is measured with its Ir: d9 reads stores, locked operations and cycles a
+message on the publishing thread beside callgrind's Ir.

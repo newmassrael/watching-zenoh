@@ -4009,6 +4009,15 @@ def _is_bound(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _moves(transition: object) -> object:
+    """A transition without its `about`: what it moves and the record of the move. A change that
+    rewords only the prose of a transition the base already holds moves no boundary, so it is not
+    judged as one."""
+    if not isinstance(transition, dict):
+        return transition
+    return {key: value for key, value in transition.items() if key != "about"}
+
+
 def moved_rows(before: object, table: object) -> list[str]:
     """Each area ratchet of `before` (the ledger a change starts from) that `table` raises beyond a
     boundary that moves (module doc, "A boundary that moves"): a ratchet only moves down, but with
@@ -4020,7 +4029,7 @@ def moved_rows(before: object, table: object) -> list[str]:
     transition = table.get("transition") if isinstance(table, dict) else None
     transition = transition if isinstance(transition, dict) else {}
     then = before.get("transition") if isinstance(before, dict) else None
-    if transition and transition != then and isinstance(before, dict):
+    if transition and _moves(transition) != _moves(then) and isinstance(before, dict):
         for side in SIDES:
             held = transition.get(side)
             if not isinstance(held, dict):
@@ -8586,6 +8595,13 @@ def cmd_selftest() -> int:
            and any("the rules at the change's base place it in 'driver'" in f
                    for f in ceilings_moved(
                        lambda t: t["transition"]["wz"].update({"a::faces": "sessions"}))))
+
+    landed = json.loads(json.dumps(move_after))
+    reworded = json.loads(json.dumps(landed))
+    reworded["transition"]["about"] = "the same move, its prose reworded"
+    expect("a later change that rewords only the prose of a transition its base already holds is "
+           "not judged as a boundary move",
+           moved_rows(landed, reworded) == [])
 
     # The jobs (module doc, "The jobs").
     jobs_table = {"jobs": {

@@ -688,7 +688,9 @@ The register's share, and so the form of the engine's one call (section 10.6, GE
 
 **The call.** One door a kind writes one value on its frame and hands it to the engine's one issue of
 a get. It is `GetOrder` made the get's only record: the query held in it by value, written in place
-by its door, no `QueryAsk` beside it, no `GetFrom`; what the issue reads it reads there.
+by its door, no `QueryAsk` beside it, no `GetFrom`; what the issue reads it reads there. The
+cancellation token stays an argument: it holds a count of the token, which the engine keeps past the
+order, so taking it out of an order lent by reference would write a replacement into it.
 
 ```rust
 // wz-capi-port
@@ -703,20 +705,19 @@ pub struct GetOrder<'a> {
     pub of: GetOf<'a>,
     pub links: LinkRestriction,
     pub filter: Option<FilterId>,
-    pub token: Option<TokenRef>,
 }
 pub trait SessionApi {
-    fn issue_get(&self, order: &GetOrder<'_>, callback: Reply) -> Result<usize, Refusal>;
+    fn issue_get(&self, order: &GetOrder<'_>, token: Option<TokenRef>, callback: Reply)
+        -> Result<usize, Refusal>;
 }
 ```
 
 - **What it takes:** the order by reference (one pointer), the callback by value, moved once into the
   get's row or dropped on a refusal.
-- **Where it writes:** the get's row, reserved and filled in one call of the tables, every column at
-  once (`SessionTables::reserve_get` takes the owner, the arrival and `expose` with the kind, the
-  acceptance, the mode, the deadline and `told`; `GetSlot::arriving` and `GetSlot::asked_for` go,
-  each a move of the slot by value). The request is written from the order where it lies, by the
-  get's leg as it is now.
+- **Where it writes:** the get's row, reserved, then filled by one call, every column at once
+  (`GetSlot::fill` takes the callback, `expose`, the owner and the arrival; `GetSlot::arriving` and
+  `GetSlot::asked_for` go, each a move of the slot by value). The request is written from the order
+  where it lies, by the get's leg as it is now.
 - **What it refuses with:** `Refusal` as now (`Closed`, `NotStarted`, `TableFull`, `KeyTooLong`,
   `NotHonoured`, `NotBuilt`, `Unavailable`, `ExceedsCapacity`, `Cancelled`); the door keeps
   only its own (the closure null, an enum value, the key not a text, the link statement), answered
@@ -725,16 +726,16 @@ pub trait SessionApi {
 **The E lines.** The key's text (`keyexpr_str`) and the session's handle are the door's: they read
 the ABI's loan, which no engine knows. The wire form (`wire_key_of`, 13) reads the ABI's declared
 key, also the ABI's; the engine reads it again in its hold (`sent_wire`). Moving it into the hold
-takes a port form of a declared key that every ABI lends, which is not in this step: the 19 stay
-the door's, and the entry's target is read with them (section 10.2.1's sum, 200, is then 219, and
+takes a port form of a declared key that every ABI lends, which is not in this step but
+its own (GET-S1b): the 19 stay the door's until it, and the entry's target is read with them (section 10.2.1's sum, 200, is then 219, and
 the target of the entry and register together is what is judged).
 
 **The 218 places.** `GetOrder` and `GetOf` are named on 218 lines: 77 in 18 files of the bodies
 (the port 11, `wz-capi-coop` 8, `wz-capi-core` 31, `wz-capi-pico` 6, `wz-capi-c` 5, `wz-zenoh`
-12, `wz-ext-pubsub` 4), 141 in tests. The call changes the order's `of` to a value and takes the
-token into it: every line that builds an order changes (`GetOf::Query(&query)` to
-`GetOf::Query(query)`, the token moved in), and every `issue_get` takes one argument less. A test
-that builds its query beside the order keeps its lines but the one that builds the order.
+12, `wz-ext-pubsub` 4), 141 in tests. The call changes the order's `of` to a value: every line
+that builds an order changes (`GetOf::Query(&query)` to `GetOf::Query(query)`), every match on it
+reads it by reference, and the borrowed form goes from every engine's `issue_get`. A test that
+builds its query beside the order keeps its lines but the one that builds the order.
 
 **What it deletes of `issue_order`, line by line** (the measuring session's reading at GET-4,
 `e9e44fbb192`, `issue_order` self 548 Ir, 950 inclusive; lines of `crates/wz-capi-coop/src/engine.rs`
@@ -748,10 +749,16 @@ there):
 | 20386 | 17 | `let send = GetSend {` | in part: `keyexpr`, `request`, `shm` and `report` read from the order; the cells the legs write (`rid`, `refused`, `legs`, `ended_now`, ...) stay |
 | 20575 | 9 | `slot.asked_for(...)` | deleted: the owner written with the row's ask |
 | `core::option` 634, 2877 | 11, 9 | `asked_for.query.map`, `and_then`, `Option::take` | in part: the kind read once off the order, not asked of an `Option` at each use |
+| `session_tables.rs` 4683 | 5 | `Self { owner, ..self }`, the slot moved by `asked_for` | deleted, with 20575 |
 | `core::iter` macros, `zip` 300 | 24, 14 | walks of the legs and their notes | stay: the walk of the faces a get reaches, which zenoh-pico has not (it asks its one transport) |
-| 20620 | 13 | `self.faces_reached(core, reach)` | stays, as above |
-| 20199 | 10 | the body's entry | stays: one body |
-| unnamed files 8089, 199 | 11, 10 | not matched to a name | read at the step |
+| 20620, 20634 | 13, 4 | `self.faces_reached(core, reach)`; `while let Some(at) = next(from)`, the walk of the set | GET-S4: a read of the kept set, walked once for one face |
+| 20199, 20260, 20265 | 10, 7, 8 | the body's entry; its call carrying the token, the callback and `ended`; its return | stay: one body, one call |
+| `session_tables.rs` 8089 | 11 | `settle_leg(.., LegSettle::OweLinks { links })`, a leg's links settled | stays: the leg's settle |
+| `session_tables.rs` 3867, 4889, 7710 | 7, 5, 4 | the row's kind, its deadline against the tables' next, the kind's bound | stay: the reserve, as zenoh-pico's pending query is inserted with its timeout |
+| 18994 | 9 | `write_lane(&leg, ..)`, the leg's write in place | the send's (LC-7) |
+| 20712 | 5 | a remote get of a group | stays (`group`) |
+| `ptr` 2163, 848; `option` 2876, 744; `atomic` 4320; `non_null` 1663; `iter` 279; `uint` 2526 | 9, 6; 9, 5; 7; 7; 7; 9 | library lines inlined into the body | read at the step's assembly; the moves among them are S1's |
+| an unnamed file, 199 | 10 | not matched to a name | read at the step |
 
 Read so, the call deletes about 60 to 80 of `issue_order`'s 548 (37 and 12 in part or whole, 9, part
 of 17 and of 20, and the frame's share). The register is 1,117 against a target of 900; with the call,
@@ -759,9 +766,32 @@ about 1,040 to 1,060. **The call does not reach the register's target either.** 
 of the legs (`faces_reached` 167, the `iter` and `zip` lines, the legs' notes), which zenoh-pico does
 not have because it asks one transport; and `_z_unsafe_register_pending_query`'s 461 is mostly its
 `malloc`, which wz does not pay. Read like with like, register less zenoh-pico's `malloc` (461 inclusive, 20 its own) is about
-590 for zenoh-pico against wz's 1,117: the walk of the legs is the cell's loss, and its structure (a get
-that reaches one face asks it without a walk, as zenoh-pico's one transport) is the next row of this
-section, read when the walk's lines are.
+590 for zenoh-pico against wz's 1,117: the walk of the legs is the cell's loss.
+
+**The structure that closes it: the faces a get reaches, decided where routes change.** Which faces
+a get of a key reaches moves only when a declaration or a face moves (a queryable declared or
+undeclared, a face opened, closed or its interest answered); a get itself moves none of it. So the
+set is kept ahead, written at those changes, and the get walks that set alone: no judging of every
+face at every get, and no second path beside the walk. A set of one face is walked once and the
+walk ends, which is what zenoh-pico's one transport costs. `faces_reached`, read at each get now
+(13 Ir at its call), becomes a read of the kept set; what it judges moves to the places that change
+routes (GET-S4). The measuring session's third reading, by line, with zenoh-pico built for line
+reading and its code checked unchanged (a get 10,550.0 against 10,549.6), asking side:
+
+| body | wz Ir | its lines | in GET-S4 |
+|---|---:|---|---|
+| `faces_reached` | 71 | the walk of the up wires under the reach (16101 9, `Iterator` 2503 9 and line 0 6, 16104 4, an unnamed file's 80, 103, 110: 9, the atomic read 3, `uint` 3: 43 in all); the set's mark (16100) and its return (16095 7, 16105 8) | the walk and its judging go to the route changes; the read of the set and its mark stay: at most 30 |
+| `issue_order` 20620, 20634 | 13, 4 | the call, the walk of the set | stay, once for one face |
+| `write_face`'s closure | 64 | the place's sending mark (888, 890, 893: 24), the leg's `send_on` | the send's (LC-7) |
+| `PlaceState::push_within` | 115 (answering 230) | the message into the link's record | the send's (LC-7) |
+| `LinksLent` | 73 (answering 146) | the face's link lent under its lock | the send's (LC-7) |
+| `TxRegion::lend` | 30 (answering 60) | the record's region lent | the send's (LC-7) |
+| `dispatch_network_message_in`, `tx_slot_send` | 150, 120 | the message's dispatch, the slot's send | the send's (LC-7) |
+
+zenoh-pico walks nothing here: `_z_query` (181, its line 0 now 0) asks its one transport, and its
+send's three layers are `_z_transport_tx_send_n_msg` 118, `_z_link_send_wbuf` 65 and
+`_z_send_n_msg` 53 on the asking side. A kept set of one face costs its read and one turn of the
+walk, which is what that one transport costs.
 
 ### 10.3 The executor: a wake runs the row its wait found
 
@@ -769,12 +799,14 @@ zenoh-pico, line by line (its runtime's executor and its background executor):
 
 | body | bytes | Ir | what its lines do |
 |---|---:|---:|---|
-| `_z_executor_spin` | 1,065 | 70 | the sleeping queue's context set; a loop that takes the next future and skips an idle or suspended one; the future's call; its schedule written by what it answered (running, sleeping, ready, suspended) |
-| `_z_executor_get_next_fut` | 838 | 63 | the sleeping queue's head peeked; its wake time against the clock; the ready deque popped |
+| `_z_executor_spin` | 1,065 | 72.3 | the sleeping queue's context set; a loop that takes the next future and skips an idle or suspended one; the future's call; its schedule written by what it answered (running, sleeping, ready, suspended) |
+| `_z_executor_get_next_fut` | 838 | 69.4 | the sleeping queue's head peeked; its wake time against the clock; the ready deque popped |
 | `_z_executor_get_status` | | 21 | what the executor holds, for the run's wait |
 | `_z_background_executor_inner_run_forever` | 377 | 19 | the waiters' count; the spin; a wait on the condition until the next wake |
 
-A wake is: take the one future whose time came, call it, write its schedule.
+A wake is: take the one future whose time came, call it, write its schedule. (`_z_executor_spin` and
+`_z_executor_get_next_fut` are the measuring session's second reading, by body; the others are the
+first.)
 
 wz (asking 391, answering 418):
 
@@ -857,19 +889,19 @@ written in `deploy/size-steps/register/GET.toml`. Judged when finished: the four
 
 | step | what | cell | waits on |
 |---|---|---|---|
-| GET-S1 | the get's row lent to its door: the engine's reserve answers the row, the door writes the options into it; `GetOrder` and the door's `QueryAsk` go; `issue_order` reads the row | entry, register | the coordinator's word on the port's change (every engine's `issue_get`) |
+| GET-S1 | the query held in the order by value and written there by one door a kind; `GetFrom`, the door's `QueryAsk` beside the order, `GetSlot::arriving` and `asked_for` and the borrowed `GetOf::Query` go | entry, register | |
+| GET-S1b | a port form of a declared key every ABI lends, so the engine forms the wire key in its hold and the door's 19 go | entry | GET-S1 |
 | GET-S2 | `issue_order` and `ask_legs` one body; `GetAsked`, `PendingGetAsk` as a copy, and `GetSend`'s request cells go | register | GET-S1 |
 | GET-S3 | the get's options defaults written as stores where they are fewer bytes than the image | entry | GET-S1 |
+| GET-S4 | the faces a get reaches kept ahead, written where routes change; the get walks that set alone | register | the walk's lines by line |
 | GET-X | the wake runs the row its wait found: `l3-W2` and `RD-1-P2` finished, then `settle_pass` and `end_pass` off a wake of one row | executor | the coordinator's word on those rows' owners |
 | GET-T | the get's Request, Reply and Final sent by `send_on_place` | send | LC-7 |
 
 ### 10.7 What this section does not know
 
-- zenoh-pico's Ir by line, for `z_get_with_parameters_substr`, `_z_query`, `_z_executor_spin`,
-  `_z_executor_get_next_fut` and the send's four layers: the same per-line reading the measuring
-  session made of `order_get`, on the zenoh-pico arm's `callgrind` file of the same run.
-- `issue_order`'s Ir by line: which of its 950 are the copies 10.2 deletes and which the legs' walk,
-  which stays.
+- The files the per-line reading leaves unnamed (`issue_order`'s line 199, `faces_reached`'s 80,
+  103 and 110): their lines are read again when a run names them.
+- `issue_order`'s line 0 (87): how much of it is the frame S1 shrinks, read on S1's own run.
 - The send stage split like with like: a rule that counts wz's write of a message's bytes in
   reply-encode, as zenoh-pico's `_z_wbuf_write_bytes` is.
 - LC-7's `send_on_place`: its design is not in this clone.

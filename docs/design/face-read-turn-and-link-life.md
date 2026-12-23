@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-17.
 
-Lane `l3-readturn-1215`. Fact F8 of `l3-sessions-1215.md` section 2: a face's read and its link's
+Lane `l3-readturn-1215`. Fact F8 of `l3-session-owners.md` section 2: a face's read and its link's
 life, api 5,828 (L3) / 23,964 (engine) against the reference's read-turn 0 / 3 and peers 2,633 /
 2,924. This note attributes those bytes body by body, states the structure that replaces them and
 the steps that build it, each deleting the old path on its branch.

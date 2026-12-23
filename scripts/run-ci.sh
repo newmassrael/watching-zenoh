@@ -4731,7 +4731,7 @@ layer_c0_test_discipline() {
     # landed, on fixtures and a fixture repository.
     _runci_leg red_life.selftest --after red_lanes.selftest -- python3 scripts/lib/red_life.py --selftest
     # The DLL lanes of a commit, derived from the shipped DLL's crate closure by the commit's own
-    # definition, and what its runs judged of them (docs/design/capi-library-shipping.md section
+    # definition, and what its runs judged of them (docs/design/capi-library-build.md section
     # 8): its derivation and its reading, on fixtures and fixture repositories.
     _runci_leg dll_lanes.selftest -- python3 scripts/lib/dll_lanes.py --selftest
     # Pre-push gate 0w: the router pin moves in two landings, declare then move, and the move waits
@@ -5178,7 +5178,7 @@ layer_c0_test_discipline() {
     # zext_* doors.
     _runci_leg drop_in_header_gate.selftest -- python3 scripts/lib/drop_in_header_gate.py --selftest >/dev/null
     _runci_leg drop_in_header_gate --after drop_in_header_gate.selftest -- python3 scripts/lib/drop_in_header_gate.py
-    # The release proof of the pico Windows DLL (docs/release-proof-pico-windows.md): every
+    # The release proof of the pico Windows DLL (docs/pico-windows-proof.md): every
     # public function, switch, example and test of zenoh-pico at the pin, and every zext_*
     # door, has a row, and a row's status is what the lanes it cites make it. It reads
     # zenoh-pico's header through the drop-in gate's reader, three `cc -E` runs, no build.
@@ -5344,7 +5344,7 @@ layer_c0_test_discipline() {
     # range of the repeats, a run that carries no value and one that recorded an error, held here
     # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
     _runci_leg link_policy_table.selftest -- bash scripts/wz-verify.sh link_policy_table --selftest
-    # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
+    # Lane D8's census of a C library's Rust-only residue (docs/design/rust-only-residue.md): its
     # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
     _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
     # The one reading of a library's profile, registered here or kept outside this tree: what names a
@@ -5358,7 +5358,7 @@ layer_c0_test_discipline() {
     # that would refuse every package is found where it lands and not on the Windows host after;
     # and the ceiling's rows of the Windows cases held to the lane's pinned MSVC toolset and CMake.
     _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
-    # The Windows fuzz run of the release DLL (L37 of docs/release-proof-pico-windows.md) runs on a
+    # The Windows fuzz run of the release DLL (L37 of docs/pico-windows-proof.md) runs on a
     # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
     # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
     _runci_leg pico_windows_fuzz.selftest -- python3 scripts/lib/pico_windows_fuzz.py --selftest
@@ -5379,7 +5379,7 @@ layer_c0_test_discipline() {
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
-    # examples/pinned-library held by scripts/lib/pinned_library_gate.py; docs/design/capi-library-shipping.md).
+    # examples/pinned-library held by scripts/lib/pinned_library_gate.py; docs/design/capi-library-build.md).
     # Their readers and refusals on synthetic input, and the fixture read as text: no build. Layer C1pl
     # builds the fixture and wz's own library and compares them.
     _runci_leg shipped_names.selftest -- python3 scripts/lib/shipped_names.py --selftest
@@ -5728,7 +5728,7 @@ layer_c0_test_discipline() {
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
     _runci_leg size_ledger_gate.selftest -- python3 scripts/lib/size_ledger_gate.py --selftest
-    # The form share of a library's text, read off a ledger log (docs/design/c01-size-path.md
+    # The form share of a library's text, read off a ledger log (docs/design/like-for-like-size-path.md
     # section 9): its generic identity, its listing reader, its copies and its cells on synthetic
     # input, with the areas of the ledger above.
     _runci_leg size_form_share.selftest -- python3 scripts/lib/size_form_share.py --selftest
@@ -14016,7 +14016,7 @@ layer_c1uw_unwind_frames_in_the_debug_file() {
 # ─── Layer C1pl — a pinning repository's C library, built by reference ──────
 #
 # A repository that pins wz ships the pico C library under its own name by naming wz's build, not by
-# copying it (docs/design/capi-library-shipping.md section 5): wz's profile and flags
+# copying it (docs/design/capi-library-build.md section 5): wz's profile and flags
 # (crates/.cargo/capi-nostd.toml), the ship rule, the build helper (wz_cdylib_build::emit_pico_library)
 # and the presets, resolved into one cargo command by scripts/lib/capi_library_build.py. The fixture
 # examples/pinned-library is such a repository, its own workspace and lock, with wz under its root,
@@ -14034,7 +14034,7 @@ layer_c1uw_unwind_frames_in_the_debug_file() {
 # library reads (vendor/sce, without its own), and cargo fetches it by the git program
 # (CARGO_NET_GIT_FETCH_WITH_CLI, as the fixture's .cargo/config.toml says): with cargo's built-in git
 # and the whole repository, the first run held 20 GB for 25 minutes in the fetch, before any build
-# (docs/design/capi-library-shipping.md section 5.6). The
+# (docs/design/capi-library-build.md section 5.6). The
 # fixture's text is Layer 0's (`--lint`).
 layer_c1pl_pinned_library() {
     local host

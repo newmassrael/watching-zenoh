@@ -10,7 +10,7 @@ read with `scripts/lib/size_ledger_gate.py --explain`; every byte figure below i
 unless it says est.
 
 It restates the open rows of `docs/size/steps/codec-parity.md` section 6 (SR1 to SR7) and adds what
-they left to wz. Numbers start at SR11, since `docs/design/d7-one-body-helpers.md` uses SR8 to
+they left to wz. Numbers start at SR11, since `docs/design/one-body-helpers.md` uses SR8 to
 SR10.
 
 ## 1. What every item keeps

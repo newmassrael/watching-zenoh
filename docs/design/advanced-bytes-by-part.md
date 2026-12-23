@@ -140,4 +140,4 @@ declaration's `Rows` drop and the retraction it runs are D3's at this date and n
 No figure here was measured after a change. The estimates are the bodies' lines that a step
 removes from the image, less what the call it leaves costs; main's size lane reads each step at
 its commit, and a step that does not lower the twin is dropped, as `u456` 1.3's and
-`d8-rust-residue.md` 12.7's were.
+`rust-only-residue.md` 12.7's were.

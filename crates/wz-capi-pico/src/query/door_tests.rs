@@ -1137,7 +1137,7 @@ mod unchecked_get {
     /// `z_get` of a key not in canon form asks it as the key holds it, as zenoh-pico asks the text
     /// a key holds: a key's form is judged where the key is made, and an unchecked view is its
     /// maker's to answer for. The CONTROL is a key in canon form, asked as it is given. Turned red
-    /// by `order_get` handing its engine a form for a key not in canon form.
+    /// by `get_on_session` handing its engine a form for a key not in canon form.
     #[test]
     fn a_get_is_asked_under_its_key_as_the_key_holds_it() {
         let answering = Answering::open(c"demo/q/**");

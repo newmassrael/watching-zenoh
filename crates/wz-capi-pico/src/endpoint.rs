@@ -4,7 +4,7 @@
 //! This ABI's judgement of an endpoint's text, `<protocol>/<address>[?metadata][#config]`, before a
 //! session of the cooperative engine dials or listens on it: by the one reading the engine reads
 //! the text by (`wz_capi_coop::locator_text::endpoint_extent`) and the one text it keeps of it
-//! (`wz_capi_coop::open_source::row_text`), so the door and the engine cannot read an endpoint
+//! (`wz_capi_coop::open_source::row_text_into`), so the door and the engine cannot read an endpoint
 //! apart.
 
 use wz_session_core::caps::MAX_LOCATOR_LEN;
@@ -112,7 +112,8 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
     // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
     #[cfg(feature = "link-tls-psk")]
     if crate::tls_config::reads_tls_keys(view.scheme) {
-        crate::tls_config::LocatorTls::read(endpoint).link_locator(&mut LocatorText::new())?;
+        crate::tls_config::LocatorTls::read_in(endpoint, &mut core::mem::MaybeUninit::uninit())
+            .link_locator(&mut LocatorText::new())?;
     }
     let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
     let port_zero = matches!(
@@ -391,7 +392,7 @@ mod tests {
     }
 
     /// A `tls/` endpoint whose transport is `dtls` or `tls` is taken, its row being the `dtls/`
-    /// locator of its address or its text less its material (`wz_capi_coop`'s `row_text`), and any
+    /// locator of its address or its text less its material (`wz_capi_coop`'s `row_text_into`), and any
     /// other transport, or `tls` on a `dtls/` locator, is a value pico's config refuses. Turned red
     /// by a transport read off the scheme alone, or one the check passes that names no link.
     #[cfg(feature = "link-dtls")]
