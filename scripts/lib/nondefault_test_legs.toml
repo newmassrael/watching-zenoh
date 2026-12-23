@@ -1403,6 +1403,12 @@
 "wz-capi-coop:host_group:::14795f1d group-host" = ""
 "wz-capi-coop:host_group:::14795f1d std" = ""
 
+# The same module where a link's records are its pipeline's (`link-pipeline`), as the zenoh-c
+# preset builds the engine: a group's link frames in lanes of the heap, sized by the session.
+"wz-capi-coop:host_group:::23eb779a" = "wz-capi-coop|hook|host_group::|"
+"wz-capi-coop:host_group:::23eb779a group-host" = ""
+"wz-capi-coop:host_group:::23eb779a link-pipeline" = ""
+
 # The same module with the `reth/` groups beside them (`raweth`, which re-exports the
 # joiner the pico ABI wraps the host's groups in): a `reth/` group is opened on a raw packet
 # socket and a `udp/` group still on the host's UDP sockets. The interface named is one no
@@ -1798,6 +1804,12 @@
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 multicast-declarations" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 query" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 queryable" = ""
+
+# What such a session is lent where its groups' rings are the pipelines' of their links: the plan
+# lays none and states their frames' length.
+"wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a" = "wz-capi-coop|hook|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each|"
+"wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a group-host" = ""
+"wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a link-pipeline" = ""
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508" = "wz-capi-coop|hook|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each|"
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 app-transport" = ""
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 group" = ""
