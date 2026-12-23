@@ -10625,8 +10625,8 @@
 "zenoh:api::session::coop_engine::tests::gossip:::3057e504 transport_tcp" = ""
 
 # The levels a dialler's handshake offers and the axes both ends settle (`internal`), on the
-# cooperative engine in the simulated world (`app-transport`, `program-driver`). The filter is the
-# module.
+# cooperative engine in the simulated world (`app-transport`, `program-driver`). No other leg builds
+# this form, so its one test stays beside the wide leg's run of it. The filter is the module.
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560" = "zenoh|hook|api::session::coop_engine::tests::handshake::|"
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 -default" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 app-transport" = ""
@@ -10637,17 +10637,6 @@
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 unstable" = ""
 
-# One transport to a node on the cooperative engine, its links listed (`unstable`), in the
-# simulated world (`app-transport`, `program-driver`). The filter is the module.
-"zenoh:api::session::coop_engine::tests::links:::5da6be58" = "zenoh|hook|api::session::coop_engine::tests::links::|"
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 -default" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 app-transport" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 program-driver" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 time-base" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 unstable" = ""
-
 # The NICs the host's stack names for a link of the cooperative engine over the host's loopback
 # (`unstable`). The filter is the module.
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196" = "zenoh|hook|api::session::coop_engine::tests::links_host::|"
@@ -10655,17 +10644,6 @@
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 unstable" = ""
-
-# More than one link to a peer on the cooperative engine (`unstable`), in the simulated world
-# (`app-transport`, `program-driver`). The filter is the module.
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58" = "zenoh|hook|api::session::coop_engine::tests::multilink::|"
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 -default" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 app-transport" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 program-driver" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 time-base" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 unstable" = ""
 
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a
