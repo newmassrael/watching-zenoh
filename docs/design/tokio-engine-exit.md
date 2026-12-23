@@ -61,20 +61,23 @@ The five read are of run 20261212T151641Z, five repetitions, on the tree `af6018
 | fan-out to 16, throughput and CPU per message | unread on either engine | `:130`, `:145` |
 | core scaling, 2, 4 and 8 cores | unread on either engine | `:232`, `:247`, `:262` |
 
-- The unread cells need a quiet host of 13 physical cores (`docs/design/router-on-coop-engine.md:481`).
+- **The run**: `bx --checks router-engines --source coop=<commit>`, `<commit>` being the tip judged. The base is
+  the tokio arm, `c2bb1886281` (`deploy/router-engines.json:3`), the last commit whose router runs on tokio. It
+  asks a quiet host of 13 physical cores and reads all ten cells
+  (`docs/design/router-on-coop-engine.md:482`); `engine_swap_perf_gate.py --fill` puts them in the table.
 - The pool is two owners wide unless the program or `ZENOH_RUNTIME` names a width
   (`crates/wz-capi-coop/src/engine/owners.rs:906`), and the tokio router has two workers unless
-  `WZ_CAPI_WORKER_THREADS` does (`crates/wz-capi-core/src/drive.rs:4757`). The bench names neither, so
-  its 4-core and 8-core cells would compare two threads with two. The five won cells were read before
-  the pool took that width.
-- The committed cooperative arm (`deploy/router-engines.json:4`) is not the tip: a reading names its commit.
+  `WZ_CAPI_WORKER_THREADS` does (`crates/wz-capi-core/src/drive.rs:4757`). A core-scaling cell of N cores
+  names N to both (`ENGINE_WIDTH_OF_ARM`, `scripts/host-bench/ap_matrix.py`), since it reads what each engine
+  makes of N cores; the fan-out cells compare the defaults. The five won cells were read before the pool
+  took its width and before the 1-core cell named one, so the run reads them again.
+- The committed cooperative arm (`deploy/router-engines.json:4`) is not the tip, so a run names its commit.
 
 **What is left, in order.** A size is what the step touches; those of 7 to 9 are estimates.
 
 | step | what | size | ends when |
 |---|---|---|---|
-| 1 | state one width on both arms of the scaling cells, or rule that they are read at the defaults | `scripts/host-bench/ap_matrix.py` and its router program | the bench's `--selftest` passes and a reading records the width |
-| 2 | read the router's ten cells on the tip: `bx --checks router-engines --source coop=<commit>` | the table alone | `engine_swap_perf_gate.py --check` names no router cell |
+| 2 | read the router's ten cells on the tip, by the run above | the table alone | `engine_swap_perf_gate.py --check` names no router cell |
 | 3 | for each cell lost, a T8 design of its cause; none is known | per cell | the cell is won in a reading |
 | 4 | the seven liveliness and five regions tests on the cooperative engine: a client behind a peer hears no token beyond it (`docs/z8-expected-coop.tsv:22`); the regions' cause is not known | two defects at least | Z8c's rows equal those of `docs/z8-expected.tsv` |
 | 5 | E18's session legs on `engine-coop` | `scripts/run-ci.sh`, and what the legs find | `zenoh_api_session` passes its 25 tests on it |

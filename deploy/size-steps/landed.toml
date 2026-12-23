@@ -1821,3 +1821,11 @@ change = "Ifb44c17830a14d27840cb060abd34d34d14f6d40"
 [[landed]]
 step = "ST-5i"
 change = "I8e6f3aaf75f85153c2225dc88cf1a8678ba2f38a"
+
+[[landed]]
+step = "DRX-1"
+change = "I065105cb65019cbf567f38f98f12981d768a01a4"
+
+[[landed]]
+step = "ST-8d"
+change = "Ifee3af4954b50de083eaa759ebf424230a357bb9"

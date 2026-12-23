@@ -1279,6 +1279,9 @@ impl DatagramSocket for PosixUdpSocket {
         Self::bind(at)
     }
 
+    // The heap profile's: a node of the slot profile states its endpoints by address, so its
+    // sockets keep the provided refusal and its file links no reading of the host's interfaces.
+    #[cfg(not(feature = "session-slot"))]
     fn bind_on_interface(
         _net: &(),
         at: SocketAddr,

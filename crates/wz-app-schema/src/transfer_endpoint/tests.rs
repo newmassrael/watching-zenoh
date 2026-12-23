@@ -821,33 +821,126 @@ fn a_transfer_started_over_after_a_failure_is_another() {
     assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
 }
 
-/// A place that remembers a failed transfer is not given to another before it stops lingering, so
-/// the failure's late end is still answered: the other is told the receiver is busy for as long
-/// as its sender asks, and one sent once the place is free is taken. Turned red by `open` taking
-/// a place that remembers a message not held.
+/// The one place of a receiver whose transfer failed takes the next message at once: it keeps the
+/// failure's name, not its bytes. Turned red by `gives_way` in `receiving.rs` keeping a place
+/// that remembers a message not held, which tells the next transfer the receiver is busy.
 #[test]
-fn a_place_that_remembers_a_failure_is_kept_until_it_stops_lingering() {
+fn a_place_that_remembers_a_failure_takes_the_next_message_at_once() {
     let any = edited(ASKED, &[("strict", "any")]);
     let mut net = Net::of(any, 1);
     net.lost = vec![(1, Class::Piece, 2, 1)];
     net.send(60, &[2]);
     net.settle();
-    assert_eq!(net.now, 0);
     assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
     net.send(30, &[2]);
-    net.run(9_000);
-    assert!(
-        net.member(2).received.is_empty(),
-        "the place is still the first's"
-    );
-    assert_eq!(net.ends().len(), 2);
-    assert!(matches!(net.ends()[1], (2, End::Refused, _)), "busy");
-    // Twice the lease of 5000 after the failure the place is free.
-    net.run(2_000);
-    net.send(31, &[2]);
     net.settle();
-    assert_eq!(net.member(2).received, [whole(31)]);
-    assert_eq!(net.ends().last(), Some(&(2, End::Released, Some(1))));
+    assert_eq!(net.now, 0);
+    assert_eq!(net.member(2).received, [whole(30)]);
+    assert_eq!(
+        net.ends(),
+        [(2, End::Refused, Some(9)), (2, End::Released, Some(1))]
+    );
+}
+
+/// A place whose transfer failed is given to the next one and remembers the failure by its name:
+/// a late end of it is answered `not_held` and a late offer of it starts nothing, until twice its
+/// lease after the last word on it heard, when a stranger answers its end done. It remembers one
+/// failure so: while it does, the place is not given away again, and the next transfer is told
+/// the receiver is busy. Turned red by `former_heard` in `receiving.rs` not finding the name, or
+/// not counting its time again from a word heard, or by `gives_way` giving such a place away.
+#[test]
+fn a_failed_transfer_is_remembered_by_its_name_once_its_place_is_another_s() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let from = Some(node(1));
+    let end = |id: u64| {
+        let given = [
+            (Role::Id, id),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ];
+        said(&plan, Class::End, &given, &[])
+    };
+    let piece = |id: u64, index: u64| {
+        let given = [
+            (Role::Id, id),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        said(&plan, Class::Piece, &given, &whole(30)[at..at + 10])
+    };
+    let said_back = |receiver: &mut Endpoint<'static, 'static>| {
+        let answered = answers(&plan, receiver);
+        let class_and_result = |put: &(Class, Option<u64>, Option<u64>)| (put.0, put.1);
+        answered.iter().map(class_and_result).collect::<Vec<_>>()
+    };
+    // The first is offered, and its end comes before any piece: it fails, and the program is told.
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert_eq!(receiver.receive(0, &end(1), from, 0), Ok(()));
+    let failed = [(Class::Answer, Some(1)), (Class::EndAnswer, Some(9))];
+    assert_eq!(said_back(&mut receiver), failed);
+    while receiver.next_event().is_some() {}
+    // The next is taken at once into the one place, and received whole there.
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 10), Ok(()));
+    assert_eq!(said_back(&mut receiver), [(Class::Answer, Some(1))]);
+    for index in 0..3 {
+        assert_eq!(receiver.receive(1, &piece(2, index), from, 10), Ok(()));
+    }
+    assert_eq!(receiver.whole(0), Some(whole(30)));
+    // The first is still known: its end is not there, and its offer, late, is not answered.
+    assert_eq!(receiver.receive(0, &end(1), from, 4_000), Ok(()));
+    assert_eq!(said_back(&mut receiver), [(Class::EndAnswer, Some(9))]);
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 4_000), Ok(()));
+    assert_eq!(said_back(&mut receiver), []);
+    assert!(receiver.give_back(0, 4_000));
+    // REFUSED: the place remembers the failure, so it is not given to a third.
+    assert_eq!(
+        receiver.receive(0, &offered(&plan, 3), from, 13_999),
+        Ok(())
+    );
+    assert_eq!(said_back(&mut receiver), [(Class::Answer, Some(2))]);
+    // Twice the lease of 5000 after its last word, at 4000, the failure is forgotten: the place
+    // is the third's, and the first's end is a stranger's, answered done.
+    assert_eq!(
+        receiver.receive(0, &offered(&plan, 3), from, 14_000),
+        Ok(())
+    );
+    assert_eq!(said_back(&mut receiver), [(Class::Answer, Some(1))]);
+    assert_eq!(receiver.receive(0, &end(1), from, 14_000), Ok(()));
+    assert_eq!(said_back(&mut receiver), [(Class::EndAnswer, Some(1))]);
+}
+
+/// A protocol whose `not_held` names the value of another result answers the end of a failed
+/// transfer with it, and its sender ends refused at once rather than ask until it gives up; in
+/// either order of the results, and never with the value of `accepted`, which another result
+/// shares neither. Turned red by `result_holding` in `transfer_protocol.rs` refusing a value
+/// `not_held` shares, or letting `accepted` or two other results share one.
+#[test]
+fn a_result_not_held_may_name_the_value_of_another() {
+    let shared = edited(
+        ASKED,
+        &[(r#""not_held":9"#, r#""not_held":3"#), ("strict", "any")],
+    );
+    let mut net = Net::of(shared, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    assert_eq!(net.now, 0, "it was not asked again");
+
+    let parses = |edits: &[(&str, &str)]| TransferProtocol::parse(edited(ASKED, edits)).is_ok();
+    let first = |value: &str| {
+        let named: &'static str = format!(r#""not_held":{value},"accepted":1"#).leak();
+        [(r#","not_held":9"#, ""), (r#""accepted":1"#, named)]
+    };
+    assert!(parses(&first("2")), "not_held before the busy it shares");
+    assert!(parses(&[(r#""not_held":9"#, r#""not_held":2"#)]));
+    assert!(!parses(&first("1")), "accepted after not_held");
+    assert!(!parses(&[(r#""not_held":9"#, r#""not_held":1"#)]));
+    assert!(!parses(&[(r#""no_room":3"#, r#""no_room":2"#)]));
 }
 
 /// A place that lingers counts its time again from each word of its transfer it hears: a sender
@@ -2711,7 +2804,7 @@ fn every_duty_of_a_place_means_something_where_it_is_asked() {
 #[test]
 fn a_message_the_program_judges_is_kept_or_given_up_as_it_says() {
     let mut net = Net::of(ASKED, 2);
-    net.member(3).verdicts = vec![Some(Verdict::Reject(AbortReason::Broken))];
+    net.member(3).verdicts = vec![Some(Verdict::Reject(7))];
     net.send(60, &[2, 3]);
     net.settle();
     assert_eq!(net.member(2).received, [whole(60)]);
@@ -2742,9 +2835,31 @@ fn a_message_not_judged_in_time_is_given_up_for_its_lease() {
     assert_eq!(net.ends(), [(2, End::Aborted, Some(8))]);
 }
 
-/// The program says once of a message it judges, and only with a reason the protocol names; the
+/// A message is rejected for any value the protocol's abort holds, which its sender is told; where
+/// the abort says no reason every value rejects it. Turned red by `judge` in `receiving.rs` giving
+/// another value than the program's, or asking a place of an abort that has none.
+#[test]
+fn a_message_is_rejected_for_a_value_of_the_protocol_s_own() {
+    let unsaid = edited(
+        ASKED,
+        &[
+            (r#""reason":"word"}}"#, r#""moved":"bytes"}}"#),
+            (r#""reasons":{"broken":7,"lease":8},"#, ""),
+        ],
+    );
+    for (text, reason, told) in [(ASKED, 42, 42), (ASKED, 0, 0), (unsaid, 300, 1)] {
+        let mut net = Net::of(text, 1);
+        net.member(2).verdicts = vec![Some(Verdict::Reject(reason))];
+        net.send(30, &[2]);
+        net.settle();
+        assert_eq!(net.failures(2), [(Failure::Rejected, None)]);
+        assert_eq!(net.ends(), [(2, End::Aborted, Some(told))]);
+    }
+}
+
+/// The program says once of a message it judges, and only with a reason an abort can say; the
 /// message is lent while it judges and is not given back before. Turned red by `judge` taking a
-/// reason with no value, or a second word.
+/// reason no abort could say, or a second word.
 #[test]
 fn the_program_says_once_of_a_message_it_judges() {
     let mut net = Net::of(ASKED, 1);
@@ -2767,8 +2882,13 @@ fn the_program_says_once_of_a_message_it_judges() {
         receiver.judge(place + 1, keep, now),
         Err(Unjudged::NotJudging)
     );
-    let gone = Verdict::Reject(AbortReason::Gone);
-    assert_eq!(receiver.judge(place, gone, now), Err(Unjudged::Unnamed));
+    assert_eq!(receiver.reason(AbortReason::Broken), Some(7));
+    assert_eq!(receiver.reason(AbortReason::Gone), None);
+    let unsaid = Verdict::Reject(256);
+    assert_eq!(
+        receiver.judge(place, unsaid, now),
+        Err(Unjudged::Unwritable)
+    );
     assert_eq!(receiver.judge(place, keep, now), Ok(()));
     assert_eq!(receiver.judge(place, keep, now), Err(Unjudged::NotJudging));
     assert!(receiver.give_back(place, now));
@@ -2846,4 +2966,91 @@ fn an_endpoint_is_made_of_parts_read_from_a_text() {
     let refused = |text| Parts::read(text, 1, 1, 1).err();
     assert_eq!(refused("{}"), TransferProtocol::parse("{}").err());
     assert!(refused("{}").is_some());
+}
+
+/// [`ASKED`] whose answers to an abort say who gave the transfer up, and whose aborts say it when
+/// `abort`.
+fn initiating(abort: bool) -> &'static str {
+    let mut edits = vec![(
+        r#""abort_answer":{"when":{"op":6},"roles":{"#,
+        r#""abort_answer":{"when":{"op":6},"roles":{"initiator":"about","#,
+    )];
+    if abort {
+        edits.push((
+            r#""reason":"word"}}"#,
+            r#""reason":"word","initiator":"about"}}"#,
+        ));
+    }
+    edited(ASKED, &edits)
+}
+
+/// Who gave a transfer up, as each answer to an abort that `endpoint` puts now says.
+fn initiators(plan: &TransferPlan<'_>, endpoint: &mut Endpoint<'_, '_>) -> Vec<Option<u64>> {
+    let mut out = [0; 1400];
+    let mut said = Vec::new();
+    while let Some(sample) = endpoint.pending(&mut out) {
+        let (channel, bytes) = (sample.channel, sample.bytes.to_vec());
+        endpoint.settle(Outcome::Sent, 0);
+        let message = transfer_message::read(plan, channel, &bytes).expect("a message");
+        if message.class == Class::AbortAnswer {
+            said.push(message.role(Role::Initiator));
+        }
+    }
+    said
+}
+
+/// The answer to an abort says who gave the transfer up as the abort did, whether the receiver
+/// was receiving the transfer, was told it failed, holds it for the program to judge or never had
+/// it; an abort that says no one is its sender's. Turned red by `reply` in `receiving.rs`
+/// writing the answering node, or `sender_aborted` leaving the number of the abort out.
+#[test]
+fn an_answer_to_a_senders_abort_says_who_the_abort_said() {
+    let initiating_abort = |initiator: Option<u64>, id: u64| {
+        let mut given = vec![(Role::Id, id), (Role::Sender, 1), (Role::Receiver, 2)];
+        given.extend(initiator.map(|number| (Role::Initiator, number)));
+        given
+    };
+    let from = Some(node(1));
+    for (states, initiator, wanted) in [(true, Some(1), 1), (true, Some(7), 7), (false, None, 1)] {
+        let plan = plan(initiating(states));
+        for decides in [false, true] {
+            let options = Options {
+                decides,
+                ..options(2)
+            };
+            let mut receiver = endpoint(plan, options, 0, (1, 200));
+            assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+            assert_eq!(initiators(&plan, &mut receiver), [], "nothing is given up");
+            let abort = said(&plan, Class::Abort, &initiating_abort(initiator, 1), &[]);
+            for _ in 0..2 {
+                assert_eq!(receiver.receive(0, &abort, from, 10), Ok(()));
+                assert_eq!(initiators(&plan, &mut receiver), [Some(wanted)]);
+                while receiver.next_event().is_some() {}
+            }
+            let unknown = said(&plan, Class::Abort, &initiating_abort(initiator, 9), &[]);
+            assert_eq!(receiver.receive(0, &unknown, from, 20), Ok(()));
+            assert_eq!(initiators(&plan, &mut receiver), [Some(wanted)]);
+        }
+    }
+}
+
+/// The sender's answer to a receiver's abort says who the abort said, for a transfer it sends,
+/// one that is over and one it never sent; an abort that says no one is the receiver's. Turned
+/// red by `say_as_sender` in `sending.rs` leaving the number of the abort out.
+#[test]
+fn an_answer_to_a_receivers_abort_says_who_the_abort_said() {
+    for (states, initiator, wanted) in [(true, Some(2), 2), (true, Some(7), 7), (false, None, 2)] {
+        let plan = plan(initiating(states));
+        let mut sender = endpoint(plan, options(1), 1, (0, 0));
+        let sent = sender.send(whole(30), 5, None, &receivers(&[2]));
+        assert_eq!(sent, Ok(0));
+        for id in [1, 1, 9] {
+            let mut given = vec![(Role::Id, id), (Role::Sender, 1), (Role::Receiver, 2)];
+            given.extend(initiator.map(|number| (Role::Initiator, number)));
+            let abort = said(&plan, Class::Abort, &given, &[]);
+            assert_eq!(sender.receive(0, &abort, Some(node(2)), 0), Ok(()));
+            assert_eq!(initiators(&plan, &mut sender), [Some(wanted)], "{id}");
+            while sender.next_event().is_some() {}
+        }
+    }
 }

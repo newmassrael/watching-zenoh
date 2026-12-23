@@ -94,8 +94,39 @@ fn a_let_go_that_skips_a_publish_it_was_asked_for_is_caught() {
 /// liveliness, by the read of a Declare's token marking them (`registry::lend_token`).
 #[test]
 fn a_peers_declaration_on_a_key_no_filter_meets_marks_nothing_written() {
-    const FIRST: &str = "demo/let-go/first";
-    const SECOND: &str = "demo/let-go/second";
+    let marked = writes_marked_with([Command::DeclareSubscriber(2, "demo/let-go/elsewhere")]);
+    assert_eq!(
+        marked, 1,
+        "the declaration on the second filter's key alone marks the faces' tables written"
+    );
+}
+
+/// A peer's declaration of a key alone moves no row its write filters' verdicts are read off, so
+/// it marks the faces' tables written no more than a subscriber on a key no filter meets, though
+/// the key is a filter's own. The CONTROL is the same declaration on the filter's key, of a
+/// subscriber, which is the one write counted. Turned red by the peers' declarations taking a
+/// key's record as one of no plane's kind (`Told::Elsewhere`).
+#[cfg(feature = "push")]
+#[test]
+fn a_peers_key_declaration_marks_nothing_written() {
+    let marked = writes_marked_with([
+        Command::DeclareKeyexpr(8, SECOND),
+        Command::DeclareKeyexpr(9, "demo/let-go/elsewhere"),
+    ]);
+    assert_eq!(
+        marked, 1,
+        "the subscriber on the second filter's key alone marks the faces' tables written"
+    );
+}
+
+/// The key of the filter whose opening is the barrier before `writes_marked_with` counts.
+const FIRST: &str = "demo/let-go/first";
+/// The key of the filter whose opening ends what `writes_marked_with` counts.
+const SECOND: &str = "demo/let-go/second";
+
+/// How often the faces' tables are marked written while a session with a write filter on
+/// [`FIRST`], open, and one on [`SECOND`] reads `declared` and then a subscriber on [`SECOND`].
+fn writes_marked_with(declared: impl IntoIterator<Item = Command>) -> u64 {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
@@ -125,14 +156,12 @@ fn a_peers_declaration_on_a_key_no_filter_meets_marks_nothing_written() {
         !engine.write_filter_active(first)
     });
     let before = engine.faces_written();
-    router.send(Command::DeclareSubscriber(2, "demo/let-go/elsewhere"));
+    for command in declared {
+        router.send(command);
+    }
     router.send(Command::DeclareSubscriber(3, SECOND));
     sim.steps_until(&engine, 0, "the second filter to open", || {
         !engine.write_filter_active(second)
     });
-    assert_eq!(
-        engine.faces_written() - before,
-        1,
-        "the declaration on the second filter's key alone marks the faces' tables written"
-    );
+    engine.faces_written() - before
 }
