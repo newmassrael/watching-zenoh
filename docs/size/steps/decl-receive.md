@@ -155,15 +155,17 @@ An entity's record pays both as a key's does.
 |---|---:|---:|---:|---:|---:|---|
 | A | 260 | 260 | 260 | 130 | 130 | kept |
 | B | 800 | 700 | 950 | 430 | 270 | DRX-4 |
-| C | 160 | 160 | 160 | 80 | 80 | DRX-2b |
+| C | 304 | 304 | 304 | 144 | 144 | DRX-2b (5.1) |
 | D | 1,670 | 1,519 | 778 | 554 | 275 | DRX-2 |
 | E | 0 | 0 | 0 | 0 | 0 | DRX-1, measured (5) |
-| **sum (E)** | **2,890** | **2,639** | **2,148** | **1,194** | **755** | |
+| **sum (E)** | **3,034** | **2,783** | **2,292** | **1,258** | **819** | |
 | now (D) | 5,230.5 | 4,926 | 4,531 | 1,762 | 1,246 | |
 
 D is 112 less in each case: each holds one key's record, and DRX-2 ends it at its alias. D keeps what the
-alias table's bind or unbind costs, at most 446 and 235 (D), and about 40 around it. C is 80 a record,
-whatever the record is but a token: DRX-2b takes the 101 of 5.1 from each of the two.
+alias table's bind or unbind costs, at most 446 and 235 (D), and about 40 around it. C goes down by 37 for a
+key's record and by 19 for an entity's, counted in 5.1. It was written here as 80 a record, by an estimate no
+count bore out; what stays of it is the face's lookup, the two calls and the end of the hold. The 20 of the
+key's 37 that lies in `dispatch_declare_record` is counted in this row, not in D's.
 
 E is zero because no record of the five cases meets a filter (5). Where a record meets one, every
 filter is still judged again; no case of the cell measures that.
@@ -199,25 +201,7 @@ ship +80, RAM +0 in all four. So DRX-2 is 0, -48, -16 and 0 (D). What is left is
 decl/qbl, where no filter is met. So the subscriber's record of those cases meets no filter
 either: the key's record alone had the filters judged again (5.2).
 
-What is left to come, with the targets of section 4 (E):
-
-| | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
-|---|---:|---:|---:|---:|---:|
-| 1. with DRX-1 and every target of A to D | 8,935 | 8,717 | 8,195 | 5,738 | 5,308 |
-| its margin under the reference | -697 | 287 | -615 | -1,107 | -1,767 |
-| 2. and one-read 4 and 5 and rxs-L1 (-1,912) | 7,023 | 6,805 | 6,283 | 3,826 | 3,396 |
-| its margin under the reference | 1,215 | 2,199 | 1,297 | 805 | 145 |
-| the wake's half may cost at most | 5,348 | 6,365 | 5,432 | 3,437 | 2,786 |
-
-A margin over zero is a win.
-
-- **This lane alone wins decl/qbl**, and no other of the five. Without DRX-4 it is 8,979, 25 under:
-  too little to call won on estimates.
-- Line 2 is the estimate from before IDLE-1. 5.1 replaces it for undecl/pub; the other four cells
-  were not counted again.
-- -1,912 is `rx-session.md`'s estimate for receive/8: -1,362 of the turn and -550 of the link's
-  read. Those are the receiving session's and the link's lanes', and it is not measured. With it and
-  DRX-1 alone four cells win: 7,651, 7,379, 6,953 and 4,183. undecl/pub does not.
+What is left to come is 5.3's table, item by item.
 
 **Where decl/sub and decl/qbl part.** wz pays 271.5 more for the subscriber (M), and the reference 766
 less. Of the 271.5 the read is 153.5, of which the text check is 114.5 at most, the tables are 151, and
@@ -225,34 +209,37 @@ the wake's half is 33 the other way (D). The text check is work wz keeps. The 15
 write filters and the relation with one, asked once, and the undeclaration takes the answer the row kept.
 Neither is a body to delete. What is left to delete lies in both cases alike: the hand (DRX-2b).
 
-### 5.1 undecl/pub is not proved
+### 5.1 DRX-2b, counted before the step
 
-| undecl/pub | whose | takes | total | margin |
-|---|---|---:|---:|---:|
-| with DRX-1 (M) | this lane | | 5,588 | -2,047 |
-| IDLE-1, a step that finds nothing ends at one word, at 325 (E) | receiving session | 843 | 4,745 | -1,204 |
-| DRX-2 and DRX-2b (E) | this lane | 213 | 4,532 | -991 |
-| one-read 4, rxs-L1, rxs-L2 (E) | receiving session, link | 742 | 3,790 | -249 |
-| one-read 5, on the step that has work (E) | receiving session | 690 | 3,100 | 441 |
+The first estimate, 101 a record, was wrong. The hand's own path was read in the image of `b0f5fe2c608`
+(pdef, one thread), instruction by instruction (D). What goes, for a record that is no token:
 
-The margin is 12% of the reference. The cell is won though the four estimates together, 2,488, fall
-17% short, and lost at 18%. All but DRX-1 is estimated, so it is not written down as won. Three things
-the table does not hold:
+| what goes | where | a key's record | an entity's |
+|---|---|---:|---:|
+| the room of a token, written and its answer read | `DirectSink::declare` | 9 | 9 |
+| the kind asked before the token is read | `lend_token` | 5 | 5 |
+| a Final asked of a record that names a kind | `ControlParts::dispatch_declare_record` | 0 | 2 |
+| the places beside the face, copied twice, 40 bytes each | `FaceSets::split_with` | 11 | 11 |
+| the session's own key space, lent for a key declared under no id | `SubscriberPeer::take_declare` | 20 (E) | 0 |
+| what comes in: the kind read, handed on and asked | | -8 | -8 |
+| **together** | | **37** | **19** |
 
-- The operation holds one step that finds nothing, 1,168 now (M). IDLE-1 is what brings it to 325.
-- The link's 742 is taken at what a received sample pays. A declaration reads two units here, not one.
-- `rxs-4a-1223` measured 116 more a received sample than main (M). Unless a later step gives that
-  back, it comes off the margin.
+By item (E), from what DRX-2 measured. A two-record item holds one of each:
 
-DRX-4 would take 67 more, and waits for SCE. This lane's 213 is these two:
+| | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
+|---|---:|---:|---:|---:|---:|
+| records of a key, of an entity | 1, 1 | 1, 1 | 1, 1 | 1, 0 | 1, 0 |
+| DRX-2b | -56 | -56 | -56 | -37 | -37 |
 
-- **DRX-2, 112.** `dispatch_declare_record` ran the token's plane, the id spaces and the remote
-  table's match after the alias was unbound. None has work for a key's record. D goes from 387 to 275.
-- **DRX-2b, 101.** `DirectSink::declare` builds a `TokenRoom` (a key's row and the token's news) for
-  every Declare, and reads its answer after. A key's record is no token. C goes from 181 to 80.
+- The copies are not a Declare's alone: each record handed to the tables under its face's lookup makes
+  them, so what a put or a query receives loses them too.
+- A declared key's scope says no space on the wire, so the own space is still lent where the scope is
+  an id. The cases declare their keys spelt out.
+- IDLE-1 takes nothing of this: it changes the wait and the step, not the hand of a record.
 
-No other body was found in the record's half. What stays of it is the walk (130), the read (270) and
-the unbind (at most 235): 635 with no hand at all, against zenoh-pico's 751 for its whole half.
+**Its bytes.** DRX-1 and DRX-2 left `dispatch_declare_record` 16, 64, 32 and 80 larger (nostd, pdef, api,
+ship). This step is to give that back: the kind's second reading, the token's plane asked of every record and
+the second copy go from the images, one argument comes in.
 
 ### 5.2 Which let-go judges the filters
 
@@ -282,22 +269,59 @@ LG-1 deletes, so it is not a step here.
 ### 5.3 What closes the replacement: each item, on one base
 
 The replacement is finished when each of these five items costs no more than the reference, not when
-their sum does. Read again by the measuring lane at main `8a91d32cad9` (M), which has DRX-1. That main
-frees a value in the open's path that it must keep, so the figures are to be read again on a main
-that has the repair.
+their sum does. Every figure of the first six rows is the measuring lane's or summed from it; an item is all the
+session's thread does in it. A figure over zero is what wz still pays more.
 
 | | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
 |---|---:|---:|---:|---:|---:|
-| wz (M) | 9,625 | 9,326 | 8,919 | 6,149 | 5,642 |
 | reference (M) | 8,409 | 9,184 | 7,778 | 4,757 | 3,658 |
-| margin now | -1,216 | -142 | -1,141 | -1,392 | -1,984 |
-| margin with every target of A to D (E) | -588.5 | 432 | -471 | -1,035 | -1,704 |
-| and with the -1,912 of line 2 (E) | 1,323.5 | 2,344 | 1,441 | 877 | 208 |
+| main `8a91d32cad9`, with DRX-1 (M) | 9,625 | 9,326 | 8,919 | 6,149 | 5,642 |
+| DRX-2 alone, `4b83cbd17b5` (M) | 9,505 | 9,206 | 8,808 | 6,045 | 5,541 |
+| what DRX-2 took (M) | -120 | -120 | -111 | -104 | -101 |
+| IDLE-1 alone, `261f5288a2a` (M) | 8,605 | 8,306 | 7,899 | 5,264 | 4,757 |
+| **over the reference, with both (D)** | **+76** | **-998** | **+10** | **+403** | **+998** |
+| DRX-2b (E, 5.1) | -56 | -56 | -56 | -37 | -37 |
+| after it | +20 | -1,054 | -46 | +366 | +961 |
+| rxs-L1, the link's bytes read once (E) | -547 | -547 | -547 | -547 | -547 |
+| after it | -527 | -1,601 | -593 | -181 | +414 |
+| DRX-4, the Declare read straight (E) | -315 | -262 | -358 | -144 | -67 |
+| after it | -842 | -1,863 | -951 | -325 | +347 |
+| one-read 4, `OnUnit` gone (E) | -135 | -135 | -135 | -135 | -135 |
+| one-read 5, the busy step less the wait IDLE-1 took (E) | -327 | -327 | -327 | -327 | -327 |
+| **at the end (E)** | **-1,304** | **-2,325** | **-1,413** | **-787** | **-115** |
 
-- An item here is all the session's thread does in it, where sections 1 and 5 take the difference of
-  two run lengths. wz reads 35 to 63 more this way and the reference 117 to 198 more, so a figure of
-  one is not set against one of the other. The last two rows take what sections 4 and 5 save from the
-  figures of this one.
+- **decl/qbl is won** and **undecl/sub is won by this lane's own step**, by 46: under one part in a hundred, so it
+  is said only once it is measured. decl/sub needs rxs-L1 or DRX-4 beside it, either alone.
+- **decl/pub needs rxs-L1.** DRX-4 does not close it alone.
+- **undecl/pub needs every row, and its margin is 115 of 1,113 estimated.** It is lost if they come out a
+  tenth short, so it is not written down as won.
+- An item here reads 35 to 63 more than the difference of two run lengths that sections 1 and 5 take, and
+  the reference's 117 to 198 more. A saving moves from one to the other; a total does not.
+- That DRX-2 and IDLE-1 add up is taken, not measured: one changes what runs for a record, the other the
+  step and the wait. The two are to be read together once both are on one main.
+- one-read 5's 690 holds the wait of the step that reads, 363, which IDLE-1 already took from the turn.
+  It is left out here.
+- rxs-L1's 547 is a received sample's. The two-record items read two units, so theirs is not less.
+
+**Why the two kinds of item lose apart.** By layer, wz less the reference, on the image of section 1 (D, by
+function):
+
+| layer | decl/sub | undecl/sub | decl/pub | undecl/pub |
+|---|---:|---:|---:|---:|
+| the link's read | 1,094 | 865 | 651 | 682 |
+| the turn and the dispatch | 84 | 39 | 1,240 | 1,380 |
+| the tables and the verdicts | 2,615 | 2,827 | 417 | 776 |
+| the rest | 88 | 117 | 74 | 126 |
+
+- **A publisher's item loses in the turn.** It is one record, and wz pays a whole step for it, and one more
+  step that finds nothing. The reference's own dispatch grows by about 1,800 from one record to two, and wz's by
+  650. So the same turn that loses 1,240 on one record breaks even on two.
+- **A subscriber's item loses in the link and the tables.** It reads two units, and its key and its entity each
+  went through the tables. DRX-1 and DRX-2 took 1,825 of the tables' part, and the link's part is rxs-L1's.
+- **In undecl/pub the record's half is not what is left.** A, B, C and D come to 923 with DRX-2 (D), and the
+  item costs 4,656 with both steps, so 3,733 is the wake's: 75 over the reference's whole item. No step of
+  this lane closes it.
+
 - undecl/pub's reference is 9,154 the first time and 3,658 each time after. The target is 3,658.
 - The sixth received item, undecl/qbl, is won: 8,920.5 against 14,529.2.
 - **The declaring side loses no item.** The session that declares a subscriber or a queryable is the
@@ -317,9 +341,11 @@ the two readers in the wake's half. Measured (5): -2,563, -2,566 and -2,570 in t
 switch does. No declaration plane is handed it, and DRX-1's arm in the remote table goes with its
 test. What the record says of the Interest it answers is read before the return. Stage D.
 
-**DRX-2b. A Declare is handed by its kind once.** `DirectSink::declare` makes a `TokenRoom` for a token's
-record alone, and any other goes to its own table: `DeclKind::named_by` is not read in `lend_token` and
-again in `declarations_of_record`. Stage C. After `rxs-4a-1223`, which changes the same body.
+**DRX-2b. A Declare is handed by its kind once.** `DirectSink::declare` reads the kind and hands it on, and
+makes a `TokenRoom` for a token's record alone: `DeclKind::named_by` is not read in `lend_token` and again in
+`declarations_of_record`. The places beside a face are read where its lookup answers them, and the session's
+own key space is lent for a key declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the
+same body.
 
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole
