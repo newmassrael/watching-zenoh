@@ -1273,7 +1273,7 @@ impl LaneState {
     /// R2924 — take the shape an established session gives its link. Frames
     /// already queued keep their lanes and drain as before; only the bounds
     /// and where new frames go change. What is queued now is the handshake's, which the
-    /// session's urgent frames stay behind ([`Self::take_urgent`]).
+    /// session's urgent frames stay behind ([`Self::take_opening`]).
     fn reshape(&mut self, shape: wz_session_core::link::TxQueueShape) {
         self.opened = self.next_seq;
         self.single_lane = !shape.qos;
