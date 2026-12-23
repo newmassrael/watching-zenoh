@@ -102,6 +102,8 @@ get	W	entry	wz_capi_pico::bytes::take_moved_bytes
 get	W	entry	wz_capi_pico::get::get_on_session
 get	W	entry	wz_capi_pico::get::issue
 get	W	entry	wz_capi_pico::get::door_refused
+get	W	entry	*wz_capi_pico::get::Moved>::*
+get	W	entry	wz_capi_pico::get::write_query
 get	W	entry	wz_capi_pico::get::session_source
 get	W	entry	*get::GetShape>::of
 get	W	entry	wz_capi_pico::option_defaults::*
