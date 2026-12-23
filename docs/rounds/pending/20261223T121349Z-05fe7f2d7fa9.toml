@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A selection read since a cursor goes on across a session that opens, unless its selector reads the zids. A handshake gives a session to a list whose messages so far are the handshake's own, and of the session grouping such a row is judged by nothing but the two zids and the flow's zenoh word. So a selector with a `zid`, `zids` or `session` term, or one that is ambiguous among the zids the capture names, begins again; a `zenoh` term begins again when a word moved; every other term goes on. Which terms those are is said in one exhaustive match, so a term the language gains does not compile until it is placed.
+
+The same answer is now asked of every fold kept between calls, and the default that said "begin again" in silence is gone: the selection, the values walk, the exchange pairing of the field walk and the end-to-end judge had all taken it without being asked. The field walk held the grouping to equality and now asks the same question.
+'''
+changes = '''
+- crates/wz-capture/src/filter.rs: `Term::reads_of_the_census`, an exhaustive match, is the one place that says which terms read a fact of the node census that can move; `reads_zid` and `reads_flow_word` read it, and an ambiguous selector still reads the zids
+- crates/wz-capture/src/ordered_fold.rs: `OrderedFold::regroups` is required, with no default; the census answers with its planes' answers
+- crates/wz-capture/src/node.rs: `SessionGrouping::goes_on_as` is the one question a kept memory asks of the grouping
+- crates/wz-capture: the selection, keyexpr, exchange, payload, interest and values folds each say whether they go on; the field walk asks `goes_on_as` in place of equality
+- crates/wz-capi-dissect/include/wz_dissect.h: what makes a since document begin again, as it now is
+'''
+verification = '''
+- seven new tests of wz-capture under `dissect`, on the tree without the fix: 0 passed, 7 failed; forty reconnections asked once each folded 9, 18, 27 up to 360 messages a call, with one restart each
+- the same seven on the commit: 7 passed; forty reconnections folded 9 messages a call, with one restart in all
+- one of them asks a selector over every field of the language after every packet of four reconnections, and holds each document equal to the one a memory that begins again writes
+- wz-capi-dissect, the end-to-end profile test, now held to one begin of the walk: 1 passed
+- clippy with warnings denied: wz-capture by default, with all features and with none, and wz-capi-dissect: rc 0
+- the static gates the lane may run, on the commit: rc 0, but for the entity-holders verdict, which is red and names no type this change adds
+- not run: the whole suites of the two crates, and a wall-clock reading of the reported capture
+'''
+carry = '''
+- A stream flow that opens in a capture that already holds a datagram flow (scouting beside the sessions) still begins the folds and the field walk again, because it moves the place a list is known by.
+- A `flow` term whose set of lists grows and a `row` term whose rows move are read as another selector, and begin again.
+- A `zenoh` term begins again when a flow's word moves, though no message of that flow was folded.
+- The values document works out the session grouping over the whole capture at every call.
+'''
