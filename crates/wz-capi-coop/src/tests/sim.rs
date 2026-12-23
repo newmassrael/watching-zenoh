@@ -54,7 +54,7 @@ use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
-#[cfg(any(feature = "push", feature = "dial-in-flight"))]
+#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -88,9 +88,14 @@ use wz_capi_port::SessionDrive;
     wz_initial_final
 ))]
 use wz_capi_port::StepRefused;
-#[cfg(any(feature = "push", feature = "dial-in-flight"))]
+#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use wz_capi_port::SubscriberSink;
-#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
+#[cfg(any(
+    feature = "push",
+    feature = "dial-in-flight",
+    feature = "link-times",
+    feature = "queryable"
+))]
 use wz_capi_port::WireKey;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
@@ -123,11 +128,16 @@ use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
     RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
-#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
+#[cfg(any(
+    feature = "push",
+    feature = "dial-in-flight",
+    feature = "link-times",
+    feature = "queryable"
+))]
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
-#[cfg(any(feature = "push", feature = "dial-in-flight"))]
+#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
@@ -6463,7 +6473,7 @@ fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
 }
 
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
-#[cfg(any(feature = "dial-in-flight", feature = "push"))]
+#[cfg(any(feature = "dial-in-flight", feature = "link-times", feature = "push"))]
 fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
