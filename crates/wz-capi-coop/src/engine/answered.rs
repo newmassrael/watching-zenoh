@@ -10,11 +10,11 @@
 //! what waits still. Each is run out of the list's lock with nothing of the session held, since it
 //! sends.
 
-use core::ptr::NonNull;
+use core::ptr::{addr_of_mut, NonNull};
 
 use crate::atomic::{AtomicBool, Ordering};
 use wz_capi_port::{AfterAnswer, QueryRow};
-use wz_platform::os::Mutex;
+use wz_platform::os::{self, Mutex};
 
 /// The nodes that wait for the Final of their query.
 pub(super) struct Answered {
@@ -35,13 +35,22 @@ struct AnswerNodes {
 unsafe impl Send for AnswerNodes {}
 
 impl Answered {
-    pub(super) fn new() -> Self {
-        Self {
-            waits: AtomicBool::new(false),
-            nodes: Mutex::new(AnswerNodes {
-                last: core::ptr::null_mut(),
-                closed: false,
-            }),
+    /// A list no node waits in, made at `at`, its lock where it stays.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a list and aligned for it, and what it held is overwritten
+    /// without being dropped. The list is not moved from `at` until it is dropped there.
+    pub(super) unsafe fn init_at(at: NonNull<Self>) {
+        let at = at.as_ptr();
+        // SAFETY: the caller's contract; each field is written once, the lock where it stays.
+        unsafe {
+            addr_of_mut!((*at).waits).write(AtomicBool::new(false));
+            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).nodes)), |nodes| {
+                nodes.write(AnswerNodes {
+                    last: core::ptr::null_mut(),
+                    closed: false,
+                })
+            });
         }
     }
 
@@ -140,6 +149,17 @@ mod tests {
         static RAN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     }
 
+    /// A list made where it lies in its box.
+    fn list() -> Box<Answered> {
+        let place = Box::into_raw(Box::new(core::mem::MaybeUninit::<Answered>::uninit()));
+        let place = place.cast::<Answered>();
+        // SAFETY: the box's memory is a list's, and stays where it is until the box is dropped.
+        unsafe {
+            Answered::init_at(NonNull::new(place).expect("a box"));
+            Box::from_raw(place)
+        }
+    }
+
     fn row(rid: u32) -> QueryRow {
         QueryRow { generation: 1, rid }
     }
@@ -165,7 +185,7 @@ mod tests {
     /// unlinks, or leaves it linked.
     #[test]
     fn each_node_runs_once_its_answer_is_over() {
-        let list = Answered::new();
+        let list = list();
         for rid in 1..=5 {
             assert!(keep(&list, rid, true));
         }
@@ -183,7 +203,7 @@ mod tests {
     /// after the close, which nothing would run.
     #[test]
     fn a_query_answered_already_and_a_closed_session_keep_nothing() {
-        let list = Answered::new();
+        let list = list();
         assert!(!keep(&list, 1, false), "answered already");
         assert!(!list.waits.load(Ordering::SeqCst));
         assert!(keep(&list, 2, true));

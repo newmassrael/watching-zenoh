@@ -16188,7 +16188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "query")]
             addr_of_mut!((*at).query_form).write(query_form);
             #[cfg(feature = "replay-cache")]
-            addr_of_mut!((*at).answered).write(answered::Answered::new());
+            answered::Answered::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answered)));
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
