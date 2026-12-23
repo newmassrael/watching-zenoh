@@ -3496,8 +3496,8 @@ pub(crate) mod seams {
     }
 }
 
-/// What a test runs in the close's window between its drain and its rows' closes, handed the
-/// session ([`Takes::close_window`]).
+/// What a test runs at a point of the close, handed the session ([`Takes::close_window`],
+/// [`Takes::close_marked`], [`Takes::seated_let_go`]).
 #[cfg(all(test, feature = "std"))]
 pub(crate) type CloseWindow = Box<dyn FnOnce(&dyn core::any::Any) + Send>;
 
@@ -3621,6 +3621,16 @@ pub(crate) struct Takes {
     /// thread's read may in that window.
     #[cfg(feature = "std")]
     pub(crate) close_window: std::sync::Mutex<Option<CloseWindow>>,
+    /// Set by a test: what the close runs once, handed the session, as soon as it marked the
+    /// session closed and before anything of the session goes (`Session::close`), as a reader of
+    /// another thread may stand up in that window.
+    #[cfg(feature = "std")]
+    pub(crate) close_marked: std::sync::Mutex<Option<CloseWindow>>,
+    /// Set by a test: what a let-go of the rows runs once in the reader's seat, handed the session,
+    /// after it closed the rows and before it stands up (`direct::Session::let_go_link`), as the
+    /// thread in the seat may still sit when the close tries it.
+    #[cfg(feature = "std")]
+    pub(crate) seated_let_go: std::sync::Mutex<Option<CloseWindow>>,
     /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
     /// gets out (`Session::hand_out_mid_issue`), with no lock held, as another thread may
     /// between two of the issue's holds.
@@ -24395,6 +24405,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "task-deadlines")]
         let _ = self.stop_reader(None);
         self.closed.store(true, Ordering::Release);
+        #[cfg(all(test, feature = "std"))]
+        if let Some(run) = self
+            .takes
+            .close_marked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            run(wz_capi_port::SessionDrive::as_any(self));
+        }
         #[cfg(wz_push_runs)]
         self.cut_runs();
         // The paths' tasks end before anything of the session goes, as the read task did: one the

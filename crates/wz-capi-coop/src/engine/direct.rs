@@ -18539,6 +18539,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         self.let_go_links();
+        #[cfg(all(test, feature = "std"))]
+        if let Some(run) = self
+            .takes
+            .seated_let_go
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            run(wz_capi_port::SessionDrive::as_any(self));
+        }
     }
 
     /// What a reader does once it stood up from the seat, with nothing of the session held: on a
