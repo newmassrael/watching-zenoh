@@ -2643,8 +2643,8 @@ pub struct DissectionMemory {
     /// The scouting lists: their rows and their logged payloads.
     pub scouting: usize,
     /// Per-packet records outside any list: the packets skipped, the serial
-    /// line's frames and envelopes, and the interfaces each flow direction's
-    /// packets were read off.
+    /// line's frames and envelopes, the interfaces each flow direction's packets
+    /// were read off, and what each TCP flow's segments said of its connection.
     pub packets: usize,
 }
 
@@ -2674,7 +2674,8 @@ impl FlowDissection {
     /// Add what this flow holds to `into`.
     fn add_memory(&self, into: &mut DissectionMemory) {
         into.lists = into.lists.plus(&self.frames.memory());
-        into.packets += self.ingest.ip_facts().allocated_bytes();
+        into.packets +=
+            self.ingest.ip_facts().allocated_bytes() + self.ingest.tcp_facts().allocated_bytes();
         for assembler in [&self.low_to_high, &self.high_to_low] {
             let stream = assembler.memory();
             into.stream_kept += stream.kept;
