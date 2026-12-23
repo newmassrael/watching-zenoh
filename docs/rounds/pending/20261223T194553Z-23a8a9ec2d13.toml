@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+S2Q-4 of the replacement S2 lands. SessionState::look carried every effect of the engine's I/O in its own frame, so a link's dial, its loss and a session's open each lay on top of a group's join parameters and of the settings a dial's bound is read of. Three bodies now lie out of that frame: the join of a group with its session's open, the bound of a dial, and the bring-up of a link. None is on the path of a message. The open and the recovery of session 2 fall 2,400 B under the target, and the query's chain is the peak alone.
+'''
+changes = '''
+- wz-capi-coop: DirectIo's join of a group and the open of its session are bodies out of line
+- wz-capi-coop: the bound of a dial's life is read in a body out of line
+- wz-capi-coop: a link is brought up in a body out of line
+- size steps: the row S2Q-4 with its readings, and with it a reading that was withdrawn: the entity table's walk read once a walk unfolded a shared body at each place, nostd +208 B
+- the design note: what the three bodies took of each phase
+'''
+verification = '''
+- after the merge over S2Q-1g and the item before it, at 23a8a9ec2d1: wz-capi-coop in the router and advanced form with group join retry, tests by name ran 279, 0 failed; clippy in the same form, all targets, rc 0
+- cargo test by name at b33b5335f45, before that merge: wz-capi-coop in the router and advanced form with group join retry, the names group, join, link_settings, redial, reconnect, recover, dial, multilink, bring and look: ran 183, 0 failed
+- clippy there in the same form, all targets, warnings denied: rc 0
+- the whole test suite of wz-capi-coop was not run, nor any other crate's; no other crate's code changes
+- the static gates and the added lines' vocabulary scan at 33160721a89: rc 0 but fact_owner_gate --entities, rc 1, as at the step before; size_register_gate was not run
+- flash, by the size verdict of b33b5335f45 against main 4b5e47a8740, S2Q-1g with it: nostd -592, pdef -1504, api -1184, ship -1372, static RAM +0 in each; S2Q-1g's reading taken off: nostd +16, pdef -288, api -32, ship +388
+- the measuring session read each of the three commits over 1d1e719dd69: open 8928 to 6496, recover 8736 to 6344, close 4104 to 3400, a query and a warm turn 8968 unchanged, session 1 6440 unchanged; no line of instructions grew
+'''
+carry = '''
+S2's images are judged at its completion against cd00a9bd7de. The readings of S2Q-1f, S2Q-1g and this step added leave nostd +192, pdef +64, api +256 and ship +284 B of flash; the sum is not a reading of its own. The query's chain, 8,968 B, is 68 B over the target: S2Q-2b and S2Q-3 are left.
+'''
