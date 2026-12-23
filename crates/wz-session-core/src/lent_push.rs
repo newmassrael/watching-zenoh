@@ -721,9 +721,10 @@ impl PutHead {
 
     /// The bytes [`Self::write`] writes for `value`.
     pub fn len_with(&self, value: &crate::byte_run::RunRef<'_>) -> usize {
+        let len = value.len();
         usize::from(self.len)
-            .saturating_add(vle_len(value.len() as u64))
-            .saturating_add(value.len())
+            .saturating_add(vle_len(len as u64))
+            .saturating_add(len)
     }
 
     /// The Put carrying `value` next in `out`: the head, the payload's length and the payload in one

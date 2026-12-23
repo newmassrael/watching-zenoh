@@ -136,13 +136,13 @@ impl<'w> Layout<'w> {
     }
 
     /// The next `len` bytes of the window, for a writer that knows what its message takes and lays
-    /// it in one run. `None` where the window holds fewer, which then takes no store after it, and
-    /// where there is no window: the writer hands its bytes store by store there, and each is
-    /// counted or written to the sink in turn.
+    /// it in one run. `None` where the window holds fewer, which is left as it was, and where there
+    /// is no window: the writer hands its bytes store by store there, after it asked for the whole
+    /// ([`Self::hold`]).
     #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
     #[inline(always)]
     pub(crate) fn run(&mut self, len: usize) -> Option<&'w mut [u8]> {
-        if !self.hold(len) {
+        if len > self.rest.len() {
             return None;
         }
         let (run, rest) = core::mem::take(&mut self.rest).split_at_mut_checked(len)?;
@@ -487,9 +487,9 @@ mod tests {
     }
 
     /// A run is the window's next bytes, and what follows goes after it. One the window has no room
-    /// for is refused with the window as it was, which takes no store after it, and a layout of no
-    /// window gives none. Turned red by a run that hands the part that fits, or by a refusal that
-    /// leaves the window open to a shorter store.
+    /// for is refused with the window as it was, a hold of as much closes the window to every store
+    /// after it, and a layout of no window gives no run. Turned red by a run that hands the part that
+    /// fits, or by a hold that leaves the window open to a shorter store.
     #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
     #[test]
     fn a_run_is_the_windows_next_bytes_or_none_of_them() {
@@ -506,6 +506,9 @@ mod tests {
         let mut small = [0u8; 2];
         let mut out = Layout::window(&mut small);
         assert!(out.run(3).is_none());
+        assert_eq!(out.left(), Some(2), "a refused run takes nothing");
+        assert!(out.hold(2));
+        assert!(!out.hold(3));
         out.byte(0x11);
         assert_eq!(out.stored(), Err(CodecError::BufferOverflow));
         assert_eq!(small, [0; 2], "nothing after the refusal");
