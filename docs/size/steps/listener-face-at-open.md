@@ -120,7 +120,7 @@ static region. No image of the four (`pico-client-coop-nostd`, `pico-default`,
   there from the link's making; what stays is the carry of the handshake's unread bytes to the
   pool's first block where the handshake read into another.
 
-After the owner's answer on the on-use form, if it is "at the open" (A4): `HeapBuffers`
+With the on-use form, whose retirement is the replacement `ALLOC-open` (A4): `HeapBuffers`
 (`link_storage.rs:254`-:358), the heap arm of `Option<LinkTables>` (`heap_link_buffers`, :485,
 and `own_tx`, :513), `LinkSupply::OnUse`, `RegionBytes::Heap`, `RxBytes::Heap`,
 `TxRegion::heap`, `try_heap`, `for_link`, `try_for_link`, `TxAsk`, `heap_cells`, `cells_of`,
@@ -128,9 +128,8 @@ and `own_tx`, :513), `LinkSupply::OnUse`, `RegionBytes::Heap`, `RxBytes::Heap`,
 (`registry.rs:1061`-:1134) with `once_rows`'s made-on-use rows, and `LinkRooms::make`
 (`engine.rs:5634`). These are the same bodies section 10.5 of `docs/c-abi-no-heap-pools.md`
 names for step 5 of the replacement `NH-coop` (`link_cells::OnHeap` with
-`link_storage::HeapBuffers`): this replacement takes them (the coordinator, 2026-12-22), and
-`NH-coop` deletes them no more, so each body has one owner. `link_cells::OnHeap`, the kind
-whose source `HeapBuffers` is, goes with it.
+`link_storage::HeapBuffers`): these two are deleted by the step `ALLOC-2`, and neither by this
+replacement nor by `NH-coop`, so each body has one owner.
 
 ## 5. Steps
 
@@ -608,7 +607,7 @@ The 11,984 B of blocks are written only as keys are made, and they stand between
 |--------|--------------------|--------------:|
 | now (compiler's order) | key state, key blocks, registry and places, engine, rows | 0, 2, 3, 4 |
 | `repr(C)` alone, keys last | registry and places, key state, key blocks, engine, rows | 0, 3, 4 |
-| the step: blocks lent past the rows | registry, places and key state, engine, rows, ..., key blocks | 0, 1 |
+| the step: key state in the region, blocks the arena's last row | registry, places and key state, engine, rows, ..., key blocks | 0, 1 |
 
 A stated field order alone leaves the blocks between the state and the rows the open writes, so it
 takes one page, not two. The step takes the blocks out of the state: the state keeps the key
@@ -627,12 +626,17 @@ here, and the cell compared is its written pages. The step lays wz's keys as zen
 from the fields the open writes, their pages written as keys are made.
 
 **What "lent from the image" is.** The key blocks become the last row of the arena's plan, after
-every row the open writes, and the open lends them to the session's key space with the body the
-arena already has for it, `Arena::lend_keys` (`crates/wz-session-core/src/bounded.rs` @
-`pub fn lend_keys`): the span's state first, then its blocks, the `KeySpace` the tables make
-their keys with. The arena is the tail of the image, so the span is bytes of the one block the open
-took. The row is sized by the config's `KEY_ARENA_BYTES` (`SessionLimits::key_arena_bytes`), where
-the inline field is the build's bound whatever the config states.
+every row the open writes; the key space's state stays in the state region, where the open writes
+it. The space is one handle over the two: its state already names its blocks by a pointer
+(`KeyStore::blocks`, `crates/wz-session-core/src/key_arena.rs`), so the one body that lays a
+space, `KeySpace::over`, takes the state's place and the blocks' place apart, as `Tlsf::new` took
+its control and its area apart in `AO-pools`; `Arena::lend_keys`
+(`crates/wz-session-core/src/bounded.rs` @ `pub fn lend_keys`) hands it the two halves of one
+span, the region hands it its field and the blocks' row. The arena is the tail of the image, so the
+blocks are bytes of the one block the open took. The row is sized by the config's
+`KEY_ARENA_BYTES` (`SessionLimits::key_arena_bytes`), where the inline field is the build's bound
+whatever the config states. A span with the state at its front, laid at the back, would write one
+page more at the open, its state's.
 
 **The ruling of 2026-12-19** (one engine; every byte reserved at the open, sized by counts; on a
 host one grant of the system at the open, on an MCU a static region): the image is that grant or
@@ -641,10 +645,191 @@ a block of the lent span through the key space's own lists, as it does in the in
 and no call reaches an allocator. The step moves where the blocks lie in the one block, not when or
 from where they are taken, so it holds to the ruling as the field does.
 
-**What it deletes:** the `keys` field of `StateRegion` and its opening in `StateRegion::place`
-(`KeyArena::space_at` over the field); the key row as a constant of the block's build rows
+**What it deletes:** the `keys` field of `StateRegion` (state and blocks inline) and its opening in
+`StateRegion::place` (`KeyArena::space_at` over the field), and `KeySpace::over`'s blocks read as
+the bytes after its state; the key row as a constant of the block's build rows
 (`held_memory.rs` @ `build_rows`), which becomes a row of the arena's plan. `KeyArena` itself
 stays while the slot profile's observer and the tests that lay one hold it, and goes with the slot
 profile (the ruling's stage 4). Bytes: the same key bytes, moved; no row more, so RAM does not grow.
 Tests: a layout test that the key space's blocks lie past the last row the open writes, and
 `region_pages` in the release build, the head 4 pages to 2, listener and dialler.
+
+### 8.13 The completion condition on pc5, and what each step moves there
+
+The verdict of AO's cells is read on pc5, the measurement host: the peak resident set (VmHWM) of
+wz over the reference product's, the kernel's fault-around at 65,536 B, 30 runs, CPUs 6 and 7, at
+main. **AO is complete when the upper bound of the ratio's interval is at or under 1.0 in all four
+roles there.** The condition was read at a fault-around of 4,096 B until 2026-12-23. It moved
+because one library under one setting read 130 KiB apart there, by the shape of the page cache:
+more than any step of AO moves, so no ratio read there tells a step's gain or loss.
+
+The pc5 reading at 4,096 B at main, before `AO-pools` and `AO-head`, kept for what each step was
+estimated to move and not judged by:
+
+| | pub | sub | ping | pong |
+|--|---:|---:|---:|---:|
+| VmHWM, wz / the reference product | 1.046 | 1.006 | 1.041 | 0.986 |
+| over the reference, KiB | about +95 | +12 (2,084 / 2,072) | about +85 | about -29 |
+| `AO-pools`, the process pools 6 pages to 1 | -20 | -20 | -20 | -20 |
+| `AO-head`, the image head 4 pages to 2 | -8 | -8 | -8 | -8 |
+| after both, KiB | about +67 | about -16 | about +57 | about -57 |
+| `AO-block-rows`, `AO-link-page`, `AO-rx-stack` | -8 | -8 | -12 | -8 |
+| after every AO step, KiB | about +59 | about -24 | about +45 | about -65 |
+
+Only sub's figure is in KiB; pub's, ping's and pong's are the ratio's excess times the reference's
+VmHWM, taken as sub's 2,072 KiB until their own are read. The steps move written pages of
+anonymous memory, each one a fault at pc5's fault-around, so each page is 4 KiB of VmHWM: the pools'
+5 pages and the head's 2 are the same in every role, as every role opens one session and its
+process reserves one set of pools (`region_pages`, release: the pools at 1 page, the block at the
+open 8 pages to 6 for the listener and 10 to 8 for the dialler).
+
+**`AO-pools` took its 20 KiB, read on pc5.** The cores before and with it under one harness, the
+kernel's fault-around at 65,536 B, KiB (the engine mapping is the engine thread's stack, the
+session's block and the process pools together, in the sample of largest resident set; the ratio
+is of 30 runs):
+
+| | pub | sub | ping | pong |
+|--|---:|---:|---:|---:|
+| `6a5fb28f9dd` over the reference product | 0.934 | 0.970 | 0.953 | 0.956 |
+| engine mapping before `AO-pools` | 128 | 152 | 144 | 168 |
+| engine mapping with it | 108 | 132 | 124 | 148 |
+
+The mapping lost 20 KiB in every role, the pools' five pages, and the same at a fault-around of
+4,096 B. The upper bounds of the ratios' intervals at `6a5fb28f9dd` and 65,536 B, 30 runs, are
+0.9363, 0.9708, 0.9553 and 0.9574, so the condition is met at that commit. It is read once more at
+the main that holds `AO-head` before this replacement is closed.
+
+The rest of this section reasons from the first table's 4,096 B ratios, and holds as far as they
+do. By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
+ping stay over by about 59 and 45 KiB once every AO step has landed. The stack lane's and the
+reloc-free lane's cells (RELRO 12, `.bss` 4, a 4 KiB mapping and the main thread's stack, 24 to 32
+KiB a role, section 8.11) do not close that gap either. pc6 read pub at 0.985, where its
+fault-around maps 16 pages a fault; at 4,096 B every page of the text a run touches counts alone.
+So the rest of pub's and ping's gap is probably file-backed pages of the text, not anonymous
+memory, but this is not read yet. The next reading pc5 is asked for is the split of each role's
+VmHWM into anonymous and file-backed pages (`/proc/<pid>/smaps_rollup` at the peak) on both
+sides. If the text is the gap, the step that closes it is a cell of the image lanes, the text's
+pages a run touches, not a step of AO. AO's own cells are held to the targets of section 8.11.
+
+**What pub and ping hold that sub and pong do not, read off the code.** In AO's cells a dialling
+role holds less than a listening one: the dialler's block writes 8 pages at the open with its one
+face (0-1, 534, the dial face's row over 535 to 537, the link's buffers on 546 and 547), the
+listener's 10 once a face is up, and the receive thread's stack is 2 pages dialling against 3
+listening. The transmit slot, the receive buffer and the writer's rows are the same rows in every
+role. R4 of the twin read the anonymous gap the same in pub and sub (+128) and in ping and pong
+(+148). So pc5's split between the dialling roles (over) and the listening ones (at par) does not
+come from an anonymous row that a dialler holds more. It comes from the file-backed share of the
+dial path or from the reference's listener holding more, which the smaps split decides. The
+resolver is not the cost: both sides of the harness dial a numeric host (`tcp/127.0.0.1`), which
+wz reads without `getaddrinfo` (`crates/wz-runtime-posix/src/net.rs` @ `numeric_address`). What
+is left to tell apart, by the split of each mapping: the text pages the dial path touches, the
+threads and their stacks, or anonymous pages held only by a dialling open.
+
+**Further structural steps, opened as rows only if the split shows anonymous pages** (KiB,
+estimates):
+
+| step | what it moves | pub | ping |
+|------|---------------|----:|-----:|
+| `AO-dial-face` | the fields of the dial face's row that the open writes, moved to the row's front: 535 to 537 become one page | -8 | -8 |
+| `AO-head-1` | the head's 1,505 written bytes on one page, and the records of page 534 right after it | -8 | -8 |
+| `AO-put-loop` | measure the pool pages a throughput publisher writes when it outruns the link (a put-loop case of `region_pages`), then keep the payload blocks it holds on one page | not measured | - |
+| after these, the AO steps above, and `ST`/`RL` | | about +15 | about 0 to +5 |
+
+**The split of each mapping on pc5** (d9, core `7d37a7fe347`, the twin, the sample of largest
+resident set; KiB, wz less the reference). The mapping d9's classifier names the second thread's
+stack (a writable anonymous mapping behind a guard page) is 21,324 KiB dialling and 21,760
+listening, where the thread's stack is the C library's default 8 MiB (`pthread_create` with no
+attributes, `crates/wz-capi-pico/src/os/unix.rs` @ `task_spawn`, as zenoh-pico's and the
+reference's 8,192 KiB). The rest of it is the process pools (9,859,072 B) and the session's block
+(2,859,008 B dialling, 3,260,416 listening, and the twin's 697,696 and 735,744 B more), mapped
+right above the stack with the same permissions, so the kernel keeps the three as one mapping:
+8,192 + 9,628 + 2,792 + 681 = 21,293 dialling, 8,192 + 9,628 + 3,184 + 719 = 21,723 listening. Its
+resident 128, 152, 144 and 172 KiB are AO's three cells together, and they agree with R4's
+(section 8.6: 136, 156, 148, 176). No deep frame of the thread is behind them, and the stack lane's
+cell is only the stack's own 8 to 12 KiB in it.
+
+| part | pub | sub | ping | pong | owner |
+|------|----:|----:|-----:|-----:|-------|
+| all of the sample | +288 | +200 | +288 | +184 | |
+| stack, block and pools (one mapping) | +120 | +140 | +132 | +160 | AO |
+| the rest of the anonymous pages | -8 | -20 | -8 | -20 | |
+| the library's text | +108 | +24 | +100 | +28 | the text a role's path touches |
+| the library's read-only pages | +76 | +72 | +76 | +72 | `RL` |
+| other files (libc, ld.so, program) | -8 | -16 | -12 | -56 | |
+| AO's mapping at its target (section 8.11, 28, 36, 28, 40 against 8, 12, 12, 12) | +20 | +24 | +16 | +28 | |
+| so AO's mapping removes | -100 | -116 | -116 | -132 | AO |
+| left once AO is done | +188 | +84 | +172 | +52 | text and `RL` |
+
+The dialling roles lose by their text. The library's text that pub and ping make resident exceeds
+the reference's by 100 to 108 KiB, where sub and pong exceed it by 24 to 28. That is the cell of the
+text a dialling role's path touches, not AO's. The read-only pages are `RL`'s cell. AO's share is
+the mapping above, and its completion condition stays as section 8.13 states it. The
+reference's reported peak is 108 to 152 KiB above the sample at its largest, taken in the last 11 ms
+of its run, after its session's unregister. So the reported ratios compare wz's peak just after the
+open against the reference's peak at its end.
+
+**The text and the mapping read again page by page** (d9, pc5, the twin at main `7d37a7fe347`,
+six processes a role, `/proc/self/pagemap` read twice in the program: before the session closes
+and after it). Two readings above do not hold:
+
+- The text cell is not reproduced. At a run's end the library's text holds 214 to 217 of its 327
+  pages for wz and 207 to 230 of 283 for the reference: wz less the reference -2, +10, -13 and -4
+  pages for pub, ping, sub and pong. No dialling role holds 100 KiB of text more, so the row
+  `AO-text` is withdrawn.
+- The one anonymous mapping splits, once the session is closed, into the thread's stack below and
+  the process pools above, the block unmapped between them, so its parts are measured, not
+  computed. The thread's stack holds 12 to 20 KiB (the reference's 8 to 12): the stack lane's
+  cell, a page or two. The session's block, 3,551,232 B dialling and 3,997,696 listening, holds 84
+  to 156 KiB. The mapping above it is 9,895,936 B and holds 32 KiB. It is the twin's process region
+  whole (the context's head, the pools and the instruments' tail after them,
+  `process_pool::region_bytes`), kept after the close as the region is. The 9,859,072 B it was
+  compared with is that region in the pico form of `region_pages`, which has no event log and no
+  clock registry and other limits, so the 9 pages are the twin's larger region, not a mapping
+  beside it.
+
+**The block's pages by step** (the completion proof of AO's block cell). The pages are d9's live
+reading of the twin (present pages, each 4 KiB). What a step takes is read in the pico form by
+`region_pages` in the release build: measured for `AO-head`, the design's count for the two
+steps not yet built.
+
+| pages of the session's block | pub | ping | sub | pong |
+|------------------------------|----:|-----:|----:|-----:|
+| present at main, the twin, live | 21 | 24 | 35 | 38-39 |
+| `AO-pools`: none of the block (the pools are the mapping above: 8 pages to about 3) | 0 | 0 | 0 | 0 |
+| `AO-head`: the head's pages 0, 2, 3, 4 to 0-1 (measured) | -2 | -2 | -2 | -2 |
+| `AO-block-rows`: the rows the open writes beside the state, 4 pages to 2 | -2 | -2 | -2 | -2 |
+| `AO-link-page`: a link's receive buffer and transmit slot, 2 pages to 1 | -1 | -1 | -1 | -1 |
+| after the four steps | 16 | 19 | 30 | 33-34 |
+| the block's target (section 8.11) | 5 | 6 | 6 | 7 |
+| pages of the run no step above touches | 11 | 13 | 24 | 26-27 |
+
+The four steps take 5 pages of every role's block, about 20 KiB, and the pools' 5 more. The rest
+are the pages the run writes after the open: the application rows a role declares (a page of each
+table), the pending gets of a querying role, the twin's rows the pico form has not (its block is
+697,696 B and 735,744 B larger), and for a listener the face places a face reads, which pagemap
+counts present where they are the kernel's zero page and `Rss` does not. Which page holds which
+row is read from d9's present pages of the block by its offset, against the twin's row layout (Q1
+of section 8.5). Each step the attribution names is filed as a row of its own.
+
+**The twin's block by part** (`the_block_of_each_shape_by_part_measured`, release, the twin's 99
+features and 13 `WZ_LIMIT_*` values, with `AO-head` in the tree, `f1335b9a7e8`). The engine is
+26,536 B. In every shape the head and the application rows take 2,578,688 B, pages 0 to 629, and
+the arena starts on page 629. Every batch is 2,048 B.
+
+| shape | block, B | pages | arena, B | its tables, B | the places, B |
+|-------|---------:|------:|---------:|--------------:|--------------:|
+| 8 dials, no face | 3,553,120 | 868 | 974,432 | 914,432 | 60,000 |
+| the same, names looked up | 3,556,400 | 869 | 977,712 | 914,432 | 63,280 |
+| 8 dials, 7 faces | 3,961,024 | 968 | 1,382,336 | 1,264,160 | 118,176 |
+| 8 dials, 1 listen, 9 faces | 3,994,096 | 976 | 1,415,408 | 1,280,144 | 135,264 |
+| 1 listen, 10 faces | 4,000,176 | 977 | 1,421,488 | 1,277,936 | 143,552 |
+| 8 dials, 1 listen, 1 UDP listen, 9 faces | 4,016,400 | 981 | 1,437,712 | 1,302,000 | 135,712 |
+| 1 listen, 1 UDP listen, 10 faces | 4,022,480 | 983 | 1,443,792 | 1,299,792 | 144,000 |
+| 1 group | 3,870,448 | 945 | 1,291,760 | 1,211,632 | 80,128 |
+
+d9's blocks, 867 pages dialling and 976 listening, are within a page of the dialling and the
+listening shapes here, so the excess over the pico form is the twin's features and limits and no
+other memory. d9's pages 11 to 36 lie among the head and the application rows. Its pages 632 to 636
+and 645 to 646 were read before `AO-head`, which moves the arena's start, so they are placed in the
+arena only as an estimate. The table gives the parts and not the rows: which row wrote a page stays
+open.

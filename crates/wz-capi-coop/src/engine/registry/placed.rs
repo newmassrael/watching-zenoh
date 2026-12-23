@@ -229,7 +229,8 @@ mod tests {
     type Region = StateRegion<super::super::LinklessParts, wz_capi_port::PortCallbacks>;
 
     /// A zeroed region of callback set `Abi`, its engine's record of a face as `Region`'s, and an
-    /// arena of the bytes its application's half's rows take alone; given back when dropped.
+    /// arena of the bytes its application's half's rows and its keys' blocks take alone; given back
+    /// when dropped.
     struct RegionOf<Abi: EngineCallbacks> {
         region: NonNull<StateRegion<super::super::LinklessParts, Abi>>,
         rows: SessionArena,
@@ -245,12 +246,20 @@ mod tests {
             let block = unsafe { std::alloc::alloc_zeroed(layout) };
             Self {
                 region: NonNull::new(block.cast()).expect("the test allocator answers"),
-                rows: SessionArena::of_bytes(app_row_bytes::<Abi>(), &AllocatorMemory)
-                    .expect("the host has the memory"),
+                rows: SessionArena::of_bytes(
+                    app_row_bytes::<Abi>()
+                        + wz_session_core::bounded::Arena::span(
+                            SessionLimits::BUILD.key_arena_bytes(),
+                        )
+                        .expect("the build's keys in the address space"),
+                    &AllocatorMemory,
+                )
+                .expect("the host has the memory"),
             }
         }
 
-        /// Place the region, its application's half lent its rows from the arena.
+        /// Place the region, its application's half lent its rows and its keys their blocks from
+        /// the arena.
         ///
         /// # Safety
         /// Called once, before anything reaches the region; a half bound over it is dropped
@@ -261,9 +270,14 @@ mod tests {
                 .arena_mut()
                 .lend_span(Some(app_row_bytes::<Abi>()))
                 .expect("the arena holds the half's rows");
+            let blocks = self
+                .rows
+                .arena_mut()
+                .lend_span(Some(limits.key_arena_bytes()))
+                .expect("the arena holds the keys' blocks");
             // SAFETY: the caller's contract; the region is zeroed and this test's alone, and it
-            // and the arena's span stand until the region is dropped.
-            unsafe { StateRegion::place(self.region, limits, rows) }
+            // and the arena's spans stand until the region is dropped.
+            unsafe { StateRegion::place(self.region, limits, rows, blocks) }
         }
     }
 

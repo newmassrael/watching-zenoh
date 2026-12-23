@@ -480,6 +480,10 @@ pub enum ArenaPart {
     /// The one wake the session's links park on ([`ArenaPlan::lay_links_wake`]).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     LinksWake,
+    /// The blocks of the session's keys, whose space's state the session's region keeps
+    /// ([`ArenaPlan::lay_keys`]).
+    #[cfg(not(wz_on_use))]
+    SessionKeys,
 }
 
 impl ArenaPart {
@@ -524,6 +528,8 @@ impl ArenaPart {
             Self::Lookup => true,
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             Self::ProgramLinkQueues => true,
+            #[cfg(not(wz_on_use))]
+            Self::SessionKeys => true,
             _ => false,
         }
     }
@@ -604,6 +610,8 @@ impl ArenaPart {
             ),
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             Self::LinksWake => (c"links wake", c""),
+            #[cfg(not(wz_on_use))]
+            Self::SessionKeys => (c"session keys", c"KEY_ARENA_BYTES"),
         }
     }
 }
@@ -744,7 +752,8 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + CLAIM_ROWS
     + ENTROPY_ROWS
     + PROGRAM_QUEUE_ROWS
-    + LINKS_WAKE_ROWS;
+    + LINKS_WAKE_ROWS
+    + KEY_ROWS;
 
 /// The span of a table's record in the head: the record's bytes on an arena's alignment, so every
 /// record lies on it.
@@ -860,6 +869,9 @@ const PROGRAM_QUEUE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_
 /// program's transport, whose links make no wake of their own, lays none out, nor does a session
 /// whose tables take their memory on use, whose links' wake lies in a cell of the heap.
 const LINKS_WAKE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_use))) as usize;
+/// The blocks of the session's keys (`ArenaPlan::lay_keys`): none where the tables take their
+/// memory on use, whose keys take their own blocks as they are made.
+const KEY_ROWS: usize = !cfg!(wz_on_use) as usize;
 
 use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 
@@ -2188,6 +2200,9 @@ pub struct SessionRows {
     /// Where it laid the face table's places out and their bytes ([`ArenaPlan::lay_face_rows`]).
     #[cfg(wz_face_spans)]
     face_rows_at: (At, usize),
+    /// Where it laid the blocks of the session's keys out ([`ArenaPlan::lay_keys`]).
+    #[cfg(not(wz_on_use))]
+    keys_at: At,
 }
 
 impl SessionRows {
@@ -2212,6 +2227,8 @@ impl SessionRows {
         pools_at: (At::START, 0),
         #[cfg(wz_face_spans)]
         face_rows_at: (At::START, 0),
+        #[cfg(not(wz_on_use))]
+        keys_at: At::START,
     };
 
     /// Where the plan laid the kept Requests' place out.
@@ -2236,6 +2253,12 @@ impl SessionRows {
     #[cfg(wz_face_spans)]
     pub(crate) const fn face_rows_at(&self) -> (At, usize) {
         self.face_rows_at
+    }
+
+    /// Where the plan laid the blocks of the session's keys out ([`ArenaPlan::lay_keys`]).
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn keys_at(&self) -> At {
+        self.keys_at
     }
 
     /// The bytes of the place the Requests read while their links owe answers are kept in
@@ -3510,6 +3533,18 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
+    /// Lay out the blocks of the session's keys, the `KEY_ARENA_BYTES` `limits` states, in the
+    /// body: the open writes the key space's state in the session's region and none of its blocks,
+    /// so they lie past every row the open writes and a key's bytes are written as it is made. A
+    /// value over the build's is refused by [`Self::lay_out`], which keeps it, and none is laid
+    /// out then.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn lay_keys(&mut self, limits: &SessionLimits) {
+        if let Ok(bytes) = key_bytes(limits) {
+            self.session.keys_at = self.put(ArenaPart::SessionKeys, bytes, 1);
+        }
+    }
+
     /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
     /// them, or else, where the links' buffers lie in the arena, a transmit slot of the links'
     /// (`PlaceRows::lookup_from`, the lend's `transport.links.tables.tx()`); `0` where neither.
@@ -3888,9 +3923,10 @@ fn handshake_of(config: &CoopConfig) -> usize {
 
 /// The bytes of blocks of the key arena every keyed row of a session of `limits` keeps its key in
 /// (`KEY_ARENA_BYTES`). The plan's walk judges the limit where it lays the plan out
-/// (`key_bytes_limit`); a report of a session whose tables take their memory on use reads the
-/// answer alone (`crate::held_memory`), as the tests do.
-#[cfg(any(test, all(wz_on_use, feature = "memory-rows")))]
+/// (`key_bytes_limit`); the open's laying of the keys reads the answer alone
+/// (`ArenaPlan::lay_keys`), and a report of a session whose tables take their memory on use
+/// (`crate::held_memory`), as the tests do.
+#[cfg(any(test, not(wz_on_use), feature = "memory-rows"))]
 pub(crate) const fn key_bytes(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
     let (limit, value, ceiling) = key_bytes_limit(limits);
     lent_under(limit, value, ceiling)
@@ -6762,6 +6798,41 @@ mod tests {
         assert_eq!(none.settled(), Ok(()));
         assert!(none.rows().all(|row| row.name != ArenaPart::LinksWake));
         assert_eq!(none.places().links_wake.1, 0, "no place of no bytes");
+    }
+
+    /// The blocks of the session's keys are one row of the body, of the bytes the limits state,
+    /// which the plan says where it laid, so they lie past every row the open writes; a lowered
+    /// value lays fewer. Turned red by keys laid in the head, of other bytes than the limit's, or
+    /// at another offset than the plan says.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn a_plans_session_keys_are_one_body_row_of_the_limits_bytes() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let mut lowered = SessionLimits::defaults();
+        lowered
+            .select_key_arena_bytes(512)
+            .expect("under the build's value");
+        for limits in [SessionLimits::defaults(), lowered] {
+            let mut plan = ArenaPlan::planned(PlanShape::dial_only(1, 2048, &policy), &limits)
+                .expect("the build's limits");
+            plan.lay_keys(&limits);
+            assert_eq!(plan.settled(), Ok(()));
+            let rows = plan
+                .rows()
+                .filter(|row| row.name == ArenaPart::SessionKeys)
+                .collect::<alloc::vec::Vec<_>>();
+            assert_eq!(
+                rows,
+                [ArenaRow {
+                    name: ArenaPart::SessionKeys,
+                    count: limits.key_arena_bytes(),
+                    entry_bytes: 1,
+                }]
+            );
+            let at = plan.session().keys_at();
+            assert_eq!(offset_of(&plan, ArenaPart::SessionKeys), Some(at));
+            assert!(at.is_body(), "the open writes no byte of the keys' blocks");
+        }
     }
 
     /// Two plans of the same rows differ when one kept a refusal the other did not: a plan's

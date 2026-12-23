@@ -370,7 +370,8 @@ pub struct KeyCounts {
 }
 
 /// The key arena of a session, which makes its keys ([`Self::key`]). A handle: copies of it name
-/// the same arena. Made by [`Arena::lend_keys`] or by a [`KeyArena`] a region holds.
+/// the same arena. Made by [`Arena::lend_keys`], by a [`KeyHead`] over blocks apart from it, or by a
+/// [`KeyArena`] a value holds.
 // Transparent over its pointer, so an `Option` of it is null for `None` and a table's
 // [`LentKeys`] of all zero bytes is one handed no arena ([`ZeroEmpty`]).
 #[derive(Clone, Copy)]
@@ -382,7 +383,7 @@ pub struct KeySpace {
 impl KeySpace {
     /// The bytes the arena's own state takes at the start of its span, a whole span of the arena.
     /// Rounded as [`Arena::span`] rounds; a state past the address space stops the build here.
-    const STATE_BYTES: usize =
+    pub(crate) const STATE_BYTES: usize =
         core::mem::size_of::<KeyStore>().next_multiple_of(crate::bounded::ARENA_ALIGN);
 
     /// The bytes a key arena of `bytes` bytes of blocks takes in an [`Arena`]: its state and its
@@ -397,16 +398,19 @@ impl KeySpace {
         }
     }
 
-    /// A key arena of `bytes` bytes of blocks over the span at `span`, none of them taken, that
-    /// keeps keys of at most `longest` bytes ([`Self::holds_key`]).
+    /// A key arena of `bytes` bytes of blocks at `blocks`, none of them taken, its state at
+    /// `state`, that keeps keys of at most `longest` bytes ([`Self::holds_key`]): the two are one
+    /// span where an arena lends them ([`Arena::lend_keys`]) and apart where a region keeps the
+    /// state among the fields its open writes and its blocks past them ([`KeyHead`]).
     ///
     /// # Safety
-    /// `span` is aligned to [`ARENA_ALIGN`](crate::bounded::ARENA_ALIGN), the
-    /// [`Self::span_bytes`] of `bytes` bytes from it are valid for reads and writes and used by
-    /// nothing else for as long as any copy of the space or any key made from it lives, and
-    /// `bytes` is at most [`MAX_KEY_ARENA_BYTES`].
+    /// `state` and `blocks` are aligned to [`ARENA_ALIGN`](crate::bounded::ARENA_ALIGN); the
+    /// state's `STATE_BYTES` from `state` and the `bytes` from `blocks` are valid for reads and
+    /// writes, apart from each other, and used by nothing else for as long as any copy of the space
+    /// or any key made from it lives; `bytes` is at most [`MAX_KEY_ARENA_BYTES`].
     pub(crate) unsafe fn over(
-        span: NonNull<u8>,
+        state: NonNull<u8>,
+        blocks: NonNull<u8>,
         bytes: usize,
         longest: crate::limits::MaxKeyexprBytesHeld,
     ) -> Self {
@@ -416,12 +420,12 @@ impl KeySpace {
                 "the key arena's state asks for more alignment than an arena's spans start on"
             )
         };
-        let store = span.cast::<KeyStore>();
-        // SAFETY: the caller's contract: the span is aligned for the state, which it starts with,
-        // and the blocks follow it at a multiple of the arena's alignment, inside the span.
+        let store = state.cast::<KeyStore>();
+        // SAFETY: the caller's contract: the state's place is aligned for it and its own, and the
+        // blocks lie apart from it on the arena's alignment.
         unsafe {
             store.as_ptr().write(KeyStore {
-                blocks: NonNull::new_unchecked(span.as_ptr().add(Self::STATE_BYTES)),
+                blocks,
                 bytes: bytes as u32,
                 top: Cell::new(0),
                 free: Cell::new(NIL),
@@ -736,15 +740,72 @@ impl<'a> KeysLocked<'a> {
     }
 }
 
-/// A key arena a region of the build's shape holds as a field: its state and `BYTES` bytes of
-/// blocks inline, laid out as [`Arena::lend_keys`] lays out the span it lends, so the blocks are
-/// managed by the same [`KeySpace`] and no arena is planned or lent for them.
+/// The state of a key space whose blocks lie apart from it: the field a region of the build's shape
+/// keeps among the fields its open writes, the space's blocks a row of the session's arena past
+/// every row the open writes, so the keys' bytes are written as keys are made and the open writes
+/// none of them ([`KeySpace::over`]).
+///
+/// All zero bytes are a space not yet opened ([`ZeroEmpty`]): its state is written once, by
+/// [`Self::space_at`], when the session that holds it opens, and every key is made after.
+#[repr(C, align(16))]
+pub struct KeyHead {
+    state: core::mem::MaybeUninit<[u8; KeySpace::STATE_BYTES]>,
+}
+
+impl KeyHead {
+    /// Open the space whose state lies at `at` and whose `bytes` bytes of blocks lie at
+    /// `blocks`, none of them taken, keeping keys of at most `longest` bytes: the handle the
+    /// session's tables make their keys with. Made of the pointers and never of a reference, so
+    /// the space and every key made from it reach the memory with the provenance they have, a
+    /// region's block's where the state is a field of a region reached through its pointer alone.
+    ///
+    /// # Safety
+    /// `at` is valid for reads and writes of the state and aligned for it; `blocks` is aligned
+    /// to [`ARENA_ALIGN`](crate::bounded::ARENA_ALIGN) and its `bytes` bytes are valid for reads
+    /// and writes, apart from the state; for as long as the space or any key made from it lives,
+    /// neither moves nor is given back, and both are reached only through the space; no key made
+    /// from a space opened over them before lives.
+    pub unsafe fn space_at(
+        at: NonNull<Self>,
+        blocks: NonNull<u8>,
+        bytes: usize,
+        longest: crate::limits::MaxKeyexprBytesHeld,
+    ) -> KeySpace {
+        const {
+            assert!(
+                core::mem::align_of::<Self>() == crate::bounded::ARENA_ALIGN,
+                "a key space's state starts on the boundary an arena's spans start on"
+            );
+            assert!(
+                core::mem::size_of::<Self>() == KeySpace::STATE_BYTES,
+                "a key space's state is the span an arena would lend it"
+            );
+        }
+        // SAFETY: the caller's contract; the state is `MaybeUninit`, valid for any write, and the
+        // blocks given are at most what a key arena addresses.
+        unsafe {
+            KeySpace::over(
+                at.cast::<u8>(),
+                blocks,
+                bytes.min(MAX_KEY_ARENA_BYTES),
+                longest,
+            )
+        }
+    }
+}
+
+// SAFETY: the state is `MaybeUninit`, valid as any bytes; a space not yet opened holds no key.
+unsafe impl ZeroEmpty for KeyHead {}
+
+/// A key arena a value holds as a field: its state and `BYTES` bytes of blocks inline, laid out
+/// as [`Arena::lend_keys`] lays out the span it lends, so the blocks are managed by the same
+/// [`KeySpace`] and no arena is planned or lent for them.
 ///
 /// All zero bytes are an arena not yet opened ([`ZeroEmpty`]): its state is written once, by
 /// [`Self::space`], when the session that holds it opens, and every key is made after.
 #[repr(C, align(16))]
 pub struct KeyArena<const BYTES: usize> {
-    state: core::mem::MaybeUninit<[u8; KeySpace::STATE_BYTES]>,
+    head: KeyHead,
     blocks: [core::mem::MaybeUninit<u8>; BYTES],
 }
 
@@ -775,8 +836,7 @@ impl<const BYTES: usize> KeyArena<BYTES> {
     }
 
     /// [`Self::space_of`] of the arena at `at`, made of the pointer and never of a reference to the
-    /// arena: the space and every key made from it reach the arena with the provenance `at` has,
-    /// a region's block's where the arena is a field of a region reached through its pointer alone.
+    /// arena ([`KeyHead::space_at`]).
     ///
     /// # Safety
     /// `at` is valid for reads and writes of the arena and aligned for it; otherwise as
@@ -792,10 +852,6 @@ impl<const BYTES: usize> KeyArena<BYTES> {
                 "a key arena's blocks are addressed by u32 offsets"
             );
             assert!(
-                core::mem::align_of::<Self>() == crate::bounded::ARENA_ALIGN,
-                "a key arena starts on the boundary an arena's spans start on"
-            );
-            assert!(
                 match KeySpace::span_bytes(BYTES) {
                     Some(span) => span == core::mem::size_of::<Self>(),
                     None => false,
@@ -803,16 +859,23 @@ impl<const BYTES: usize> KeyArena<BYTES> {
                 "a key arena is the span an arena would lend it"
             );
         }
-        // SAFETY: the arena is aligned to `ARENA_ALIGN` and is the `span_bytes(BYTES)` bytes of
-        // its state then its blocks (both asserted above), which are `MaybeUninit` and so valid
-        // for any write; the caller's contract keeps them in place and unused by anything else
-        // while the space or a key of it lives, and the blocks given, at most `BYTES`, are within
-        // what a key arena addresses.
-        unsafe { KeySpace::over(at.cast::<u8>(), bytes.min(BYTES), longest) }
+        let at = at.as_ptr();
+        // SAFETY: the caller's contract: the fields of the arena at `at`, projected from the
+        // pointer; the blocks follow the state on the arena's alignment (`repr(C)`, the state a
+        // whole span), apart from it, and the blocks given are at most `BYTES`.
+        unsafe {
+            KeyHead::space_at(
+                NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).head)),
+                NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).blocks).cast::<u8>()),
+                bytes.min(BYTES),
+                longest,
+            )
+        }
     }
 }
 
-// SAFETY: both fields are `MaybeUninit`, valid as any bytes; an arena not yet opened holds no key.
+// SAFETY: both fields are `MaybeUninit` or of them, valid as any bytes; an arena not yet opened
+// holds no key.
 unsafe impl<const BYTES: usize> ZeroEmpty for KeyArena<BYTES> {}
 
 /// Lend each table `lines` describes, at `base`, its rows by `lend` as `counts` states, and join it
@@ -2180,6 +2243,47 @@ mod tests {
         // SAFETY: `LentKeys` is `ZeroEmpty`.
         let unhanded: LentKeys = unsafe { core::mem::zeroed() };
         assert!(unhanded.space().is_none());
+    }
+
+    /// A space whose state lies apart from its blocks keeps each key in its blocks and writes its
+    /// state alone where the state lies: the state's bytes are written at the open, the blocks'
+    /// bytes untouched until a key is made, and the key's text lies in the blocks. Turned red by a
+    /// space that reads its blocks as the bytes after its state (`KeySpace::over`), which would
+    /// write the key past the state's field.
+    #[test]
+    fn a_key_space_keeps_its_state_apart_from_its_blocks() {
+        const BYTES: usize = 128;
+        #[repr(C, align(16))]
+        struct Blocks([u8; BYTES]);
+        // SAFETY: `KeyHead` is `ZeroEmpty`: all zero bytes are a space not yet opened.
+        let head: &'static mut KeyHead =
+            std::boxed::Box::leak(std::boxed::Box::new(unsafe { core::mem::zeroed() }));
+        let blocks: &'static mut Blocks =
+            std::boxed::Box::leak(std::boxed::Box::new(Blocks([0; BYTES])));
+        let blocks_at = NonNull::from(&mut *blocks).cast::<u8>();
+        // SAFETY: both leaked, apart, never moved nor given back, reached only through the space.
+        let keys = unsafe {
+            KeyHead::space_at(
+                NonNull::from(head),
+                blocks_at,
+                BYTES,
+                SessionLimits::defaults().max_keyexpr_bytes_held(),
+            )
+        };
+        let span = blocks_at.as_ptr() as usize..blocks_at.as_ptr() as usize + BYTES;
+        // SAFETY: the blocks are read while no key of them is made or written.
+        let untouched = unsafe { core::slice::from_raw_parts(blocks_at.as_ptr(), BYTES) };
+        assert!(
+            untouched.iter().all(|byte| *byte == 0),
+            "the open writes no block"
+        );
+        assert_eq!(keys.counts().bytes, BYTES);
+        let key = keys.key("demo/apart").expect("room");
+        assert!(
+            span.contains(&(key.as_ptr() as usize)),
+            "the key's text lies in the blocks"
+        );
+        assert_eq!(&*key, "demo/apart");
     }
 
     /// A text the arena keeps is one block, whichever way a key of it is asked for: the arena's

@@ -2,18 +2,19 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The state of a session whose shape the build fixes, as one struct: the session's registry (the
-//! application's tables and its one face's), the rows each lays out beside it and the key arena
-//! their keys lie in. Its
+//! application's tables and its one face's), the rows each lays out beside it and the state of the
+//! key space their keys lie in, whose blocks are a row of the session's arena past every row the
+//! open writes (`ArenaPlan::lay_keys`). Its
 //! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
 //! the session's image (`crate::image::take_with_arena`), every table of it empty
-//! (`ZeroEmpty`), and `StateRegion::place` opens its key arena, lends the application's half its
+//! (`ZeroEmpty`), and `StateRegion::place` opens its key space, lends the application's half its
 //! rows, the bytes after the image's head its half's own description sizes, by the
-//! writes that description folds to, and hands its tables the key arena
+//! writes that description folds to, and hands its tables the key space
 //! (`RegistryRegion::open`); a face's set lends its tables their rows where the region keeps them
 //! as it is built (the face sets' build), so nothing is planned for the state at the open.
 //!
 //! A region is reached through a pointer to it, never by a reference to the whole: the tables'
-//! rows and the key arena lie in it beside the tables, reached through the tables, and a unique
+//! rows and the key space's state lie in it beside the tables, reached through the tables, and a unique
 //! reference to the whole would cover them too. Each field is projected from the pointer alone.
 //!
 //! A session whose tables take their memory at their first row (`tables-on-use`) has no region:
@@ -25,8 +26,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::bounded::ZeroEmpty;
-use wz_session_core::caps;
-use wz_session_core::key_arena::{KeyArena, KeySpace};
+use wz_session_core::key_arena::{KeyHead, KeySpace};
 use wz_session_core::limits::SessionLimits;
 
 use crate::engine::RegistryRegion;
@@ -84,27 +84,26 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 
 /// The state of a session of the build's shape: see the module documentation. The engine's record
 /// of each face, `Rec`, lies in the place of the face's row, so the region's size is the one its
-/// engine's record gives it. The key arena is the last field, so a region dropped in place lets
-/// go of its keys after the registry, whose handle drops it first.
+/// engine's record gives it. The key space's state is the last field, so a region dropped in place
+/// lets go of its keys after the registry, whose handle drops it first.
 pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     registry: RegistryRegion<Rec, Abi>,
     /// The values the state owns and its tasks reach by handles: its planes and its declaration
     /// watches, written by the open (`StatePlaces`), none of them laid out over rows here.
     places: StatePlaces<Rec, Abi>,
-    keys: KeyArena<{ caps::KEY_ARENA_BYTES }>,
+    keys: KeyHead,
 }
 
-// SAFETY: the registry's region, the places and the key arena are `ZeroEmpty`.
+// SAFETY: the registry's region, the places and the key space's state are `ZeroEmpty`.
 unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> ZeroEmpty
     for StateRegion<Rec, Abi>
 {
 }
 
 impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
-    /// Open the key arena of the zeroed region at `region`, its keys at most `limits` long and
-    /// together at most the bytes `limits` state (a lowered `KEY_ARENA_BYTES` holds the arena as an
-    /// arena it lends from is held), hand it to the registry's application's tables and hand it
-    /// back. Every table is empty at its zero bytes; the application's half is lent its rows here,
+    /// Open the key space of the zeroed region at `region`, its state in the region and its blocks
+    /// at `blocks`, its keys at most `limits` long and together at most the `KEY_ARENA_BYTES`
+    /// `limits` states, hand it to the registry's application's tables and hand it back. Every table is empty at its zero bytes; the application's half is lent its rows here,
     /// `rows`, the bytes the session's image lays out after its head for them
     /// (`crate::image::take_with_arena`), as `RegistryRegion::open` asks them, and held to the
     /// session's limits as it is bound (`RegistryRegion::bind`).
@@ -112,25 +111,30 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
     /// # Safety
     /// `region` points at a `StateRegion` of all zero bytes, aligned, that nothing else reaches,
     /// and which neither moves nor is given back while a table or a key of it lives; `rows` are
-    /// what `RegistryRegion::open` asks of them, standing as long.
+    /// what `RegistryRegion::open` asks of them, standing as long; `blocks` is aligned to an
+    /// arena's spans and its `limits.key_arena_bytes()` bytes are the space's alone, apart from
+    /// the region, standing as long.
     pub(crate) unsafe fn place(
         region: NonNull<Self>,
         limits: &SessionLimits,
         rows: NonNull<u8>,
+        blocks: NonNull<u8>,
     ) -> KeySpace {
         let at = region.as_ptr();
-        // SAFETY: the key arena field, projected from the region's pointer, aligned and of zero
-        // bytes, before any key exists; no reference to it is made, so the space keeps the block's
-        // provenance, and it stays in the region for as long as the tables do.
+        // SAFETY: the key space's state field, projected from the region's pointer, aligned and
+        // of zero bytes, before any key exists; no reference to it is made, so the space keeps the
+        // block's provenance, and it stays in the region for as long as the tables do; the blocks
+        // are the caller's, as above.
         let keys = unsafe {
-            KeyArena::space_at(
+            KeyHead::space_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).keys)),
+                blocks,
                 limits.key_arena_bytes(),
                 limits.max_keyexpr_bytes_held(),
             )
         };
         // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches and which
-        // neither moves nor is given back while its half stands; the key arena stays in the region
+        // neither moves nor is given back while its half stands; the key space stays where it lies
         // for as long as the tables do; the rows are the caller's, as `open` asks them.
         unsafe { RegistryRegion::open(Self::registry_at(region), keys, rows) };
         keys
