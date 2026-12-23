@@ -87,7 +87,7 @@ lock only so that a writer could reach them through `&self` (`advertised_tokens:
 `MeshHat::trees_dirty: PlainCell`); in a snapshot they are plain values written through `&mut`.
 
 **(b) Per-face runtime.** Written on the data path, under a lock of each face's own: the egress queues
-(`RouterFaceState::held`, `egress::Queues`), the gate's waker (`gate_wake`), the declaration numbering
+(`RouterFaceState::held`, `egress::Queues`), the gate's waker (`FaceMarks::gate`), the declaration numbering
 (`declaration_ids`) and the session behind `actions`. These are not versions of anything: a face has one
 queue, whichever version of the tables routed the message into it. They move out of the routing state into
 one `Arc<FaceRuntime>` per face, created when the face registers, shared by every version that holds the
@@ -451,10 +451,10 @@ tier. A message's cost followed the faces the router held and not the faces it r
 the contract of section 5.
 
 The faces are now a `FaceTable` (`crates/wz-router-core/src/router_forward/face_table.rs`): the
-map by id, and for each tier the persistent set of its faces' ids, written together by `insert`
-and `remove`, the only writers of the sets. A fan-out into a tier walks that tier's set. Two tests
+map by id, and for each tier a bit of each of its faces' ids, written together by `insert`
+and `remove`, the only writers of the bits. A fan-out into a tier walks that tier's. Two tests
 hold it: a Put from a client visits the same faces whether the router holds 64 clients or 1,024,
-and after faces of every tier come and go, each tier's set is exactly the faces the map holds in
+and after faces of every tier come and go, each tier's ids are exactly the faces the map holds in
 it.
 
 On pc2, the phase 6 instrument, p50 at 1,792 to 2,048 faces already up, three runs interleaved,

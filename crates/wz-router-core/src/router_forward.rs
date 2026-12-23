@@ -494,6 +494,7 @@ mod egress_tests;
 mod face_key_form;
 #[cfg(all(test, feature = "shared-key-ids"))]
 mod face_key_form_tests;
+mod face_marks;
 mod face_runtime;
 // Each face's rate limits, which the shared chains cannot hold.
 #[cfg(feature = "access-downsampling")]
@@ -518,6 +519,8 @@ mod policy_tests;
 mod shed;
 #[cfg(test)]
 mod shed_tests;
+#[cfg(test)]
+mod table_heap_tests;
 #[cfg(test)]
 mod table_sharing_pair_tests;
 #[cfg(test)]
@@ -4220,7 +4223,7 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
     /// The routing facts of face `id`, for writing: copied first if another version of the
     /// tables shares them. The face's runtime stays shared either way.
     fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState<F, L>> {
-        self.faces.get_mut(&id).map(Arc::make_mut)
+        self.faces.get_mut(&id)
     }
 
     /// The FUTURE subscriber-interest store, for writing (see [`face_mut`](Self::face_mut)).
@@ -14214,7 +14217,7 @@ impl<
     /// The face whose peer is the node `node` names, compared as
     /// [`wz_session_core::peer_target::names_node`] compares a node, with its state: none for a
     /// node no face reaches. The node's own face is no node's.
-    fn face_of_node(&self, node: &[u8]) -> Option<(FaceId, &Arc<RouterFaceState<F, L>>)> {
+    fn face_of_node(&self, node: &[u8]) -> Option<(FaceId, &RouterFaceState<F, L>)> {
         self.tables
             .faces
             .iter()
@@ -14527,8 +14530,7 @@ impl<
     /// holds, in the order they came up (a face whose handshake has not given its identity is no
     /// transport and is left out).
     pub fn face_snapshots(&self) -> Vec<FaceSnapshot> {
-        let mut faces: Vec<(&FaceId, &Arc<RouterFaceState<F, L>>)> =
-            self.tables.faces.iter().collect();
+        let mut faces: Vec<(&FaceId, &RouterFaceState<F, L>)> = self.tables.faces.iter().collect();
         faces.sort_by_key(|(id, _)| **id);
         faces
             .into_iter()
@@ -16774,7 +16776,7 @@ impl<
         };
         let replaced = self.tables.faces.insert(
             id,
-            Arc::new(RouterFaceState {
+            RouterFaceState {
                 runtime: Arc::new(face_runtime::FaceRuntime::new(actions.clone())),
                 tier,
                 // R2685 — read UNCONDITIONALLY, not from `added`. The graph arm
@@ -16787,7 +16789,7 @@ impl<
                 keyexpr_table: hashbrown::HashMap::new(),
                 initial_final: false,
                 alias_routes: Arc::default(),
-            }),
+            },
         );
         // A face held under the same id before is gone, as a face that left is: a route that
         // holds it sends to it no more. The accept loop mints every id once (`FaceId::mint`).
@@ -18020,7 +18022,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         self.tell_face_events();
     }
 
-    fn read_gate(&self, id: FaceId) -> Option<Arc<L::Wake>> {
+    fn read_gate(&self, id: FaceId) -> Option<crate::router_inbound::FaceGate<L::Wake>> {
         if self.no_face_gated() {
             return None;
         }
@@ -18508,9 +18510,9 @@ mod tests {
         let original_face = &on.tables.faces[&FaceId(0)];
         let copy_face = &draft.faces[&FaceId(0)];
         assert!(original_face.keyexpr_table.get(&7).is_none());
-        assert!(!Arc::ptr_eq(original_face, copy_face));
+        assert!(!std::ptr::eq(original_face, copy_face));
         assert!(Arc::ptr_eq(&original_face.runtime, &copy_face.runtime));
-        assert!(Arc::ptr_eq(
+        assert!(std::ptr::eq(
             &on.tables.faces[&FaceId(1)],
             &draft.faces[&FaceId(1)]
         ));
