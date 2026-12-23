@@ -9,7 +9,7 @@ from it: the configuration cargo is given (`cargo_configs`), the target director
 library holds (`lacks`). The tools that build one (`pico_upstream_programs.py`,
 `pico_windows_fuzz.py`) hand the value on and ask it.
 
-An instrumented library is no product: its counters and checks are bytes and time of its own. `marks`
+An instrumented library is test-only: its counters and checks are bytes and time of its own. `marks`
 names what an image shows of one, by the image alone, so a tool that sizes or packages a library refuses
 one whatever it was told of how it was built.
 """
@@ -148,7 +148,7 @@ class Instrumentation:
         return [f"-Zsanitizer={self.sanitizer}", "-Cforce-frame-pointers=yes", *globals_of, *self.fuzzer]
 
     def cargo_configs(self, target: str, linker: pathlib.PurePath | None = None) -> tuple[str, ...]:
-        """The configuration past the release's own that builds the library for `target` under it: the
+        """The configuration past the package's own that builds the library for `target` under it: the
         standard library rebuilt under a sanitizer, and the flags given to the target, which cargo joins
         after the configuration's own, where a `RUSTFLAGS` would replace them. `linker` is the MSVC
         linker a DLL is linked by, by its path, with its flavor last so it takes the place of the
