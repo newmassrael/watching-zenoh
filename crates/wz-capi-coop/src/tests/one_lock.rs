@@ -28,11 +28,7 @@ const READS: usize = 64;
 
 /// Have `engine` run `run` once, on the thread that next comes to wait for its session's lock.
 fn at_the_next_wait(engine: &SimEngine, run: impl FnOnce() + Send + 'static) {
-    *engine
-        .takes
-        .before_session_wait
-        .lock()
-        .expect("the hook's lock") = Some(Box::new(run));
+    engine.takes.before_session_wait.set(Box::new(run));
 }
 
 /// Declare a subscriber of `keyexpr` on `engine`, which hands what it hears to `sink`.
