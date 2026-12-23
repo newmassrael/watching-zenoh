@@ -930,6 +930,59 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
     });
 }
 
+/// The faces up are read off the face table once for the gets of a session whose links do not
+/// change, whatever set of links each states: the first get, on a set of no face the session holds,
+/// reads them and asks nobody, and the gets after it, on the dial role's slot and on every link,
+/// find them kept, read none again and ask that face. The CONTROL is the first get's one read.
+/// Turned red by a get on a set that walks the face table (`Session::faces_reached`), and by a take
+/// that keeps the faces its own reach took in place of the faces up.
+#[cfg(all(feature = "link-sets", wz_request_after_take))]
+#[test]
+fn a_get_on_a_set_reads_the_kept_faces_and_walks_no_face_table() {
+    use core::sync::atomic::Ordering::Relaxed;
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let ask = |links: LinkRestriction| {
+            let before = engine.takes.faces_up_reads.load(Relaxed);
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/sets/q",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(super::get::remote_get().with_links(links).ask()),
+                ),
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            );
+            (issued, engine.takes.faces_up_reads.load(Relaxed) - before)
+        };
+        assert_eq!(
+            ask(slots([AWAY])),
+            (Ok(0), 1),
+            "CONTROL: the first get reads the faces up (seed {seed:#x})"
+        );
+        assert_eq!(
+            ask(slots([DIALLED])),
+            (Ok(1), 0),
+            "a get on a set asks a face of the kept ones (seed {seed:#x})"
+        );
+        assert_eq!(
+            ask(slots([DIALLED])),
+            (Ok(1), 0),
+            "and so does the get after it (seed {seed:#x})"
+        );
+        assert_eq!(
+            ask(LinkRestriction::Any),
+            (Ok(1), 0),
+            "and one on every link (seed {seed:#x})"
+        );
+    });
+}
+
 /// A querier's get goes out on the set its filter's row keeps, the get itself stating none:
 /// through a filter declared on a port's slot it asks no face, through one declared on slot 0 the
 /// dial role's. The CONTROL is the same get of the session, asked of the router. Turned red by a
