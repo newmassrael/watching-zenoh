@@ -1,9 +1,6 @@
 title = "the session's links and limits made once and moved once, into the engine"
 design = "docs/size/steps/open-placement.md"
 section = "5.2"
-status = "branch"
-branch = "open-links-once-1221"
-change = "I218032bae98a995220d128c8f014c235e03752d7"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"

@@ -4507,19 +4507,12 @@ pub(crate) const fn claim_rows(face_sets: usize) -> usize {
 }
 
 /// The words of a set of the places of a session's rooms, a bit for each face a session holds at
-/// most ([`MAX_FACE_SETS`]).
-#[cfg(any(
-    all(test, feature = "std"),
-    wz_face_sets,
-    wz_leaders,
-    not(wz_told_at_once),
-    all(wz_send_lock, wz_in_place, feature = "push"),
-    feature = "group",
-    all(wz_one_lock, feature = "listen"),
-    all(feature = "threads", feature = "listen"),
-    feature = "query"
-))]
+/// most ([`MAX_FACE_SETS`]). Stated in every build, so that no list of the builds that hold such a
+/// set is kept beside the sets: the assertion below reads it in one that holds none.
 pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as usize);
+
+/// Every place has its bit.
+const _: () = assert!(MAX_FACE_SETS <= FACE_SLOT_WORDS * u64::BITS as usize);
 
 /// The faces a droppable publish that found the session held was dropped on.
 #[cfg(wz_face_sets)]
