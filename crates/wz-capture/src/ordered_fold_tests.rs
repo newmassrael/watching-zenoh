@@ -386,11 +386,11 @@ fn a_late_handshake_on_an_earlier_list_renumbers_without_folding_again() {
     );
 }
 
-/// A new STREAM flow is a new list in front of every datagram list, which moves
-/// the position a list is known by, so the fold begins again; a new DATAGRAM flow
-/// lands after the others and does not.
+/// A new flow of either kind is gone on across: a DATAGRAM flow lands after the
+/// others, and a STREAM flow in front of every datagram list, whose places move
+/// and whose messages the planes have already.
 #[test]
-fn a_new_stream_flow_begins_again_and_a_new_datagram_flow_does_not() {
+fn a_new_flow_is_gone_on_across_wherever_its_list_lands() {
     let mut g = Growing::new(Dissection::new(), "");
     g.udp_wire(true, 40000, 7447, &init_wire(ZID_A));
     g.udp_wire(false, 40000, 7447, &init_wire(ZID_B));
@@ -416,11 +416,22 @@ fn a_new_stream_flow_begins_again_and_a_new_datagram_flow_does_not() {
 
     // A stream flow: in front of every datagram list.
     g.raw(&tcp_packet_on(2222, 0, &framed_keepalive()));
+    let nodes_before = g.memory.node_stats();
     let (before, after) = g.ask("a stream flow appeared");
+    let work = delta(before, after);
     assert_eq!(
-        delta(before, after).restarts,
-        PLANES,
-        "a stream flow moves the position of every datagram list"
+        (work.restarts, work.messages_folded),
+        (0, PLANES),
+        "the lists behind it are the lists they were: {work:?}"
+    );
+    let nodes_after = g.memory.node_stats();
+    assert_eq!(
+        (
+            nodes_after.restarts - nodes_before.restarts,
+            nodes_after.messages_folded - nodes_before.messages_folded,
+        ),
+        (0, 1),
+        "and the node census takes the one message too"
     );
     g.udp(true, 40000, 7447, &push(sender_space(7, None), &[3u8; 12]));
     let (before, after) = g.ask("after it");

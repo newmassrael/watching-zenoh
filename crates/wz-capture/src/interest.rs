@@ -1480,7 +1480,7 @@ impl crate::ordered_fold::OrderedFold for InterestFold {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::datagram_tests::{frame_carrying, push, sender_space, udp_packet};
     use crate::link::LINKTYPE_ETHERNET;
@@ -1559,7 +1559,7 @@ mod tests {
         .expect("the one writer must write a token")
     }
 
-    fn undeclare_sub(id: u64) -> Vec<u8> {
+    pub(crate) fn undeclare_sub(id: u64) -> Vec<u8> {
         wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber { id, key: None }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .to_vec()
@@ -2096,7 +2096,7 @@ mod tests {
         assert_eq!(i.unresolved, None, "so nothing is left to explain away");
     }
 
-    fn interest_subs(id: u64, current: bool, future: bool, keyexpr: &str) -> Vec<u8> {
+    pub(crate) fn interest_subs(id: u64, current: bool, future: bool, keyexpr: &str) -> Vec<u8> {
         wz_session_core::interest_build::build_interest_subscribers(
             id,
             current,
@@ -2114,7 +2114,7 @@ mod tests {
     ///
     /// A subscriber written in the envelope of the interest it cites, the I flag
     /// and the id the writer derives from the interest it is handed.
-    fn declare_sub_solicited(id: u64, keyexpr: &str, interest_id: u64) -> Vec<u8> {
+    pub(crate) fn declare_sub_solicited(id: u64, keyexpr: &str, interest_id: u64) -> Vec<u8> {
         wz_session_core::lent_control::LentDeclaration::Subscriber {
             id,
             mapping_id: 0,

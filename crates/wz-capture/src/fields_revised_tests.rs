@@ -529,10 +529,11 @@ fn a_cursor_behind_the_last_ceiling_walks_whole_and_still_equals() {
     );
 }
 
-/// A stream flow appearing in front of the datagram lists moves the position the
-/// walker keeps its state by: the walk begins again, and equals the plain document.
+/// A stream flow appearing in front of the datagram lists moves the places the
+/// walker keeps its state by, and the walk goes on: what it writes then, and after
+/// the next message of a list that moved, equals the plain document.
 #[test]
-fn a_new_stream_flow_begins_the_walk_again_and_it_still_equals() {
+fn a_new_stream_flow_in_front_is_walked_across_and_it_still_equals() {
     let mut r = Run::new();
     r.udp(true, 40000, &init_wire(ZID_A));
     r.udp(false, 40000, &init_wire(ZID_B));
@@ -550,10 +551,22 @@ fn a_new_stream_flow_begins_the_walk_again_and_it_still_equals() {
     let before = r.memory.stats();
     let doc = r.remembering("", held);
     assert_eq!(doc, r.plain(held));
+    held = r.numbering.through();
+    r.record(true, 40000, &push(sender_space(7, None), &[2u8; 12]));
+    let doc = r.remembering("", held);
+    assert!(
+        doc.contains("demo/temp"),
+        "the declaration of the list that moved names its record: {doc}"
+    );
+    assert_eq!(doc, r.plain(held));
     let after = r.memory.stats();
     assert_eq!(
-        after.restarted - before.restarted,
-        1,
+        (
+            after.resumed - before.resumed,
+            after.restarted - before.restarted,
+            after.compared
+        ),
+        (2, 0, 0),
         "{before:?} then {after:?}"
     );
 }

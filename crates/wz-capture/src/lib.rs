@@ -294,6 +294,10 @@ mod payload_size_tests;
 // again at every call, and the work it did.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod selection_since_tests;
+// Every reading kept between calls, across stream flows that come to stand in
+// front of the datagram flows it holds.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod list_moves_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod window_tests;
 // A map that is cheap to copy while it is being grown, which is what lets a plane
