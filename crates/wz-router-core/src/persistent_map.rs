@@ -122,10 +122,6 @@ impl<K: AssignedHere + ?Sized> NewHasherFor<K> for AssignedKeyHasher {
 /// A [`PersistentMap`] whose keys this node assigns ([`AssignedHere`]), hashed by their own bits.
 pub type AssignedKeyMap<K, V> = PersistentMap<K, V, AssignedKeyHasher>;
 
-/// A [`PersistentSet`] whose members this node assigns ([`AssignedHere`]). The router's face
-/// table's (`routing-router-hat`).
-pub type AssignedKeySet<T> = PersistentSet<T, AssignedKeyHasher>;
-
 /// A hash map whose copies share their nodes. See the module documentation.
 pub struct PersistentMap<K, V, S = RemoteKeyHasher> {
     root: Arc<Node<K, V>>,
@@ -1161,7 +1157,7 @@ mod tests {
         for n in 0..5_001 {
             assert_eq!(assigned.get(&FaceId(n)), keyed.get(&FaceId(n)), "face {n}");
         }
-        let mut set: AssignedKeySet<FaceId> = AssignedKeySet::default();
+        let mut set: PersistentSet<FaceId, AssignedKeyHasher> = PersistentSet::default();
         assert!(set.insert(FaceId(1)));
         assert!(set.contains(&FaceId(1)));
     }

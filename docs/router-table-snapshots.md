@@ -451,10 +451,10 @@ tier. A message's cost followed the faces the router held and not the faces it r
 the contract of section 5.
 
 The faces are now a `FaceTable` (`crates/wz-router-core/src/router_forward/face_table.rs`): the
-map by id, and for each tier the persistent set of its faces' ids, written together by `insert`
-and `remove`, the only writers of the sets. A fan-out into a tier walks that tier's set. Two tests
+map by id, and for each tier a bit of each of its faces' ids, written together by `insert`
+and `remove`, the only writers of the bits. A fan-out into a tier walks that tier's. Two tests
 hold it: a Put from a client visits the same faces whether the router holds 64 clients or 1,024,
-and after faces of every tier come and go, each tier's set is exactly the faces the map holds in
+and after faces of every tier come and go, each tier's ids are exactly the faces the map holds in
 it.
 
 On pc2, the phase 6 instrument, p50 at 1,792 to 2,048 faces already up, three runs interleaved,

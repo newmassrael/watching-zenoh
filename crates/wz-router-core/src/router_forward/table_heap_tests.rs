@@ -17,9 +17,9 @@ use crate::test_heap::kept_by;
 /// largest shows what one more costs.
 const COUNTS: [u64; 4] = [1, 8, 64, 512];
 
-/// The most blocks a client face takes beside the first of its region: its facts, its session's
-/// state, its marks and its places in the maps.
-const FACE_BLOCKS: i64 = 6;
+/// The most blocks a client face takes beside the first of its region: its facts in the table's
+/// entry, its session's state, its marks and the routes of its aliases.
+const FACE_BLOCKS: i64 = 4;
 
 /// The number of the client whose tables are read, and of the client that publishes to it.
 const DECLARING: FaceId = FaceId(0);
