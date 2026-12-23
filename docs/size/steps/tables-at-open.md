@@ -542,6 +542,42 @@ Estimates, before any reading of this form; the readings go beside them:
 The first query may write one page more on one side, where the pools and the receive buffer it
 reads into no longer share the page they shared.
 
+Read at 0dc31cc054b over main 4b5e47a8740 by the measurement session, the release form, instructions
+in total over the measured run of each call. The rows of the table above that no reading below names
+stay estimates, and the images are not measured yet at this tip:
+
+| | s1 | s2 |
+|---|---:|---:|
+| the open's call | 68,685 to 68,555 | 66,090 to 65,808 |
+| the links | -184 | -148 |
+| the queries of the one that asks | -85 | |
+| the declarations of the other | | -135 |
+| the relink | | 3,485,129 to 3,485,969 (+840) |
+| the stack at its deepest, bytes | 6,440, unchanged | 9,176, unchanged |
+
+A put reads -1 and a receive 0, and the heap's top does not move. The queries came to -85 where -270
+was estimated, the declarations to -135 where -180 was, the open to -130 and -282 where the keys' row
+alone was -75.
+
+The relink's +840 is not taken apart: the reading by function covers the open's call alone. An
+earlier reading of the same phase counts 2,244 wakes of the session in it, so one instruction added
+to a wake would be more than twice the +840. By reading the code, and not by a measurement, the
+bodies this layout changed that a lost link runs are the ones that let rows of the peers' pools go,
+judge the write filters anew and find the declarations told again.
+
+Private memory of a session, unnamed pages and the heap, KiB, five runs alike:
+
+| | main | this form |
+|---|---:|---:|
+| each session more, bare | 76 | 68 |
+| each session more, one subscriber on it | 96 | 76 |
+| so a subscriber's share | 20 | 8 |
+| the first session, bare | 136 | 128 |
+| the first session, one subscriber on it | 156 | 136 |
+
+The 36 KiB of the table of 6.5, a dialler's open after `AO-link-page`, is an estimate of what a
+process of one session grows by, not a reading of these lines.
+
 ### 6.7 What the steps after this layout keep to
 
 `AO-engine-tail` moves the rows of the engine's tables off the fields the open writes, and
