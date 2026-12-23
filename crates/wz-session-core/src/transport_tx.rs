@@ -2424,6 +2424,36 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         drained
     }
 
+    /// Send the open batches of the conduits less urgent than `priority`'s while a frame waits
+    /// behind one of them in the link that takes `priority`'s, in ascending band, each conduit's
+    /// lock taken as [`Self::drain_conduits`] takes it. A link's ring sends its records in the order
+    /// they were lent, so a batch another window holds open stands before a frame lent after it, and
+    /// neither upstream's pipeline (a stage for each priority,
+    /// `io/zenoh-transport/src/common/pipeline.rs` @ `zlock!(self.stage_in[idx])`) nor zenoh-pico's one
+    /// buffer (`vendor/zenoh-pico/src/transport/common/tx.c` @ `// Send immediately`) makes an
+    /// urgent message wait for a window. The batch in front leaves first, as zenoh-pico's does.
+    ///
+    /// A caller that holds its own conduit's lock asks with `wait` false.
+    #[cfg(wz_bands_share_ring)]
+    #[inline(never)]
+    pub(crate) fn send_batches_before(
+        &self,
+        priority: crate::qos::Priority,
+        wait: bool,
+    ) -> Drained {
+        use crate::reliability::Reliability::{BestEffort, Reliable};
+        let band = TxConduits::<R>::conduit_index(priority);
+        let held_back = || {
+            [Reliable, BestEffort].into_iter().any(|reliability| {
+                self.with_conduit_link(reliability, priority, |link| {
+                    link.hold()
+                        .is_some_and(|driver| crate::link::BoxedLinkDriver::tx_held_back(&*driver))
+                })
+            })
+        };
+        self.drain_conduits(&|idx| idx > band && held_back(), wait)
+    }
+
     /// Offer again, in ascending band, each conduit's batch its link had no room to begin
     /// ([`crate::send_place::SendPlace::offer_held`]), under that conduit's lock taken only if
     /// free: the step of the drive once its link may have written what stood in the way. A
