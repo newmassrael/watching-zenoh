@@ -3994,7 +3994,7 @@ mod open_beside_tests {
                 .map(|join| join.endpoint)
                 .collect()
         }
-        let mut beside = OpenBeside::NONE;
+        let mut beside = OpenBeside::none();
         assert!(named(&beside, &[]).is_empty());
         beside.keyed = Some(join("udp/239.10.0.1:7450#iface=lo"));
         assert_eq!(named(&beside, &[]), ["udp/239.10.0.1:7450#iface=lo"]);
@@ -4348,10 +4348,10 @@ const fn kind_shape(
 /// The place of each kind's region among the build's shapes, in the order of [`REGION_KINDS`]:
 /// the kinds the build holds before it; `None` for a kind it holds none of.
 #[cfg(any(wz_preset_regions, test))]
-const KIND_PLACES: [Option<usize>; REGION_KINDS.len()] = {
+const KIND_PLACES: [Option<u8>; REGION_KINDS.len()] = {
     let (limits, policy) = (opening_limits(), opening_policy());
     let mut places = [None; REGION_KINDS.len()];
-    let mut held: usize = 0;
+    let mut held: u8 = 0;
     let mut at: usize = 0;
     while let (Some((_, [kind, ..])), Some((_, [place, ..]))) = (
         REGION_KINDS.split_at_checked(at),
@@ -4395,7 +4395,7 @@ const fn preset_shapes(
         KIND_PLACES.split_at_checked(at),
     ) {
         if let (Some(shape), Some(place)) = (kind_shape(*kind, limits, policy), *place) {
-            if let Some((_, [slot, ..])) = shapes.split_at_mut_checked(place) {
+            if let Some((_, [slot, ..])) = shapes.split_at_mut_checked(place as usize) {
                 *slot = shape;
             }
         }
@@ -4429,6 +4429,12 @@ fn region_kind(
     }
     #[cfg(not(feature = "multicast-transport"))]
     let _ = (joins_a_group, policy);
+    // A build without `peer` listens on nothing: the open's reading refused it a listen locator
+    // (`client_open`), and each listening feature takes `peer`. The input this is read off does
+    // not say so, and asked of it here the build would hold a look-up of kinds it lays out none of.
+    #[cfg(not(feature = "peer"))]
+    let _ = (listens, udp_listens, dials);
+    #[cfg(feature = "peer")]
     if listens > 0 {
         // A build with no udp listener binds no udp port: a `udp/` endpoint it listens on is the
         // program's transport's datagram listener, laid out as any listener's, as a plan laid out
@@ -4466,7 +4472,9 @@ fn region_place(kind: RegionKind, policy: &SessionPolicy) -> usize {
     let layout =
         wz_capi_coop::arena::held_publish_drop_layout(policy.held_publish_drop(), LAID_UNDER);
     match (KIND_PLACES.get(kind as usize).copied().flatten(), layout) {
-        (Some(place), Some(layout)) => layout.saturating_mul(BUILD_SHAPES).saturating_add(place),
+        (Some(place), Some(layout)) => layout
+            .saturating_mul(BUILD_SHAPES)
+            .saturating_add(usize::from(place)),
         _ => usize::MAX,
     }
 }
@@ -5296,6 +5304,7 @@ mod preset_region_tests {
         let listener = listener_shape(&opening_limits(), false, &opening_policy());
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
         let at = super::KIND_PLACES[super::RegionKind::Listener as usize]
+            .map(usize::from)
             .expect("a peer build holds a listener's region");
         let region = regions
             .region_at(at)
@@ -5479,7 +5488,7 @@ mod preset_region_tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let opened = engine_ref(handle.expect("an open session has its handle")).arena_bytes();
         let laid = super::KIND_PLACES[super::RegionKind::Listener as usize]
-            .and_then(|at| regions.region_at(at).ok())
+            .and_then(|at| regions.region_at(usize::from(at)).ok())
             .and_then(|region| region.reserved_bytes())
             .unwrap_or(usize::MAX);
         std::println!("arena-region: a listener's open reserved {opened}, its region {laid}");
@@ -5520,14 +5529,24 @@ mod region_kind_tests {
             kind(false, 0, 0, 0, DialSet::FirstAnswering, true),
             RegionKind::LookedUp
         );
+        #[cfg(feature = "peer")]
         assert_eq!(
             kind(false, 1, 0, 0, DialSet::FirstAnswering, false),
             RegionKind::Listener
         );
+        #[cfg(feature = "peer")]
         assert_eq!(
             kind(false, 1, 0, 1, DialSet::FirstAnswering, false),
             RegionKind::DiallingListener,
             "a listener that dials is a listener"
+        );
+        // A build without `peer` is refused a listener before its kind is asked, so it asks for
+        // none: the dial role's is the one kind it names.
+        #[cfg(not(feature = "peer"))]
+        assert_eq!(
+            kind(false, 1, 1, 1, DialSet::FirstAnswering, false),
+            RegionKind::DialRole,
+            "a client build names no listener's kind"
         );
         // A set of endpoints each a peer of its own is a build's that holds peers.
         #[cfg(feature = "peer")]
@@ -5538,12 +5557,15 @@ mod region_kind_tests {
         );
         // A udp port is bound by a build with the udp listener alone; in one without it, a `udp/`
         // listen (the program's transport's) is laid out as any listener's.
+        #[cfg(feature = "peer")]
         let (udp, dialling_udp) = if cfg!(feature = "udp-listen") {
             (RegionKind::UdpListener, RegionKind::DiallingUdpListener)
         } else {
             (RegionKind::Listener, RegionKind::DiallingListener)
         };
+        #[cfg(feature = "peer")]
         assert_eq!(kind(false, 1, 1, 0, DialSet::FirstAnswering, false), udp);
+        #[cfg(feature = "peer")]
         assert_eq!(
             kind(false, 1, 1, 1, DialSet::FirstAnswering, false),
             dialling_udp
@@ -5722,16 +5744,20 @@ struct OpenBeside<'t> {
 }
 
 impl<'t> OpenBeside<'t> {
-    /// Nothing named yet.
-    const NONE: Self = Self {
-        _texts: core::marker::PhantomData,
-        #[cfg(not(feature = "listen-set"))]
-        listen: None,
-        #[cfg(feature = "multicast-transport")]
-        keyed: None,
-        #[cfg(feature = "config-e2e")]
-        e2e: None,
-    };
+    /// Nothing named yet. Made by a function and not held as a constant, whose every byte, those
+    /// of a group no one named among them, would lie in the image and be copied from there.
+    #[inline]
+    const fn none() -> Self {
+        Self {
+            _texts: core::marker::PhantomData,
+            #[cfg(not(feature = "listen-set"))]
+            listen: None,
+            #[cfg(feature = "multicast-transport")]
+            keyed: None,
+            #[cfg(feature = "config-e2e")]
+            e2e: None,
+        }
+    }
 
     /// The groups the session joins, in the order of their slots: `listed`, those the config's
     /// rows join, the listen key's first, or that one alone where no row is stated.
@@ -5755,8 +5781,13 @@ struct InputAsk<'t, 'cfg> {
     cfg: &'t ConfigState,
     purpose: crate::open_purpose::OpenPurpose,
     reading: &'t OpenReading<'cfg>,
-    policy: &'t SessionPolicy,
-    limits: &'t SessionLimits,
+    /// The policies and the limits the session runs under. Handed as the snapshots and not as the
+    /// two references: a region build's carry nothing, so the stage reads the build's own as
+    /// constants and not out of the image.
+    #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
+    snapshots: OpenSnapshots,
+    #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+    snapshots: OpenSnapshots<'t>,
     /// Whether the application drives the session.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     app_driven: bool,
@@ -5779,11 +5810,11 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         cfg,
         purpose,
         reading,
-        policy,
-        limits,
+        snapshots,
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         app_driven,
     } = ask;
+    let (policy, limits) = (snapshots.policy(), snapshots.limits());
     // The node's own address the config's document states, which heads a zid the session derives
     // (`zid-derivation = address-ports`).
     let owned_address = cfg.policies.document_owned_address();
@@ -6168,7 +6199,7 @@ unsafe fn place_session(
     // Whether the application drives the session, its opening thread its drive thread.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let app_driven = drive == crate::drive_mode::Drive::Application;
-    let mut beside = OpenBeside::NONE;
+    let mut beside = OpenBeside::none();
     // Of a listen list, each address the open listens on, in the list's order.
     #[cfg(feature = "listen-set")]
     let mut listens = ListenViews::new_static();
@@ -6180,8 +6211,7 @@ unsafe fn place_session(
             cfg,
             purpose,
             reading,
-            policy,
-            limits,
+            snapshots,
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             app_driven,
         },
