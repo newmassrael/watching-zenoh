@@ -649,8 +649,8 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
 /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 /// `_Z_CLEAN_RETURN_IF_ERR(z_timestamp_new(timestamp, &sess_rc), _z_session_rc_drop(&sess_rc));`):
 /// a session with no time left, and the `trusted-only` policy withholding an untrusted clock's
-/// stamp, which pico has no policy for and whose sample is as unmade. A sample whose cache cannot
-/// hold in the session's cache memory answers `Z_ERR_SYSTEM_OUT_OF_MEMORY`, as every fixed room
+/// stamp, which pico has no policy for and whose sample is as unmade. A sample a cache that
+/// refuses what it cannot keep (`Overflow::RefuseNew`) has no room for answers `Z_ERR_SYSTEM_OUT_OF_MEMORY`, as every fixed room
 /// of this ABI does when it is full: pico's cache would have copied it to the heap, and the cache
 /// has no room for it.
 fn unsent_code(refused: PublishError) -> ZResult {

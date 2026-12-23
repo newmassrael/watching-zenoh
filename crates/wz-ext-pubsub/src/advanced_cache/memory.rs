@@ -208,10 +208,11 @@ impl CacheIn {
 
     /// Admit `body`, asked before the put takes a time or a number: the room it will be kept in,
     /// taken now, so no other cache's put takes it before it is kept, which the put keeps
-    /// ([`Self::keep`]) or withdraws ([`Self::withdraw`]) once. Refused with
-    /// [`PublishError::ExceedsCacheRoom`] when the cache cannot keep it, or its memory's bytes
-    /// were let go of: the put then sends nothing, as a sample sent and not kept would leave empty
-    /// a recovering subscriber's `get` that upstream's cache answers.
+    /// ([`Self::keep`]) or withdraws ([`Self::withdraw`]) once. A sample the cache
+    /// cannot keep is admitted with no room under [`Overflow::EvictOldest`], so its put sends it
+    /// unkept as upstream's does, and refused with [`PublishError::ExceedsCacheRoom`] under
+    /// [`Overflow::RefuseNew`], whose put then sends nothing. A cache whose memory's bytes were let
+    /// go of refuses every sample.
     pub fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
         self.memory
             .get()

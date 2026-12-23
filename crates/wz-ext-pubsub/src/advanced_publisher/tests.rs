@@ -692,69 +692,75 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
     );
 }
 
-/// A cache in lent bytes refuses a sample longer than they hold before the sample takes a time or a
-/// number, and nothing is sent; a sample they hold is sent and kept, numbered as if the refusal had
-/// not been. A lent attachment and schema take bytes as the payload does. Turned red
-/// by a room check after the send, or one that leaves the lent parts out of the sample's length.
+/// A cache in lent bytes that refuses new samples refuses one longer than they hold before the
+/// sample takes a time or a number, and nothing is sent; one that lets its oldest go sends it
+/// unkept, numbered, as both upstreams' caches do. A sample they hold is sent and kept. A lent
+/// attachment and schema take bytes as the payload does. Turned red by a room check after the
+/// send, one that leaves the lent parts out of the sample's length, or one policy for both.
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
-fn a_cache_refuses_a_sample_past_its_bytes_before_anything_is_sent() {
-    let len = crate::advanced_cache::lent_span_bytes(1, 100).expect("a size");
-    let mut words = vec![0u64; len.div_ceil(8)];
-    let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
-    let span = core::ptr::NonNull::slice_from_raw_parts(span, len);
-    // SAFETY: `words` outlives the memory, which nothing else touches.
-    let memory = unsafe { crate::advanced_cache::CacheMemory::lent(span) }.expect("an arena");
-    let lent = cache_in(
-        &memory,
-        CacheConfig::default(),
-        crate::advanced_cache::Overflow::EvictOldest,
-    );
-    let counter = AtomicU32::new(0);
-    let sent = Sent::default();
-    let put = |payload: &'static [u8], options: AdvancedPutOptions<'static>| {
-        publish_sample(
-            &OnePut {
-                keyexpr: "demo/lent",
-                payload: SamplePayload::Bytes(payload),
-                options,
-                kind: SampleKind::Put,
-            },
-            SampleStamps {
-                zid: &[0x01],
-                eid: 7,
-                counter: Some(&counter),
-                order: NumberOrder::AfterTime,
-            },
-            Some(&lent),
-            || Ok(10),
-            &mut PublishOptions::put(),
-            |options| sent.send(payload, options.clone()),
-        )
-    };
+fn a_sample_past_a_caches_bytes_is_refused_or_sent_unkept_as_its_policy_says() {
+    use crate::advanced_cache::Overflow;
     static LONG: [u8; 1100] = [0; 1100];
     static SIDE: [u8; 1000] = [7; 1000];
-    assert_eq!(
-        put(&LONG, AdvancedPutOptions::default()),
-        Err(PublishError::ExceedsCacheRoom)
-    );
-    assert_eq!(
-        put(
+    for overflow in [Overflow::RefuseNew, Overflow::EvictOldest] {
+        let len = crate::advanced_cache::lent_span_bytes(1, 100).expect("a size");
+        let mut words = vec![0u64; len.div_ceil(8)];
+        let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+        let span = core::ptr::NonNull::slice_from_raw_parts(span, len);
+        // SAFETY: `words` outlives the memory, which nothing else touches.
+        let memory = unsafe { crate::advanced_cache::CacheMemory::lent(span) }.expect("an arena");
+        let lent = cache_in(&memory, CacheConfig::default(), overflow);
+        let counter = AtomicU32::new(0);
+        let sent = Sent::default();
+        let put = |payload: &'static [u8], options: AdvancedPutOptions<'static>| {
+            publish_sample(
+                &OnePut {
+                    keyexpr: "demo/lent",
+                    payload: SamplePayload::Bytes(payload),
+                    options,
+                    kind: SampleKind::Put,
+                },
+                SampleStamps {
+                    zid: &[0x01],
+                    eid: 7,
+                    counter: Some(&counter),
+                    order: NumberOrder::AfterTime,
+                },
+                Some(&lent),
+                || Ok(10),
+                &mut PublishOptions::put(),
+                |options| sent.send(payload, options.clone()),
+            )
+        };
+        let long = put(&LONG, AdvancedPutOptions::default());
+        let side = put(
             b"x",
             AdvancedPutOptions::default()
                 .with_attachment_lent(&SIDE)
                 .with_encoding_ref(EncodingRef {
                     packed_id: 3,
                     schema: Some(b"text/plain"),
-                })
-        ),
-        Err(PublishError::ExceedsCacheRoom),
-        "the lent attachment counts"
-    );
-    assert!(sent.all().is_empty(), "nothing was sent");
-    assert_eq!(put(&LONG[..100], AdvancedPutOptions::default()), Ok(100));
-    assert_eq!(sent.all().first().map(|s| s.3), Some(Some(0)));
-    assert_eq!(lent.len(), 1);
+                }),
+        );
+        let unkept = if overflow == Overflow::RefuseNew {
+            assert_eq!(long, Err(PublishError::ExceedsCacheRoom));
+            assert_eq!(
+                side,
+                Err(PublishError::ExceedsCacheRoom),
+                "the lent attachment counts"
+            );
+            0
+        } else {
+            assert_eq!((long, side), (Ok(LONG.len()), Ok(1)));
+            2
+        };
+        assert_eq!(sent.all().len(), unkept as usize, "{overflow:?}");
+        assert_eq!(lent.len(), 0, "{overflow:?}: neither is kept");
+        assert_eq!(put(&LONG[..100], AdvancedPutOptions::default()), Ok(100));
+        assert_eq!(sent.all().last().map(|s| s.3), Some(Some(unkept)));
+        assert_eq!(lent.len(), 1);
+    }
 }
 
 /// What a test's beacon was sent: the key, the payload and the arm.

@@ -643,15 +643,21 @@ impl CacheRows {
         })
     }
 
-    /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `RecordQueue::admit`).
+    /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `RecordQueue::admit`). Under
+    /// [`Overflow::EvictOldest`] a sample the cache has no room for even with its own samples let go
+    /// of is admitted with no room, so its put goes out and nothing is kept, as zenoh-pico's put
+    /// goes on when its cache cannot keep the sample (`vendor/zenoh-pico/src/api/api.c` @
+    /// `_Z_ERROR("Failed to add sample to advanced publisher cache: %i", res);`).
     pub(crate) fn check_room(
         &self,
         table: &mut CacheTable,
         body: &SampleBody<'_>,
     ) -> Result<CacheRoom, PublishError> {
-        self.queue
-            .admit(table, body, self.overflow)
-            .map(|reserved| CacheRoom(Some(reserved)))
+        match self.queue.admit(table, body, self.overflow) {
+            Ok(reserved) => Ok(CacheRoom(Some(reserved))),
+            Err(_) if self.overflow == Overflow::EvictOldest => Ok(CacheRoom::unreserved()),
+            Err(refused) => Err(refused),
+        }
     }
 
     /// Keep a sample in the room it was admitted to in `table` ([`CacheIn::keep`]). A room that
