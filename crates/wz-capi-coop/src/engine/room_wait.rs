@@ -284,7 +284,7 @@ impl SendWait {
     /// they came to: a drop on a face behind another sender that the queue profile tells
     /// (`FanoutError::HeldConduit`), a group whose link was lost (`FanoutError::LinkLost`), a
     /// face whose wait for room was spent (`FanoutError::Expired`), whose link refused the send
-    /// (`FanoutError::ExceedsCapacity`, `leg_outcome`) or had no room for a sender that waits for
+    /// (`FanoutError::ExceedsCapacity`, `leg_failure`) or had no room for a sender that waits for
     /// none (`FanoutError::NoRoom`), is answered as sent where another face's
     /// link took the message, and told only where none did, as zenoh-pico's put fails only where
     /// it wrote the message to no peer: it writes each peer of its transport and answers by none
@@ -1203,7 +1203,7 @@ mod tests {
     }
 
     /// A face whose link is down took nothing of the leg, though the publish skips it as it passes
-    /// a face that took it (`leg_outcome`): the window is not given back, and the wait ends at it.
+    /// a face that took it (`leg_failure`): the window is not given back, and the wait ends at it.
     /// CONTROL: a face that took its leg on the same pass gives it back. Red if a send to a link
     /// that is down reads as a leg taken.
     #[test]

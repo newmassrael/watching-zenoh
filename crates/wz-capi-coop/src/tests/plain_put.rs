@@ -1753,7 +1753,7 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
 /// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
 /// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
 /// link took nothing of with its sends closed as any other, or by a put whose link ended within
-/// it answered other than the session's policy says (`leg_outcome` on a writer gone).
+/// it answered other than the session's policy says (`leg_failure` on a writer gone).
 #[cfg(wz_write_reports)]
 #[test]
 fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {

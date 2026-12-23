@@ -6165,7 +6165,7 @@ mod room_wait_tests {
 
 /// What a face's link made of one send of a put's leg ([`LinkLeg::send_to`]), apart from what the
 /// send means for the publish: a link that is down is skipped by the publish as one that took the
-/// leg is passed (`leg_outcome` answers both `Ok(0)`), but took nothing of it, which a send that
+/// leg is passed (`leg_failure` answers both `None`), but took nothing of it, which a send that
 /// waits for its room tells apart (`SendWait::answered`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(wz_send_legs)]
@@ -6181,7 +6181,7 @@ enum LegFate {
 
 #[cfg(wz_send_legs)]
 impl LegFate {
-    /// The fate of a send its link answered `sent`, read before `leg_outcome` folds a link that
+    /// The fate of a send its link answered `sent`, read before `leg_failure` folds a link that
     /// is down into a skip.
     #[cfg(any(feature = "push", all(test, wz_send_waits, not(wz_one_link))))]
     fn of(sent: &Result<(), SendWireError>) -> Self {
@@ -6196,9 +6196,10 @@ impl LegFate {
 /// What one link's send of a put came to ([`LinkLeg::send_to`]).
 #[cfg(wz_send_legs)]
 struct LegSent {
-    /// What the send means for the publish ([`leg_outcome`]).
+    /// The publish's failure the send means, where it fails it (`leg_failure`): small enough
+    /// to come back in a register, which a publish's outcome, two words, is not.
     #[cfg(any(feature = "push", wz_send_lock))]
-    outcome: Result<usize, FanoutError>,
+    failed: Option<FanoutError>,
     /// What the link made of the send.
     fate: LegFate,
     /// Whether the link was sent the head its publisher's plan wrote.
@@ -6217,12 +6218,12 @@ impl LegSent {
         wz_request_after_take,
         all(test, feature = "std", wz_send_lock)
     ))]
-    fn of(outcome: Result<usize, FanoutError>, fate: LegFate) -> Self {
+    fn of(failed: Option<FanoutError>, fate: LegFate) -> Self {
         #[cfg(not(any(feature = "push", wz_send_lock)))]
-        let _ = outcome;
+        let _ = failed;
         Self {
             #[cfg(any(feature = "push", wz_send_lock))]
-            outcome,
+            failed,
             fate,
             #[cfg(all(test, feature = "push"))]
             planned: false,
@@ -10326,14 +10327,14 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
         #[cfg(test)]
         if self.refuse_at == at.wrapping_add(1) {
             <GetSend<'_> as SendTo<C, D>>::told(self.send, at, false);
-            return LegSent::of(Ok(0), LegFate::TookNothing);
+            return LegSent::of(None, LegFate::TookNothing);
         }
         let _ = <GetSend<'_> as SendTo<C, D>>::to_face(self.send, at);
         let fate = self.send.offer_to(actions, how, sender);
         if fate != LegFate::NoRoom {
             <GetSend<'_> as SendTo<C, D>>::told(self.send, at, fate == LegFate::Took);
         }
-        LegSent::of(Ok(0), fate)
+        LegSent::of(None, fate)
     }
 
     fn on_no_link(&self, at: usize) {
@@ -18811,8 +18812,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if sent.planned {
                     self.takes.planned.fetch_add(1, Ordering::Relaxed);
                 }
-                if sent.outcome.is_err() {
-                    outcome = sent.outcome;
+                if let Some(error) = sent.failed {
+                    outcome = Err(error);
                 }
                 sent.fate
             };
@@ -18913,8 +18914,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.planned.fetch_add(1, Ordering::Relaxed);
         }
         wait.made(sent.fate);
-        if sent.outcome.is_err() {
-            *outcome = sent.outcome;
+        if let Some(error) = sent.failed {
+            *outcome = Err(error);
         }
     }
 
