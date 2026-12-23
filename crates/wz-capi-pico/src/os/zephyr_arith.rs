@@ -218,6 +218,31 @@ mod tests {
         assert_eq!(ticks_elapsed(2_500, 1_000, 1_000, Unit::Micro), 1_500_000);
         assert_eq!(ticks_elapsed(2_500, 1_000, 1_000, Unit::Second), 1);
         assert_eq!(ticks_elapsed(30, 10, 10_000, Unit::Micro), 2_000);
+        assert_eq!(ticks_elapsed(130, 10, 100, Unit::Milli), 1_200);
+        assert_eq!(ticks_elapsed(1_034, 10, 1_024, Unit::Milli), 1_000);
+        assert_eq!(ticks_elapsed(11, 10, 1_024, Unit::Micro), 976);
+    }
+
+    /// A time read over many ticks is out by less than a unit, whatever the rate: each reading is
+    /// worked out of the whole count and none of the last reading's. Turned red by a tick's length
+    /// rounded once and multiplied.
+    #[test]
+    fn no_error_gathers_over_ticks_at_a_rate_no_unit_divides() {
+        for hz in [100_u32, 300, 1_024] {
+            for seconds in [1_u32, 60, 86_400] {
+                let ticks = hz * seconds;
+                assert_eq!(
+                    ticks_elapsed(ticks, 0, hz, Unit::Milli),
+                    u64::from(seconds) * 1_000,
+                    "{seconds} s at {hz} Hz"
+                );
+                assert_eq!(
+                    ticks_of(u64::from(seconds) * 1_000, Unit::Milli, hz, true),
+                    ticks,
+                    "a sleep of {seconds} s at {hz} Hz"
+                );
+            }
+        }
     }
 
     /// A count that wrapped between the two readings reads the ticks between them, and a reading

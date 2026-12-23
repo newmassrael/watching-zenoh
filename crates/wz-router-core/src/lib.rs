@@ -47,7 +47,8 @@ pub mod session_auth;
 pub mod gossip;
 
 // The allocator of the unit-test binary, which refuses a thread's allocations while a test asks it
-// to: what the gossip rows are held to taking nothing of the heap by.
+// to: what the gossip rows are held to taking nothing of the heap by; and counts what a call of
+// the router keeps of it.
 #[cfg(all(test, feature = "gossip"))]
 mod test_heap;
 
@@ -76,8 +77,17 @@ pub use wz_session_core::counter;
 #[cfg(feature = "routing-peer")]
 pub mod persistent_map;
 
-// A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
-// interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
+// Rows named by their places, in leaves the versions of the tables share: what the declarations and
+// the index of their keys lie in.
+#[cfg(feature = "routing-peer")]
+pub(crate) mod rows;
+
+// The keys declarations stand on, as a tree of their chunks over those rows.
+#[cfg(feature = "routing-peer")]
+pub(crate) mod key_tree;
+
+// An index of members by keyexpr over that tree, so that a declaration finds the interests it
+// meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
 #[cfg(feature = "routing-peer")]
 pub mod keyexpr_index;
 
@@ -122,7 +132,6 @@ pub mod router_engine;
 
 #[cfg(feature = "routing-peer")]
 pub mod router_inbound;
-
 // A host's locks, wake and dial queue as a router's engine, which a host engine runs the router
 // over, naming only what is its own.
 #[cfg(all(feature = "std", feature = "routing-peer"))]
