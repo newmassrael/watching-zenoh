@@ -5,7 +5,7 @@
 
 R311y540. Layer C1cc's footprint leg compares wz against the INSTALLED
 `zenoh_opaque.h`, which exists for exactly one feature arm — whichever build the
-machine provisioned. wz ships TWO arms (`Z_FEATURE_UNSTABLE_API` on and off), so
+machine provisioned. wz builds TWO arms (`Z_FEATURE_UNSTABLE_API` on and off), so
 that leg structurally cannot see the other one, and the other one is where the
 40-byte `z_owned_bytes_t` sat unchallenged from R311y498 to R311y540: a size no
 zenoh-c 1.5.0 build has, on the arm nothing measured.

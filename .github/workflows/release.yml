@@ -20,8 +20,8 @@
 #     intermediates is the prerequisite for the real publish step,
 #     and the dry-run output identifies exactly which paths need
 #     excluding (cargo lists the packaging contents).
-#   - The first external release (v0.1.0-mvp) ships the source +
-#     GitHub release archive only; crates.io publication is gated
+#   - A tag carries the source and its
+#     GitHub archive only; crates.io publication is gated
 #     on the manual `cargo publish` invocation after the package
 #     metadata (repository URL, README, exclude list) lands.
 #
@@ -287,13 +287,13 @@ jobs:
           prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-mvp') || contains(github.event.inputs.tag || github.ref_name, '-rc') || contains(github.event.inputs.tag || github.ref_name, '-beta') || contains(github.event.inputs.tag || github.ref_name, '-alpha') }}
 
   # The Windows packages of the pico C ABI library, one matrix row per width and threading arm (the
-  # release library of zenoh-pico's multi-threaded arm and of its single-threaded one, each a package
+  # all-doors library of zenoh-pico's multi-threaded arm and of its single-threaded one, each a package
   # of its own: pico_windows_package.py RELEASE_PROFILES), made and tested by the
-  # composite action the Platform workflow's `package-windows` job runs, so a release ships the
-  # package that job tests. The DLL is the C library without `std` (`os-host`, whose allocations
+  # composite action the Platform workflow's `package-windows` job runs, so the package attached is
+  # the one that job tests. The DLL is the C library without `std` (`os-host`, whose allocations
   # after open the units of docs/c-abi-no-heap-pools.md take away), in the one library, which is the
-  # only form a release carries (owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7): the split form
-  # is built by the Platform lane and is not released. `pico_windows_package.py --release` refuses a set that
+  # package form (owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7): the split form
+  # is built by the Platform lane and is not packaged. `pico_windows_package.py --release` refuses a set that
   # differs. A row whose build or test fails fails the run, and `windows-packages-attach`, which needs
   # every row, attaches nothing. It runs beside the release job rather than after it, so the release
   # waits on the longer of the two and not on their sum. No Rust cache, for the reasons the release
@@ -360,8 +360,8 @@ jobs:
           retention-days: 90
 
   # The packages attached to the release the release job made (a draft), after the checks a
-  # recipient can repeat: `pico_windows_package.py --release` holds the downloaded set to this tag
-  # and its commit (one package of every threading arm and width in the form a release carries,
+  # reader can repeat: `pico_windows_package.py --release` holds the downloaded set to this tag
+  # and its commit (one package of every threading arm and width in the package form,
   # each matching its `.zip.sha256` and its manifest, built from the tag's commit with no
   # uncommitted change, all of the version the tag names, each manual a package carries with no
   # translation pending) and writes SHA256SUMS; a finding fails

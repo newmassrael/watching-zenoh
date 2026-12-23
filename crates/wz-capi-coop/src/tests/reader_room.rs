@@ -50,7 +50,7 @@ fn blocking() -> PublishOptions<'static> {
         .with_congestion_control(CongestionControl::Block)
 }
 
-/// pico's queue profile, as the release library opens its sessions, whose expiry keeps the
+/// pico's queue profile, as the package library opens its sessions, whose expiry keeps the
 /// session when `keeps` and closes it otherwise, as upstream's does, the whole wait
 /// [`CLOSE_WAIT_US`]. A lane holds one batch, as a link of the arena does whatever its queue says,
 /// so the [`COUNT`] answers fill a link with lanes of its own (`link-pipeline`) too.

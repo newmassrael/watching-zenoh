@@ -9,7 +9,7 @@ directory the checkout lies in (`--run`): the build depends on what the tree hol
 Cargo names a path package by its path relative to the workspace root when the package lies under
 that root, and by its absolute path otherwise, and that name feeds the crate's `-C metadata`: the
 disambiguator of every symbol of the crate and of every crate above it. A fat-LTO link orders its
-modules by those names, so a shipped library's layout moved with the checkout's directory while the
+modules by those names, so a packaged library's layout moved with the checkout's directory while the
 workspace was rooted at `crates/` and SCE's runtime crates (`vendor/sce`) and the patched copies
 (`third-party`) lay outside it: one tree measured 8 and 16 bytes apart in `.rodata` in two
 worktrees, no symbol changed. The workspace is rooted at the checkout now, so every path package
@@ -21,7 +21,7 @@ in two places shows that nothing of the place reaches the bytes. This is that bu
 
 `--run [CASE ...]` copies the tree's tracked files, its submodules' too, to a directory beside the
 checkout whose path is longer than the checkout's (`elsewhere`), builds each case in both as the
-size gate builds it (`capability_cost_gate.build`: the shipped form, the ship rule mapping every
+size gate builds it (`capability_cost_gate.build`: package form, the packaging rule mapping every
 path the build writes) and compares the two libraries byte for byte. The copy is of the files as
 they are, so a tree with uncommitted changes is compared with itself, not with its commit. The copy
 reads git through a `.git` file naming this checkout's repository, so a build script that asks git

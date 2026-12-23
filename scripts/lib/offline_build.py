@@ -1217,7 +1217,7 @@ def selftest() -> int:
             fails.append(label)
 
     decl = load()
-    expect("the shipped entry has no shape finding", shape_findings(decl) == [])
+    expect("the committed entry has no shape finding", shape_findings(decl) == [])
     expect("a missing key is a shape finding",
            shape_findings({k: v for k, v in decl.items() if k != "linker"}) != [])
     bad = json.loads(json.dumps(decl))
@@ -1434,12 +1434,12 @@ def _refused(call) -> bool:
 
 
 def selftest_firmware(decl: dict, expect) -> None:
-    """The firmware section: the shipped builds as the lane runs them, the printers, the shape, and
+    """The firmware section: the declared builds as the lane runs them, the printers, the shape, and
     the tree check on a fixture."""
     by_id = {f["id"]: f for f in decl["firmware"]}
     base = ["cargo", "build", "--release", "--manifest-path", "deploy/mcu-admin-node/Cargo.toml",
             "--target", "thumbv7m-none-eabi"]
-    expect("the shipped firmware builds are the lane's three, in its order",
+    expect("the declared firmware builds are the lane's three, in its order",
            list(by_id) == ["mcu-admin-node", "mcu-admin-node-fixed", "mcu-admin-node-fixed-tcp"])
     expect("the heap image is built with the manifest's defaults and names no bin",
            firmware_argv(by_id["mcu-admin-node"]) == base)
@@ -1458,7 +1458,7 @@ def selftest_firmware(decl: dict, expect) -> None:
            == ["arm-none-eabi-ar", "arm-none-eabi-gcc", "as", "cc", "ld"])
     source = by_id["mcu-admin-node"]["node_id_source"]
     shipped_zid = byte_constant(tree_file(source["file"]) or "", source["constant"])
-    expect("the shipped node id is what the firmware's constant renders",
+    expect("the declared node id is what the firmware's constant renders",
            shipped_zid is not None and zenoh_id_text(shipped_zid) == by_id["mcu-admin-node"]["node_id"])
     expect("a null field prints nothing", firmware_field(by_id["mcu-admin-node"], "bin") == [])
     expect("a boolean field prints false",

@@ -40,7 +40,7 @@ The rows, by family, all read from the tree at REV (default `origin/main`):
 - `lanes`: every lane of `scripts/lib/lanes.toml`, `lane:<id>`: what `scripts/run-ci.sh`
   dispatches, `bx --checks ci` and `scripts/verify-once.sh` run.
 - `legs`: every leg of `scripts/lib/nondefault_test_legs.toml`, `leg:<name>` (Layer C1bnl).
-- `dll`: each lane `dll_lanes.py` derives as the shipped DLL's at REV, `dll:<id>`, read as its
+- `dll`: each lane `dll_lanes.py` derives as the package DLL's at REV, `dll:<id>`, read as its
   lane's row.
 - `records`: each layer of `scripts/run-ci.sh` that reaches a guarded leg (`gate_ledger.guarded_layers`),
   `record:<layer>`. Its verdict is the tree's at REV: a pass when its record or a pending file

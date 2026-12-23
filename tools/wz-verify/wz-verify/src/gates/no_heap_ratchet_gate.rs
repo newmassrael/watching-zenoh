@@ -710,7 +710,7 @@ const CLI: Cli = Cli::new(&[
         .help("print the rows the readings write"),
     Arg::value(&["--release-form"], "release_form")
         .metavar("ARGS")
-        .help("refuse a release profile's resolved cargo arguments of the on-use form"),
+        .help("refuse a host profile's resolved cargo arguments of the on-use form"),
     Arg::value(&["--table"], "table"),
     Arg::value(&["--profile"], "profile")
         .metavar("PROFILE")
@@ -1241,7 +1241,7 @@ fn release_form_findings(cargo_args: &str) -> Vec<String> {
         return Vec::new();
     };
     vec![format!(
-        "the release form resolved to on-use: its cargo arguments name `{named}`, whose tables \
+        "the package form resolved to on-use: its cargo arguments name `{named}`, whose tables \
          take their memory after the open; the profile states CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y \
          over its base"
     )]
@@ -1675,7 +1675,7 @@ impl Gate for NoHeapRatchet {
         Some(READS)
     }
 
-    /// The release form the no-heap lane resolves before it measures.
+    /// The package form the no-heap lane resolves before it measures.
     #[cfg(test)]
     fn lane_forms(&self) -> &'static [&'static [&'static str]] {
         &[&["--release-form", "--features os-host"]]

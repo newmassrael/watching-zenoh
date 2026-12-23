@@ -29,7 +29,7 @@ pico C ABI library.
 `pico_windows_package.py --build` makes): the package is extracted and held to its manifest, and
 every program is compiled with MSVC's cl of the package's width against the package's own headers
 and the import library of every library of its form, as a program of that package is, and run with
-the package's release DLL beside it. That is the release form when the package is one a release ships
+the package DLL beside it. That is the package form when the package is one of a host profile
 (the one library, profile `host-peer-ext-admin` or its single-threaded `host-peer-ext-admin-st`).
 
 `--host-library` runs them on Linux against the C library built here from a profile: a registered one
@@ -40,7 +40,7 @@ library is `wz-capi-pico-lib` over the profile's features of the ABI crate, with
 `capi-nostd` profile and configuration, for the host's own target), compiled with `cc` against zenoh-pico's headers with the config.h of that
 build, rendered as the package renders it. It is the same run on the host a developer has. On
 Windows it builds the DLL under a sanitizer alone (UNDER A SANITIZER, below): a Windows host runs
-the release DLL as it ships in its package.
+the package DLL as it lies in its package.
 
 `--sets` narrows the run to some of `tests`, `c11`, `c99`, `windows` and `scripts` (every set the
 host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `tests/z_api_bytes_test`), a
@@ -71,7 +71,7 @@ builds before it runs this one.
 
 `--host-program-env` prints the `WZ_LIMIT_<NAME>=<n>` words of the counts zenoh-pico's own tests hold
 a host session to (`HOST_PROGRAM_LIMITS`), which `scripts/lib/wz-builds.sh` hands the build of the
-integration arm's library those tests link, as the release profiles state them.
+integration arm's library those tests link, as the host profiles state them.
 
 ## What runs
 
@@ -115,7 +115,7 @@ CI starts, and held to the statuses and outputs the script holds them to, read f
 own text at the pin. Each script not played is in `SCRIPTS_NOT_PLAYED` with its reason. The scripts
 that send past zenoh-pico's CMake defaults of its value switches (a message past FRAG_MAX_SIZE) need
 the numbers its `make` builds them at (`MAKE_SWITCHES`, read from its GNUmakefile at the pin),
-which the release profile states, as the selftest holds it to: every case plays on the library's own
+which the host profile states, as the selftest holds it to: every case plays on the library's own
 build. A group's batch is one every member states alike, and a library's session opens at zenoh-pico's
 CMake default under the profile's capacity, so a router whose group a case's programs join states the
 library's batch (`RouterPlan.group_batch`), where zenoh-pico's CI builds its programs at zenohd's.
@@ -275,7 +275,7 @@ get, a put, a ping) is started again, up to its scenario's attempts, while its p
 script case passes when every check its script makes holds, and nothing else is asked of it.
 
 UNDER A SANITIZER (`--sanitizer`, a host library's run; on Linux scripts/verify.sh, Layers Vasan and
-Vtsan): the library is the release's build as above, its profile, its limits and policies, its
+Vtsan): the library is the package build as above, its profile, its limits and policies, its
 `capi-nostd` profile and configuration, built by the nightly crates/wz-fuzz pins with rustc's
 AddressSanitizer or ThreadSanitizer and its standard library rebuilt under it, in a target directory
 of its own; the flags are given to the host's target, which cargo joins with the configuration's
@@ -289,8 +289,8 @@ library keeps its pools for the process's life unless the program gives them bac
 report fatal.
 
 On Windows the sanitizer is AddressSanitizer alone, MSVC's compiler having no other, and the DLL is
-the release's link (`pico_windows_package.release_link_commands`: the profile, its limits and
-policies, `capi-nostd` and its configuration, the release's link arguments) for the host's width
+the package's link (`pico_windows_package.release_link_commands`: the profile, its limits and
+policies, `capi-nostd` and its configuration, the package's link arguments) for the host's width
 under rustc's AddressSanitizer, its standard library rebuilt under it, linked by the MSVC toolset's
 `link.exe` in the place of the toolchain's own linker: rustc links MSVC's runtime of the sanitizer
 through that linker alone (`/INFERASANLIBS`), and the library's build script leaves a link by it
@@ -308,7 +308,7 @@ end in the sanitizer's report and whose read inside it must not, or the run is r
 (`--zenohd`): a Windows host provides nothing itself.
 
 UNDER COVERAGE (`--coverage LEVEL`, a tree built once on Linux, and `--profiles DIR`, its plays): the library is
-the release's build as above, under rustc's source-based coverage at LEVEL (`block`, `branch` or
+the package build as above, under rustc's source-based coverage at LEVEL (`block`, `branch` or
 `condition`, the ones rustc takes), built by the same pinned nightly in a target directory of its own, the
 flags given to the host's target as a sanitizer's are; its standard library is the toolchain's, which is not
 measured. A library without the map, the counters or the runtime that writes them was not instrumented, and
@@ -1357,7 +1357,7 @@ def single_thread_cases() -> list[ScriptCase]:
 
 
 def modularity_cases() -> list[ScriptCase]:
-    """The two cases with every one of the four switches on, as the release profile has them: the
+    """The two cases with every one of the four switches on, as the host profile has them: the
     first value of each expectation the script assigns is the one of that arm."""
     def t(function: str, name: str) -> ScriptText:
         return ScriptText(function, name, 0)
@@ -1407,7 +1407,7 @@ ROUTED_TLS_LOCATORS = (("tls4", "tls/127.0.0.1:7447#root_ca_certificate=$TESTDIR
 def routed_cases() -> list[ScriptCase]:
     # The shell script's status is the last test's; each locator is held to 0 here. Over a reliable
     # link the client test puts messages of `FRAGMENT_MSG_LEN` bytes, which a build at zenoh-pico's
-    # host value of FRAG_MAX_SIZE rejoins, as the release profile's is and its control with it.
+    # host value of FRAG_MAX_SIZE rejoins, as the host profile's is and its control with it.
     return [ScriptCase(ROUTED, name, "alone", (ScriptProc("client", "tests/z_client_test.c", (locator,), 0),),
                        router=RouterPlan(listen=(locator,)),
                        bound_s=TEST_BOUND_OF["z_client_test"],
@@ -1568,7 +1568,7 @@ def memory_leak_cases() -> list[ScriptCase]:
     Linux alone: what the script holds a program to is valgrind's own report that every block of the
     whole process's heap was freed at its exit (`NO_LEAK_OUTPUT`). No tool of a Windows host reports
     that of a process run to its end: the C runtime's debug heap sees only the C runtime's heap, where
-    the release DLL takes the process heap itself (`HeapAlloc`, `crates/wz-cdylib-runtime/src/lib.rs`),
+    the package DLL takes the process heap itself (`HeapAlloc`, `crates/wz-cdylib-runtime/src/lib.rs`),
     and the heap snapshots of the system's tools are taken of a live process, not at its exit."""
     leak = (ScriptText(None, "NO_LEAK_OUTPUT"),)
 
@@ -1605,7 +1605,7 @@ def fragment_cases() -> list[ScriptCase]:
                            (t("z_tx_expected_output"),)))
 
     # The pair sends a message of 10,000 bytes, past zenoh-pico's CMake default FRAG_MAX_SIZE and
-    # within its host value, which its CI's `make` builds the pair at and the release profile states.
+    # within its host value, which its CI's `make` builds the pair at and the host profile states.
     common = {"delay_s": 2.0, "waits_for": "tx", "after_s": 1.0, "stopped_as": "q",
               "quotes": ((FRAGMENT, 'z_rx_process.stdin.write("q\\n")'),
                          (PICO_CI, "CMAKE_GENERATOR=Ninja make\n          python3 ./build/tests/fragment.py"))}
@@ -1808,7 +1808,7 @@ def _refused_open() -> str:
             f"once more to the one it left ({again}), each connect waited for to its end ({connect}), and the test "
             f"waits 3 s for that open ({waited}). Windows answers a connect to a loopback port nobody listens on "
             "after 2.04 s (five of them took 2036 to 2074 ms), where Linux refuses it at once, so the two take "
-            "longer than the test waits: on one Windows host, with the x64 release package of 2026-12-20, "
+            "longer than the test waits: on one Windows host, with the x64 package of 2026-12-20, "
             "zenoh-pico failed 60 of 60 plays and the library 60 of 60, while on Linux both pass")
 
 
@@ -3320,10 +3320,10 @@ def host_header(profile: str, target: str) -> tuple[dict, list[str], str]:
 
 def windows_host_library(profile: str, scratch: pathlib.Path, instrument: Instrumentation,
                          host: Windows) -> tuple[Library, list[str]]:
-    """The DLL of a profile (`resolved_library`) built on a Windows host under `instrument` as the release
-    builds it (`pwp.release_link_commands`, with `Instrumentation.cargo_configs`) for the host's width, in
+    """The DLL of a profile (`resolved_library`) built on a Windows host under `instrument` as the package
+    build makes it (`pwp.release_link_commands`, with `Instrumentation.cargo_configs`) for the host's width, in
     a target directory of its own, and its features, with zenoh-pico's headers carrying the config.h
-    the package of that build ships (`pwp.package_header`). The DLL is held to import the
+    the package of that build carries (`pwp.package_header`). The DLL is held to import the
     sanitizer's runtime (`windows_instrumented`); the programs built against it run with it and
     the toolset's runtime DLL of the sanitizer beside them."""
     refusal = windows_instrumentation_refusal(instrument)
@@ -3360,7 +3360,7 @@ def windows_host_library(profile: str, scratch: pathlib.Path, instrument: Instru
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
         features, plan["env"], target, target_dir, configs)}
     if "release" not in links:
-        raise Refusal(f"the release builds its library as {', '.join(links)}, and no build is named release")
+        raise Refusal(f"the package build links its library as {', '.join(links)}, and no build is named release")
     cmd, build_env = links["release"]
     linked = pwp.reported_link(pwp.run(cmd, CRATES, {**env, **build_env}), pwp.LIBRARY, "release build")
     listing = scratch / "library-imports.txt"
@@ -3426,7 +3426,7 @@ def global_control_findings(inside: tuple[int, str], past: tuple[int, str]) -> l
 def windows_global_control(host: Windows, scratch: pathlib.Path, env: dict[str, str], instrument: Instrumentation,
                            configs: tuple[str, ...], target: str, target_dir: pathlib.Path, runtime: pathlib.Path) -> None:
     """The control a Windows run under AddressSanitizer passes before it judges the library: the
-    probe DLL built as the library is (the release's profile and configuration, then `configs`, in
+    probe DLL built as the library is (the package's profile and configuration, then `configs`, in
     `target_dir`, under `env`), its program compiled with `cl /fsanitize=address` against it and
     run beside the DLL and the runtime DLL `runtime`, reading inside the global and past it; any
     finding of `global_control_findings` refuses the run."""
@@ -3493,12 +3493,12 @@ def windows_instrumentation_refusal(instrument: Instrumentation) -> str | None:
 
 def windows_run_refusal(args: argparse.Namespace, instrument: Instrumentation) -> str | None:
     """Why a run on a Windows host is refused (None where it is not): a host library built without a
-    sanitizer, which a Windows host runs as its package ships it (`--package`); a sanitizer MSVC's
+    sanitizer, which a Windows host runs as its package holds it (`--package`); a sanitizer MSVC's
     compiler has not; and no router handed, since a Windows host provides nothing itself."""
     if args.host_library:
         refusal = windows_instrumentation_refusal(instrument)
         if refusal:
-            return (refusal + "; a Windows host runs the release DLL as its package ships it (--package), "
+            return (refusal + "; a Windows host runs the package DLL as its package holds it (--package), "
                     "and builds it here under AddressSanitizer alone (--sanitizer address)")
     if not args.zenohd:
         return "a Windows host is handed its router (--zenohd): it provides nothing itself"
@@ -3529,9 +3529,9 @@ MAKEFILE = PICO / "GNUmakefile"
 # fragments and the batch of a unicast and of a multicast session. Each profile the programs run on
 # (`PROGRAM_PROFILES`) states each at its `make` number (configs/profiles/host-peer-ext-admin.conf),
 # which the selftest holds them to, so the scripts that send past the CMake defaults play on the
-# release build. The multicast one is the capacity of a group's batch there: a session opens at
+# package build. The multicast one is the capacity of a group's batch there: a session opens at
 # zenoh-pico's CMake default, which the library's config.h states (`library_group_batch`). The twin
-# the release is held to zenoh-pico by (`pwp.LIKE_PROFILE`) runs no program: its batches stay at the
+# the package is held to zenoh-pico by (`pwp.LIKE_PROFILE`) runs no program: its batches stay at the
 # number its sessions open at, as the zenoh-pico it is compared with is built, which
 # pico_windows_package.py's selftest holds it to (docs/design/limit-layers.md).
 MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
@@ -3542,8 +3542,8 @@ MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
 # what else a program holds and twenty of the largest message its make switches build for
 # (configs/profiles/host-peer-ext-admin.conf gives the source of each count and the arena's bytes).
 HOST_PROGRAM_LIMITS = {"MAX_PENDING_QUERIES": 10000, "HELD_SAMPLES": 800, "HELD_PAYLOAD_BYTES": 6106304}
-# The profiles whose libraries zenoh-pico's programs run on: the release's two arms, every night,
-# and host-peer-all's two, which ci.yml's `pico-dll-windows` builds on every push
+# The profiles whose libraries zenoh-pico's programs run on: the host profiles' two arms, every
+# night, and host-peer-all's two, which ci.yml's `pico-dll-windows` builds on every push
 # (`push_program_profiles`).
 PROGRAM_PROFILES = (*pwp.RELEASE_PROFILES, "host-peer-all", "host-peer-all-st")
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
@@ -6061,7 +6061,7 @@ def judged(args: argparse.Namespace, runner: Runner, host, subject: Library,
 PREBUILT_SCHEMA = "pico-upstream-prebuilt/3"
 PREBUILT_MANIFEST = "manifest.json"
 PREBUILT_HOST = ("on a Windows host a tree built once is of a package (--package ZIP --build-into DIR), which a "
-                 "Windows release ships, and on Linux of a profile's library (--host-library PROFILE --build-into "
+                 "Windows package build makes, and on Linux of a profile's library (--host-library PROFILE --build-into "
                  "DIR)")
 # The tools a tree built once is made with, besides the source: each one's own words of what it is.
 TOOLCHAIN_COMMANDS = (("rustc", ("rustc", "-vV")), ("cargo", ("cargo", "-V")), ("cc", ("cc", "--version")),
@@ -7565,7 +7565,7 @@ def selftest() -> int:
     plain_build = host_build_command(["z"], "x86_64-unknown-linux-gnu", NONE, {"WZ_ARTIFACT_ROOT": "/t"})
     expect("a library under a sanitizer rebuilds its standard library with the abort runtime, gives the flags to "
            "the host's target beside the configuration's own, and builds in a directory of its own; the rest of "
-           "its command is the release's",
+           "its command is the package build's",
            built_under[len(plain_build) - 2:] == [
                "--config", 'unstable.build-std=["std", "panic_abort"]', "--config",
                'target.x86_64-unknown-linux-gnu.rustflags=["-Zsanitizer=address", "-Cforce-frame-pointers=yes"]',
@@ -7652,7 +7652,7 @@ def selftest() -> int:
     under_coverage = host_build_command(["z"], "x86_64-unknown-linux-gnu", covered_by, {"WZ_ARTIFACT_ROOT": "/t"})
     expect("a library under coverage gives its flags to the host's target beside the configuration's own, as a "
            "sanitizer's are given, keeps the toolchain's standard library and builds in a directory of its own; the "
-           "rest of its command is the release's",
+           "rest of its command is the package build's",
            under_coverage[len(plain_build) - 2:] == [
                "--config", f"target.x86_64-unknown-linux-gnu.rustflags={json.dumps(coverage_flags)}",
                "--target-dir", "/t/target/pico-upstream-coverage-condition"]
@@ -7785,7 +7785,7 @@ def selftest() -> int:
     def windows_args(**given) -> argparse.Namespace:
         return argparse.Namespace(**{"package": None, "host_library": None, "zenohd": "d", **given})
 
-    expect("a Windows host builds a library under AddressSanitizer alone, runs a package as it ships, and is "
+    expect("a Windows host builds a library under AddressSanitizer alone, runs a package as packaged, and is "
            "handed its router",
            windows_run_refusal(windows_args(host_library="p"), under_asan) is None
            and "--package" in (windows_run_refusal(windows_args(host_library="p"), NONE) or "")
@@ -9589,7 +9589,7 @@ def selftest() -> int:
                                                                                                True, frozenset())),
            (plain_ids, gated_ids))
     if sys.platform.startswith("linux"):
-        # The whole door as a caller runs it, through the real header of a release profile: the
+        # The whole door as a caller runs it, through the real header of a host profile: the
         # provisioning script and the command traces print, and none of it may reach the ids.
         listed_profile = pwp.RELEASE_PROFILES[0]
         listed = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve()), "--list", "--host-library",
@@ -9735,7 +9735,7 @@ def selftest() -> int:
 def arguments_refused(args: argparse.Namespace) -> bool:
     """Whether a run's arguments name no single library, or a package with no router: a host
     library's run provides its router where it is handed none (`Provisions`); or a sanitizer for
-    a package, whose DLL is run as it ships. Coverage is asked of the build of a host library's tree alone,
+    a package, whose DLL is run as packaged. Coverage is asked of the build of a host library's tree alone,
     beside no sanitizer, since the tree's manifest is what tells it from a library to measure; the place of its
     profiles (`--profiles`) of a replay alone. A build into a directory (`--build-into`) is of one library
     and plays nothing, so it takes no router, no addresses, no ids, no part, no deadline, no timing, no outputs to keep and no `--no-control` (its

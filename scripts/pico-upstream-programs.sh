@@ -4,14 +4,14 @@
 #
 # zenoh-pico's own API tests and example programs against the pico C ABI library without `std`,
 # on this Linux host: the run the Platform workflow's `pico-upstream-windows` job makes of the
-# release DLL, made here of the same profile's POSIX library (`wz-capi-pico-lib` over `os-host`,
+# all-doors DLL, made here of the same profile's POSIX library (`wz-capi-pico-lib` over `os-host`,
 # the `capi-nostd` profile), so a red of that job can be read on a developer's machine first.
 #
 #   scripts/pico-upstream-programs.sh [<profile>] [-- <runner options>]
 #   scripts/pico-upstream-programs.sh --prebuilt <dir> [-- <runner options>]
 #
 # <profile> is a registered profile (configs/profiles/), `host-peer-ext-admin` when none is given: the
-# one the release package is built from; or the path, from where this is run, of a profile kept
+# one the package is built from; or the path, from where this is run, of a profile kept
 # outside this tree (`<ID>.conf`, scripts/lib/profile_input.py). The runner options are those of
 # scripts/lib/pico_upstream_programs.py (`--sets tests,c11`, `--sets scripts` for zenoh-pico's
 # test scripts alone, `--only c11/z_sub`, `--no-control`). `--build-into <dir>` among them builds the

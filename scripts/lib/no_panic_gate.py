@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the no-panic gate: which exported doors of a shipped C library
+"""R<landing> (no register item) -- the no-panic gate: which exported doors of a packaged C library
 reach a panic, read from the linked library's call graph (docs/c-abi-engine-and-memory.md, decision
 Q5).
 
@@ -10,7 +10,7 @@ Q5).
 A C library cannot let a panic cross its boundary: an unwind into a C frame is undefined, so a
 door either catches it (the zenoh-c ABI's `ffi::guarded`, which answers an error code and needs
 the library to unwind) or the process ends (the pico ABI, and every library built to abort).
-Decision Q5 moves the shipped profile to `panic = "abort"` only once a gate shows that no door
+Decision Q5 moves the package profile to `panic = "abort"` only once a gate shows that no door
 reaches a panic, so that "no door panics" is a measured property of the library before the
 unwinding machinery is taken out. This is that gate. It reads the library the build made, not the
 source: what LTO inlined, what it proved dead and what it kept are the library's facts, and a
@@ -19,7 +19,7 @@ source reading cannot see them.
 ## What is read
 
 Each case of capability_cost_gate.py the table names (`deploy/no_panic_reach.json`, `cases`),
-built as the size gate builds it (the profile it ships with, the ship rule, its symbols kept), on
+built as the size gate builds it (the package profile, the packaging rule, its symbols kept), on
 an x86-64 ELF host. Four readings of the one file:
 
   objdump -d -C -w --no-show-raw-insn  every function of every code section and its instructions;
@@ -96,7 +96,7 @@ abort, ends the process; that difference is what decision Q5 turns on.
 
 An END ENTRY ends the process whatever the profile: the allocation-failure handler
 (`handle_alloc_error`, the handlers it calls and `std::alloc::rust_oom`) and `std::process::abort`.
-An allocation failure unwinds in no form a shipped library takes, read from the pinned toolchain's
+An allocation failure unwinds in no form a packaged library takes, read from the pinned toolchain's
 own libraries (1.97.0):
 
 - with `std`, `rust_oom` calls the allocation-error hook and then `std::process::abort` (the
@@ -153,7 +153,7 @@ repayment, and only a door new to either way is a regression. A reading above it
 sites it names; a reading below it prints the tighter row to commit, as the inline copies gate
 does. A case whose row is null, or a count of it that is null, is unfilled and fails with the row
 this run reads; `--measure` prints every row and every door's paths. The rows only go down. The
-decision's end state is the panic counts at zero, after which the shipped profile aborts (Q5);
+decision's end state is the panic counts at zero, after which the package profile aborts (Q5);
 the end counts go down beside them and do not hold the profile.
 
 A library this reader cannot read (no x86-64 ELF, no symbol table, no door) is exit 2, never a

@@ -59,7 +59,7 @@ fn blocking() -> PublishOptions<'static> {
         .with_congestion_control(CongestionControl::Block)
 }
 
-/// pico's queue profile, as the release library opens its sessions, with
+/// pico's queue profile, as the package library opens its sessions, with
 /// `tx-expiry-keeps-session` on, the whole wait [`CLOSE_WAIT_US`] and the no-progress window
 /// `no_progress_us`. A lane holds one batch, as a link of the arena does whatever its queue says, so
 /// [`PUT_AT_MOST`] puts fill a link with lanes of its own (`link-pipeline`) too.

@@ -23,8 +23,8 @@
 //! the interface's version is asked, at load time by the function named by its major version and at
 //! run time by `zext_additional_interface`.
 //!
-//! The library is without `std` in every build that does not unwind, which is every profile it
-//! ships with, as the core's library is (`wz-capi-pico-lib`): so it imports what the core imports
+//! The library is without `std` in every build that does not unwind, which is every profile its
+//! package uses, as the core's library is (`wz-capi-pico-lib`): so it imports what the core imports
 //! of the system and no more, and the reading that holds the core to no heap after the open can
 //! stand in front of its allocator too. Under a profile that unwinds (the workspace's own build
 //! and lint of this crate) it links `std`, whose allocator, panic handler and personality routine

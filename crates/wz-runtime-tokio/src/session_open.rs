@@ -1226,7 +1226,7 @@ pub enum BoundListener {
     /// [`accept_loop`](crate::accept_loop)'s `select!`, so one endpoint holds N
     /// ZID-keyed faces. The accepted peer is a REAL IP ([`AcceptedPeer::Ip`], from
     /// `Incoming::remote_address()` — named before the handshake), like udp. Reaching
-    /// the mesh loop needs a quic cert, and every shipped listen caller now threads one
+    /// the mesh loop needs a quic cert, and every in-tree listen caller now threads one
     /// (`--quic-cert`/`--quic-key` -> `AcceptConfig.quic`): the `--router` (R311y405),
     /// `--peer`, and `--router-hat` (R311y406) CLI paths, the one-shot `--listen quic/`
     /// (via `accept_bound`), and pico's `z_open(listen=quic/)`. So a quic listen binds
@@ -1531,7 +1531,7 @@ impl BoundListener {
     /// carries one peer, so there is no N to hold, and upstream agrees (its serial
     /// listener gates re-accept on the previous link having dropped,
     /// `io/zenoh-links/zenoh-link-serial/src/unicast.rs` @ `while is_connected.load(Ordering::Acquire) {`).
-    /// A SHIPPED quic listen DOES hit this predicate: the
+    /// An IN-TREE quic listen DOES hit this predicate: the
     /// `--router` (R311y405) + `--peer`/`--router-hat` (R311y406) CLI paths and pico all
     /// thread a cert (`--quic-cert` -> `AcceptConfig.quic`), so `bind_locator` binds
     /// rather than cert-absence-rejecting; only a cert-LESS bind is rejected first. This
@@ -1560,7 +1560,7 @@ impl BoundListener {
             // `accept_quic_incoming` arrival; the crypto + first bidi stream defer to
             // `AcceptedLink::handshake` in the spawned open future) moves the slow
             // crypto off the accept loop's `select!`, so one endpoint holds N
-            // ZID-keyed faces like tls. Every shipped quic listen threads a cert
+            // ZID-keyed faces like tls. Every in-tree quic listen threads a cert
             // (`--quic-cert` -> `AcceptConfig.quic`): --router (R311y405), --peer /
             // --router-hat (R311y406), pico, and the one-shot --listen; so it binds and
             // reaches here. Only a cert-LESS bind is rejected at cert-absence first.
