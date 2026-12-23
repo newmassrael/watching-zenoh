@@ -163,8 +163,8 @@ mod tests {
         unsafe {
             assert_eq!(bytes_arg(core::ptr::null(), 0), &[0u8; 0]);
             assert_eq!(bytes_arg(bytes.as_ptr(), 2), &[1, 2]);
-            assert_eq!(utf8_arg(b"key\0".as_ptr().cast()), Some("key"));
-            assert_eq!(utf8_arg(b"\xff\0".as_ptr().cast()), None);
+            assert_eq!(utf8_arg(c"key".as_ptr()), Some("key"));
+            assert_eq!(utf8_arg(c"\xff".as_ptr()), None);
         }
     }
 }

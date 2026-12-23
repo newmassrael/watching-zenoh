@@ -517,10 +517,10 @@ mod tests {
     fn a_put_is_bound_to_a_key_that_names_one() {
         // SAFETY: each text ends with its NUL.
         unsafe {
-            assert_eq!(putting_key(b"home/a\0".as_ptr().cast()), Ok("home/a"));
-            assert!(putting_key(b"\xff\0".as_ptr().cast()).is_err());
-            assert!(putting_key(b"\0".as_ptr().cast()).is_err());
-            assert!(putting_key(b"home/*\0".as_ptr().cast()).is_err());
+            assert_eq!(putting_key(c"home/a".as_ptr()), Ok("home/a"));
+            assert!(putting_key(c"\xff".as_ptr()).is_err());
+            assert!(putting_key(c"".as_ptr()).is_err());
+            assert!(putting_key(c"home/*".as_ptr()).is_err());
         }
     }
 
