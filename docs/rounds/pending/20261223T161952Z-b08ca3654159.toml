@@ -1,0 +1,28 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+A peer's Declare no longer pays for a liveliness token it does not carry. The room a token is lent in is made for a token's record alone, the places beside a face are read where the face's lookup answers them instead of copied twice, and the session's own key space is lent only for a key declared under an id. This is step 2b of the structural replacement DRX. Before the step the hand was counted on the image, which corrected the note: 37 instructions of a key's record and 17 of an entity's, not 101 of each.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: the sink makes a token's room for a token's record alone
+- crates/wz-capi-coop/src/engine/registry.rs: the entry takes an optional room; the places beside a face are borrowed
+- crates/wz-session-core/src/pubsub.rs, driver_loop.rs: the own key space is lent for a key declared under an id
+- crates/wz-session-core/src/slot_observer.rs: the entry's test covers a key declared under an id of our own space
+- crates/wz-capi-coop/src/tests/direct_receive.rs: a token alone is handed with room to be lent in
+- docs/size/steps/decl-receive.md: the hand counted, and each item's proof from DRX-2 and IDLE-1 as measured
+- deploy/size-steps: DRX-2b filed on its branch, DRX and DRX-2 brought up to date
+'''
+verification = '''
+- cargo test, pc6, on 5be9378b377: core ran 23, coop ran 2 in the default form and 88 with --all-features; none failed
+- cargo clippy --all-targets on 0d58bca6752, six forms, exit 0: default and --all-features of wz-session-core and wz-capi-coop, core with session-slot,declare-subscriber,codec-frame alone, coop with std alone
+- Static gates on 0d58bca6752: 18 exit 0; fact_owner_gate --entities exits 1 on names held twice across the tree, and this step adds no type
+- This step measured, instructions: decl/sub -46, decl/pub -46, decl/qbl -44, undecl/pub -36, undecl/sub -32
+- Left over the target with DRX-2, this step and IDLE-1 (derived from separate measurements): decl/sub -11, decl/qbl won, undecl/sub -63, decl/pub +332, undecl/pub +937
+- Flash against main 36bbdf6af4a, the resting-step branch's part included: nostd +144, pdef +176, api +464; no data added
+- With the token's test undone, a_token_alone_is_handed_with_room_to_be_lent_in fails: pc6, exit 101, ran 1
+'''
+carry = '''
+- undecl/pub is planned as lost: every step still to come adds up to 1,136 against 1,074, and only 137 of it is measured.
+- One-read 5 has to take at least 574 of the 1,727 its seven bodies cost there; its lane counts 637.
+- DRX-4, the Declare read straight, waits for SCE's read of a chain.
+- DRX-2, this step and IDLE-1 were measured apart; their sum is to be read once both are on one main.
+'''
