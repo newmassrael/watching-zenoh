@@ -131,6 +131,15 @@ impl FromIterator<String> for EndpointTexts {
     }
 }
 
+impl IntoIterator for EndpointTexts {
+    type Item = String;
+    type IntoIter = std::vec::IntoIter<String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
 impl<'a> IntoIterator for &'a EndpointTexts {
     type Item = &'a String;
     type IntoIter = core::slice::Iter<'a, String>;
