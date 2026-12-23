@@ -1,7 +1,8 @@
 # A session becomes a node at its first client
 
-Status: design, not built. Replacement `node-on-first-client`. Figures marked "to be read" wait
-for the two tests that print them (section 3); figures marked "target" are of rows not written yet.
+Status: design, not built. Replacement `node-on-first-client`. Figures marked "in a face" and "in a
+declaration" were not read apart: section 3 gives the whole they are part of. Figures marked
+"target" are of rows not written yet.
 
 ## 1. The rule
 
@@ -52,23 +53,38 @@ declaration past its limit. `Arc` also takes no allocator in stable Rust.
 
 Blocks are counted from the source, for the first of each kind in an empty table under `rwlock`.
 A peer node with no face is 152 allocations, 12,736 bytes held after them (`wz-capi-coop`,
-`router,host-pages`). Bytes and the blocks of the 8th, 64th and 512th are to be read:
+`router,host-pages`). The other readings are of the router's tables alone, over the test's face
+(8 bytes), with the token tables built:
+
+| What is held | Blocks | Bytes |
+|---|---:|---:|
+| a peer node, no face | 130 | 10,692 |
+| the first client face | 13 | 1,160 |
+| each client face after it | 8 | 624 |
+| 1 / 8 / 64 / 512 subscribers | 37 / 151 / 1,167 / 8,993 | 3,517 / 9,743 / 64,095 / 503,335 |
+| 1 / 8 / 64 / 512 queryables | 37 / 159 / 1,175 / 9,001 | 3,525 / 10,095 / 64,863 / 507,751 |
+| 1 / 8 / 64 / 512 tokens | 44 / 180 / 1,348 / 10,200 | 3,841 / 10,892 / 71,716 / 551,516 |
+| 1 / 8 / 64 / 512 aliases | 2 / 9 / 65 / 513 | 163 / 664 / 5,200 / 41,488 |
+| a kept route to one face | 15 | 758 |
+
+From the 64th to the 512th a subscriber takes 17.5 blocks and 980 bytes, a queryable 17.5 and 989,
+a token 19.8 and 1,071, an alias 1 and 81, for a key of 15 bytes. The tests that print them:
 `what_the_tables_keep_of_the_heap_by_what_they_hold` and `the_bytes_of_each_record_of_the_tables`
 (`wz-router-core`), `what_becoming_a_node_takes_of_the_heap_by_its_faces` (`wz-capi-coop`).
 
 | Type | Blocks now | Bytes | Replaced by |
 |---|---|---|---|
-| `PersistentMap` | 1 for an empty map's root | to be read | no map: a column of the row it was keyed to, or the index |
-| its entry | 1 (`Arc<Entry>`), and the node's `Vec` of slots; a node and a `Vec` more where two hashes share a level | to be read | the row itself |
-| `RouterFaceState` | 1 | to be read | a face row at the session's own face place |
-| `FaceRuntime` | 1, and 1 each for the gate's wake, the chain flags and the room flag | to be read | columns of the face row; the flags are bits of one word |
-| `AliasRoutes` | 1, then a table and a `Vec` for the first alias routed | to be read | a route number beside the alias in its row |
-| alias table (`keyexpr_table`) | 1 table, and 1 `String` an alias | to be read | the alias rows the peer already has (section 4) |
-| `ClientStore` declaration | an entry in `by_face`, one in `by_key`, the holders' map and the id map in it, the text, a chunk of the log | to be read | the declaration row the peer already has, with two links |
-| `KeyexprIndex` node | 1 `Box<str>`, 1 entry, 3 roots of its own maps, for each chunk | to be read | one index row a chunk |
-| `ChangeLog` | 1 chunk of 64 entries, up to 64 chunks | to be read | none: a changed key walks the index to the routes it meets |
-| kept route | 1 text, 1 list of faces, 1 entry | to be read | one route row, its faces a bit each |
-| takeover (`hand_over`, `adopt`) | a `Vec` and a message for each declaration, encoded and read back | to be read | none (section 4) |
+| `PersistentMap` | 1 for an empty map's root | 32 the handle | no map: a column of the row it was keyed to, or the index |
+| its entry | 1 (`Arc<Entry>`), and the node's `Vec` of slots; a node and a `Vec` more where two hashes share a level | in a declaration | the row itself |
+| `RouterFaceState` | 1 | 112 | a face row at the session's own face place |
+| `FaceRuntime` | 1, and 1 each for the gate's wake, the chain flags and the room flag | 240, the three beside it in a face | columns of the face row; the flags are bits of one word |
+| `AliasRoutes` | 1, then a table and a `Vec` for the first alias routed | 48 | a route number beside the alias in its row |
+| alias table (`keyexpr_table`) | 1 table, and 1 `String` an alias | 81 an alias | the alias rows the peer already has (section 4) |
+| `ClientStore` declaration | an entry in `by_face`, one in `by_key`, the holders' map and the id map in it, the text, a chunk of the log | 980 a subscriber, with its index nodes | the declaration row the peer already has, with two links |
+| `KeyexprIndex` node | 1 `Box<str>`, 1 entry, 3 roots of its own maps, for each chunk | in a declaration | one index row a chunk |
+| `ChangeLog` | 1 chunk of 64 entries, up to 64 chunks | in a declaration | none: a changed key walks the index to the routes it meets |
+| kept route | 1 text, 1 list of faces, 1 entry | 758 | one route row, its faces a bit each |
+| takeover (`hand_over`, `adopt`) | a `Vec` and a message for each declaration, encoded and read back | none stays | none (section 4) |
 
 ## 4. One holder of what a peer declared
 
