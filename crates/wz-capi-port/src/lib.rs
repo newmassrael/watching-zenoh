@@ -123,6 +123,8 @@ pub use declare_request::{
     non_wild_prefix, DeclareRefusal, FilterOrder, HeldDeclaration, ListenerAsk, OrderCallback,
     OrderCallbacks, OwnPrefix,
 };
+#[cfg(feature = "replay-cache")]
+pub use deliveries::AfterAnswer;
 pub use deliveries::DeferredLetGo;
 pub use drive::{
     AttributeRefusal, BesideNext, BesideTurns, CalledFromReadTask, DriveHandle, DrivenOwner,

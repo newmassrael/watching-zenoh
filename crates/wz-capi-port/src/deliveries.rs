@@ -23,6 +23,61 @@ unsafe impl Send for DeferredLetGo {}
 // SAFETY: as `Send`.
 unsafe impl Sync for DeferredLetGo {}
 
+/// What an engine runs once the answer to a query is over, its Final with it
+/// ([`crate::SessionApi::after_answer`]): a function and its pointer as [`DeferredLetGo`] holds
+/// them, beside the query's row, which its engine finds it by. It lies in its caller's memory, so
+/// the engine's list takes nothing of its own.
+#[cfg(feature = "replay-cache")]
+#[repr(C)]
+pub struct AfterAnswer {
+    /// First, so a link to one is a link to this.
+    run: DeferredLetGo,
+    row: crate::QueryRow,
+}
+
+#[cfg(feature = "replay-cache")]
+impl AfterAnswer {
+    /// `run(at)`, run once, after the answer to the query `row` names.
+    ///
+    /// # Safety
+    /// `run` may be called with `at` once, on any thread.
+    pub const unsafe fn new(
+        run: unsafe fn(at: *mut core::ffi::c_void),
+        at: *mut core::ffi::c_void,
+        row: crate::QueryRow,
+    ) -> Self {
+        Self {
+            // SAFETY: the caller's.
+            run: unsafe { DeferredLetGo::new(run, at) },
+            row,
+        }
+    }
+
+    /// The query it runs after.
+    pub fn row(&self) -> crate::QueryRow {
+        self.row
+    }
+
+    /// The one after `this` in its list.
+    pub fn next(&self) -> *mut AfterAnswer {
+        self.run.next().cast()
+    }
+
+    /// Link `next` after `this`.
+    pub fn link(&self, next: *mut AfterAnswer) {
+        self.run.link(next.cast());
+    }
+
+    /// Run what `this` names, which may free the memory it lies in.
+    ///
+    /// # Safety
+    /// `this` stands, is in no list, and is run once, as [`Self::new`]'s contract allows.
+    pub unsafe fn run(this: core::ptr::NonNull<AfterAnswer>) {
+        // SAFETY: the caller's: the let-go is `this`'s first field.
+        unsafe { DeferredLetGo::run(this.cast()) };
+    }
+}
+
 impl DeferredLetGo {
     /// `run(at)`, run once.
     ///
