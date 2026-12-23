@@ -119,3 +119,32 @@ impl Canonize for String {
         *self = unsafe { String::from_utf8_unchecked(canon) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both rewritings go through the bytes of the text, so a character of two bytes is what shows
+    /// a cut inside one.
+    #[test]
+    fn a_text_of_wider_characters_is_canonized_whole() {
+        let mut owned = String::from("é$*$*/**/*");
+        let mut lent = owned.clone();
+        owned.canonize();
+        assert_eq!(owned, "é$*/*/**");
+
+        let mut view = lent.as_mut_str();
+        view.canonize();
+        assert_eq!(view, "é$*/*/**");
+        assert_eq!(lent, "é$*/*/**\0\0");
+    }
+
+    #[test]
+    fn a_canon_text_is_left_as_it_is() {
+        let mut lent = String::from("a/é/**");
+        let mut view = lent.as_mut_str();
+        view.canonize();
+        assert_eq!(view, "a/é/**");
+        assert_eq!(lent, "a/é/**");
+    }
+}

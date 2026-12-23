@@ -26,6 +26,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 #[cfg(feature = "dissect")]
+use crate::list_moves::ListMoves;
+#[cfg(feature = "dissect")]
 use crate::transfer_ledger::Begun;
 
 /// What is kept of one piece: the ledger's verdict, and where the transfer it
@@ -74,6 +76,29 @@ impl JudgedSegments {
     /// A ledger that has joined nothing and kept nothing.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Name every list something is kept of by where `moves` says it stands now.
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            ledger,
+            judged,
+            begun: _,
+            closed,
+        } = self;
+        ledger.renumber_lists(|list| moves.list(list));
+        *judged = core::mem::take(judged)
+            .into_iter()
+            .map(|((list, produced, ordinal), piece)| {
+                ((moves.list(list), produced, ordinal), piece)
+            })
+            .collect();
+        *closed = core::mem::take(closed)
+            .into_iter()
+            .map(|((list, produced, ordinal), ended)| {
+                ((moves.list(list), produced, ordinal), ended)
+            })
+            .collect();
     }
 
     /// What was kept for the piece at `ordinal` of the row `produced` of
@@ -196,6 +221,21 @@ impl PieceLedger {
     /// A ledger that has joined nothing.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Name every list something is kept of by where `moves` says it stands now.
+    pub(crate) fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            segments,
+            frontiers,
+            unread,
+        } = self;
+        segments.relist(moves);
+        *frontiers = core::mem::take(frontiers)
+            .into_iter()
+            .map(|(list, frontier)| (moves.list(list), frontier))
+            .collect();
+        *unread = unread.iter().map(|list| moves.list(*list)).collect();
     }
 
     /// How far the list at `list` has been walked in order.

@@ -85,3 +85,22 @@ would save are a load and a compare on a put after a declaration, while its cost
 write filters, each key matched against the declared one, on every declaration that arrives. Its
 bytes (`write_filter_row_open` off the put, `decide_alone` left only the put whose destination
 admits no peer) are the reason to design it once the receive arm of a declaration is read.
+
+## 5. A timestamp that names no clock
+
+A put, a delete or a reply stamped by an id with no set byte is refused before a byte of it is
+written: zenoh-pico's encoder refuses such an id and a zenoh peer cannot read one
+(`wz_session_core::sample::names_a_clock`). It is a defect repaired, so its bytes are kept small and
+not judged as a saving. Each refusal is asked in the form that came out smallest:
+
+- a put keeps its id in sixteen bytes and reads them as one word (`TimestampZid::names_a_clock`);
+- the writer of a reply walks the id where it is written, since a lent id may be shorter;
+- the engine's refusal of a reply, ahead of its send, is one body out of line
+  (`ReplyParts::stamped_by_no_clock`).
+
+Bytes of flash over main 36bbdf6af4a, RAM 0 in every image:
+
+| Form | nostd | pdef | api | ship |
+|---|---|---|---|---|
+| 13ce9663311: one walk out of line for a reply's two askers | +48 | +112 | +288 | +336 |
+| c618978f63e: the writer's walk in place, the engine's out of line | +48 | -64 | +48 | +168 |

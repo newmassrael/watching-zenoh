@@ -2286,7 +2286,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     }
     let opts = remote().with_congestion_control(CongestionControl::Block);
     let expected = usize::try_from(puts).expect("a count") * 2;
-    listener.takes.live_sites.lock().unwrap().clear();
+    listener.takes.live_sites.lock().clear();
     listener.takes.track_sites.store(true, Ordering::SeqCst);
     let before = Flood::sites(&listener);
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst);
@@ -2319,7 +2319,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     let face_turns = listener.takes.face_turns.load(Ordering::SeqCst) - face_turns;
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst) - pushes;
     listener.takes.track_sites.store(false, Ordering::SeqCst);
-    let live = std::mem::take(&mut *listener.takes.live_sites.lock().unwrap())
+    let live = std::mem::take(&mut *listener.takes.live_sites.lock())
         .into_iter()
         .collect();
     let lock = listener.lock_sites();
@@ -2913,6 +2913,17 @@ fn owned_at_rest() -> (Stepped, Stepped) {
     (listener, peer)
 }
 
+/// Wait until each step `listener`'s owners began before this call has ended
+/// (`Takes::owner_steps`): a put is heard inside the step that read it, so what the step tells
+/// after its walk may still be to come when the put is counted.
+#[cfg(wz_owners)]
+fn until_owner_steps_ended(listener: &Engine) {
+    let begun = listener.takes.owner_steps[0].load(Ordering::Acquire);
+    until("the owners' steps begun to end", || {
+        listener.takes.owner_steps[1].load(Ordering::Acquire) >= begun
+    });
+}
+
 /// How many waits `session`'s owners ended so far.
 #[cfg(wz_owners)]
 fn owner_waits_ended(session: &Engine) -> usize {
@@ -2992,6 +3003,9 @@ fn a_face_given_back_while_a_send_holds_its_link_is_stepped_by_the_seat_at_once(
     ));
     until_known(&peer);
     until_owned(&listener, &peer, &heard);
+    // The step that read the last put is over: it took input, and one still under way as the send
+    // is said to be under way would give the face back for that put.
+    until_owner_steps_ended(&listener);
     let at = (0..crate::arena::MAX_FACE_SETS)
         .find(|&at| listener.holding_the_send_place_of(at, || ()).is_some())
         .expect("the client's face holds its link");

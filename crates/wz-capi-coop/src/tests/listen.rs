@@ -1777,7 +1777,7 @@ fn the_puts_of_one_stream_batch_are_handed_where_they_lie_in_a_few_reads() {
 
 /// A read whose step left a link holding input goes on with it at once, with no wait worked out
 /// for it: here a second batch lies whole in the stream link's buffer behind the first. The read
-/// steps the link itself (`direct`): the one step of the face takes both, one take a batch, so the
+/// steps the link itself (`direct`): the one step of the face takes both units, so the
 /// wait, the look at the life and the pump's deadlines are paid once for the two. The listener is
 /// read on the test's thread, the client handed to the world. Turned red by a read that ends after
 /// the first batch while the link holds the second, or by a step that takes one batch a read
@@ -1825,7 +1825,7 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
             assert_eq!(
                 listener.takes.pump_reads.load(Ordering::SeqCst) - takes,
                 2,
-                "one take a batch, in the one step"
+                "each batch a unit, both in the one step"
             );
         }
     });
@@ -2449,11 +2449,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
         let session: &IpEngine = &listener;
         let (take, takes) = channel::<()>();
         let (held, holds) = channel::<()>();
-        *session
-            .takes
-            .judged_whole
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+        session.takes.judged_whole.set(Box::new(move || {
             let _ = take.send(());
             let _ = holds.recv();
         }));
@@ -2479,14 +2475,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
                     .with_congestion_control(CongestionControl::Drop),
             );
             // A judgement that never ran lets the holder go, untaken.
-            drop(
-                session
-                    .takes
-                    .judged_whole
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take(),
-            );
+            drop(session.takes.judged_whole.take());
             (answer, holder.join().expect("the holder"))
         });
         assert!(
@@ -6057,12 +6046,7 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
             heard: heard.load(Ordering::SeqCst),
             owned: side.takes.faces_owned.load(Ordering::SeqCst)
                 > side.takes.owned_given_back.load(Ordering::SeqCst),
-            sites: side
-                .takes
-                .live_sites
-                .lock()
-                .map(|sites| sites.clone())
-                .unwrap_or_default(),
+            sites: side.takes.live_sites.lock().clone(),
         });
         if rest == trips + 1 {
             return false;

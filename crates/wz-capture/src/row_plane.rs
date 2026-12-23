@@ -156,6 +156,12 @@ impl RowPlane {
         self.rows.memory()
     }
 
+    /// Name every row by where `moves` says its list stands now.
+    pub(crate) fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self { rows } = self;
+        rows.relist(moves);
+    }
+
     /// Give up the verdicts of the rows `keep` says no to: the rows no list
     /// holds any more, which nothing will ask for again.
     pub(crate) fn forget_rows(&mut self, keep: &impl Fn(&RowKey) -> bool) {
