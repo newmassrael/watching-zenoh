@@ -234,7 +234,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     fn settled(&mut self, at: usize);
 
     /// The rows whose told set names a face: the only ones a forget of a face changes.
-    fn named(&self) -> RowPlaces;
+    fn named(&self) -> &RowPlaces;
 
     /// The face at `at` is told nothing of the row at `place` of `table`: the generation the told
     /// set was written for where that left it told to no face, the one case whose slot this can
@@ -364,8 +364,8 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn settled(&mut self, _: usize) {}
 
-    fn named(&self) -> RowPlaces {
-        RowPlaces::default()
+    fn named(&self) -> &RowPlaces {
+        &RowPlaces([0; PLACE_WORDS])
     }
 
     fn untell_face(&mut self, _: ToldTable, _: usize, _: usize) -> Option<u16> {
@@ -575,7 +575,7 @@ impl RowPlaces {
 
     /// Each table and place of the set, the key expressions' first, then the entities', then the
     /// write filters'.
-    pub fn places(self) -> impl Iterator<Item = (ToldTable, usize)> {
+    pub fn places(&self) -> impl Iterator<Item = (ToldTable, usize)> + '_ {
         let mut from = 0usize;
         core::iter::from_fn(move || {
             let at = first_bit_from(&self.0, from)?;
@@ -827,8 +827,8 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.owes.clear(at);
     }
 
-    fn named(&self) -> RowPlaces {
-        self.named
+    fn named(&self) -> &RowPlaces {
+        &self.named
     }
 
     fn untell_face(&mut self, table: ToldTable, place: usize, at: usize) -> Option<u16> {
@@ -1570,7 +1570,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         // One walk of the rows told: a slot is let go of as its row is found told to no face,
         // which reads no other row's told set.
-        for (table, place) in self.told.named().places() {
+        // A copy: each face taken out of a told set may take the row out of the rows named.
+        let named = *self.told.named();
+        for (table, place) in named.places() {
             if let Some(generation) = self.told.untell_face(table, place, at) {
                 self.hold_told_slot(table, place, generation, false);
             }

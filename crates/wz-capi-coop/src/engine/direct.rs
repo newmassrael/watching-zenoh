@@ -12675,8 +12675,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's lock is let go of: the engine's router the link of the join it opened, before the
     /// join's first step reads what a member sends, and the group's members, where the look found
     /// it `up`, what a new link is asked (`Groups::ask_group`), under the row's send place and the
-    /// session's lock, as a send on the row takes them.
+    /// session's lock, as a send on the row takes them. Out of line where the engine's threads
+    /// read, as `Self::look_life` is: a link's look, which tells no group, holds none of its frame.
     #[cfg(feature = "group")]
+    #[cfg_attr(feature = "threads", inline(never))]
     fn tell_group(&self, face: &DirectFace<L, C, Abi>, slot: &RowRead<L, C, Abi>, up: bool) {
         #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
         if slot.rx().group().is_some_and(|pump| pump.opened()) {
