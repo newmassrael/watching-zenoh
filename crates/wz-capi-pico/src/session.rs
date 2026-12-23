@@ -2289,8 +2289,8 @@ pub(crate) fn listened_endpoints<'a>(
 /// the open listens on the listen locator: the group it joins there, or the unicast locator it
 /// does not pass over. The locators it leaves to dial, none beside a group, are written in
 /// `views`, in the order they are dialled, as many as the region holds a row for
-/// (`REGION_DIALS`), and counted every one, so a config that states more is refused by the engine
-/// under `MAX_STATIC_CONNECT`: the open walks them here alone.
+/// (`REGION_DIALS`), and counted every one: a config that states more is refused as a value of the
+/// config the build does not take, here, where the open walks them alone and before it drops one.
 fn judged_endpoints<'cfg>(
     open: &OpenConfig<'cfg>,
     persistence: &OpenPersistence,
@@ -2337,7 +2337,7 @@ fn judged_endpoints<'cfg>(
     for endpoint in open.connect.iter() {
         match crate::endpoint::checked(endpoint, side) {
             Ok(()) => {
-                // A dial past the region's rows has no view; the count still holds it.
+                // A dial past the region's rows has no view; the count holds it, to be refused.
                 let _ = views.push(endpoint);
                 dials = dials.and([endpoint]);
             }
@@ -2354,6 +2354,9 @@ fn judged_endpoints<'cfg>(
         if !listening && dials.count == 0 {
             return Err(last);
         }
+    }
+    if dials.count > REGION_DIALS {
+        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
     if open.listen.is_some() && !listening && open.connect.is_empty() {
         return Err(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
@@ -2544,9 +2547,11 @@ mod open_persistence_tests {
     }
 
     /// The connect locators of `cfg` the judgement leaves to dial, as the open hands them to the
-    /// engine, and the count it hands beside them.
+    /// engine, and the count it hands beside them, or the code it refuses them with.
     #[cfg(feature = "link-tcp")]
-    fn left_to_dial(cfg: &ConfigState) -> (Vec<&str>, wz_capi_coop::open_source::Counted) {
+    fn left_to_dial(
+        cfg: &ConfigState,
+    ) -> Result<(Vec<&str>, wz_capi_coop::open_source::Counted), ZResult> {
         let open = open_config(cfg).expect("a mode pico takes");
         let mut views = DialViews::new_static();
         let (_, dials, _) = judged_endpoints(
@@ -2555,47 +2560,47 @@ mod open_persistence_tests {
             opened_group(open.listen, open.connect, &opening_policy()),
             false,
             &mut views,
-        )
-        .expect("the open goes on past what it cannot read");
-        (views.to_vec(), dials)
+        )?;
+        Ok((views.to_vec(), dials))
     }
 
-    /// The open writes a view of each connect locator it takes in the order it dials them, as many
-    /// as the region holds a row for, and counts every one; a group it joins leaves none to dial.
-    /// Turned red by a refused locator viewed or counted, an order other than the config's, views
-    /// written past the region's rows, or a count that stops where the views do.
+    /// The open writes a view of each connect locator it takes in the order it dials them, one it
+    /// refuses neither viewed nor counted; as many as the region holds rows for are taken, and one
+    /// more refuses the open; a group it joins leaves none to dial. Turned red by a refused locator
+    /// viewed or counted, an order other than the config's, or a locator past the rows dropped.
     #[test]
     #[cfg(feature = "link-tcp")]
-    fn the_open_views_the_locators_it_dials_and_counts_every_one() {
-        let cfg = config(&[
-            (Z_CONFIG_CONNECT_KEY, GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-            (Z_CONFIG_CONNECT_KEY, ALSO_GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNREAD),
-        ]);
-        let (views, dials) = left_to_dial(&cfg);
-        assert_eq!(views, &[ALSO_GOOD, GOOD][..REGION_DIALS.min(2)]);
-        assert_eq!((dials.count, dials.udp), (2, 0));
-
+    fn the_open_views_the_locators_it_dials_and_refuses_one_past_the_rows() {
         let texts: Vec<String> = (0..=REGION_DIALS)
             .map(|at| format!("tcp/10.0.0.{at}:7447"))
             .collect();
+        // A refused locator stands between each two the open takes.
         let entries: Vec<(u8, &str)> = texts
             .iter()
-            .map(|text| (Z_CONFIG_CONNECT_KEY, text.as_str()))
+            .flat_map(|text| {
+                [
+                    (Z_CONFIG_CONNECT_KEY, text.as_str()),
+                    (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+                ]
+            })
             .collect();
-        let cfg = config(&entries);
-        let (views, dials) = left_to_dial(&cfg);
-        assert_eq!(views.len(), REGION_DIALS);
-        assert_eq!(views.first().copied(), texts.last().map(String::as_str));
+        let cfg = config(&entries[..2 * REGION_DIALS]);
+        let (views, dials) = left_to_dial(&cfg).expect("a row for each");
+        let dialled: Vec<&str> = texts[..REGION_DIALS]
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(views, dialled);
+        assert_eq!((dials.count, dials.udp), (REGION_DIALS, 0));
         assert_eq!(
-            dials.count,
-            REGION_DIALS + 1,
-            "the one past the rows is counted"
+            left_to_dial(&config(&entries)),
+            Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+            "one past the rows"
         );
 
         let cfg = config(&[(Z_CONFIG_LISTEN_KEY, GROUP), (Z_CONFIG_CONNECT_KEY, GOOD)]);
-        let (views, dials) = left_to_dial(&cfg);
+        let (views, dials) = left_to_dial(&cfg).expect("the group opens");
         assert_eq!(
             (views.len(), dials.count),
             (0, 0),
@@ -9461,6 +9466,8 @@ mod endpoint_refusal_order_tests {
     };
     use wz_session_core::caps::MAX_LOCATOR_LEN;
 
+    /// An endpoint of a link the build has.
+    const TAKEN: &str = "tcp/127.0.0.1:7447";
     /// A scheme no build has a link for.
     const UNKNOWN: &str = "vsock/2:7447";
 
@@ -9537,6 +9544,20 @@ mod endpoint_refusal_order_tests {
             let heads: Vec<&str> = dials.iter().map(|dial| &dial[..7]).collect();
             assert_eq!(dialling(dials), code, "{heads:?}");
         }
+    }
+
+    /// A client told more endpoints than the build dials is refused, as a value of the config, and
+    /// not opened on those it has rows for; an endpoint it refuses is none of them. Turned red by
+    /// an endpoint past the rows dropped.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn more_endpoints_than_the_build_dials_are_refused() {
+        let mut dials = vec![UNKNOWN];
+        dials.extend([TAKEN; REGION_DIALS + 1]);
+        assert_eq!(dialling(&dials), crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
 
     /// The listen locator is judged before the connect locators, by the same order. Turned red by
