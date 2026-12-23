@@ -381,8 +381,8 @@ impl CoopSession {
         let zid = expanded.id();
         let role = open_document::role_of(mode);
         let stated = StatedEndpoints {
-            connect: open_document::connect_endpoints(&expanded, mode)?,
-            listen: Vec::new(),
+            connect: open_document::connect_endpoints(&expanded, mode)?.into(),
+            listen: Default::default(),
         };
         let document = open_document::document_of(&expanded, role, &zid)?;
         open_document::refuse_repeated_ids(&document)?;
@@ -413,7 +413,7 @@ impl CoopSession {
         let scope = OpenScope {
             dialled: (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
                 .then(|| open_document::peers_text(&expanded, mode)),
-            listen: plan.listen.clone(),
+            listen: plan.listen.to_vec(),
             listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
         };
         // What the session's scouting reads of the plan once the session is open: the nodes it
@@ -1515,7 +1515,10 @@ fn refuse_uncarried_by_the_transport(plan: &OpenPlan) -> ZResult<()> {
             kind,
             Some(AppLinkKind::StreamDial | AppLinkKind::StreamListen)
         ) {
-            bail!("`{locator}`: the program's transport carries streams alone, and this is none");
+            bail!(
+                "`{}`: the program's transport carries streams alone, and this is none",
+                wz_session_core::endpoint::ShownEndpoint(locator)
+            );
         }
     }
     Ok(())

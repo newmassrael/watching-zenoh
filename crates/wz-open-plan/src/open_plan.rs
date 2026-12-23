@@ -66,6 +66,7 @@ use crate::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS, INTERESTS_TIMEO
 use crate::node_role::NodeRole;
 use crate::policy_statement::PolicyStatement;
 use crate::scouting_plan::ScoutingPlan;
+use crate::secret_text::EndpointTexts;
 use crate::session_defaults::{
     PromotedMessages, PublicationDefaults, PublicationQos, SessionDefaults, ShmInit, ShmPromotion,
 };
@@ -574,7 +575,7 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
             role,
             StatedEndpoints {
                 connect,
-                listen: Vec::new(),
+                listen: EndpointTexts::default(),
             },
             Some(document),
             Original::Zenoh,
@@ -813,9 +814,9 @@ pub fn is_section_of_keys_with_a_state(path: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatedEndpoints {
     /// `connect/endpoints`, in the order stated: each is dialled on its own schedule.
-    pub connect: Vec<String>,
+    pub connect: EndpointTexts,
     /// `listen/endpoints`, in the order stated, or empty when the caller read none.
-    pub listen: Vec<String>,
+    pub listen: EndpointTexts,
 }
 
 /// Why a document cannot be opened. Each refusal names the key that caused it, and none is a
@@ -1155,10 +1156,10 @@ fn session_offer(node: &ZenohNodeConfig) -> Result<SessionOffer, OpenRefusal> {
 /// and wz bound only the first). A key stated as a mode table is the row for this node's role,
 /// which the reader resolved; a table with no row for it states nothing for it.
 fn listen_endpoints(
-    stated: Vec<String>,
+    stated: EndpointTexts,
     ingest: Option<&ZenohConfigIngest>,
     whatami: WhatAmI,
-) -> Vec<String> {
+) -> EndpointTexts {
     if !stated.is_empty() {
         return stated;
     }
@@ -1167,7 +1168,7 @@ fn listen_endpoints(
             return ingest.config.listen.clone();
         }
         if ingest.stated_for_other_modes.contains(&"listen/endpoints") {
-            return Vec::new();
+            return EndpointTexts::default();
         }
     }
     default_listen_endpoint(whatami)
@@ -1726,9 +1727,9 @@ pub struct OpenPlan {
     /// as, what it describes) answer for the same engine.
     pub carries: EngineCarries,
     /// The unicast endpoints dialled, each on its own schedule.
-    pub connect: Vec<String>,
+    pub connect: EndpointTexts,
     /// The unicast endpoints bound.
-    pub listen: Vec<String>,
+    pub listen: EndpointTexts,
     /// The multicast groups joined, each one face to every member beside the unicast ones.
     pub groups: Vec<GroupJoin>,
     /// How the dial keeps trying.
@@ -1888,7 +1889,7 @@ pub struct OpenPlan {
 /// What an admin space is opened under, read off the document that enables it: what upstream's
 /// runtime reads off its configuration when it starts one (`zenoh/src/net/runtime/mod.rs` @
 /// `let start_admin_space = *config.adminspace.enabled();`) and at each query.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AdminSpaceStatement {
     /// `adminspace/permissions/read`: whether a query is answered at all.
     pub read: bool,
@@ -1899,6 +1900,28 @@ pub struct AdminSpaceStatement {
     pub metadata_json: String,
     /// The document as JSON, which the space's `config` leg reports.
     pub config_json: String,
+}
+
+/// The document is shown by its length: it is the whole of what the node was given, its
+/// credentials and the keys its endpoints state among it.
+impl std::fmt::Debug for AdminSpaceStatement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            read,
+            write,
+            metadata_json,
+            config_json,
+        } = self;
+        f.debug_struct("AdminSpaceStatement")
+            .field("read", read)
+            .field("write", write)
+            .field("metadata_json", metadata_json)
+            .field(
+                "config_json",
+                &format_args!("<{} bytes>", config_json.len()),
+            )
+            .finish()
+    }
 }
 
 impl AdminSpaceStatement {
@@ -2378,9 +2401,9 @@ impl OpenPlan {
                             _ => Some(Err(OpenRefusal::GroupInConnect)),
                         }
                     })
-                    .collect::<Result<Vec<String>, OpenRefusal>>()?
+                    .collect::<Result<EndpointTexts, OpenRefusal>>()?
             } else {
-                let dialable: Vec<String> = connect
+                let dialable: EndpointTexts = connect
                     .into_iter()
                     .filter(|endpoint| !names_a_group(endpoint))
                     .collect();
@@ -2492,7 +2515,7 @@ impl OpenPlan {
             role,
             carries: E::CARRIES,
             connect,
-            listen,
+            listen: listen.into(),
             groups,
             dial,
             listen_phase,
@@ -3167,6 +3190,12 @@ mod tests {
         assert_eq!(space.metadata_json, r#"{"name":"n2"}"#);
         assert_eq!(space.config_json, written.to_json_text());
         // Unstated permissions are upstream's, read on and write off; unstated metadata is null.
+        // The document is the reporter's to read and no print's.
+        assert!(
+            !format!("{space:?}").contains(space.config_json.as_str()),
+            "{space:?}"
+        );
+
         let plain = AdminSpaceStatement::of_written(&parsed("{}")).expect("an empty document");
         assert!(plain.read);
         assert!(!plain.write);
@@ -4463,8 +4492,8 @@ mod tests {
             let opened = OpenPlan::resolve::<Everything>(
                 WhatAmI::Client,
                 StatedEndpoints {
-                    connect: vec![DIAL.to_owned()],
-                    listen: Vec::new(),
+                    connect: vec![DIAL.to_owned()].into(),
+                    listen: EndpointTexts::default(),
                 },
                 Some(document.as_str()),
                 original,
@@ -4508,8 +4537,8 @@ mod tests {
             let plan = OpenPlan::resolve::<Everything>(
                 WhatAmI::Client,
                 StatedEndpoints {
-                    connect: vec![DIAL.to_owned()],
-                    listen: Vec::new(),
+                    connect: vec![DIAL.to_owned()].into(),
+                    listen: EndpointTexts::default(),
                 },
                 Some("{}"),
                 original,

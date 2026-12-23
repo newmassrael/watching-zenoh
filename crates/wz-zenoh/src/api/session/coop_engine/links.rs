@@ -244,9 +244,9 @@ impl HostPlan {
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
             endpoint_tls: core::mem::take(&mut plan.endpoint_tls),
             #[cfg(feature = "transport_tls")]
-            connect: plan.connect.clone(),
+            connect: plan.connect.to_vec(),
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            listen: plan.listen.clone(),
+            listen: plan.listen.to_vec(),
         }
     }
 }

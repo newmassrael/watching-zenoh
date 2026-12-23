@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A Debug form and a log line no longer show a TLS key. An endpoint may state a private key or a pre-shared key in its config, and a document may state one as PEM or base64; both were printed whole wherever the endpoint, the node's config or a refusal was printed. Such a value is now shown by its length, and everything else of the endpoint as it was written. The rule is one list of keys in the session core, read by every print. Upstream's own Debug of an endpoint is its contract and stays; wz's log lines do not go through it. This is the first of three steps: the bytes left in freed memory, and the material kept for the program's life, follow.
+'''
+changes = '''
+- crates/wz-session-core/src/endpoint.rs: the list of config keys that hold a secret, and ShownEndpoint, an endpoint's text with each such value replaced by its length
+- crates/wz-session-core/src/locator.rs: the Debug form of an inline PEM source says its length
+- crates/wz-open-plan/src/secret_text.rs: EndpointTexts, the endpoint list of a node's config, whose Debug form shows each endpoint through ShownEndpoint
+- crates/wz-open-plan/src/zenoh_config.rs, crates/wz-open-plan/src/open_plan.rs, crates/wz-open-plan/src/pubkey_pem.rs: the listen and connect lists are EndpointTexts, refusals name an endpoint without its secret, and the public-key text prints none of a private key
+- crates/wz-capi-core, crates/wz-capi-coop, crates/wz-capi-pico, crates/wz-runtime-tokio, crates/wz-zenoh, crates/wz-ap-demo and crates/wz-replay: every log line and error that named an endpoint names it through ShownEndpoint
+- crates/wz-ap-demo/src/args.rs: the list a run binds is copied out of the document's, which the new type had left uncompiled in the all-features test build
+'''
+verification = '''
+- On the merged tip, base bd712704361, through bx, exit 0: the three named tests of wz-open-plan (all features), 3 passed; the three of wz-session-core (all features), 3 passed. They print an endpoint, a list, a locator, a refusal and a config that state a key and find none of it, and find an endpoint with no secret unchanged
+- Clippy with all targets and warnings denied, exit 0, on the merged tip: wz-session-core and wz-capi-core in the default form, wz-capi-coop and wz-ap-demo in the default form and with all features, wz-capi-pico in the default form and with tls-mbedtls and link-dtls
+- Clippy, exit 0, before main was merged: all features of wz-session-core, wz-open-plan, wz-runtime-tokio, zenoh, wz-capi-core, wz-replay and wz-integration-tests, and the default form of wz-open-plan, wz-runtime-tokio, zenoh, wz-replay and wz-integration-tests
+- Public API: ZenohNodeConfig.listen and ZenohNodeConfig.connect are EndpointTexts where they were a Vec of String, reached through wz_open_plan::zenoh_config and its re-export in wz_runtime_tokio. Reading is as before, since the type derefs to the Vec, iterates and compares with one; assigning a Vec needs into(), and a clone taken as a Vec needs to_vec()
+- Who meets that change: the analyzer does not, as no Rust source of its checkout names either field, and the one script that reads the source finds the Default impl it looks for. The crate that follows zenoh's API (crates/wz-zenoh) names ZenohNodeConfig only inside function bodies and re-exports neither type; its change is in function bodies alone, so its public form is unchanged. Inside this workspace the assignments were in wz-zenoh, wz-capi-coop, wz-capi-core and wz-ap-demo and are adapted here
+- Static gates, exit 0, before main was merged: public surface census, feature legs, ABI register, reason citations, provenance, prose features, fact owners and the others an agent runs. The entity listing of fact_owner_gate exits 1, as it does on main
+- Not run on this tip: the whole test suites, and the static gates again after the merge. The size verdict was asked for and had not answered when this was written
+'''
+carry = '''
+- Step b: a secret's bytes are overwritten before their memory is given back. Built, on its own branch
+- Step c: TLS material ends with the last session that uses it, where a table kept it for the program's life. Built, on the same branch as step b
+- The size of the four images against the merge base is to be recorded once measured
+'''
