@@ -725,7 +725,7 @@ wz-capi-pico:tls_config::tests::psk:::71cd7497 32 wz-capi-pico:7b74f0d3
 wz-capi-pico:token_state:::f5cfddca 13 wz-capi-pico:b6880576
 wz-capi-pico:token_state::tests::sessions:::b21f7880 38 wz-capi-pico:e7bb0988
 wz-capi-pico:transfer_endpoint:::6b804ccc 34 wz-capi-pico:bdfd35f5
-wz-capi-pico:transfer_endpoint::binding:::e7e87092 29 wz-capi-pico:399046e2
+wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 29 wz-capi-pico:399046e2
 wz-capi-pico:transfer_sender:579e5483 10 wz-capi-pico:2fda07e0
 wz-capi-pico:transmit_hold:::1354e915 31 wz-capi-pico:6f4f51c6
 wz-capi-pico:transmit_hold:::706d3397 32 wz-capi-pico:9327aa84

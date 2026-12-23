@@ -642,8 +642,7 @@ wz-capi-pico:tls_memory::tests:::6780813d 0  # wz-capi-pico --features <7> tls_m
 wz-capi-pico:token_state:::f5cfddca 0  # wz-capi-pico --features <2> token_state::
 wz-capi-pico:token_state::tests::sessions:::b21f7880 0  # wz-capi-pico --features <9> token_state::tests::sessions::
 wz-capi-pico:transfer_endpoint:::6b804ccc 1  # wz-capi-pico --features <1> transfer_endpoint::
-wz-capi-pico:transfer_endpoint::binding:::e7e87092 0  # wz-capi-pico --features <10> transfer_endpoint::binding::
-wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 0  # wz-capi-pico --features <10> transfer_endpoint::binding::tests::
+wz-capi-pico:transfer_endpoint::binding_tests:::e7e87092 0  # carried from wz-capi-pico:transfer_endpoint::binding:::e7e87092 (the leg before it was renamed)
 wz-capi-pico:transfer_receiver:::89c4c275 0  # wz-capi-pico --features <2> transfer_receiver::
 wz-capi-pico:transfer_receiver:::fc6e5d0e 0  # wz-capi-pico --features <1> transfer_receiver::
 wz-capi-pico:transfer_sender:579e5483 0  # wz-capi-pico --features <1> transfer_sender
