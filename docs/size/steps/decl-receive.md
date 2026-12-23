@@ -150,13 +150,13 @@ two such keys is in the tree already (`keyexpr_intersects_text_with` over `KeyFa
 |---|---:|---:|---:|---:|---:|---|
 | A | 260 | 260 | 260 | 130 | 130 | kept |
 | B | 800 | 700 | 950 | 430 | 270 | DRX-4 |
-| C | 300 | 300 | 300 | 80 | 80 | DRX-2 |
+| C | 300 | 300 | 300 | 80 | 80 | DRX-2b |
 | D | 1,250 | 1,250 | 750 | 490 | 275 | DRX-2, DRX-3 |
 | E | 0 | 0 | 0 | 0 | 0 | DRX-1, measured (5) |
 | **sum (E)** | **2,610** | **2,510** | **2,260** | **1,130** | **755** | |
 | now (D) | 5,230.5 | 4,926 | 4,531 | 1,762 | 1,246 | |
 
-C and D of the one-record cases are a key's record alone, handed by an entry of its own (DRX-2):
+C and D of the one-record cases are a key's record alone, handed by an entry of its own (DRX-2, DRX-2b):
 D keeps what the alias table's bind or unbind costs, at most 446 and 235 (D), and about 40 around
 it. The two-record cases hold one key's record each and would gain the same; it is not counted.
 
@@ -188,7 +188,7 @@ which takes the arm out again, has the 112 to pay back.
 
 **Stage E is gone from all five cases, not from three.** decl/sub and undecl/sub fell as much as
 decl/qbl, where no filter is met. So the subscriber's record of those cases meets no filter
-either: the key's record alone had the filters judged again (D, from the equal falls; not traced).
+either: the key's record alone had the filters judged again (5.2).
 
 What is left to come, with the targets of section 4 (E):
 
@@ -211,11 +211,11 @@ What is left to come, with the targets of section 4 (E):
 |---|---:|---:|
 | with DRX-1 (M) | 5,588 | -2,047 |
 | and -1,912 of the wake's half (E) | 3,676 | -135 |
-| and DRX-2, -213 (E) | 3,463 | 78 |
+| and DRX-2 with 2b, -213 (E) | 3,463 | 78 |
 | and DRX-4, -67 (E) | 3,396 | 145 |
 
-DRX-2 turns the cell, by 78. An error of 4% in the -1,912 takes that away, and of 8% takes the 145.
-DRX-4 waits for SCE, so 78 is the margin to plan by. DRX-2's 213 is these two:
+DRX-2 and 2b turn the cell, by 78. An error of 4% in the -1,912 takes that away, and of 8% takes the 145.
+DRX-4 waits for SCE, so 78 is the margin to plan by. Their 213 is these two:
 
 - `DirectSink::declare` builds a `TokenRoom` (a key's row and the token's news) for every Declare,
   and reads its answer after. A key's record is no token. C goes from 181 to 80 without it.
@@ -233,6 +233,31 @@ bodies in this case, by their own cost before DRX-1 (M): `seat_wait` 726, `row_t
 `StreamFlow::receive` 228, `take_input` 217, `step_reported` 210, `zext_session_step` 200,
 `wait_ready` 176, `rows_due_us` 156.
 
+### 5.2 Which let-go judges the filters
+
+`publish_verdicts_at` has two callers.
+
+- `CoreGuard::let_go_moved`, from the let-go of a hold that moved a part of what the verdicts or the
+  due are read off (`let_go_unmoved`). A peer's Declare moves one of them only by
+  `MatchingRead::wrote`, which `ControlParts::dispatch_declare_record` calls where `Told::moves`
+  answers so: the record met a write filter, was the first of the peer's to answer an Interest, or
+  is a Final or a token.
+- `Declarations::publish_verdicts`, from a put's own question (`Session::holds_back_in`) and the C
+  ABI's `HeldWriteFilter::withdraw_plain`. A received Declare reaches neither.
+
+Traced at `34cf73b5a53` (M): the receiving session calls `publish_verdicts_at` 0 times in every
+window of decl/sub and undecl/sub. No copy written in line hides there. `let_go_moved` is never
+written in line, so one build has one body of it for one kind of session, and in the same run the
+declaring session does call `publish_verdicts_at` from it. So no record of those cases met a filter.
+
+The declaring session calls it twice an operation, for 164 of its own and 205 with what it calls.
+Its own declaration moves `declared_epoch` once, so one of the two at most judges anything (D). The
+other let-go had only the due to write, and `let_go_moved` asks for the verdicts whichever of the two
+moved: the call finds its inputs as they were and returns. One call would do. The way there is
+`LG-1` (`let-go-verdicts.md` 6), which has the let-go read one mark for the verdicts and leaves the
+due its own memo. A test of the inputs before the call would be the memo's second comparison, which
+LG-1 deletes, so it is not a step here.
+
 ## 6. Steps
 
 Each deletes the path it replaces, adds no field, and lands on its own.
@@ -242,12 +267,13 @@ answers `Told::Unmoved` for both. Stage E goes from decl/qbl, decl/pub and undec
 the two readers in the wake's half. Measured (5): -2,563, -2,566 and -2,570 in the two-record cases,
 -907 and -906 in the one-record ones.
 
-**DRX-2. A Declare is handed by its kind once.** The key's record goes to the alias table and
-returns, as zenoh-pico's switch does; an entity's goes to its own table. Deletes the second and
-third match of the body (`SubscriberPeer::take_declare`'s own test, `DeclKind::named_by` in
-`lend_token` and again in `declarations_of_record`), and for a key's record the `TokenRoom` and the
-declaration planes. What the record says of the Interest it answers
-is read before the match.
+**DRX-2. A key's record ends at its alias.** It goes to the alias table and returns, as zenoh-pico's
+switch does. No declaration plane is handed it, and DRX-1's arm in the remote table goes with its
+test. What the record says of the Interest it answers is read before the return. Stage D.
+
+**DRX-2b. A Declare is handed by its kind once.** `DirectSink::declare` makes no `TokenRoom` for a
+key's record, and an entity's goes to its own table: `DeclKind::named_by` is not read in `lend_token`
+and again in `declarations_of_record`. Stage C. After `rxs-w1-1223`, which changes the same body.
 
 **DRX-3. The filters are met by the relation of facts.** `SessionTables::write_filters_meet` asks
 `keyexpr_intersects_text_with`, the body the subscribers' match has, and the general walk stays for a
@@ -257,20 +283,17 @@ rxs-T3 is where it is filed.
 **DRX-4. The Declare read straight.** `declare` joins `HOT_DECODE_CODECS`. It waits for SCE's
 straight read (`dec.md` 8.0), without which the read stands beside the walker and grows the images.
 
-**rxs-T1, narrowed.** It takes nothing from the five cells: stage E, which it was to cut, is gone from
-them (5). It is for a session whose filter a peer's declaration does meet. Its counts would need a column for each face, since a prepared put stands on
-which faces a filter reaches. A narrower rule needs none: a declaration or an undeclaration that
-finds its own face reaching the filter by another row, before and after, moves neither a verdict nor
-a put's legs. It is read off the rows that stand, at one walk of that face's rows. A case
-that measures it has to be there before either form is started.
+**rxs-T1 is withdrawn.** Stage E, which it was to cut, is gone from the five cells (5.2). The walk
+stays for a session whose filter a peer's declaration does meet, which no case measures. If a case
+comes to measure it: counts would need a column for each face, since a prepared put stands on which
+faces a filter reaches. A narrower rule needs none. A declaration or an undeclaration that finds its
+own face reaching the filter by another row, before and after, moves neither a verdict nor a put's
+legs.
 
 ### 6.1 The rows taken over
 
-- **rxs-T1** (`rx-session.md` 4.3) is this lane's from here. It waits for LG-2
-  (`let-go-verdicts.md` 6), and LG-2 for LG-1. Both are `one-owner-1218`'s and not started, and
-  LG-1 has an experiment to pass first (`let-go-verdicts.md` 5). The narrowed form above needs
-  neither: both judges read a filter's answer through one body, `SessionTables::peers_answer`, so a
-  rule for when that answer stands reaches both.
+- **rxs-T1** (`rx-session.md` 4.3) was taken over and is withdrawn above. `LG-2`, which it waited
+  for, stays `one-owner-1218`'s, and so does `LG-1`.
 - **rxs-T3** (`rx-session.md` 4.3) is a step of the tables too, and is this note's DRX-3. Its row is
   on `rxs-w1-1223` and is not on main; its owner moves once that branch lands.
 
@@ -279,7 +302,7 @@ that measures it has to be there before either form is started.
 | lane | branch | what it moves | order |
 |---|---|---|---|
 | DET, declaration fixes | `decl-fix-1223` | `engine.rs`, `session_tables/told.rs` | no file shared with DRX-1; either first |
-| DET, receive steps | `rxs-w1-1223` | `engine.rs`, `engine/direct.rs` | before DRX-2, which changes `DirectSink::declare` |
+| DET, receive steps | `rxs-w1-1223` | `engine.rs`, `engine/direct.rs` | before DRX-2b, which changes `DirectSink::declare` |
 | RX | `rx-s2-1223` | `stream_link.rs` | no file shared |
 | GET | `gets4-1222` | `session_tables.rs` | before DRX-3 |
 
