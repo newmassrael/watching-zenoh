@@ -947,7 +947,9 @@ mod tests {
         let _accepted = accepted.expect("the connection that arrived");
 
         let client: LinkBody<OneStream<LwipTcpStream<&'static LwipLink, RX>>> =
-            StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(4, 2_048)).into();
+            StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(4, 2_048))
+                .expect("the place holds the socket's type")
+                .into();
         client.shape_tx_queue(TxQueueShape {
             sizes: [TxQueueShape::DEFAULT_SIZE; wz_session_core::qos::Priority::NUM],
             qos: false,
