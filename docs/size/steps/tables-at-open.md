@@ -273,8 +273,14 @@ the slot, and answers `rows + i * stride`.
   word (b) frees, beside the one already read, so it is a compare and a select and no load. Whether
   (b)'s saving pays for the two is to be measured.
 
-(c) alone holds the listener to its base, and with no page to spare: a page 3 whose first rows pass
-1.8 KB, at about four entities of each kind, writes one page more. No form is chosen here.
+Not counted above: a listener's open also writes inside the first face's row, the dial role's place
+(106 B on page 37 of the reading of 6.1), which is 4,704 B long. While it does, every figure of the
+listener may be a page, 4 KiB, higher in every form.
+
+With that page gone, (c) alone holds the listener to its base, and with no page to spare: a page 3
+whose first rows pass 1.8 KB writes one page more. (c) is the form to build, on one table first,
+the entities'; it goes on to the others where the instructions of a receive, a put and a declare and
+the four images' bytes come to no more than before. `Paged` is not built.
 
 ## 7. The steps
 
