@@ -1657,7 +1657,9 @@ fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
 /// receiving judges' sender slots (`E2E_SENDER_SLOTS`), its keyers' fields and instances
 /// (`INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`), the slots of its event log
 /// (`EVENT_RING_SLOTS`, `event-ring`) and the places of its clock registry (`CLOCK_SOURCES`,
-/// `clock-source`), each at most the build's value. A limit the
+/// `clock-source`), each at most the build's value, and the bound of the node clock its sessions
+/// stamp with (`CLOCK_MAX_FORWARD_STEP_MS`, any value the build's domain holds), which no
+/// environment variable moves here. A limit the
 /// document does not state keeps the build's value, and a second call replaces the first.
 ///
 /// The process's first machine of those takes the limits: the first call of a
