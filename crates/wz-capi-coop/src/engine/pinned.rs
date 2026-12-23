@@ -465,8 +465,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if whole {
                     break;
                 }
-                // Room for a call on every row of a kind the table can hold, so only a table past
-                // its build's bound would leave rows to pin again.
+                // The room holds a chunk of rows: the walk is pinned again from where it stopped,
+                // fenced at its first stop, so it reaches the rows that pin saw.
                 let Some(mut held) = self.pin_hold(past_close) else {
                     break;
                 };
