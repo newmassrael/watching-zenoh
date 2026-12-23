@@ -470,6 +470,10 @@ path = "docs/size/steps/session-holds.md"
 about = "the holds of the session an operation takes, against zenoh-pico's locks; not taken as a structure"
 
 [[document]]
+path = "docs/size/steps/answer-path.md"
+about = "ST-5: a link's owed answer and a Push's sample worked where they are kept, and the copies that go"
+
+[[document]]
 path = "docs/size/steps/handshake-chain-in-place.md"
 about = "NH-ext-chain: a handshake's extension chain read where it lies, each reader against zenoh-pico's, and the owned copies it deletes"
 
