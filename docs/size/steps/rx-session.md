@@ -180,7 +180,7 @@ not pay (111 against 546), as good as the two harnesses joined.
 |---|---:|---:|---:|
 | undecl/pub, once the declaration lane's first step is in | 5,588 | 3,541 | 2,047 |
 | warm open, second session | 34,712 | 32,533 | 2,179 |
-| recover, second session | 3,486,436 | 898,916 | nearly all of it wake-ups |
+| recover, second session | 3,486,436 | 898,916 | 2,587,520, of which rxs-W3 is expected to take 2,051,000 |
 | receive/8, instructions | 5,186 | 3,669 | 1,517 |
 | receive/8, L1 misses | 242.3 | 227.7 | 14.6 |
 
@@ -203,9 +203,16 @@ warm open the six bodies and `wait_ready` are 9,637, so a cut of 23 % closes it;
 
 **A step that finds nothing.** The reference's usual one is 873 in the open's settle and 364 in the
 recover. wz's is 1,460 where the pass turns the rows, 1,168 where it ends at the wait, and 3,170
-while a lost link waits to be dialled again. The recover runs 1,008 steps of 1 ms where the
-reference executes 440, and stays over the reference unless a step is under about 560, or, at 440
-steps, under about 1,290.
+while a lost link waits to be dialled again.
+
+**The recover, counted again.** rxs-W3 leaves its steps in number: the program makes one each
+millisecond, and each still costs the 1,168 of a step that ends at its wait. Of the 3,486,436,
+124,600 is not a usual step's (the work between steps, and the steps that do dial and shake hands).
+The other 1,122 steps at 1,168 come to 1,310,500, so the cell is expected at about 1,435,000. The
+reference is 898,916 with the work between steps in it, and 828,000 as first measured. wz is under
+the lower one when a step that finds nothing costs less than 627, and under the other below 690.
+One-read 5's target of 500 for that step leaves the cell at about 686,000. Fewer steps would do
+it too: with the reference's 440 of the 1,008, at 1,168 each, it is about 772,000.
 
 - **Before the time to dial again.** The end of a lost link stood until the next link was placed,
   and each pass that found it standing looked at the face's life. A row with no link was also owed
