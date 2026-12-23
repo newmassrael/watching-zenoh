@@ -1027,17 +1027,21 @@ mod tests {
         assert_eq!(stage.dropped(), 1, "the reply taken at its second offer");
     }
 
-    /// A query's reply whose own bytes its codec refuses (a schema past its `u8` length) leaves the
-    /// socket as the Err in its place, the datagram the Err of the same envelope leaves as, and the
-    /// stage counts it once as a reply not written, not as one dropped for want of room.
+    /// A query's reply whose own bytes its codec refuses (a schema past its `u8` length) is answered
+    /// as the session's `unwritable-reply` says: under `answer-err` the Err in its place leaves the
+    /// socket, the datagram the Err of the same envelope leaves as; under `refuse` nothing leaves in
+    /// its place. The stage counts it once as a reply not written, not as one dropped for want of
+    /// room. Run under each value the build's domain holds.
     ///
-    /// Turned red by a stage that answers such a reply as taken, which leaves nothing in its place,
-    /// or that counts it as dropped.
+    /// Turned red by a stage that answers such a reply as taken, which leaves nothing in its place
+    /// under `answer-err`, by a sink that sends its Err under `refuse`, or by one counted as dropped.
     #[cfg(feature = "client-core")]
     #[test]
     fn a_reply_its_codec_refuses_leaves_as_the_err_in_its_place() {
         use wz_session_core::byte_run::ReplyRun;
         use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplySink};
+        use wz_session_core::policy::{ErrForm, UnwritableReply};
+        use wz_session_core::policy_binding::PolicyValue as _;
         use wz_session_core::reply_stage::{
             EncodingParts, PartsBody, PartsKind, ReplyEncoding, ReplyParts,
         };
@@ -1078,31 +1082,51 @@ mod tests {
                 source_info: None,
             },
         );
-        let answered = |parts: ReplyParts<'_>| {
+        let answered = |parts: ReplyParts<'_>, unwritable| {
             let wire = wire(8);
             let placed = joined(&wire, &SessionLimits::defaults());
             let stage = &placed.core;
-            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.err_form())
+            let form = ErrForm {
+                unwritable,
+                ..stage.err_form()
+            };
+            MulticastReplySink::new(Lent(stage), stage.declare_form(), form)
                 .send_reply_parts(parts);
             let seen = wire.borrow().seen.clone();
             (seen, stage.counts().unwritable_replies(), stage.dropped())
         };
-        let (sent, unwritable, dropped) = answered(refused);
-        let err = refused
-            .err_in_place()
-            .expect("an Err stands in a reply's place");
-        let (control, control_unwritable, _) = answered(err);
-        assert_eq!(control.len(), 2, "CONTROL: the JOIN, then the Err");
-        assert_eq!(
-            control_unwritable, 0,
-            "CONTROL: an Err written is not counted"
-        );
-        assert_eq!(sent, control, "the refused reply's place holds its Err");
-        assert_eq!(
-            (unwritable, dropped),
-            (1, 0),
-            "counted once, as not written"
-        );
+        let err = ReplyParts {
+            kind: PartsKind::Err {
+                encoding: None,
+                payload: ReplyParts::UNWRITABLE_PAYLOAD,
+            },
+            ..refused
+        };
+        for value in UnwritableReply::ALL.iter().copied() {
+            if !UnwritableReply::DOMAIN.contains(value) {
+                continue;
+            }
+            let (control, control_unwritable, _) = answered(err, value);
+            assert_eq!(control.len(), 2, "CONTROL: the JOIN, then the Err");
+            assert_eq!(
+                control_unwritable, 0,
+                "CONTROL: an Err written is not counted"
+            );
+            let (sent, unwritable, dropped) = answered(refused, value);
+            if value == UnwritableReply::AnswerErr {
+                assert_eq!(sent, control, "the refused reply's place holds its Err");
+            } else {
+                assert!(
+                    !sent.contains(&control[1]),
+                    "{value:?}: nothing stands in its place"
+                );
+            }
+            assert_eq!(
+                (unwritable, dropped),
+                (1, 0),
+                "{value:?}: counted once, as not written"
+            );
+        }
     }
 
     /// A JOIN the stage's holder beaconed is the stage's first JOIN, so the stage sends none of

@@ -13,4 +13,5 @@ owner = "fix-c-answers-1223"
 # Left to take back: ship 168, nostd 48, api 48. In ship the bodies that grew are the engine's
 # Session::reply_query 57, ReplyParts::stamped_by_no_clock 41, lent_push::lay_push 32,
 # pubsub::write_family 24, stamp_and_send 12 and WriteFilter::publish_stated 11.
-adds = ["ReplyParts::stamped_by_no_clock"]
+# ReplyParts::stamped_by_no_clock, which this step added, is deleted since: a reply its writer cannot
+# write is refused by `unwritable-reply`, not by a walk of its stamp ahead of the send.

@@ -695,8 +695,8 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         self.params.policy.declare_qos_ext()
     }
 
-    /// The form the group's session writes an Err in: its params' `reply-err-key` and
-    /// `reply-err-qos`.
+    /// The form the group's session writes an Err in: its params' `reply-err-key`,
+    /// `reply-err-qos` and `unwritable-reply`.
     pub fn err_form(&self) -> wz_session_core::policy::ErrForm {
         wz_session_core::policy::ErrForm::of(&self.params.policy)
     }

@@ -2298,8 +2298,8 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
 /// Under `unwritable-reply` = `refuse` a reply whose own bytes the codec cannot write, made while
 /// replies before it are held for a link that takes no bytes, is refused to its callback and not
 /// held: once the link takes bytes again the router hears the replies made before it and the Final,
-/// and nothing in its place. The CONTROL is the same number of written replies and one more, which
-/// all go, so the refusal is not the room's. Turned red by a held reply whose Err is written in its
+/// and nothing in its place. The CONTROL is as many written replies, the last where the unwritable
+/// one is, which all go, so the refusal is not the room's. Turned red by a held reply whose Err is written in its
 /// place whatever the policy (`SessionLinkActions::write_reply_parts`).
 #[cfg(wz_owes_answers)]
 #[test]
@@ -2382,8 +2382,9 @@ fn an_unwritable_reply_made_behind_held_replies_is_refused_under_refuse() {
             made[..whole - 1].iter().all(Result::is_ok),
             "CONTROL: each reply before it"
         );
-        assert!(
-            made[whole - 1].is_err(),
+        assert_eq!(
+            made[whole - 1],
+            Err(ReplyError::Unwritable),
             "seed {seed:#x}: the unwritable reply is refused to its callback"
         );
         let mut answers = vec!["reply"; whole - 1];
@@ -3647,7 +3648,7 @@ fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_and_writes_nothing() 
             "CONTROL: seed {seed:#x}: a reply stamped by a named clock"
         );
         assert_eq!(made.len(), 2, "both replies were made");
-        assert_eq!(made[1], Err(ReplyError::UnnamedClock), "seed {seed:#x}");
+        assert_eq!(made[1], Err(ReplyError::Unwritable), "seed {seed:#x}");
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             vec!["reply", "final"],
@@ -3729,8 +3730,9 @@ fn an_unwritable_reply_is_answered_as_the_sessions_policy_says() {
                     "the router hears the Err in its place"
                 );
             } else {
-                assert!(
-                    made[1].is_err(),
+                assert_eq!(
+                    made[1],
+                    Err(ReplyError::Unwritable),
                     "seed {seed:#x}, {stated:?}: refused to its callback"
                 );
                 assert_eq!(

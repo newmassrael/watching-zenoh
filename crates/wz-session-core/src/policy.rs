@@ -50,14 +50,17 @@ mod generated;
 pub use generated::*;
 
 /// How a session writes an Err, read off its policy where its writer is made: the key the Err
-/// names (`reply-err-key`) and the QoS it goes at (`reply-err-qos`). A build of one value of
-/// each holds no byte of it.
+/// names (`reply-err-key`), the QoS it goes at (`reply-err-qos`) and whether one stands in the
+/// place of a reply it cannot write (`unwritable-reply`). A build of one value of each holds no
+/// byte of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ErrForm {
     /// The key an Err names.
     pub key: ReplyErrKey,
     /// The QoS an Err goes at.
     pub qos: ReplyErrQos,
+    /// What a reply the session cannot write is answered by.
+    pub unwritable: UnwritableReply,
 }
 
 impl ErrForm {
@@ -66,6 +69,7 @@ impl ErrForm {
         Self {
             key: policy.reply_err_key(),
             qos: policy.reply_err_qos(),
+            unwritable: policy.unwritable_reply(),
         }
     }
 }

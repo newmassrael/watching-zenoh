@@ -3038,7 +3038,11 @@ mod asked {
                 "the Err in the reply's place"
             );
         } else {
-            assert!(made[1].is_err(), "refused to its callback");
+            assert_eq!(
+                made[1],
+                Err(ReplyError::Unwritable),
+                "refused to its callback"
+            );
             assert!(heard.is_empty(), "nothing in its place: {heard:?}");
         }
         SessionDrive::close(&*second);
