@@ -1,0 +1,21 @@
+title = "the traits left called with no table"
+design = "docs/size/steps/reloc-free.md"
+section = "3.6.2"
+status = "not-started"
+families = ["payload", "rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library of main 8a91d32cad: 15 of the 26 tables of wz's traits, 808 B of
+# .data.rel.ro; the last of the 26, PooledSession's 80 B, is RL-3's.
+estimate = [0, 808]
+deletes = [
+    "the dyn places of FaceSets, FaceNodes and OtherSets",
+    "the dyn places of LinkAdmission",
+    "the dyn places of ReadySet",
+    "the dyn places of SendTo",
+    "the dyn places of HelloRecord",
+    "the dyn places of ArenaMemory and LinkQueueMemory",
+    "the dyn places of the TLS stream's Transport",
+    "the dyn places of DrawsEntropy and BodyPlace",
+]
+after = ["RL-8b"]

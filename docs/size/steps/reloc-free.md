@@ -158,6 +158,20 @@ the signature points to, `-` where the image has none.
   `end_answer`'s, `meet`'s and `vacant_slot`'s, `LocalMatch`'s every `&dyn Fn(&Criterion) -> bool`,
   `CloseDrain::sleep_us`'s), and `ffi::CallbackBody`, a second type of `thin_call::Step`'s signature.
 
+#### 3.2.3 The closures left (RL-9b)
+
+Read on the shared library of main `8a91d32cad`: 7 closure tables, 296 B of `.data.rel.ro`. Each
+becomes a thin callback by the rule of 3.2.2, its signature moved in every crate at once.
+
+| closure | B |
+|---|---:|
+| `Session::reached` (2) | 48 + 48 |
+| `Peers::declares_at` | 40 |
+| `Dispatch::step_link_answer` | 40 |
+| `direct::refuse_with_reason` | 40 |
+| `Dispatch::lend_push` | 40 |
+| `StreamFlow::receive_lent` | 40 |
+
 ### 3.3 The socket a place holds, matched (RL-3)
 
 `erased_socket`'s table is made only where a place holds two or more types of one flow
@@ -246,8 +260,9 @@ Taken, each trait deleted with its places:
 - `FaceRows`: named by a type parameter of the admin space's walk; its tests' rows are a slice, as
   no engine of theirs holds faces. As a thin callback it split the walk in two and grew the DLL.
 
-Not taken, by the rule of 3.6 (a step whose text grows past the table it removes is not taken),
-or because the table is the structure:
+Not taken by RL-8, by the rule of 3.6 (a step whose text grows past the table it removes is not
+taken), or because the table is the structure. The form of 3.6.2 needs neither a copy of the caller
+nor the implementor's type, so each is read again there:
 
 - `SendTo`: seven implementors and every closure of a link's send in one build; named by a type
   parameter, the plan's walk would be copied for each.
@@ -257,6 +272,42 @@ or because the table is the structure:
 - `StepClock`: a step that reads with no clock would be a second instance of the read's walk.
 - `GroupRowPlace`: a group's slot keeps a pointer to its row of the face table without the
   links' type, which only the erased pointer can name there.
+
+#### 3.6.2 Every trait table left (RL-8b, RL-8c)
+
+Read on the shared library of main `8a91d32cad`: 26 tables of wz's own traits, 1,408 B of
+`.data.rel.ro`; `PooledSession`'s 80 B is RL-3's, so 1,328 B are here. Two forms, neither copying
+the caller once per implementor:
+
+- where the implementors are a closed set the callee can name, an enum of them, matched;
+- else a thin callee (`thin_fn!`, `thin_fn_mut!`) made over the value (`over`): the value's address
+  and one function, which matches an enum of what is asked. It is two words, as the `&dyn` it
+  replaces is, so no field grows.
+
+| trait | implementors here | B | form | step |
+|---|---|---:|---|---|
+| `InterestAnswer` | `LinkAnswer`, `MemberAnswer` | 144 | thin callee; the reach an enum | RL-8b |
+| `KeyexprOut` | `ComposeHold`, `BoundedString` | 120 | enum | RL-8b |
+| `LinkReport` | `ReportOut` | 64 | thin callee (`ReportRef`) | RL-8b |
+| `ClockSources` | `ClockRegistry` | 48 | thin callee; the standing by its own address | RL-8b |
+| `StepClock` | `GroupClock` | 40 | thin callee | RL-8b |
+| `GroupRowPlace` | `PeerRow` | 40 | thin callee | RL-8b |
+| `LegsOf` | `PumpRows` | 32 | thin callee | RL-8b |
+| `SendClock` | `CoopTime` | 32 | thin callee | RL-8b |
+| `SendTo` | `OnLease`, `Answer` (2) | 192 | read in the step | RL-8c |
+| `FaceSets`, `FaceNodes` | `FaceTable` | 128 | read in the step | RL-8c |
+| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8c |
+| `LinkAdmission` | `LinkRegistry` | 72 | read in the step | RL-8c |
+| `ReadySet` | `EpollSet` | 72 | read in the step | RL-8c |
+| `HelloRecord` | `Marks` | 56 | read in the step | RL-8c |
+| `Transport` (TLS) | `Below` | 40 | read in the step | RL-8c |
+| `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8c |
+| `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8c |
+| `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8c |
+| `OtherSets` | `BesideSets` | 32 | read in the step | RL-8c |
+
+RL-8b deletes the traits of its rows with their `dyn` places, `LinkReport` apart: it stays the
+interface a caller's report implements, and only its `&dyn` goes.
 
 ### 3.7 Generated tables (RL-7)
 
