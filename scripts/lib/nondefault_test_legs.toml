@@ -1345,6 +1345,11 @@
 "wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 query" = ""
 "wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 queryable" = ""
 
+# One declaration told ahead of the turns of a link's replay (`replay-cache`): the place that
+# holds it while the link has not taken it.
+"wz-capi-coop:engine::replay::tests:::09c7a5f1" = "wz-capi-coop|hook|engine::replay::tests::|"
+"wz-capi-coop:engine::replay::tests:::09c7a5f1 replay-cache" = ""
+
 # Where a liveliness token stands with its peers under link sets (`engine::replay::tests::`,
 # whose told-places test needs `link-sets` and `liveliness`). The filter is the module path.
 "wz-capi-coop:engine::replay::tests:::92baa355" = "wz-capi-coop|hook|engine::replay::tests::|"
@@ -1942,6 +1947,11 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 declarations-synced-event" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
+
+# One declaration told a paced link ahead of its turn (`replay-cache`): at once and alone, the
+# rest in their turns, and none for an entity that went.
+"wz-capi-coop:tests::declaration_pace:::09c7a5f1" = "wz-capi-coop|hook|tests::declaration_pace::|"
+"wz-capi-coop:tests::declaration_pace:::09c7a5f1 replay-cache" = ""
 
 # A listening peer under the `south-on-interest` value of `key-declaration-demand` (the
 # `keyexpr-declare-on-interest` capability) against a client and a router that dialled it: which

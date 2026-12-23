@@ -825,6 +825,95 @@ fn a_publisher_whose_link_was_lost_and_stood_up_again_is_asked_again() {
     }
 }
 
+/// A publisher is asked on a link only after the subscriber of its message is declared on it,
+/// whatever pace the session tells a new link its declarations at: what the publisher sends once
+/// it has answered is live, and a publisher told of no subscriber sends it to no one. The session
+/// holds more declarations than a turn of the pace tells, made before the message's, so a paced
+/// link is told the message's subscriber turns after the publisher's queryable is heard. Turned
+/// red, under `declaration-sync-pacing = on`, by a subscriber that asks as it hears the queryable.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[test]
+fn a_publisher_is_asked_after_its_link_is_told_the_subscriber() {
+    use wz_capi_pico::{
+        z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
+        z_owned_closure_sample_t, z_owned_subscriber_t, z_subscriber_move, z_undeclare_subscriber,
+    };
+    unsafe extern "C" fn unheard(_: *const z_loaned_sample_t, _: *mut c_void) {}
+
+    let _program = crate::programs::admit();
+    let key = KEY.to_str().expect("a key");
+    for pacing in [c"on", c"off"] {
+        let world = World::new();
+        let streams = Streams::new();
+        // SAFETY: as the test above; each extra subscriber is undeclared once.
+        unsafe {
+            let Some(mut cfg) = config_under(&[(c"declaration-sync-pacing", pacing)]) else {
+                continue;
+            };
+            streams.record_next();
+            let session = streams.open_listening(&world, &mut cfg);
+            let mut others = Vec::new();
+            for number in 0..12 {
+                let text = CString::new(format!("demo/other/{number}")).expect("a key");
+                let ke = view(&text);
+                let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(&mut closure, Some(unheard), None, std::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut other: z_owned_subscriber_t = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&*session),
+                        &mut other,
+                        z_view_keyexpr_loan(&ke),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null_mut(),
+                    ),
+                    Z_OK
+                );
+                others.push(other);
+            }
+            let listener = Listener::on(session);
+            // The subscriber is live, and then a publisher dials it.
+            let first = Peer::dial(&world, &streams);
+            first.serve();
+            listener.wait(&world, "the first round over", |_| {
+                listener.phase() == ZEXT_REPLAY_ROUND_LIVE
+            });
+            let second = Peer::dial(&world, &streams);
+            second.record(5, 50);
+            second.serve();
+            listener.wait(&world, "the second ring", |got| replays(got) == [5]);
+            world.for_ms(500);
+
+            let links = told(&streams);
+            assert_eq!(links.len(), 2, "a link to each publisher");
+            for (at, link) in links.iter().enumerate() {
+                let asked = link.iter().position(|told| *told == Told::Request);
+                let subscribed = link
+                    .iter()
+                    .position(|told| matches!(told, Told::Subscriber(on) if on == key));
+                assert!(
+                    matches!((subscribed, asked), (Some(told), Some(asked)) if told < asked),
+                    "{pacing:?}, link {at}: told {subscribed:?}, asked {asked:?}: {link:?}"
+                );
+                let subscribers = link
+                    .iter()
+                    .filter(|told| matches!(told, Told::Subscriber(_)))
+                    .count();
+                assert_eq!(subscribers, 13, "{pacing:?}, link {at}: each told once");
+            }
+            for mut other in others {
+                assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut other)), Z_OK);
+            }
+            listener.finish(&world);
+            first.finish(&world);
+            second.finish(&world);
+        }
+    }
+}
+
 /// What the replay doors read of a session they read through the extension interface: the
 /// session's own snapshot of the build's policies, the querier's bound and the replay depth's,
 /// open and then closed.
