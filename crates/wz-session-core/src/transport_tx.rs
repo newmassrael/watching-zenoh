@@ -841,7 +841,10 @@ pub struct LinkTx<R: SessionRuntime> {
     framed_data_lost: R::Word,
     /// The limits the link's frames are cut and numbered by ([`TxLimits`]): written where the
     /// link is settled, and read by each send through the link it leaves by ([`TxRoute::own`]).
-    #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+    #[cfg(any(
+        wz_data_send,
+        all(feature = "transport-fragmentation", feature = "session-unicast")
+    ))]
     pub(crate) limits: TxLimits,
 }
 
@@ -860,8 +863,11 @@ pub struct LinkTx<R: SessionRuntime> {
 /// them after, so the words themselves are read and written relaxed. A send that passed the gate
 /// before a reopen shut it reads the word of the last life or of the next, whole either way. The
 /// reassembly bound is the host's, set apart from any establishment. A build that sends no data
-/// holds the bound alone.
-#[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+/// holds the bound alone, and a group's none: only a unicast session's host sets it there.
+#[cfg(any(
+    wz_data_send,
+    all(feature = "transport-fragmentation", feature = "session-unicast")
+))]
 #[derive(Debug)]
 pub(crate) struct TxLimits {
     #[cfg(wz_data_send)]
@@ -955,7 +961,10 @@ cleared_bits_link_words!(u32);
 #[cfg(wz_data_send)]
 cleared_bits_link_words!(u64);
 
-#[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+#[cfg(any(
+    wz_data_send,
+    all(feature = "transport-fragmentation", feature = "session-unicast")
+))]
 impl TxLimits {
     /// Limits not settled, no chain refused.
     fn new() -> Self {
@@ -1095,7 +1104,10 @@ impl<R: SessionRuntime> LinkTx<R> {
             lost_messages: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
-            #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+            #[cfg(any(
+                wz_data_send,
+                all(feature = "transport-fragmentation", feature = "session-unicast")
+            ))]
             limits: TxLimits::new(),
         }
     }
