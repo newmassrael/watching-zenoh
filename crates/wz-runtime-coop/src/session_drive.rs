@@ -4591,7 +4591,10 @@ impl<
             LinkSession::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).session)
                     .cast::<MaybeUninit<LinkSession<C, L, D, K>>>(),
-                fields,
+                fields.link,
+                fields.actions,
+                fields.entropy,
+                fields.config.role,
             );
         }
     }
@@ -4675,26 +4678,21 @@ impl<
     /// Build the session IN `place` and lend it: the engine is made in its field and
     /// initialised there, and every other field is written where it lies, so no copy of the
     /// session or of its machine is ever on the stack. `place` is overwritten without dropping
-    /// what it held. The handshake bounds of `fields` are the transport's, which its owner built
-    /// with them, and its iteration cap a loop's: neither is read here.
+    /// what it held. It is handed the session's own parts alone: the handshake bounds of a pump's
+    /// config are the transport's, which its owner built with them, and its iteration cap a loop's.
     ///
     /// Never inlined, for the stack: the engine's initial transition runs in here, and what
     /// the machine calls beneath (the transition sets, the actions, the hash of the initial
     /// sequence number) is on the stack for as long as it runs. Inlined into the caller of a
     /// slot, that caller's frame would be under all of it.
     #[inline(never)]
-    pub fn init_in(place: &mut MaybeUninit<Self>, fields: PumpFields<C, L, D, K>) -> &mut Self {
-        let PumpFields {
-            link,
-            actions,
-            entropy,
-            config,
-        } = fields;
-        let SessionDriveConfig {
-            timeouts: _,
-            role,
-            max_iters: _,
-        } = config;
+    pub fn init_in(
+        place: &mut MaybeUninit<Self>,
+        link: L,
+        actions: SessionHandle<C, D, K>,
+        entropy: EntropyOf<C, D, K>,
+        role: SessionRole,
+    ) -> &mut Self {
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a `Self` (it is `place`), each field is written
         // exactly once below through its own address, and the engine is used only after its
@@ -7392,18 +7390,14 @@ mod wake_budget_tests {
         let clock = CoopTime::new(&runtime);
         let (actions, _hold, _key) = held(Null, clock.clone());
         let now_ms = clock.now_monotonic_ms();
-        let fields = PumpFields {
-            link: Rc::new(Recording::default()),
-            actions,
-            entropy: SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
-            config: SessionDriveConfig {
-                timeouts: SessionTimeouts::from_build(),
-                role: SessionRole::Acceptor,
-                max_iters: None,
-            },
-        };
         let mut session_place = MaybeUninit::<LinkSession<Stopped, Rc<Recording>>>::uninit();
-        let session = LinkSession::init_in(&mut session_place, fields);
+        let session = LinkSession::init_in(
+            &mut session_place,
+            Rc::new(Recording::default()),
+            actions,
+            SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
+            SessionRole::Acceptor,
+        );
         let mut transport_place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport = UnicastTransport::init_in(
             &mut transport_place,

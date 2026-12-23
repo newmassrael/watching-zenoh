@@ -1337,6 +1337,8 @@ impl<T: TransportFaces> TransportState<T> {
         // Kept as the pair it is made as, so a refused making drops the records' handle on the
         // actions first, and both before the link's hold and what was written in the row.
         let made = calls.wire_parts(face, actions.clone(), records);
+        let entropy = entropy.clone();
+        // Read last: a copy of the bounds made before a call would lie in this frame across it.
         #[cfg(not(feature = "link-settings"))]
         let timeouts = *timeouts;
         // A handshake bound stated for the endpoint holds the link's handshake to it in either
@@ -1356,7 +1358,7 @@ impl<T: TransportFaces> TransportState<T> {
         let fields = PumpFields {
             link,
             actions,
-            entropy: entropy.clone(),
+            entropy,
             config: SessionDriveConfig {
                 timeouts,
                 role,
