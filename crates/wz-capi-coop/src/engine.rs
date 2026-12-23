@@ -11423,28 +11423,19 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
         actions: LinkHandle<C, D>,
         records: ValuePlace<'r, Self::Dispatch>,
     ) -> (ValueWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
-        let written = records.write(direct::FaceRecords {
+        let written = records.write(direct::FaceRecords::new(
             // The face's record holds its set before its link is made.
-            face: self.face,
-            actions: actions.clone(),
-            abi: core::marker::PhantomData,
+            self.face,
+            actions.clone(),
             // SAFETY: the records are held beside the link's session in the engine's face, which
             // lets them go before the session's state, which owns the plane.
             #[cfg(feature = "queryable")]
-            plane: unsafe { self.plane.share() },
+            unsafe {
+                self.plane.share()
+            },
             #[cfg(feature = "queryable")]
-            generation: self.plane.next_generation(),
-            #[cfg(all(test, feature = "std", feature = "queryable"))]
-            after_pushes: false,
-            // A new link: nothing of its peer's naming is kept yet.
-            #[cfg(wz_pushes_apart)]
-            apart: push::receive::PushApart::new(),
-            #[cfg(wz_push_runs)]
-            repeats: push::repeats::PushRepeats::new(),
-            // Nor of any answer owed it.
-            #[cfg(feature = "interest-answer")]
-            owed_answer: Default::default(),
-        });
+            self.plane.next_generation(),
+        ));
         (written, LinkSession { actions })
     }
 }

@@ -608,6 +608,37 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     pub(super) owed_answer: super::replay::OwedAnswers,
 }
 
+impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
+    /// The records of `face`, read through `actions`, whose queries are answered under
+    /// `generation`: a new link's or a new join's, so nothing of its peer's naming is kept yet, nor
+    /// any answer owed it.
+    #[inline(always)]
+    pub(super) fn new(
+        face: HeldFace,
+        actions: A,
+        #[cfg(feature = "queryable")] plane: PlacedRef<QueryPlane<Abi>>,
+        #[cfg(feature = "queryable")] generation: u64,
+    ) -> Self {
+        Self {
+            face,
+            actions,
+            abi: core::marker::PhantomData,
+            #[cfg(feature = "queryable")]
+            plane,
+            #[cfg(feature = "queryable")]
+            generation,
+            #[cfg(all(test, feature = "std", feature = "queryable"))]
+            after_pushes: false,
+            #[cfg(wz_pushes_apart)]
+            apart: super::push::receive::PushApart::new(),
+            #[cfg(wz_push_runs)]
+            repeats: super::push::repeats::PushRepeats::new(),
+            #[cfg(feature = "interest-answer")]
+            owed_answer: Default::default(),
+        }
+    }
+}
+
 /// Whether a record of `kind` leaves standing what a link's read keeps of the Pushes before it
 /// (`pinned`'s `PushApart`, `repeats`): a Push writes nothing of the peer's naming, and every
 /// other kind may. Every kind is named, so a kind added is placed here before it compiles.
@@ -1450,18 +1481,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().is_some_and(|group| group.moved)
     }
 
-    /// The end of the walk this sink was the hand of (`Session::walk_read`, `Session::step_group`). Nothing for a link's,
-    /// whose hold goes with it; a group's is ended as its step's (`Self::group_walked`).
-    fn walked(self) {
-        #[cfg(feature = "group")]
-        if self.group.is_some() {
-            self.group_walked();
-        }
-    }
-
-    /// The end of a group's step: the session's lock let go of, the records' run ended, and the
-    /// router told what the step moved of the group's members, with the lock let go of, as the
-    /// router's tables are never taken under it.
+    /// The end of the walk a group's sink was the hand of (`Session::step_group`): the session's
+    /// lock let go of, the records' run ended, and the router told what the step moved of the
+    /// group's members, with the lock let go of, as the router's tables are never taken under it.
     #[cfg(feature = "group")]
     fn group_walked(mut self) {
         #[cfg(feature = "threads")]
@@ -3939,13 +3961,16 @@ pub(super) enum RowRecords<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     Empty = ROW_EMPTY,
     Link(LinkRecords<C, SinkOf<L>, Abi>) = ROW_LINK,
     #[cfg(feature = "group")]
-    Group(super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>) = 2,
+    Group(super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>) = ROW_GROUP,
 }
 
 /// The tag of [`RowRecords::Empty`].
 const ROW_EMPTY: u8 = 0;
 /// The tag of [`RowRecords::Link`].
 const ROW_LINK: u8 = 1;
+/// The tag of [`RowRecords::Group`].
+#[cfg(feature = "group")]
+const ROW_GROUP: u8 = 2;
 
 /// A variant of an enum laid out by its tag (`repr(u8)`) whose one field is of the type `P`, as
 /// the representation lays it: a `repr(C)` struct of the tag and then the field.
@@ -4015,6 +4040,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         );
         // SAFETY: the caller's contract; `ROW_LINK` is `Link`'s tag.
         unsafe { write_tag(self, ROW_LINK) }
+    }
+
+    /// The place a join's records are made in, as [`Self::link_place`] is a link's.
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    fn group_place(
+        &mut self,
+    ) -> &mut core::mem::MaybeUninit<super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>>
+    {
+        *self = Self::Empty;
+        // SAFETY: `RowRecords` is `repr(u8)` and `Group`'s one field is the records; the place is
+        // borrowed from `self` for as long as the answer.
+        unsafe { &mut *field_place(self, Self::Group) }
+    }
+
+    /// The row holding the join's records written at [`Self::group_place`].
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::hold_link`]'s.
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    unsafe fn hold_group(&mut self) {
+        debug_assert!(
+            matches!(self, Self::Empty),
+            "the row holds none while they are made"
+        );
+        // SAFETY: the caller's contract; `ROW_GROUP` is `Group`'s tag.
+        unsafe { write_tag(self, ROW_GROUP) }
     }
 
     /// Take a link's records out, where the row holds them, leaving none.
@@ -8523,7 +8577,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(pump) = rx.pump_mut() else {
             return LinkInput::HandshakeRefused(Refused::Endpoint);
         };
-        *beside = RowRecords::Group(pump.open_join());
+        pump.open_join(ValuePlace::new(beside.group_place())).keep();
+        // SAFETY: the records were written whole at their place, and nothing wrote the row since.
+        unsafe { beside.hold_group() };
         LinkInput::HandshakeBegun
     }
 
@@ -12634,7 +12690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // receive, and taken again where the step next reaches them (`EventSink::hold`). With no
         // other thread nothing else reaches them meanwhile, and nothing is held.
         // The walk's hand holds the lock from here, and lets it go once the step is made, before
-        // the drains its Pushes put off, which take it themselves (`DirectSink::walked`).
+        // the drains its Pushes put off, which take it themselves (`DirectSink::group_walked`).
         // A step that owes only the frame a message left open (`group::GroupTx::push`) tries the
         // place, as a step before the due does: a droppable put that meets its hold waits for it
         // (`Self::group_leg`), and a try that meets a sender's hold leaves the frame owed, the
@@ -12697,7 +12753,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "reassembly-router")]
             router.as_mut(),
         );
-        hand.walked();
+        hand.group_walked();
         #[cfg(test)]
         self.takes
             .group_walk_units
@@ -13736,45 +13792,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         #[cfg(not(feature = "router"))]
-        let walked = read.walk_beside(input, pass.now_ms, as_rx, |records| {
-            self.hand_of(
-                #[cfg(wz_owes_answers)]
-                face,
-                records,
-                #[cfg(feature = "query")]
-                pass.now_us,
-                #[cfg(feature = "threads")]
-                held,
-            )
-        });
-        #[cfg(feature = "router")]
-        let walked = read.walk_beside_through(
-            input,
-            pass.now_ms,
-            as_rx,
-            |records| {
+        {
+            read.walk_beside(input, pass.now_ms, as_rx, |records| {
                 self.hand_of(
                     #[cfg(wz_owes_answers)]
                     face,
                     records,
                     #[cfg(feature = "query")]
                     pass.now_us,
+                    #[cfg(feature = "threads")]
                     held,
                 )
-            },
-            |hand, step| match router {
-                Some(router) => wz_router_core::router_inbound::RouterInbound::read_unit(
-                    router,
-                    Self::router_face_id(face),
-                    hand,
-                    step,
-                ),
-                None => step(hand),
-            },
-        );
-        let (walked, hand) = walked?;
-        hand.walked();
-        Some(walked)
+            })
+        }
+        #[cfg(feature = "router")]
+        {
+            read.walk_beside_through(
+                input,
+                pass.now_ms,
+                as_rx,
+                |records| {
+                    self.hand_of(
+                        #[cfg(wz_owes_answers)]
+                        face,
+                        records,
+                        #[cfg(feature = "query")]
+                        pass.now_us,
+                        held,
+                    )
+                },
+                |hand, step| match router {
+                    Some(router) => wz_router_core::router_inbound::RouterInbound::read_unit(
+                        router,
+                        Self::router_face_id(face),
+                        hand,
+                        step,
+                    ),
+                    None => step(hand),
+                },
+            )
+        }
     }
 
     /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
