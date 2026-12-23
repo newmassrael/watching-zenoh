@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three reds a consumer met at its pin are repaired. A slot profile's node linked the calls that list the host's interfaces, for a dial option its endpoints cannot state; it links none now, and a dial that names an interface is refused there. The public owned key format carried Drop, Send and Sync impls upstream's type has not; they are on a private type it holds. Four quoted upstream lines are the pinned source's own. The nightly lane had shown the same reds on main and nobody had repaid them.
+'''
+changes = '''
+- wz-runtime-posix: PosixUdpSocket keeps the provided refusal of a bind on an interface under session-slot
+- wz-zenoh-keyexpr: the owned format's hand-written impls are on a private type it holds
+- three quoting files and one design note: four upstream quotations as the pinned source has them
+- scripts/run-ci.sh: a leg of Layer C1m runs the node's dial test; the vsock leg's comment says what it does
+'''
+verification = '''
+- host-slot-node dial_interface: 2 failed of 2 before the repair, 2 passed after it
+- cargo test -p zenoh-keyexpr an_owned_format: 3 passed
+- clippy of zenoh-keyexpr, host-slot-node, wz-capi-c, wz-runtime-posix and wz-open-plan: exit 0
+- not run: Layer Z and Layer C1st, which judge the packages, and the size verdict
+'''
+carry = '''
+Layer Z and Layer C1st run once a night, so a red of theirs holds no landing: each morning's reds need an owner.
+'''
