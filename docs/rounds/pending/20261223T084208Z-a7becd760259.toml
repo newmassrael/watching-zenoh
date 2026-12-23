@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer's declaration or undeclaration of a key marked the faces' tables written, so the let-go judged every write filter again and the due and the matching listeners were read again. A key moves no row a filter reads, so now it marks nothing. This is step 1 of the structural replacement DRX, a peer's declaration received. Its design note sets the receive of a declaration against zenoh-pico and the reference stage by stage, and names what each stage must come to. The lane takes the row rxs-T1 over.
+'''
+changes = '''
+- crates/wz-session-core/src/declare/remote.rs: the remote table answers Told::Unmoved for a key's declaration and undeclaration
+- crates/wz-session-core/src/slot_observer.rs, crates/wz-capi-coop/src/tests/let_go.rs: tests of it in the observer and in the coop engine
+- docs/size/steps/decl-receive.md: the proof table, the targets and the measured step
+- deploy/size-steps/register: the rows DRX and DRX-1 added, rxs-T1 taken over
+'''
+verification = '''
+- Instructions, 34cf73b5a53 over its base cd00a9bd7de: decl/sub 12,125.5 to 9,562.5, decl/qbl 11,857 to 9,291, undecl/sub 11,435 to 8,865, decl/pub 7,002 to 6,095, undecl/pub 6,494 to 5,588; put, get and close +0, open and recover +34 at most, the stack's peaks unchanged.
+- size-verdict, 213a87102fc over cd00a9bd7de: nostd +16, pdef +112, RAM +0 in both; api and ship not read when this was written. A structural step: its delta is the register row's.
+- wz-capi-coop --all-features --lib on 34cf73b5a53, before main was merged: 2291 passed, only the 8 known failures.
+- On the merge of main 28cedd45878: wz-session-core moves_ ran 45 ok, wz-capi-coop marks_nothing_written ran 2 ok; 18 static gates exit 0.
+- Clippy of wz-session-core and wz-capi-coop, all targets, on the code commit 7005a135109: exit 0.
+- Not run: the new tests against the old code, and size_register_gate.
+'''
+carry = '''
+- undecl/pub is not proved: with the receive lanes' estimate and DRX-2 it comes to 78 under the reference, 4% of that estimate.
+- DRX-2, a key's record handed by an entry of its own, is next; its part in engine/direct.rs waits for rxs-w1-1223.
+- rxs-T1's stage reads as gone from the measured cases by their equal falls; a trace has to confirm it before the row closes.
+'''
