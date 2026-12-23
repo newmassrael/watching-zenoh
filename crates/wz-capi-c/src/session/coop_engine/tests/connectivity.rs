@@ -80,7 +80,7 @@ fn context(told: &'static Told) -> *mut c_void {
 impl Told {
     /// # Safety
     /// `transport` is the door's, live for the call.
-    unsafe fn transport(&self, into: &Named, transport: *mut z_loaned_transport_t) {
+    unsafe fn transport(&self, into: &Named, transport: *const z_loaned_transport_t) {
         // SAFETY: the caller's.
         unsafe {
             into.name(z_transport_zid(transport).id);
@@ -92,7 +92,7 @@ impl Told {
 
     /// # Safety
     /// `link` is the door's, live for the call.
-    unsafe fn link(&self, into: &Named, link: *mut z_loaned_link_t) {
+    unsafe fn link(&self, into: &Named, link: *const z_loaned_link_t) {
         // SAFETY: the caller's; the string is a local, read before it is dropped.
         unsafe {
             into.name(z_link_zid(link).id);
