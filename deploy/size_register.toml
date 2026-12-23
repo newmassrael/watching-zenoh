@@ -944,3 +944,7 @@ about = "GET: one get by instructions beside zenoh-pico's, layer by layer, what 
 [[document]]
 path = "docs/size/steps/bss.md"
 about = "BSS: the library's static state in the context its first object lays, one word a fact the process keeps (replacement BSS)"
+
+[[document]]
+path = "docs/size/steps/session2-stack.md"
+about = "S2: session 2's stack, a query handed by its face's turn so the receive's frames are off the callback's stack (replacement S2)"
