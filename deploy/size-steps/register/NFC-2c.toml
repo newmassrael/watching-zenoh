@@ -1,0 +1,18 @@
+title = "the tokens told to a mesh in the key index, its region the member"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "router-decls-e-1224"
+change = "I406cc929ae38cfd43f65153fba1b5c9608cf836d"
+families = ["declare", "peers"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-2b"]
+# Step 2 of 4 of the replacement node-on-first-client, its part c, judged with the replacement
+# finished. It takes a block of the heap from a token of a node, 3.8 to 2.5 past the 64th, and
+# puts 51 bytes on it (the note, section 10), which the one index of every plane gives back. No
+# image of the verdict carries a router.
+deletes = [
+  "Tables::advertised_tokens' map of sets, a set of texts a region",
+  "PersistentSet, whose last user it was",
+]
