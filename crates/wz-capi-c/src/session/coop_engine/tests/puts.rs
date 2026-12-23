@@ -568,6 +568,7 @@ fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
             .is_some(),
             "the declaration binds an id"
         );
+        let named = publisher_on(&client, z_keyexpr_loan(&declared), std::ptr::null_mut());
         world.turns_to_rest();
         assert_eq!(
             {
@@ -588,6 +589,7 @@ fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
             "a put by the declared key reached the peer's subscriber"
         );
         assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 7);
+        super::pair::undeclare_publisher(named);
 
         let mut elsewhere: z_owned_keyexpr_t = std::mem::zeroed();
         assert_eq!(
@@ -766,6 +768,7 @@ fn a_key_declared_on_another_session_is_put_by_its_text() {
             None,
             "the client names the other session's key by its text"
         );
+        let named = publisher_on(&client, z_keyexpr_loan(&own), std::ptr::null_mut());
         world.turns_to_rest();
         assert_eq!(
             {
@@ -799,6 +802,7 @@ fn a_key_declared_on_another_session_is_put_by_its_text() {
             z_undeclare_keyexpr(z_session_loan(&*client), moved(&mut own)),
             Z_OK
         );
+        super::pair::undeclare_publisher(named);
         for entity in [&mut subscriber, &mut wrong] {
             assert_eq!(
                 crate::sub::z_undeclare_subscriber(
@@ -881,7 +885,7 @@ fn a_sessions_own_put_reaches_its_own_subscriber_only_under_the_policy() {
 /// subscriber, or a rest cut at another length.
 #[test]
 fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
-    use super::pair::{met, on_key, subscriber_of, undeclare_subscriber};
+    use super::pair::{met, on_key, subscriber_of, undeclare_publisher, undeclare_subscriber};
     use crate::abi::{z_moved_bytes_t, z_moved_keyexpr_t, z_owned_bytes_t, z_owned_keyexpr_t};
     use crate::keyexpr::{
         keyexpr_mapping, z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_join, z_keyexpr_loan,
@@ -919,6 +923,7 @@ fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
             id,
             "the joined key is named by the declaration"
         );
+        let named = publisher_on(&client, z_keyexpr_loan(&declared), std::ptr::null_mut());
         world.turns_to_rest();
         let mut payload = payload_of(9);
         assert_eq!(
@@ -941,6 +946,7 @@ fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
             0,
             "no put named the declared key alone"
         );
+        undeclare_publisher(named);
         for key in [&mut joined, &mut declared] {
             z_keyexpr_drop((key as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>());
         }
