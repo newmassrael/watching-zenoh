@@ -185,7 +185,7 @@ from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
-import size_image  # noqa: E402  the images the verdict builds, and the release DLL's name
+import size_image  # noqa: E402  the images the verdict builds, and the package DLL's name
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 REGISTER = pathlib.Path("deploy/size_register.toml")
@@ -234,7 +234,7 @@ SIDES = ("wz", "pico")
 MARK = "# ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----"
 MEASURED = re.compile(r"([A-Za-z0-9_.-]+)=([+-]\d+)")
 #: The images a landing is judged by, by the names scripts/size-verdict.sh gives them (its `ACTION`),
-#: each with the case of the cost gate it is built as, None for the release DLL, which is no case:
+#: each with the case of the cost gate it is built as, None for the package DLL, which is no case:
 #: read from the program that builds them (`size_image.py`, `IMAGES` and `SHIP`), so a name is
 #: written once. A step's `measured` names a verdict's images so, or by that case, whether or not
 #: the step reaches the case: a verdict measures every image of the tip it judges, and a growth of an

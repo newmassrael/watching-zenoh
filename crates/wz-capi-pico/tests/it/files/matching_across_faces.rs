@@ -634,7 +634,7 @@ fn a_querier_matches_on_remote_queryables_not_remote_subscribers() {
             ),
             Z_OK,
             "z_querier_declare_matching_listener must exist and succeed -- \
-             R311y527 shipped the publisher family whole and this one not at all"
+             R311y527 exported the publisher family whole and this one not at all"
         );
 
         // A peer declaring a QUERYABLE moves the QUERIER's verdict and must

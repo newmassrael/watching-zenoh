@@ -45,7 +45,7 @@ Whole bodies (every area, `nm`; a body is counted whole wherever its bytes are p
 
 ### 1.2 What is not the problem
 
-- **Dispatch.** The release build reaches the engine as its own type
+- **Dispatch.** The package build reaches the engine as its own type
   (`crates/wz-capi-pico/src/session.rs` @ `pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>;`),
   so no call goes through a table and the trait's methods are statically resolved. Deleting the trait alone
   removes zero bytes (`docs/design/one-session-core.md` 5.8, read on the twin and the client).
@@ -381,13 +381,13 @@ L3  wz-session-core  rows: keys, entities of every kind, gets, queries, replies;
 L2, L1, L0           unchanged by D3 (U1, U3, codec, driver lanes)
 ```
 
-`wz-capi-port` after D3 holds no runtime code in the pico release image:
+`wz-capi-port` after D3 holds no runtime code in the pico package image:
 
 ### 4.2 What each module of the port becomes
 
 | module today (`crates/wz-capi-port/src`) | what it is | after D3 |
 |---|---|---|
-| `engine.rs`: `SessionEngine`, `KeyHolds`, `Tickers`, `EngineHolder` | the engine re-described as traits | one engine trait `SessionApi` and the two narrow seams its handles bind, `KeyHolds` (a key's hold gives itself back through it; its test double `CountedHolds` is a second real use) and `Tickers` (a ticker's handle holds it as an object), which stay `SessionApi`'s supertraits; `SessionEngine` goes (D3-8a). `SessionApi` sits in a contract crate, its methods named as L3's inherent methods, its associated types L3's types; implemented by the cooperative session (each method `#[inline(always)]` forwarding to the inherent one) and by the tokio engine until P5; the doors are generic over it, instantiated once (P5). Compiles to nothing in the pico release image. |
+| `engine.rs`: `SessionEngine`, `KeyHolds`, `Tickers`, `EngineHolder` | the engine re-described as traits | one engine trait `SessionApi` and the two narrow seams its handles bind, `KeyHolds` (a key's hold gives itself back through it; its test double `CountedHolds` is a second real use) and `Tickers` (a ticker's handle holds it as an object), which stay `SessionApi`'s supertraits; `SessionEngine` goes (D3-8a). `SessionApi` sits in a contract crate, its methods named as L3's inherent methods, its associated types L3's types; implemented by the cooperative session (each method `#[inline(always)]` forwarding to the inherent one) and by the tokio engine until P5; the doors are generic over it, instantiated once (P5). Compiles to nothing in the pico package image. |
 | `drive.rs`: `SessionDrive` | the drive as a trait | the cooperative engine's drive as inherent methods (D3-8g1); the trait goes when `wz-capi-core`, whose `SessionState` is its other implementor, is deleted (T7 of `tokio-engine-exit.md`, D3-8g2) |
 | `lib.rs` vocabulary: `WireKey`, `KeyHold`, `KeyView`, `BytesView`, `Declared`, `EntityRow`, `OwnKey`, `KeyAnchor`, `LinkKey`, `FilteredPut`, `FanoutError` | values that cross | L3's own types (`KeyexprRef`, `EntityHandle`, `Refusal`); gone from the crate |
 | `lib.rs` sinks: `SubscriberSink`, `LivelinessSink`, `MatchingSink`, `PlainCallback`, `SampleMarshal` type, `LetGo`, `Tick`, `RawTick` | callbacks erased in a shared form | L3's `AbiCallbacks` trait (one associated type per kind); the shared forms are the Rust ABIs' and the tokio engine's set |
@@ -769,7 +769,7 @@ harness, one host, one toolchain (fat LTO; figures deterministic, no tolerance):
 6. **Stack.** The image's stack bound (`deploy/stack_call_contracts.json`'s gate): not higher.
 7. **MCU.** The firmware ruler (`deploy/upstream_parity.json`, the linked small-app image's text, rodata
    and data): not higher.
-8. **Behaviour, a precondition not a criterion.** zenoh-pico's API tests and examples on the release library
+8. **Behaviour, a precondition not a criterion.** zenoh-pico's API tests and examples on the all-doors library
    with their controls (P12), the lane's own tests, and until D3-9 the `engine-tokio` legs, all green.
 9. **Absence (zero overhead, 4.3).** In both cases the capability-cost gate (`scripts/lib/capability_cost_gate.py`)
    passes with the step's patterns added: each forbidden pattern of 4.3 matches no defined symbol, each
@@ -784,7 +784,7 @@ step that repairs that axis; a step's prediction (section 6) accepts and rejects
 ### 7.2 The lane's target
 
 The lane is done when D3-1 to D3-8 are accepted and, on the api twin, the port's crate holds no byte of the
-release image (the ledger's owner rows `wz_capi_port*` read 0 outside `cancellation`, which moves to L4)
+package image (the ledger's owner rows `wz_capi_port*` read 0 outside `cancellation`, which moves to L4)
 and no body of the image is an `impl ... for CoopEngine` of a port trait, both read by criterion 9 (the
 line-table byte check and the `as wz_capi_port::` pattern), not asserted. The doors area ratio is reported
 against zenoh-pico at its best build; this design predicts it, it does not set it.

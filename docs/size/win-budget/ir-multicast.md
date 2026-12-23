@@ -2,7 +2,7 @@
 
 Status: design, 2026-11-26. Scope: what one PUT costs the sender and the receiver over a multicast
 group, from the program's `z_publisher_put` to the group's `sendto` and from the group's
-`recvfrom` to the return of the subscriber's callback, in the shipped nostd form of the pico ABI
+`recvfrom` to the return of the subscriber's callback, in the packaged nostd form of the pico ABI
 (the `zenoh-pico_defconfig` preset, the coop engine). The unicast stages are designed in
 [docs/size/win-budget/ir-receive.md](ir-receive.md) and [docs/size/win-budget/ir-send-query.md](ir-send-query.md); none of them names the
 group's stage (`GroupTxStage`), the group's session step (`MulticastPump::step`) or the group's
@@ -62,7 +62,7 @@ admitted by its first JOIN, which the three seconds before the span cover.
 
 ### 1.2 The first reading
 
-The main session's first run of the arm (2026-11-26, the lane's tip `688549240`, the shipped
+The main session's first run of the arm (2026-11-26, the lane's tip `688549240`, the package
 form) reads M1 at 2.33 of zenoh-pico's and M2 at 2.49. The receiver's top functions by `perf
 record` share (each at most 2.1 %) are the executor and the round, not the group's own stages:
 `poll_erased` of the group's session task, `CoopEngine` and `Core` bodies, `run_among`, the
@@ -70,7 +70,7 @@ group's `on_event` chain (`answering_asks` around `noting_members` around `dispa
 `MulticastPump`, `dispatch_iteration_event`, `RoundDelivery`, `read_chain`, `SlotObserverOf` and
 `MulticastDispatcher::active_peers`. A group's read is still a task of the executor whose records
 reach the subscriber through the round: section 8's direct read of the C ABI covers the unicast
-faces of the shipped preset, and a group's datagram pays an executor turn, the event chain and,
+faces of the package preset, and a group's datagram pays an executor turn, the event chain and,
 in the step's fixed part (R2), a walk of the member table, which `next_due_us` read on every step
 to know whether a sweep is due (C7).
 
@@ -329,7 +329,7 @@ The group's transport is a `Box<dyn GroupTransport>` from the joiner
 step makes of it (the carrier, the service, the gate's lending, the receive, each send) is a call
 through a vtable, two of them on the receive. The concrete form: the joiner names the transport it
 makes as an associated type (`type Transport: GroupTransport`), `HostGroups` names
-`HostGroupTransport<S>`, and `Watched` is generic over it, so the shipped preset, which joins
+`HostGroupTransport<S>`, and `Watched` is generic over it, so the package preset, which joins
 only UDP groups over the host's sockets, makes no indirect call on the group's path. A build that
 composes joiners (`RawethJoiner` beside `HostGroups`) names an enum of their transports, as
 `either_links` composes links. Every file of it but the joiner's is `engine/group.rs`, which
@@ -721,7 +721,7 @@ on. It is taken only with a size reading that shows the copy is smaller than the
 `Box<dyn GroupTransport>` is the larger half: `SessionLinks::open_group` and
 `TransportState::open_group` answer it for six stacks, and an associated type there has no
 default. The form that leaves the six untouched is a second, concrete joiner beside the erased
-one: the engine that is built with one kind of group socket (the shipped preset's host groups)
+one: the engine that is built with one kind of group socket (the package preset's host groups)
 names `HostGroups` as its joiner type, its `Watched` holds `HostGroupTransport<S>` by value,
 and the erased `Box` stays the form of a build that composes stacks. That is a round of its own,
 in `engine/group.rs` and `host_group.rs`, measured by M4 and M5's `dyn` calls and by the size.

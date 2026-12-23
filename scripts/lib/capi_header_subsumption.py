@@ -36,7 +36,7 @@ So the comment is given a checkable FORM and the library is made the oracle.
 The population is not read out of the header and not read out of the Rust
 source: it is READ OUT OF THE ARTIFACT, by loading the release cdylib and
 calling `wz_dissect_readable_surfaces` the way a consumer would. What the
-header claims is then held against what the shipped library answers, in both
+header claims is then held against what the built library answers, in both
 directions:
 
   * a door the library calls subsumed, with no marker in the header beside its
@@ -85,7 +85,7 @@ DECL = re.compile(r"^int (wz_dissect_[a-z_0-9]+)\(", re.M)
 
 
 def doors() -> list[dict]:
-    """Every door and its successor, ASKED OF THE SHIPPED LIBRARY.
+    """Every door and its successor, ASKED OF THE BUILT LIBRARY.
 
     Not parsed out of the Rust `Door` walk and not out of the header: those are
     the two things being held against each other, and a gate that read either

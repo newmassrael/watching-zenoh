@@ -217,7 +217,7 @@ const REQUIRED: &[Required] = &[
         needles: &["scripts/lib/capi_abi_baseline_gate.py --macros"],
         seconds: "a git diff where a landing moves nothing that decides a capability macro; about 4 \
                   where it does (2026-12-14, a workstation at a load of 20)",
-        why: "a profile of the release library that turns a capability on moves a public macro, and \
+        why: "a profile of the package library that turns a capability on moves a public macro, and \
               the landing files the baselines only for a candidate that holds a pending record, so \
               one that landed with none was charged to the next candidate that held one; this \
               refuses a landing to main that moves a capability macro its baselines do not record",

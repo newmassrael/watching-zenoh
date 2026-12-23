@@ -37,7 +37,7 @@
 #                                             target/pico-compare/subprofile-runs/host-<time>/ (report.txt,
 #                                             record.txt, per-message.tsv, each run's tables and the tools' files); exit
 #                                             0 when every leg of both arms was measured, 2 when one was not. The wz
-#                                             arm is the library a release ships (see THE WZ ARM OF THE INSTRUCTION
+#                                             arm is the library of the default build (see THE WZ ARM OF THE INSTRUCTION
 #                                             COUNTS below), PICO_CMP_STDLIB=std naming the other form
 #   scripts/pico-compare.sh subprofile-calls <run> [top]
 #                                             the calls a received message and a read of the link cost, by function,
@@ -110,7 +110,7 @@
 #                                             WZ_PERF_EXTERNAL_INCLUDE set, a third arm: the same program
 #                                             against that external library of the pico API, judged against
 #                                             the table WZ_PERF_EXTERNAL_TABLE names outside the repository.
-#                                             wz-capi-pico is built in the form the release ships, without
+#                                             wz-capi-pico is built in the package form, without
 #                                             `std` unless PICO_CMP_STDLIB=std names the other, as the size
 #                                             gate builds that form (perf_matrix.py wz-arm). reps is a count, or
 #                                             the word sequential: a measured lane's run (perf_matrix.py run
@@ -212,7 +212,7 @@
 # `tids`, `perf` and `batch` build the wz library on that engine and print it with their readings;
 # `parity` builds each original's preset and `nodrop-c` the zenoh-c family, which have one engine each.
 # PICO_CMP_STDLIB (`std` or `nostd`, `perf` only): the standard library the wz library is built
-# with, to compare the two; unset, the one form the release ships (perf_matrix.py bench-stdlib).
+# with, to compare the two; unset, the one package form (perf_matrix.py bench-stdlib).
 # PICO_CMP_PACKAGE_PROFILE or PICO_CMP_PACKAGE_PROFILE_FILE (`perf`, perf_package_arm below): arm X is the pico
 # library of a package of wz's built by that registered profile (configs/profiles/<id>.conf), or by that file of a
 # profile kept outside this tree (a path, a relative one from this tree's root; scripts/lib/profile_input.py, which
@@ -236,7 +236,7 @@
 # `parity`, not a cell), and PICO_CMP_NODROP_TRIAL_S (3) the seconds of a trial of parity's no-drop search.
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`, `opcount`): tcp, the default, or multicast, the transport the pair
 # measured runs on (the transport of subprofile and opprofile, below; A GROUP'S RECORDS, the operations of the
-# latter there). PICO_CMP_WZ_TURN_ON (`subprofile`, `opprofile`): capabilities, comma-separated, the shipped
+# latter there). PICO_CMP_WZ_TURN_ON (`subprofile`, `opprofile`): capabilities, comma-separated, the default
 # wz arm is built with turned on over its preset (perf_matrix.py preset-arm --turn-on), to read what a build-chosen
 # capability saves, or to count an operation the preset has not (adv-put); both arms of `opcount-pair` are built
 # with them; refused beside the package arm, whose profile states its own. PICO_CMP_WZ_LIMITS (`rtt`, `thr`,
@@ -382,11 +382,11 @@ elif [ "${1:-}" = opcount-pair ]; then
         echo "pico-compare: NOT-MEASURED, opcount-pair pairs this tree with a commit, and '${2:-}' names none"
         exit 2
     fi
-    # Arm B is built as its commit's release, so a setting that makes arm W another library pairs two things;
+    # Arm B is built as its commit's default build, so a setting that makes arm W another library pairs two things;
     # PICO_CMP_WZ_TURN_ON is arm B's too (opcount_base_build).
     for pair_setting in PICO_CMP_PACKAGE_PROFILE PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
         if [ -n "${!pair_setting:-}" ] && [ "${!pair_setting}" != 0 ]; then
-            echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are releases built now"
+            echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are default builds made now"
             exit 2
         fi
     done
@@ -419,12 +419,12 @@ wz_artifact_root_init "$root" || exit 2
 
 examples="$root/vendor/zenoh-pico/examples/unix/c11"
 pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
-# The wz library of every mode is built as a deployer receives it (Cargo.toml `ship`: fat LTO, one
-# codegen unit), so a comparison with the original reads the library that ships and every arm one profile.
+# The wz library of every mode is built in the package profile (Cargo.toml `ship`: fat LTO, one
+# codegen unit), so a comparison with the original reads the packaged library and every arm one profile.
 wz_profile=ship
 wz_lib="$WZ_ARTIFACTS/target/$wz_profile"
 # The pico C library is a crate of its own, wz-capi-pico-lib (wz-capi-pico is the ABI's rlib). It has no `std`
-# (docs/size/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
+# (docs/size/win-budget/std-heap.md, S1) and is built as that library is packaged: the `capi-nostd` profile and its
 # configuration, for the host's own target, in a directory of its own. pico_form sets the words and the directory
 # of that build.
 wz_pico_args=()
@@ -683,10 +683,10 @@ case "${1:-}" in
 esac
 
 # THE WZ ARM OF THE INSTRUCTION COUNTS (subprofile, opprofile), unless THE PACKAGE ARM below names another, is the
-# library a release ships: wz-capi-pico-lib for
-# configs/zenoh-pico_defconfig under the limits and policies it sets, in the release's form (no_std, no heap after
+# library of the default build: wz-capi-pico-lib for
+# configs/zenoh-pico_defconfig under the limits and policies it sets, in the package form (no_std, no heap after
 # the open) unless PICO_CMP_STDLIB names the other, built as the size gate builds that case: the same build as arm
-# W of `parity pico` (perf_matrix.py preset-arm). A count read off another form says nothing of what ships.
+# W of `parity pico` (perf_matrix.py preset-arm). A count read off another form says nothing of the package form.
 # PICO_CMP_ENGINE does not apply: the defconfig states the engine. With PICO_CMP_NO_BUILD=1 the library of an
 # earlier build is read, and its record names its form. With PICO_CMP_FIRST_LINK=1 it is that library's first link
 # (perf_matrix.py preset-arm --first-link): the same code, with no run-text list laying it out in `.text.run`, where
@@ -702,7 +702,7 @@ case "$shipped_first" in
 esac
 # Empty but for those two modes: the others read the library pico_form names once the engine is resolved.
 wz_bench_lib=""
-# build_shipped: the pico library and the shipped wz arm.
+# build_shipped: the pico library and the default wz arm.
 build_shipped() {
     local shipped_stdlib first_link=()
     [ "$shipped_first" = 0 ] || first_link=(--first-link)
@@ -718,19 +718,19 @@ build_shipped() {
         --stdlib "$shipped_stdlib" ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} \
         ${first_link[@]+"${first_link[@]}"} >"$shipped_dir/build.txt" \
         || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
-             echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
+             echo "pico-compare: NOT-MEASURED, the default wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
     printf '%s\n' "${PICO_CMP_WZ_TURN_ON:-}" >"$shipped_dir/turned-on"
     printf '%s\n' "$wz_limits_said" >"$shipped_dir/limits"
     stamp_tree "$shipped_dir/tree-digest"
 }
-# shipped_turn_on_refusal <dir>: why the shipped arm under <dir>, which PICO_CMP_NO_BUILD=1 reads, is not the build
+# shipped_turn_on_refusal <dir>: why the default arm under <dir>, which PICO_CMP_NO_BUILD=1 reads, is not the build
 # PICO_CMP_WZ_TURN_ON asks for, or nothing.
 shipped_turn_on_refusal() {
     local built
     built="$(cat "$1/turned-on" 2>/dev/null)" \
-        || { echo "the shipped wz arm under $1 records no capability it turned on"; return; }
+        || { echo "the default wz arm under $1 records no capability it turned on"; return; }
     [ "$built" = "${PICO_CMP_WZ_TURN_ON:-}" ] \
-        || echo "PICO_CMP_WZ_TURN_ON='${PICO_CMP_WZ_TURN_ON:-}', and the shipped wz arm under $1 was built with '$built' turned on"
+        || echo "PICO_CMP_WZ_TURN_ON='${PICO_CMP_WZ_TURN_ON:-}', and the default wz arm under $1 was built with '$built' turned on"
 }
 
 # THE PACKAGE ARM. With PICO_CMP_PACKAGE_PROFILE or PICO_CMP_PACKAGE_PROFILE_FILE, the wz arm of subprofile and
@@ -739,10 +739,10 @@ shipped_turn_on_refusal() {
 # down to the functions it is spent in. Its programs are built over the config.h of that profile's build
 # (perf_matrix.py package-include), as arm X's probe is: they allocate the structs the package's library writes.
 # The library measured is the package's first link (wz_package.py --first-link), the same compilation with the
-# symbols the shipped file has not, so its functions are read by name; it is not laid out by a list, and an
+# symbols the packaged file has not, so its functions are read by name; it is not laid out by a list, and an
 # instruction count does not read the layout. PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON, which name a
-# form of the shipped arm, are refused beside it, and so is PICO_CMP_FIRST_LINK, whose link this arm always reads;
-# the profile states its own. The shipped arm is read by a run without the variable.
+# form of the default arm, are refused beside it, and so is PICO_CMP_FIRST_LINK, whose link this arm always reads;
+# the profile states its own. The default arm is read by a run without the variable.
 package_dir=""
 # package_read: the profile the two variables name, read by scripts/lib/profile_input.py as wz_package.py and
 # perf_matrix.py package-include, which are given it, read it: the option and the value that name it in
@@ -772,9 +772,9 @@ package_read
 package_arm_refusal() {
     if [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ] \
         || [ -n "${PICO_CMP_WZ_LIMITS:-}" ]; then
-        echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile $1 states its own"
+        echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the default arm, and the profile $1 states its own"
     elif [ "$shipped_first" = 1 ]; then
-        echo "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile $1's package"
+        echo "PICO_CMP_FIRST_LINK names a link of the default arm, not of the profile $1's package"
     fi
 }
 # package_arm_said: what the package arm of this run is, the line its build leaves in build.txt.
@@ -829,16 +829,16 @@ case "${1:-}" in
             wz_engine="$(tr '\n' ' ' <"$package_dir/build.txt")"
         else
             if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
-                stamped_tree "$shipped_dir/tree-digest" "the shipped wz arm under $shipped_dir"
+                stamped_tree "$shipped_dir/tree-digest" "the default wz arm under $shipped_dir"
                 turn_on_why="$(shipped_turn_on_refusal "$shipped_dir")"
                 [ -z "$turn_on_why" ] || { echo "pico-compare: NOT-MEASURED, $turn_on_why"; exit 2; }
-                why="$(built_limits_refusal "$shipped_dir/limits" "the shipped wz arm under $shipped_dir")"
+                why="$(built_limits_refusal "$shipped_dir/limits" "the default wz arm under $shipped_dir")"
                 [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
             else
                 bench_build "${shipped_dir##*/}" build_shipped
             fi
             [ -f "$shipped_dir/lib-W/libwz_capi_pico.so" ] && [ -f "$shipped_dir/build.txt" ] \
-                || { echo "pico-compare: NOT-MEASURED, no shipped wz arm under $shipped_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
+                || { echo "pico-compare: NOT-MEASURED, no default wz arm under $shipped_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
             wz_bench_lib="$shipped_dir/lib-W"
             wz_engine="$(tr '\n' ' ' <"$shipped_dir/build.txt")"
         fi
@@ -1024,7 +1024,7 @@ case "${1:-}" in
         bench_build get-relay build_get_relay
         ;;
     nodrop|profile|tids|subprofile)
-        # Per mode: subprofile links the shipped arm, the others the bench's library.
+        # Per mode: subprofile links the default arm, the others the bench's library.
         bench_build "programs-${1:-}" build_programs build_bench paced_pub count_sub
         ;;
     rtt | thr)
@@ -1935,7 +1935,7 @@ subprofile_bin="$out/bin"
 if [ -n "$package_profile" ]; then
     subprofile_family="pico: P zenoh-pico, W the package of the profile $package_said"
 else
-    subprofile_family="pico: P zenoh-pico, W the wz library a release ships"
+    subprofile_family="pico: P zenoh-pico, W the wz library of the default build"
 fi
 
 # subprofile_pace <count> <seconds>: the rate paced_pub is given to put <count> messages over <seconds>.
@@ -2613,7 +2613,7 @@ subprofile_c() {
 # waits in the socket, so a turn a query is the library's own and a turn count far past the reads is a poll
 # that the window did not keep out. The op role counts its whole
 # process, which is connected from its start to its end. Both arms are built as subprofile's are (the wz arm in the
-# form a release ships). Left under target/pico-compare/opprofile-runs/host-<time>/ (report.txt, record.txt,
+# package form). Left under target/pico-compare/opprofile-runs/host-<time>/ (report.txt, record.txt,
 # per-op.tsv, each run's files); exit 0 when every operation of both arms was measured, 2 when one was not.
 #
 # THE GET'S LINK IS A RELAY (scripts/host-bench/get_relay.c, opprofile_relay). Each library's queryable sends a
@@ -3584,7 +3584,7 @@ parity_stand_in_env() {
 
 # zenoh-pico: the original is upstream's DEFAULT build (no switch passed; build-zenoh-pico-cli.sh configures that arm
 # as `zenoh-pico-build-default`, and this builds its shared library), wz is wz-capi-pico built for
-# configs/zenoh-pico_defconfig, under the limits and policies it sets, in the form the pico C ABI's release ships, or
+# configs/zenoh-pico_defconfig, under the limits and policies it sets, in the pico C ABI's package form, or
 # the one PICO_CMP_STDLIB names (perf_matrix.py bench-stdlib), as the size gate builds that form (perf_matrix.py
 # preset-arm, which applies what parity_preset_env gives the other families): a C library has no
 # unwinder and no symbolizer of its own, and the library with `std` carries both. The programs are compiled
@@ -3737,9 +3737,9 @@ parity_build_c_pair() {
     PARITY_SIZE_W="$dir/lib-W/libwz_capi_c.so"
 }
 
-# The zenoh-c family: each build of the zenoh-c ABI that ships in zenoh-c's place, against upstream zenoh-c. Arm W is
+# The zenoh-c family: each build of the zenoh-c ABI that stands in zenoh-c's place, against upstream zenoh-c. Arm W is
 # the preset, configs/zenoh-c_defconfig, which opens a router as zenoh-c's default build does; arm C is the same preset
-# without the router node (PARITY_C_PEER_PROFILE), the build a client or a peer ships.
+# without the router node (PARITY_C_PEER_PROFILE), the build a client or a peer carries.
 PARITY_C_PEER_PROFILE=configs/profiles/host-c-peer.conf
 parity_build_c() {
     local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
@@ -4027,7 +4027,7 @@ recorded_stdlib() {
 }
 
 # The standard library the perf matrix builds the wz library with, as the engine above: PICO_CMP_STDLIB when it names
-# one, else the form the release ships. With PICO_CMP_NO_BUILD=1 it is the one the build found records, and a
+# one, else the package form. With PICO_CMP_NO_BUILD=1 it is the one the build found records, and a
 # PICO_CMP_STDLIB that names another is refused.
 wz_stdlib=""
 resolve_wz_stdlib() {
@@ -4311,8 +4311,8 @@ perf_pair() {
         --table "$root/deploy/pico_perf_ceiling.json" --without-external ${perf_lane_args[@]+"${perf_lane_args[@]}"}
 }
 
-# The layout the matrix's wz arms are linked by: the plan of a trace of each arm's own build, which is how the release
-# links the library it ships (docs/design/rss-parity.md section 7, L4-2). PICO_CMP_RUN_TEXT=committed asked for the
+# The layout the matrix's wz arms are linked by: the plan of a trace of each arm's own build, which is how the package
+# build links its library (docs/design/rss-parity.md section 7, L4-2). PICO_CMP_RUN_TEXT=committed asked for the
 # committed list instead, which no Linux build is linked by, and is refused with what is missing. A build leaves its
 # layout beside what it built (run-text-mode), and a run with PICO_CMP_NO_BUILD=1 refuses arms laid out otherwise.
 perf_layout() {
@@ -4514,11 +4514,11 @@ perf_package_plan() {
 
 # perf_package_arm <dir>: arm X, the pico library of a package of wz's (scripts/lib/wz_package.py) built by
 # the profile package_read read for PICO_CMP_PACKAGE_PLATFORM (linux-x86_64-glibc when unset) and laid out by a
-# plan of its own run, as a deployment's library is: the package's first link (--first-link, kept with its symbols
+# plan of its own run, as a package's library is: the package's first link (--first-link, kept with its symbols
 # in <dir>/first-X), the headers of that profile's build (perf_matrix.py package-include, <dir>/include-X), its plan
 # over them (package_plan, the body of `package-plan`), then the package built again and linked by
-# that plan (--run-text), which ships the first link where the plan does not lay the second out and says which it
-# shipped, and why, in <dir>/package-X-layout.json. Arm X is then that package's shipped library, its probe built
+# that plan (--run-text), which packages the first link where the plan does not lay the second out and says which it
+# packaged, and why, in <dir>/package-X-layout.json. Arm X is then that package's library, its probe built
 # against it again. Its cells stand beside P's and W's in the run; no table of the repository judges arm X (the
 # gate's W/X rows are WZ_PERF_EXTERNAL_TABLE's).
 perf_package_arm() {
@@ -4553,7 +4553,7 @@ perf_package_arm() {
     perf_external_arm "$dir"
     [ -f "$dir/bin/perf_probe_X" ] \
         || perf_fail "arm X's probe did not build against the package (see $dir/build-probe-X.log)"
-    echo "pico-compare: arm X is the package of the profile $package_said; what it shipped:"
+    echo "pico-compare: arm X is the package of the profile $package_said; what it packaged:"
     cat "$dir/package-X-layout.json"
 }
 
@@ -5411,19 +5411,19 @@ rc=2"
     echo "# changed" >>"$dir/pkg-bench.conf"
     selftest_check "bench_tree_stamp: a profile file of other content names another build" \
         "$([ "$held" != "$(PICO_CMP_PACKAGE_PROFILE_FILE="$dir/pkg-bench.conf"; bench_tree_stamp)" ] && echo another)" another
-    selftest_check "package_arm_refusal: a level of the shipped arm beside it is refused" \
+    selftest_check "package_arm_refusal: a level of the default arm beside it is refused" \
         "$(unset PICO_CMP_STDLIB PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
-    selftest_check "package_arm_refusal: a capability turned on in the shipped arm beside it is refused" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the default arm, and the profile host-peer-ext-admin states its own"
+    selftest_check "package_arm_refusal: a capability turned on in the default arm beside it is refused" \
         "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_LIMITS; PICO_CMP_WZ_TURN_ON=prepared-group-puts package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the default arm, and the profile host-peer-ext-admin states its own"
     printf 'prepared-group-puts\n' >"$dir/turned-on"
     selftest_check "shipped_turn_on_refusal: an arm built with what is asked stands; another, or none recorded, is refused" \
         "$(PICO_CMP_WZ_TURN_ON=prepared-group-puts shipped_turn_on_refusal "$dir")/$(unset PICO_CMP_WZ_TURN_ON; shipped_turn_on_refusal "$dir")/$(rm -f "$dir/turned-on"; shipped_turn_on_refusal "$dir")" \
-        "/PICO_CMP_WZ_TURN_ON='', and the shipped wz arm under $dir was built with 'prepared-group-puts' turned on/the shipped wz arm under $dir records no capability it turned on"
-    selftest_check "package_arm_refusal: limits stated over the shipped arm beside it are refused" \
+        "/PICO_CMP_WZ_TURN_ON='', and the default wz arm under $dir was built with 'prepared-group-puts' turned on/the default wz arm under $dir records no capability it turned on"
+    selftest_check "package_arm_refusal: limits stated over the default arm beside it are refused" \
         "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=0; PICO_CMP_WZ_LIMITS=LINK_TX_BATCHES=8 package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the default arm, and the profile host-peer-ext-admin states its own"
     # The fault the door closes: a header rendered without the stated value states the preset's, and is refused.
     printf '%s\n' '#define ZEXT_LIMIT_LINK_TX_BATCHES 8' '#define ZEXT_LIMIT_LINK_RX_BATCHES 1' \
         '#define ZEXT_LIMIT_MAX_PEERS 0 /* 0: no bound */' >"$dir/limits.h"
@@ -5437,9 +5437,9 @@ rc=2"
     selftest_check "wz_limits_refusal: the modes that build the pico library's wz arms take stated limits, the others refuse them" \
         "$(wz_limits=(WZ_LIMIT_LINK_TX_BATCHES=8); for m in thr perf opcount "parity pico" "parity c" nodrop-c perf-arms; do read -r -a w <<<"$m"; [ -n "$(wz_limits_refusal "${w[@]}")" ] && printf '%s,' "$m"; done)/$(wz_limits=(); wz_limits_refusal nodrop-c)" \
         "parity c,nodrop-c,perf-arms,/"
-    selftest_check "package_arm_refusal: the shipped arm's first link beside it is refused" \
+    selftest_check "package_arm_refusal: the default arm's first link beside it is refused" \
         "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS; shipped_first=1; package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile host-peer-ext-admin's package"
+        "PICO_CMP_FIRST_LINK names a link of the default arm, not of the profile host-peer-ext-admin's package"
     printf '%s\n' "   Compiling wz-capi-pico v0.0.0" "warning: unused import" \
         "error: unexpected \`cfg\` condition value: \`gone\`" "  --> crates/wz-capi-pico/src/capability.rs:42:1" \
         "wz-package: FAIL -- the build failed" >"$dir/build.log"

@@ -3316,7 +3316,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
 /// The rows of the arena a session reserves at its open, item by item, for a client and a peer at
 /// the build's limits and at the pico preset's: what each row holds, the limit that counts it, how
 /// many items, the bytes of one and of the row, and the reservation. What the measurement of a
-/// release library's memory against zenoh-pico's is read row by row from.
+/// package library's memory against zenoh-pico's is read row by row from.
 ///
 /// A MEASUREMENT: it asserts only that each plan lays out.
 #[test]

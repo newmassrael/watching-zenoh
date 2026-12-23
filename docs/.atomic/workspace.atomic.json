@@ -10286,6 +10286,23 @@
       "carry_forward_bullets": [
         "Step 3 waits for a measurement. The images' sizes are read after the landing."
       ]
+    },
+    "Round 6843": {
+      "decision_summary": "The conformance suite answers its proforma for zenoh and zenoh-pico, each answer citing the source that shows it, and the citation gate resolves zenoh-pico's CMake files.",
+      "changes_bullets": [
+        "tools/wz-verify: the pico axis of the citation gate reads .cmake files; --lines prints each anchor's path and line at the pin",
+        "conformance suite: cited answer files for zenoh and zenoh-pico, held to the proforma once per item",
+        "six CMake citations anchored"
+      ],
+      "verification_bullets": [
+        "the lane's own tests and gates passed at the tip, as its report states; the hosted run judges the rest"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

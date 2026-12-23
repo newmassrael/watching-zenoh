@@ -12002,7 +12002,7 @@ def selftest() -> int:
                 for text in (jobs_text, jobs_text + '\n_ANY = sys.modules.get("tool_memory")\n')]
     expect("jobs.py reads each variable of the environment by a constant's name, and a computed name unnames them",
            jobs_env[0] == () and any("a variable no constant names" in read for read in jobs_env[1]), jobs_env)
-    # Red if the ship rule, which every packaged build runs through (wz_package, pico_windows_package),
+    # Red if the packaging rule, run by every package build (wz_package, pico_windows_package),
     # reads its caller's whole environment where it reads a few variables of it: its reads are said
     # by line, and none of them may fall in the functions that resolve its prefixes.
     rule_text = (Path(__file__).resolve().parent / "build_normalization.py").read_text(encoding="utf-8")
@@ -12011,15 +12011,15 @@ def selftest() -> int:
                   for n in range(f.lineno, (f.end_lineno or f.lineno) + 1)}
     rule_env = [read for read in (python_refs(rule_text) or PyRefs([], [], [], False, {})).environ
                 if int(read.rsplit("(line ", 1)[1].rstrip(")")) in rule_lines]
-    expect("the ship rule reads each variable of the environment by its name",
+    expect("the packaging rule reads each variable of the environment by its name",
            not any("whole environment" in r or "no constant names" in r for r in rule_env),
            rule_env)
-    # Red if loading wz_package.py names the ship rule (a default, a decorator): every mode of the
+    # Red if loading wz_package.py names that rule (a default, a decorator): every mode of the
     # script, those a lane captures the output of and that build nothing, would reach what the rule
     # reads of the environment and have no key.
     package_text = (Path(__file__).resolve().parent / "wz_package.py").read_text(encoding="utf-8")
     loaded = _lib_reached(ast.parse(package_text), frozenset(), package_text.splitlines())
-    expect("loading wz_package.py reaches no ship rule",
+    expect("loading wz_package.py reaches no packaging rule",
            loaded is not None and not any(isinstance(n, ast.Attribute) and n.attr == "ship_remap" for n in loaded),
            "the whole text" if loaded is None else "ship_remap")
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit

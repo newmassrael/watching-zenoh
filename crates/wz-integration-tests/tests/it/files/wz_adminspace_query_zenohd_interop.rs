@@ -8,7 +8,7 @@
 //!
 //! It was recorded for several rounds as not started, and blocked on a broken
 //! premise: `adminspace.enabled` defaults to false and only zenohd forces it
-//! on, so a customer's application nodes have nothing to answer. Both halves
+//! on, so an application's nodes have nothing to answer. Both halves
 //! were checked here, and the note was half wrong in the way a note usually is.
 //!
 //! The premise is true and it is not a blocker: a deployment HAS a router, the

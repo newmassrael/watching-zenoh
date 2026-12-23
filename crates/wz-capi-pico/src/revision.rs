@@ -50,7 +50,7 @@
 //!
 //! # The released majors
 //!
-//! `WZ_CAPI_PICO_RELEASED_MAJORS` lists the majors a release has shipped, ascending: the one record
+//! `WZ_CAPI_PICO_RELEASED_MAJORS` lists the majors recorded as released, ascending: the one record
 //! of which majors a program may already have been built against. A major binds a program only once
 //! a library of it is released, so the rule that a break moves the major holds from that release on
 //! (`scripts/lib/capi_abi_baseline_gate.py`): within a major no release recorded there, a break

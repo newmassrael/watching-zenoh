@@ -1454,7 +1454,7 @@
         "wz-capi-pico::bytes::Block",
         "wz-capi-pico::encoding::EncodingState"
       ],
-      "owner_why": "the forms the shipped library holds a value in already; RED for the four other forms of wz-capi-pico, and for wz-capi-c::bytes::BytesState, which stays: that library does not link it",
+      "owner_why": "the forms the packaged library holds a value in already; RED for the four other forms of wz-capi-pico, and for wz-capi-c::bytes::BytesState, which stays: that library does not link it",
       "placement": [],
       "lane": "ONE-value",
       "lane_owner": "one-owner-1218",

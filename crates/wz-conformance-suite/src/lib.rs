@@ -30,6 +30,10 @@
 //! and protocol facts, and `conformance/suite/answers/wz.toml` says which of them answers which
 //! item; an item the implementation reads from its configuration is answered from the PIXIT
 //! ([`resolve()`]).
+//!
+//! An implementation that carries no statement, upstream zenoh and zenoh-pico among them, answers
+//! the PICS in a [`CitedAnswers`] file instead: each answer cites, by anchor, the upstream source
+//! that shows it, and [`check_cited_answers()`] holds the file to the proforma.
 
 pub mod ac;
 mod answer;
@@ -48,7 +52,7 @@ pub use answer::{
     answer, check_facts_pin, facts_canonical, facts_digest, resolve, Catalogue,
     CatalogueCapability, CatalogueFact, CataloguePolicy, PicsAnswer, Statement, FACTS_PIN,
 };
-pub use check::{check, check_answers};
+pub use check::{check, check_answers, check_cited_answers};
 pub use selection::Selection;
 
 /// The requirement files of the list, by their path under `conformance/suite/`.
@@ -76,6 +80,19 @@ pub const PIXIT: &str = include_str!("../../../conformance/suite/pixit.toml");
 /// wz's answers to the PICS proforma, `conformance/suite/answers/wz.toml`.
 pub const WZ_ANSWERS: &str = include_str!("../../../conformance/suite/answers/wz.toml");
 
+/// The cited answers of the implementations that carry no statement, by their path under
+/// `conformance/suite/`.
+pub const CITED_ANSWER_FILES: &[(&str, &str)] = &[
+    (
+        "answers/zenoh.toml",
+        include_str!("../../../conformance/suite/answers/zenoh.toml"),
+    ),
+    (
+        "answers/zenoh-pico.toml",
+        include_str!("../../../conformance/suite/answers/zenoh-pico.toml"),
+    ),
+];
+
 /// The build declaration the answers are read against, `deploy/wz-config.toml`.
 pub const WZ_CONFIG: &str = include_str!("../../../deploy/wz-config.toml");
 
@@ -84,6 +101,7 @@ pub const REQUIREMENTS_FORMAT: &str = "wz-conformance-requirements";
 pub const PICS_FORMAT: &str = "wz-conformance-pics-proforma";
 pub const PIXIT_FORMAT: &str = "wz-conformance-pixit-proforma";
 pub const ANSWERS_FORMAT: &str = "wz-conformance-pics-answers";
+pub const CITED_ANSWERS_FORMAT: &str = "wz-conformance-pics-cited-answers";
 pub const FORMAT_VERSION: u32 = 1;
 
 /// The layer of the requirements a file belongs to: the base specification, or a profile
@@ -232,6 +250,15 @@ impl PicsItem {
             _ => false,
         }
     }
+
+    /// Whether `word` answers this item: `yes` or `no` for a support item, a value it admits
+    /// for a value item.
+    pub fn takes(&self, word: &str) -> bool {
+        match self.answer {
+            AnswerKind::Support => word == "yes" || word == "no",
+            AnswerKind::Value => self.admits(word),
+        }
+    }
 }
 
 /// The kind of answer a PIXIT item takes.
@@ -304,6 +331,37 @@ pub struct AnswerRow {
     pub unanswered: Option<String>,
 }
 
+/// An implementation's answers to the PICS proforma read from its sources: each cites, by anchor,
+/// the upstream source that shows it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CitedAnswers {
+    pub format: String,
+    pub format_version: u32,
+    pub implementation: String,
+    /// The release the cited sources are of.
+    pub version: String,
+    #[serde(rename = "answer")]
+    pub answers: Vec<CitedAnswer>,
+}
+
+/// How one PICS item is answered: by `answer` alone, or, for a value the implementation reads
+/// from its configuration when a session opens, by the PIXIT item that states it with the
+/// `default` it takes when nothing is configured.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CitedAnswer {
+    pub item: String,
+    pub answer: Option<String>,
+    pub pixit: Option<String>,
+    pub default: Option<String>,
+    /// Each an anchor, `` `<path>` @ `<needle>` ``, of the pinned upstream or of the zenoh-pico
+    /// submodule; the upstream citation gate resolves it.
+    pub cites: Vec<String>,
+    /// Why the cited sources show the answer.
+    pub why: String,
+}
+
 /// The requirements and the two proformas.
 #[derive(Debug, Clone)]
 pub struct Suite {
@@ -370,6 +428,22 @@ impl AnswerFile {
     }
 }
 
+impl CitedAnswers {
+    /// Reads a cited answer file from its text; a text not of the format's shape is refused
+    /// with `name`.
+    pub fn parse(name: &str, text: &str) -> Result<CitedAnswers, String> {
+        toml::from_str(text).map_err(|e| format!("{name}: {e}"))
+    }
+
+    /// The cited answers as committed, each with its path under `conformance/suite/`.
+    pub fn committed() -> Result<Vec<(&'static str, CitedAnswers)>, String> {
+        CITED_ANSWER_FILES
+            .iter()
+            .map(|(name, text)| Ok((*name, CitedAnswers::parse(name, text)?)))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +454,8 @@ mod tests {
         assert_eq!(suite.requirements.len(), REQUIREMENT_FILES.len());
         assert!(suite.all_requirements().next().is_some());
         AnswerFile::committed_wz().expect("the committed answers read");
+        let cited = CitedAnswers::committed().expect("the committed cited answers read");
+        assert_eq!(cited.len(), CITED_ANSWER_FILES.len());
     }
 
     #[test]

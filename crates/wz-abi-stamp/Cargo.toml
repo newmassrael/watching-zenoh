@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# wz-abi-stamp — the ABI stamp every shipped artifact carries.
+# wz-abi-stamp — the ABI stamp every built artifact carries.
 #
 # `docs/target-build-contract.md` T6: a tool that describes an artifact for a device it is not
 # built on cannot call the artifact, so the family, the revision and the layout arm are put in
