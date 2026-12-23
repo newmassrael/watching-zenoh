@@ -866,17 +866,13 @@ fn handed_text(
     kind: AppLinkKind,
     text: &FixedText<LONGEST_LOCATOR_LEN>,
 ) -> Result<&str, LinkOpenError> {
-    handed_within(kind.longest_locator(), text)
+    handed_within(kind.longest_locator(), text.finish().ok())
 }
 
-/// [`handed_text`] against `bound` bytes.
-fn handed_within(
-    bound: usize,
-    text: &FixedText<LONGEST_LOCATOR_LEN>,
-) -> Result<&str, LinkOpenError> {
-    text.finish()
-        .ok()
-        .filter(|text| text.len() <= bound)
+/// `text` against `bound` bytes: a text the writer could not hold whole (`None`) and one past
+/// the bound name no link.
+fn handed_within(bound: usize, text: Option<&str>) -> Result<&str, LinkOpenError> {
+    text.filter(|text| text.len() <= bound)
         .ok_or(LinkOpenError::Unsupported)
 }
 
@@ -2381,12 +2377,23 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
     }
 
     /// Ask the program for the link a dial of `to` opens, its buffers claimed first, so a session
-    /// whose tables are full asks it for none; they go back with an open that ends refused.
+    /// whose tables are full asks it for none; they go back with an open that ends refused. The
+    /// link is named to the program by `named`, the locator's text as the endpoint dialled writes
+    /// it, or by zenoh's text of `to` where no endpoint names it (empty).
     #[inline(never)]
-    fn begin(&self, to: Locator) -> Result<(IpLocator, Held, LinkBuffers<N>), LinkOpenError> {
+    fn begin(
+        &self,
+        to: Locator,
+        named: &str,
+    ) -> Result<(IpLocator, Held, LinkBuffers<N>), LinkOpenError> {
         let (ip, kind) = kind_at(to, AppLinkKind::StreamDial, AppLinkKind::Datagram)?;
         let buffers = self.lent.buffers(self.rx_of(ip.proto), 0, 0)?;
-        let held = begin_at(&self.transport, &self.waits, kind, ip)?;
+        let held = if named.is_empty() {
+            begin_at(&self.transport, &self.waits, kind, ip)?
+        } else {
+            let named = handed_within(kind.longest_locator(), Some(named))?;
+            begin_link(&self.transport, &self.waits, kind, named)?
+        };
         Ok((ip, held, buffers))
     }
 }
@@ -2451,7 +2458,7 @@ where
         to: Locator,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
-        let (ip, held, buffers) = self.begin(to)?;
+        let (ip, held, buffers) = self.begin(to, "")?;
         placed(&self.place, held.opened()?.up()?, ip, None, buffers, place)
     }
 
@@ -2467,9 +2474,34 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
+    }
+
+    /// A dial of an endpoint names its link to the program by the endpoint's own locator, as
+    /// zenoh-pico's open takes its locator's text and reads the address out of it
+    /// (`vendor/zenoh-pico/src/link/link.c` @
+    /// `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`).
+    /// These links resolve no name, so `to` is the address that text names, and written again it
+    /// would only be spelled zenoh's way, by a writer at the bottom of every dial's stack.
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
         _: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        let (to, held, buffers) = self.begin(to)?;
+        crate::session_drive::refuse_unread_endpoint(peer.endpoint())?;
+        let named = wz_session_core::endpoint::read_endpoint(peer.endpoint()).locator;
+        debug_assert!(
+            named.is_empty()
+                || matches!(
+                    crate::locator_text::read_dial_address(peer.endpoint()),
+                    Ok(crate::locator_text::DialTarget::At(at)) if at == to
+                ),
+            "a dial of these links begins at the address its endpoint names"
+        );
+        let (to, held, buffers) = self.begin(to, named)?;
         Ok(DialBegun::Pending(AppDial(PendingAppLink {
             asked: Some((held, buffers)),
             to,
@@ -2723,12 +2755,12 @@ mod tests {
             let text = locator.text();
             let written = locator.to_string();
             assert_eq!(
-                handed_within(written.len(), &text),
+                handed_within(written.len(), text.finish().ok()),
                 Ok(written.as_str()),
                 "CONTROL: {written} within its own length"
             );
             assert_eq!(
-                handed_within(written.len() - 1, &text),
+                handed_within(written.len() - 1, text.finish().ok()),
                 Err(LinkOpenError::Unsupported),
                 "{written} a byte past the bound"
             );
@@ -3657,6 +3689,57 @@ mod tests {
         assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()));
         assert!(pending.poll().is_none(), "a dial answers once");
         assert!(script.closes.lock().unwrap().is_empty());
+    }
+
+    /// A dial of an endpoint names its link to the program by the endpoint's own locator, its
+    /// address not written again: an IPv6 address spelled with every group is handed as spelled,
+    /// byte for byte. One that names a NIC is refused before the program is asked. The CONTROL is
+    /// the same address dialled with no endpoint, handed as zenoh writes it. Turned red by a dial
+    /// of an endpoint that writes the address again (`tcp/[::1]:7447` handed for the spelled
+    /// text) and one that asks the program for a link its endpoint's NIC refuses.
+    #[test]
+    fn a_dial_of_an_endpoint_names_its_link_by_the_endpoints_own_text() {
+        use crate::stream_link::DialPeer;
+        use core::net::Ipv6Addr;
+        let (script, transport) = transport();
+        let links = AppLinks::new(session(&transport, 64)).woken();
+        let at = SocketAddr::from((Ipv6Addr::LOCALHOST, 7447));
+        let dial = |to: Locator, endpoint: &str| {
+            HeldDial::<_, _, OneTask>::begin(&links.link_cells(), |place| {
+                links.begin_initiator_for(to, DialPeer::of(endpoint), place)
+            })
+        };
+        let _named =
+            dial(Locator::tcp(at), "tcp/[0:0:0:0:0:0:0:1]:7447").expect("the program is asked");
+        let _written = links
+            .begin_initiator(Locator::tcp(at))
+            .expect("the program is asked");
+        let opens = || {
+            script
+                .opens
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, kind, locator)| (*kind, locator.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            opens(),
+            vec![
+                (
+                    AppLinkKind::StreamDial,
+                    String::from("tcp/[0:0:0:0:0:0:0:1]:7447")
+                ),
+                (AppLinkKind::StreamDial, String::from("tcp/[::1]:7447")),
+            ],
+            "the endpoint's own locator, then CONTROL: zenoh's text of an address no endpoint names"
+        );
+        assert_eq!(
+            dial(Locator::udp(PEER), "udp/192.0.2.9:7447#iface=lan7").err(),
+            Some(LinkOpenError::Unsupported),
+            "a NIC these links bind no socket to"
+        );
+        assert_eq!(opens().len(), 2, "the program is not asked for it");
     }
 
     /// A begun dial names its answer to a wait (`PendingDial::answer_wait`): the room of its link,

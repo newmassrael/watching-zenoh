@@ -3483,6 +3483,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     // Their one wake, a place of the arena too.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(64);
+    // The blocks of the session's keys, whose space's state its region keeps.
+    #[cfg(not(wz_on_use))]
+    plan.lay_keys(&SessionLimits::defaults());
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(true);
     plan.settled()

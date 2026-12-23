@@ -8349,6 +8349,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_peer_remote_bound(|s| *s)
     }
 
+    /// Whether the link's peer is a client this node holds south of it
+    /// ([`crate::extbound::LinkEnds::stands_north`]), which is told only what it asked for. A
+    /// client that announced this node south of itself, a gateway of its own south, is none: it
+    /// asks a node south of it for nothing (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+    /// `.then_some(INITIAL_INTEREST_ID)`), so it is told every declaration.
+    pub fn holds_client_south(&self) -> bool {
+        let own = self.params.whatami;
+        self.with_facts(|facts| {
+            let ends = facts.handshake.link_ends(own);
+            ends.peer == Some(crate::WhatAmI::Client) && ends.stands_north()
+        })
+    }
+
     /// Whether this node and the remote of this link meet as the peer hat's two north-bound
     /// peers, which push what they declare to each other and end it with the `DeclareFinal` of
     /// the initial interest ([`crate::extbound::sends_initial_interest_final`]): read off the
