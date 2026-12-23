@@ -1,0 +1,14 @@
+title = "an endpoint that states no config is read by the length of it"
+design = "docs/size/steps/reloc-free.md"
+section = "3.10.2"
+status = "branch"
+branch = "rl19-1224"
+change = "I23a5e8f9699774a86c9ff3dd356c51034a6b6ac8"
+families = ["open-close"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Judged on instructions: an open's call of session 2 is 273 longer at 68f59a231db than at
+# 3829e14bbf6, 803 of it now in read_span. Not measured yet, the four images neither.
+estimate = [0, 48]
+deletes = ["the look for a row's key among the words of an empty config"]
+after = ["RL-18"]

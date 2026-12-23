@@ -727,7 +727,31 @@ behind the first is lent. One the sink does not read on to is kept by the link
 (`SessionDatagramLink::keep`), as the link kept it unread before. Nothing runs between the two
 places the question was asked, so its answer is the same.
 
-#### 3.10.2 The doors of an open that take a value
+Measured from 3829e14bbf6 to 68f59a231db: 19 instructions fewer a message, `take_input` 15 and
+`reads_stop_for_room` 4. The other 18 of `take_input`'s closure stay: the count of units and its bound.
+
+#### 3.10.2 An endpoint with no config (RL-19)
+
+The same measure has an open's call no shorter: session 2 +273 instructions, session 1 +10, the link
+of session 1 +479. By function, in session 2:
+
+| new | | gone | | together |
+|---|---:|---|---:|---:|
+| `read_span` | +803 | `rows_of` | -783 | +20 |
+| `write_verdicts_at` | +456 | `publish_verdicts_at` | -510 | -54 |
+| `state_input` | +448 | `place_session` | -500 | -52 |
+| `with_endpoint_config` | +404 | | | +404 |
+
+Read in the source, no pair is one work done twice: `rows_of` is deleted and its loop is in
+`read_span` (8dadd0b840c), the verdicts' compare is at its callers (RL-17), and the input's stage was
+cut out of `place_session` (f7e9f181187). What grew is `with_endpoint_config`, whose place for the
+statement's words and loop over its times came with the first of those; RL-10's lane has that body.
+
+Both readers run for an endpoint that states no config, which has nothing to read: `read_span`
+looked for the four keys that have a row among words that hold none. It ends at an empty span. Not
+measured yet.
+
+#### 3.10.3 The doors of an open that take a value
 
 The doors of an open that take or answer a large value by value. The doors are read in the source
 with the input handed by its place (`ValueWritten`, replacement ST-8); the bytes are the lengths
