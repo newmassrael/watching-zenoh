@@ -738,11 +738,6 @@
         "behaviours-link-redial"
       ]
     },
-    "dial-in-flight": {
-      "families": [
-        "behaviours-link-redial"
-      ]
-    },
     "e2e-receiver": {
       "families": [
         "e2e"

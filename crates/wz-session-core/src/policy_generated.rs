@@ -43,6 +43,11 @@ const _: () = assert!(
     "congestion-control-check is retired: every door refuses an option value its enum does not name, in every build"
 );
 
+const _: () = assert!(
+    option_env!("WZ_POLICY_DIAL_IN_FLIGHT").is_none(),
+    "dial-in-flight is retired: every build begins a stream link's dial and asks it at later steps, which wait no longer than their caller allows"
+);
+
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
 /// the build selects a policy after it (no `policy-selection`); `None` for a word
@@ -3449,8 +3454,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("scout-wildcard-ask", Original::Zenoh, "on"),
     ("scout-multicast-interfaces", Original::ZenohC, "on"),
     ("scout-multicast-interfaces", Original::Zenoh, "on"),
-    ("dial-in-flight", Original::ZenohC, "on"),
-    ("dial-in-flight", Original::Zenoh, "on"),
     ("handshake-sieve", Original::ZenohC, "on"),
     ("handshake-sieve", Original::Zenoh, "on"),
     ("interest-future", Original::ZenohC, "on"),
@@ -3836,9 +3839,6 @@ pub struct SessionPolicy {
     /// `tx-held-wait`. Upstream: zenoh-pico's dropping send tries its transmit lock and
     /// drops the message when another send holds it.
     tx_held_wait: TxHeldWaitBound,
-    /// `dial-in-flight`. Upstream: zenoh-pico's open connects and waits in one call,
-    /// walking the resolver's addresses there.
-    dial_in_flight: DialInFlightBound,
     /// `dial-address-reader`. Upstream: zenoh-pico hands every endpoint's host to
     /// getaddrinfo, an address as well as a name, so an address is read by the C library's
     /// grammar.
@@ -4251,7 +4251,6 @@ impl SessionPolicy {
             scouting_ext_read_past: Bound::build_default(),
             tx_fragment_credit: Bound::build_default(),
             tx_held_wait: Bound::build_default(),
-            dial_in_flight: Bound::build_default(),
             dial_address_reader: Bound::build_default(),
             handshake_sieve: Bound::build_default(),
             interest_future: Bound::build_default(),
@@ -4352,7 +4351,6 @@ impl SessionPolicy {
             scout_multicast_interfaces: Bound::inside(ScoutMulticastInterfaces::of_original(
                 original,
             )),
-            dial_in_flight: Bound::inside(DialInFlight::of_original(original)),
             handshake_sieve: Bound::inside(HandshakeSieve::of_original(original)),
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
@@ -4478,7 +4476,6 @@ impl SessionPolicy {
             Self::select_scout_multicast_interfaces,
             ScoutMulticastInterfaces::STATED,
         )?;
-        pick.select(self, Self::select_dial_in_flight, DialInFlight::STATED)?;
         pick.select(self, Self::select_handshake_sieve, HandshakeSieve::STATED)?;
         pick.select(self, Self::select_interest_future, InterestFuture::STATED)?;
         pick.select(self, Self::select_interest_answer, InterestAnswer::STATED)?;
@@ -5493,20 +5490,6 @@ impl SessionPolicy {
         value: TxHeldWait,
     ) -> Result<(), OutsideDomain<TxHeldWait>> {
         self.tx_held_wait = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `dial-in-flight` as this snapshot holds it: `true` for `on`.
-    pub const fn dial_in_flight(&self) -> bool {
-        self.dial_in_flight.get().is_on()
-    }
-
-    /// Selects `dial-in-flight`, when the build's domain holds `value`.
-    pub fn select_dial_in_flight(
-        &mut self,
-        value: DialInFlight,
-    ) -> Result<(), OutsideDomain<DialInFlight>> {
-        self.dial_in_flight = Bound::select(value)?;
         Ok(())
     }
 
@@ -12728,178 +12711,6 @@ impl PolicyField for TxHeldWait {
     }
 }
 
-/// `dial-in-flight` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DialInFlight {
-    /// `off`.
-    Off,
-    /// `on`.
-    On,
-}
-
-impl DialInFlight {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_DIAL_IN_FLIGHT");
-        policy_bool(stated, false)
-    }
-}
-
-impl From<bool> for DialInFlight {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<DialInFlight> for bool {
-    fn from(value: DialInFlight) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for DialInFlight {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How `dial-in-flight` is held: in no byte when its domain is one value.
-type DialInFlightBound = Bound<DialInFlight, { DialInFlight::HELD }>;
-
-impl PolicyValue for DialInFlight {
-    const POLICY: &'static str = "dial-in-flight";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "dial-in-flight\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-dial-in-flight"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-dial-in-flight"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-dial-in-flight"),
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(on) => Self::from_bool(on),
-        None => Self::Off,
-    };
-    const SCOPE: Scope = Scope::Link;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::Timing;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl DialInFlight {
-    /// The domain the build states of `dial-in-flight`, read as though it carried
-    /// `carries-dial-in-flight`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, which runs none of that code, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-impl DialInFlight {
-    /// Whether the build's environment states `dial-in-flight` (`WZ_POLICY_DIAL_IN_FLIGHT`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_DIAL_IN_FLIGHT").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::On,
-            Original::Zenoh => Self::On,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
-            Original::Zenoh => option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
-            _ => None,
-        };
-        stated.is_some()
-    }
-}
-
-const _: () = assert!(
-    DialInFlight::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
-);
-
-const _: () = assert!(
-    default_is_allowed::<DialInFlight>(DialInFlight::DEFAULT as usize),
-    "the default of dial-in-flight is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-#[cfg(feature = "carries-dial-in-flight")]
-impl PolicyField for DialInFlight {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DialInFlight);
-
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_dial_in_flight(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.dial_in_flight.get()
-    }
-}
-
 /// `dial-address-reader` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialAddressReader {
@@ -19764,7 +19575,7 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 56] = [
+const CARRIED: [bool; 55] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19787,7 +19598,6 @@ const CARRIED: [bool; 56] = [
     cfg!(feature = "carries-scouting-ext-read-past"),
     cfg!(feature = "carries-tx-fragment-credit"),
     cfg!(feature = "carries-tx-held-wait"),
-    cfg!(feature = "carries-dial-in-flight"),
     cfg!(feature = "carries-dial-address-reader"),
     cfg!(feature = "carries-handshake-sieve"),
     cfg!(feature = "carries-interest-future"),
@@ -19927,8 +19737,6 @@ pub enum SnapshotField {
     TxFragmentCredit,
     #[cfg(feature = "carries-tx-held-wait")]
     TxHeldWait,
-    #[cfg(feature = "carries-dial-in-flight")]
-    DialInFlight,
     #[cfg(feature = "carries-dial-address-reader")]
     DialAddressReader,
     #[cfg(feature = "carries-handshake-sieve")]
@@ -20125,8 +19933,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(TxFragmentCredit, tx_fragment_credit),
     #[cfg(feature = "carries-tx-held-wait")]
     field_held!(TxHeldWait, tx_held_wait),
-    #[cfg(feature = "carries-dial-in-flight")]
-    field_held!(DialInFlight, dial_in_flight),
     #[cfg(feature = "carries-dial-address-reader")]
     field_held!(DialAddressReader, dial_address_reader),
     #[cfg(feature = "carries-handshake-sieve")]
@@ -20308,8 +20114,6 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     TxFragmentCredit::NAMES,
     #[cfg(feature = "carries-tx-held-wait")]
     TxHeldWait::NAMES,
-    #[cfg(feature = "carries-dial-in-flight")]
-    DialInFlight::NAMES,
     #[cfg(feature = "carries-dial-address-reader")]
     DialAddressReader::NAMES,
     #[cfg(feature = "carries-handshake-sieve")]
@@ -20507,8 +20311,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<TxFragmentCredit>(),
     #[cfg(feature = "carries-tx-held-wait")]
     PolicyEntry::of::<TxHeldWait>(),
-    #[cfg(feature = "carries-dial-in-flight")]
-    PolicyEntry::of::<DialInFlight>(),
     #[cfg(feature = "carries-dial-address-reader")]
     PolicyEntry::of::<DialAddressReader>(),
     #[cfg(feature = "carries-handshake-sieve")]
@@ -20606,7 +20408,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 117] = [
+pub const STATABLE_POLICY_NAMES: [&str; 116] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20671,7 +20473,6 @@ pub const STATABLE_POLICY_NAMES: [&str; 117] = [
     ScoutingExtReadPast::NAMES,
     TxFragmentCredit::NAMES,
     TxHeldWait::NAMES,
-    DialInFlight::NAMES,
     DialAddressReader::NAMES,
     HandshakeSieve::NAMES,
     InterestFuture::NAMES,
@@ -20819,8 +20620,6 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("tx-fragment-credit", "off"),
         #[cfg(feature = "carries-tx-held-wait")]
         Statement::new("tx-held-wait", "off"),
-        #[cfg(feature = "carries-dial-in-flight")]
-        Statement::new("dial-in-flight", "off"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
         #[cfg(feature = "carries-handshake-sieve")]
@@ -21004,8 +20803,6 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("tx-fragment-credit", "on"),
         #[cfg(feature = "carries-tx-held-wait")]
         Statement::new("tx-held-wait", "on"),
-        #[cfg(feature = "carries-dial-in-flight")]
-        Statement::new("dial-in-flight", "on"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "on"),
         #[cfg(feature = "carries-handshake-sieve")]
@@ -21102,7 +20899,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 123] = [
+const OWN_ZENOH_PICO: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21418,11 +21215,6 @@ const OWN_ZENOH_PICO: [OwnValue; 123] = [
         "tx-held-wait",
         "off",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "dial-in-flight",
-        "off",
-        <DialInFlight as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "dial-address-reader",
@@ -21785,7 +21577,6 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("dial-in-flight", "off"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "off"),
         Statement::new("interest-future", "off"),
@@ -21843,7 +21634,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 123] = [
+const OWN_ZENOH_C: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22159,11 +21950,6 @@ const OWN_ZENOH_C: [OwnValue; 123] = [
         "tx-held-wait",
         "off",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "dial-in-flight",
-        "on",
-        <DialInFlight as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "dial-address-reader",
@@ -22526,7 +22312,6 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("dial-in-flight", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -22584,7 +22369,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 123] = [
+const OWN_ZENOH: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22900,11 +22685,6 @@ const OWN_ZENOH: [OwnValue; 123] = [
         "tx-held-wait",
         "off",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "dial-in-flight",
-        "on",
-        <DialInFlight as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "dial-address-reader",
@@ -23267,7 +23047,6 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("dial-in-flight", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
