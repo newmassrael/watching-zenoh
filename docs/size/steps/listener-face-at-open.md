@@ -789,3 +789,26 @@ table), the pending gets of a querying role, the twin's rows the pico form has n
 counts present where they are the kernel's zero page and `Rss` does not. Which page holds which
 row is read from d9's present pages of the block by its offset, against the twin's row layout (Q1
 of section 8.5). Each step the attribution names is filed as a row of its own.
+
+**The twin's block by part** (`the_block_of_each_shape_by_part_measured`, release, the twin's 99
+features and 13 `WZ_LIMIT_*` values, with `AO-head` in the tree, `f1335b9a7e8`). The engine is
+26,536 B. In every shape the head and the application rows take 2,578,688 B, pages 0 to 629, and
+the arena starts on page 629. Every batch is 2,048 B.
+
+| shape | block, B | pages | arena, B | its tables, B | the places, B |
+|-------|---------:|------:|---------:|--------------:|--------------:|
+| 8 dials, no face | 3,553,120 | 868 | 974,432 | 914,432 | 60,000 |
+| the same, names looked up | 3,556,400 | 869 | 977,712 | 914,432 | 63,280 |
+| 8 dials, 7 faces | 3,961,024 | 968 | 1,382,336 | 1,264,160 | 118,176 |
+| 8 dials, 1 listen, 9 faces | 3,994,096 | 976 | 1,415,408 | 1,280,144 | 135,264 |
+| 1 listen, 10 faces | 4,000,176 | 977 | 1,421,488 | 1,277,936 | 143,552 |
+| 8 dials, 1 listen, 1 UDP listen, 9 faces | 4,016,400 | 981 | 1,437,712 | 1,302,000 | 135,712 |
+| 1 listen, 1 UDP listen, 10 faces | 4,022,480 | 983 | 1,443,792 | 1,299,792 | 144,000 |
+| 1 group | 3,870,448 | 945 | 1,291,760 | 1,211,632 | 80,128 |
+
+d9's blocks, 867 pages dialling and 976 listening, are within a page of the dialling and the
+listening shapes here, so the excess over the pico form is the twin's features and limits and no
+other memory. d9's pages 11 to 36 lie among the head and the application rows. Its pages 632 to 636
+and 645 to 646 were read before `AO-head`, which moves the arena's start, so they are placed in the
+arena only as an estimate. The table gives the parts and not the rows: which row wrote a page stays
+open.
