@@ -4286,6 +4286,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # Each value wz declares has a basis beside it or a row of the owed table, which only shrinks
+    # (docs/design/neutral-basis.md): the gate's own cases, then the tree.
+    _runci_leg neutral_basis_gate.selftest -- python3 scripts/lib/neutral_basis_gate.py --selftest
+    _runci_leg neutral_basis_gate --after neutral_basis_gate.selftest -- python3 scripts/lib/neutral_basis_gate.py --check
     # The crates' layers and their programs' hooks (docs/design/crate-layers-and-hooks.md): the gate's own
     # fixtures, then the workspace and the deploy images held to deploy/crate_layers.toml.
     _runci_leg crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --selftest

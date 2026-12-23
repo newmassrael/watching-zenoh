@@ -281,7 +281,9 @@ TIP_GATES = (
     TipGate("1k", "scripts/lib/feature_gate_diagnostic.py",
             ("python3", "-I", "-B", "scripts/lib/feature_gate_diagnostic.py", "--check"),
             clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
-    TipGate("1m", WZ_VERIFY,
+    TipGate("1m", "scripts/lib/neutral_basis_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/neutral_basis_gate.py", "--range", "{range}")),
+    TipGate("1n", WZ_VERIFY,
             ("bash", WZ_VERIFY, "host_test_rule_gate", "--check"),
             clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item

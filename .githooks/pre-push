@@ -24,8 +24,9 @@
 # landing carries is in the layer its table says), 1h (the pico ABI crate's `pinning-lock`
 # names every feature of the crate), 1i (a script a ported gate keeps changes with
 # its port), 1j (no capability macro a profile turned on without a record), 1k (each non-default
-# feature decided in the feature-gate tables), 1l (the landing's first forms compile), 1m (a test
-# on the host waits through one guard, and no crate gains a site that does not) and 2 (SSOT):
+# feature decided in the feature-gate tables), 1l (the landing's first forms compile), 1m (each value a
+# landing declares has a basis or an owed row), 1n (a test on the host waits through one guard, and
+# no crate gains a site that does not) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -794,6 +795,26 @@ if [[ $pushes_main -eq 1 ]]; then
         echo "pre-push: [gate 1l] a form the landing reaches does not compile, or the forms were" >&2
         echo "          not all compiled (above: the form, its command and the compiler's first" >&2
         echo "          error, or what was not measured). A form's red is fixed on the item." >&2
+        _prepush_refuse
+    fi
+fi
+
+# ─── gate 1m — each value a landing declares has a basis ───
+# grades: pushed-range
+# wz holds general mechanisms, and a value one deployment alone wants is made in a package
+# (docs/design/neutral-basis.md). Each item of deploy/wz-config.toml and each feature of a crate
+# carries a basis beside it, an anchored citation of the pinned upstream or one sentence of the use
+# it serves, or a row of deploy/neutral-basis-owed.toml, a table no landing adds a row to. Layer C0
+# reads the tree only after the landing; here the commit for main is read against main's tip on
+# origin, from the two commits, not from the checkout (`neutral_basis_gate.py --range`).
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1m] main has no tip on origin to read the owed table from;" >&2
+        echo "          the landing's declared values were NOT read against their bases." >&2
+        _prepush_refuse 2
+    elif ! _prepush_judged python3 -I -B scripts/lib/neutral_basis_gate.py --range "$main_base..$main_sha"; then
+        echo "pre-push: [gate 1m] a declared value has no basis, or the owed table grew (above)." >&2
+        echo "          Write its basis beside it (docs/design/neutral-basis.md), or make it in a package." >&2
         _prepush_refuse
     fi
 fi
