@@ -10,7 +10,6 @@ use core::time::Duration;
 
 use wz_capi_port::EngineCallbacks;
 use wz_open_plan::open_plan::OpenPlan;
-use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseArm};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::WhatAmI;
 
@@ -49,11 +48,7 @@ impl StartWindow {
             .connect
             .iter()
             .enumerate()
-            .filter(|(_, endpoint)| {
-                let policy = endpoint_policy(plan.dial.policy, endpoint);
-                let schedule = endpoint_schedule(plan.dial.schedule, endpoint);
-                policy.arm(schedule) == PhaseArm::RetryInBackground
-            })
+            .filter(|(_, endpoint)| crate::open_plan::dialled_behind(plan, endpoint))
             .map(|(row, _)| row)
             .collect();
         Self {
@@ -123,15 +118,21 @@ impl StartWindow {
     /// face comes up, a connector of an endpoint behind the open ending with it
     /// (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `if peer_connectors.iter().all(|pc| pc.terminated) {`), so a node is reached and every
-    /// endpoint `behind` is among those reached; and each of them, and each node the session's
-    /// gossip named, told the session what it waits for of it (`Session::connectors_told`), so a
-    /// subscriber declared after the open is told nothing that stood before it.
+    /// endpoint `behind` is among those reached. A node its gossip named is a connector too until
+    /// its face is up or given up (`zenoh/src/net/protocol/gossip.rs` @
+    /// `runtime.start_conditions().add_peer_connector_zid(zid);`). Each node reached told the session
+    /// what it waits for of it (`Session::connectors_told`), so a subscriber declared after the open
+    /// is told nothing that stood before it.
     pub(crate) fn started<L, C, Abi>(&self, engine: &Session<L, C, Abi>) -> bool
     where
         L: CoopLinks + 'static,
         C: ClockSource + Clone + 'static,
         Abi: EngineCallbacks,
     {
+        #[cfg(feature = "gossip")]
+        if engine.dials_the_told() {
+            return false;
+        }
         engine.faces_up() > 0
             && self.behind.iter().all(|row| engine.endpoint_up(*row))
             && engine.connectors_told(self.declares)

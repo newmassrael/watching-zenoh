@@ -18,7 +18,9 @@ use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal}
 #[cfg(feature = "interceptors")]
 use wz_open_plan::policy_statement::PolicyStatement;
 use wz_open_plan::session_defaults::SessionDefaults;
-use wz_open_plan::startup_phase::{endpoint_policy, PhaseBudget, PhasePolicy};
+use wz_open_plan::startup_phase::{
+    endpoint_policy, endpoint_schedule, PhaseArm, PhaseBudget, PhasePolicy,
+};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::retry_period::RetryPolicy;
@@ -286,6 +288,7 @@ impl PlannedOpen {
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set)?;
         let accept_pending = accept_pending_of(&plan)?;
+        let dials_behind = dials_behind(&plan);
         #[cfg(feature = "routing-namespace")]
         let namespace = match plan.namespace.as_deref() {
             Some(text) => Some(
@@ -420,7 +423,11 @@ impl PlannedOpen {
             endpoints: engine_count(&plan.connect),
             dial_set,
             persistence: OpenPersistence {
-                connect: retry_of(connect.policy.budget),
+                connect: if dials_behind {
+                    OpenRetry::Behind
+                } else {
+                    retry_of(connect.policy.budget)
+                },
                 connect_required: connect.policy.exit_on_failure,
                 listen: retry_of(listen.policy.budget),
                 listen_required: listen.policy.exit_on_failure,
@@ -747,6 +754,28 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
         None if budget.permits_retry() => OpenRetry::Endless,
         None => OpenRetry::Once,
     }
+}
+
+/// Whether zenoh connects `endpoint` of `plan` behind its open: a peer's or a router's that may
+/// fail and is dialled again, on a task of its own
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_peer_connector(endpoint.clone()).await`).
+/// A client's open waits for its one link whatever its endpoints state.
+pub(crate) fn dialled_behind(plan: &OpenPlan, endpoint: &str) -> bool {
+    plan.role != WhatAmI::Client
+        && endpoint_policy(plan.dial.policy, endpoint)
+            .arm(endpoint_schedule(plan.dial.schedule, endpoint))
+            == PhaseArm::RetryInBackground
+}
+
+/// Whether the open of `plan` waits for none of the endpoints it dials, each connected behind it
+/// ([`dialled_behind`]): what it waits for after that is its start window
+/// (`crate::start_window`).
+fn dials_behind(plan: &OpenPlan) -> bool {
+    !plan.connect.is_empty()
+        && plan
+            .connect
+            .iter()
+            .all(|endpoint| dialled_behind(plan, endpoint))
 }
 
 /// The failure policy and the retry schedules every endpoint of a phase runs under: the phase's
@@ -1499,6 +1528,45 @@ mod tests {
         .expect("a plan this engine opens");
         assert_eq!(untold.config.wire_dialect, WireDialect::Pico);
         assert!(!untold.config.tx_queue.tells_its_end, "pico's says nothing");
+    }
+
+    /// A peer whose endpoints may fail and are dialled again opens before any of them answers;
+    /// one that must reach them, one that tries them once, and a client (the CONTROLs) wait.
+    /// Turned red by a factory that hands the engine the budget alone (`dials_behind`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_peers_endpoints_that_may_fail_are_dialled_behind_its_open() {
+        let connect = |document, mode, endpoints: &[&str]| {
+            opened(document, Some(mode), endpoints)
+                .config
+                .persistence
+                .connect
+        };
+        let peer = r#"{ mode: "peer" }"#;
+        assert_eq!(connect(peer, "peer", ROUTER), OpenRetry::Behind);
+        assert_eq!(
+            connect(peer, "peer", &["tcp/127.0.0.1:7447#exit_on_failure=true"]),
+            OpenRetry::Endless,
+            "an endpoint the open fails without"
+        );
+        assert_eq!(
+            connect(
+                r#"{ mode: "peer", connect: { timeout_ms: 0 } }"#,
+                "peer",
+                ROUTER
+            ),
+            OpenRetry::Once,
+            "endpoints tried once"
+        );
+        assert_eq!(
+            connect(
+                r#"{ mode: "client", connect: { timeout_ms: -1, exit_on_failure: false } }"#,
+                "client",
+                ROUTER
+            ),
+            OpenRetry::Endless,
+            "a client"
+        );
     }
 
     #[test]
