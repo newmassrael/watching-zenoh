@@ -23764,25 +23764,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_capi_port::RedeclareRefusal;
         // Every kind is a row of the one table of entities; a word no row writes names none, and
         // one of a session closed before names that session's close.
-        self.planned(|core, legs| {
-            let declared = tables(&core.app)
-                .row_of_entity_word(row.bits())
-                .map_err(|stale| match stale {
-                    StaleWord::EarlierSession => RedeclareRefusal::Closed,
-                    StaleWord::Unknown => RedeclareRefusal::Undeclared,
-                })?;
-            core.reannounce(declared, legs)
-        })
-        .unwrap_or(Err(RedeclareRefusal::Closed))
+        self.planned(|core, legs| core.reannounce(Self::told_row(core, row)?, legs))
+            .unwrap_or(Err(RedeclareRefusal::Closed))
+    }
+
+    /// The row `row` names in the tables of `core`, for a telling of its declaration.
+    #[inline(always)]
+    fn told_row(
+        core: &EngineState<L, C, Abi>,
+        row: EntityRow,
+    ) -> Result<DeclaredRow, wz_capi_port::RedeclareRefusal> {
+        use wz_capi_port::RedeclareRefusal;
+        tables(&core.app)
+            .row_of_entity_word(row.bits())
+            .map_err(|stale| match stale {
+                StaleWord::EarlierSession => RedeclareRefusal::Closed,
+                StaleWord::Unknown => RedeclareRefusal::Undeclared,
+            })
     }
 
     /// The session's [`SessionApi::tell_entity_ahead`].
     #[cfg(feature = "replay-cache")]
     pub fn tell_entity_ahead(&self, row: EntityRow) -> Result<(), wz_capi_port::RedeclareRefusal> {
-        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
-            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
-        };
-        self.planned(|core, legs| core.tell_ahead(declared, legs))
+        self.planned(|core, legs| core.tell_ahead(Self::told_row(core, row)?, legs))
             .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
     }
 

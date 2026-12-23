@@ -515,8 +515,11 @@ pub unsafe extern "C" fn zext_interface_tell_subscriber_first(
         let Some(handle) = (unsafe { crate::entity_handle::entity_of(subscriber.cast()) }) else {
             return Z_ERR_NULL;
         };
+        let Some(engine) = handle.engine() else {
+            return crate::result::Z_ERR_SESSION_CLOSED;
+        };
         told_code(wz_capi_port::SessionApi::tell_entity_ahead(
-            &**handle.engine(),
+            &*engine,
             handle.row(),
         ))
     })
