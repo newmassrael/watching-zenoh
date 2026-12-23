@@ -32,7 +32,7 @@
 //! a discrete-event simulation does. A call of the program that waits, a put of congestion control
 //! `BLOCK` with no room on its link, therefore waits on turns its own thread does not make, so a
 //! test turns the world between the calls that need one ([`World::turn`]); one that waits all the
-//! same ends the run by name and not by the runner's deadline ([`WorldTime::look`]).
+//! same ends the run by name and not by the runner's deadline (`StillClock::read_ns`).
 //!
 //! A world carries streams, or datagrams whose listener tells each source apart as a link of its
 //! own; either way its program may answer the open of the listener as under way and report how it
@@ -67,7 +67,10 @@ use crate::{
     z_session_loan_mut, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
 };
-use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+#[cfg(feature = "entropy-source")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use wz_host_test_support::still_clock::StillClock;
 
 /// What a world carries: the locator its listening session listens on and every other session
 /// dials (synthetic), the endpoint every session's config states for it, the kinds the program is
@@ -318,7 +321,10 @@ pub(crate) struct World {
     network: Network,
     state: StdMutex<State>,
     /// The world's time, which its time base reads, and the program's reference to that time base.
-    time: Arc<WorldTime>,
+    time: Arc<StillClock>,
+    /// The program's reference to the time base that reads the world's time, at a place of the
+    /// world's own; null once the world has ended.
+    time_base: AtomicPtr<zext_owned_time_base_t>,
     /// How many fills the sessions' entropy of the world's made, all sessions together.
     #[cfg(feature = "entropy-source")]
     draws: Arc<AtomicU64>,
@@ -381,81 +387,16 @@ pub(crate) const FRAME: usize = {
 /// and the other calls a test makes with no turn between them read it a few times each.
 const LOOKS: usize = 16 * TURNS;
 
-/// The world's time, and how often the sessions read it since the world last turned.
-struct WorldTime {
-    ns: AtomicU64,
-    looks: AtomicUsize,
-    /// The program's reference to the time base that reads this, at a place of the world's own;
-    /// null before it is made and once the world has ended.
-    time_base: AtomicPtr<zext_owned_time_base_t>,
-}
-
-std::thread_local! {
-    /// Whether this thread tells the time base of a read (`WorldTime::tell`), which reads
-    /// the time once more.
-    static TELLING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
-impl WorldTime {
-    /// The time in nanoseconds; none past [`LOOKS`] reads with no turn between them, which only a
-    /// wait on a time that stands still makes.
-    fn look(&self) -> Option<u64> {
-        (self.looks.fetch_add(1, Ordering::SeqCst) < LOOKS).then(|| self.ns.load(Ordering::SeqCst))
-    }
-
-    /// Tell the time base its time moved, which has every wait on it read it again; whether a time
-    /// base stands to be told. The reads the word itself makes are no look of a wait's.
-    ///
-    /// Told from inside a read as well, though nothing moved: a wait on a clock the program moves
-    /// sleeps until its link or that clock wakes it, so one that nothing is to wake would read the
-    /// time once and be counted no further. A wait reads the time after it noted the wakes it has
-    /// seen, so one woken from inside its read does not sleep.
-    fn tell(&self) -> bool {
-        let time_base = self.time_base.load(Ordering::SeqCst);
-        if time_base.is_null() {
-            return false;
-        }
-        TELLING.set(true);
-        // SAFETY: the program's reference to the world's time base, which stands until the end. A
-        // time base takes the program's word from inside its read: the read holds it shared, and
-        // the word takes no more.
-        let told = unsafe { zext_time_base_advanced(zext_time_base_loan(time_base)) };
-        TELLING.set(false);
-        assert_eq!(told, Z_OK, "the word to the world's time base");
-        true
-    }
-
-    /// The world turns, or its time moves: a wait may see another time, or room, from here on.
-    fn turned(&self) {
-        self.looks.store(0, Ordering::SeqCst);
-    }
-}
-
-/// The world's time base's read of its time. A wait nothing ends ends the run here: the call that
-/// waits gives its thread back to no guard, and a C function may not unwind out of it.
+/// The world's time base's read of its time.
 unsafe extern "C" fn world_now_ns(context: *mut c_void) -> u64 {
     // SAFETY: the context is a reference to the world's time the time base holds until its drop.
-    let time = unsafe { &*context.cast::<WorldTime>() };
-    if TELLING.get() {
-        return time.ns.load(Ordering::SeqCst);
-    }
-    time.tell();
-    time.look().unwrap_or_else(|| {
-        use std::io::Write;
-        // Past the test harness, which keeps what a test prints until the test ends.
-        let _ = writeln!(
-            std::io::stderr(),
-            "STALL: a call waits on the world's time, read {LOOKS} times since the world last \
-             turned: the thread that would turn it is the one that waits (`World::turn`)"
-        );
-        std::process::abort()
-    })
+    unsafe { &*context.cast::<StillClock>() }.read_ns()
 }
 
 /// The world's time base's drop: its reference to the world's time let go of.
 unsafe extern "C" fn world_time_dropped(context: *mut c_void) {
     // SAFETY: the reference `carrying` made for the time base, let go of once, here.
-    drop(unsafe { Arc::from_raw(context.cast::<WorldTime>().cast_const()) });
+    drop(unsafe { Arc::from_raw(context.cast::<StillClock>().cast_const()) });
 }
 
 /// What a transport's calls are made with: the world, and the transport's index in it. Let go of
@@ -573,11 +514,7 @@ impl World {
     }
 
     fn carrying(network: Network) -> Arc<Self> {
-        let time = Arc::new(WorldTime {
-            ns: AtomicU64::new(0),
-            looks: AtomicUsize::new(0),
-            time_base: AtomicPtr::new(core::ptr::null_mut()),
-        });
+        let time = Arc::new(StillClock::new(LOOKS));
         let calls = zext_time_base_t {
             struct_size: core::mem::size_of::<zext_time_base_t>(),
             context: Arc::into_raw(Arc::clone(&time)).cast_mut().cast(),
@@ -598,11 +535,21 @@ impl World {
             },
             Z_OK
         );
-        time.time_base.store(time_base, Ordering::SeqCst);
+        let told = time_base as usize;
+        time.say_by(move || {
+            // SAFETY: the program's reference to the world's time base, which stands until the
+            // word is silenced. A time base takes the program's word from inside its read: the
+            // read holds it shared, and the word takes no more.
+            let told = unsafe {
+                zext_time_base_advanced(zext_time_base_loan(told as *const zext_owned_time_base_t))
+            };
+            assert_eq!(told, Z_OK, "the word to the world's time base");
+        });
         Arc::new(Self {
             network,
             state: StdMutex::new(State::default()),
             time,
+            time_base: AtomicPtr::new(time_base),
             #[cfg(feature = "entropy-source")]
             draws: Arc::new(AtomicU64::new(0)),
         })
@@ -611,9 +558,7 @@ impl World {
     /// Move the world's time on by `ms` and tell every session over its time base, each of which
     /// acts on a deadline passed at its next step.
     pub(crate) fn advance_ms(&self, ms: u64) {
-        self.time.ns.fetch_add(ms * 1_000_000, Ordering::SeqCst);
-        self.time.turned();
-        assert!(self.time.tell(), "the world has not ended");
+        self.time.advance_ms(ms);
     }
 
     /// The world's time base, lent for as long as the world stands: the clock a door that keeps
@@ -627,7 +572,7 @@ impl World {
         feature = "config-limits"
     ))]
     pub(crate) fn time_base(&self) -> *const crate::time_base::zext_loaned_time_base_t {
-        let time_base = self.time.time_base.load(Ordering::SeqCst);
+        let time_base = self.time_base.load(Ordering::SeqCst);
         assert!(!time_base.is_null(), "the world has not ended");
         // SAFETY: the program's reference to the world's time base, which stands until the end.
         unsafe { zext_time_base_loan(time_base) }
@@ -877,7 +822,7 @@ impl World {
     /// The world's time, in whole milliseconds, which only a rest that waits or
     /// [`Self::advance_ms`] moves.
     pub(crate) fn now_ms(&self) -> u64 {
-        self.time.ns.load(Ordering::SeqCst) / 1_000_000
+        self.time.now_ms()
     }
 
     /// The program answers the next send of `node`'s transport `answer`, saying it took
@@ -1063,7 +1008,7 @@ impl World {
             assert_eq!(
                 zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
-                    zext_time_base_loan(self.time.time_base.load(Ordering::SeqCst))
+                    zext_time_base_loan(self.time_base.load(Ordering::SeqCst))
                 ),
                 Z_OK,
                 "the session runs on the world's time"
@@ -1560,10 +1505,8 @@ impl World {
                 drop(Box::from_raw(owned));
             }
         }
-        let time_base = self
-            .time
-            .time_base
-            .swap(core::ptr::null_mut(), Ordering::SeqCst);
+        self.time.silence();
+        let time_base = self.time_base.swap(core::ptr::null_mut(), Ordering::SeqCst);
         if !time_base.is_null() {
             // SAFETY: the program's reference the world made, let go of once, then its place;
             // the time base goes with the last session that holds it.
@@ -1700,26 +1643,6 @@ unsafe extern "C" fn dropped(context: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A world that stands still answers its time [`LOOKS`] times and no more, and a turn, or a
-    /// move of its time, has it answered as often again. Turned red by a world whose reads are not
-    /// counted, where a call that waits on a turn its own thread would make never ends, or whose
-    /// turn counts no read out, which ends a test that turns it.
-    #[test]
-    fn a_wait_on_a_world_that_stands_still_is_found() {
-        let world = World::new();
-        let stands_still = || {
-            let looks = (0..LOOKS).all(|_| world.time.look().is_some());
-            looks && world.time.look().is_none()
-        };
-        assert!(stands_still(), "a new world");
-        world.turn();
-        assert!(stands_still(), "counted afresh from a turn");
-        world.advance_ms(1);
-        assert!(stands_still(), "counted afresh from a move of the time");
-        assert_eq!(world.now_ms(), 1);
-        world.end([]);
-    }
 
     /// A stream the listener's transport accepted is no rest while its session has not taken it,
     /// nor once taken while bytes on it are unread; taken with nothing to read, the world rests.

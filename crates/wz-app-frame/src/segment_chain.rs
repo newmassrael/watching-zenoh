@@ -672,6 +672,13 @@ impl SegmentLedger {
         (!gone.completed).then(|| gone.ended(ending))
     }
 
+    /// Read every stream under the number its list has now, `now` of the one it
+    /// had: for a reader whose lists were numbered again, in the order they had.
+    pub fn renumber_lists(&mut self, now: impl Fn(usize) -> usize) {
+        self.streams
+            .rename_in_order(|stream| stream.list = now(stream.list));
+    }
+
     /// How many streams the ledger keeps, open or completed.
     pub fn streams(&self) -> usize {
         self.streams.len()

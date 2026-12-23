@@ -1114,7 +1114,8 @@ const PORT_PARTS: [&str; 3] = [
 /// much of that batch as one datagram holds, after the links' tables: the
 /// stack claims one of each when a group is joined. Turned red by a buffer for each group asked past
 /// the groups the plan counts (`GROUP_FACES`), one shorter than a burst of the largest group's
-/// batch, or a ring of another length (`arena::group_slot`).
+/// batch, a ring of another length (`arena::group_slot`), or, where the rings are the links'
+/// pipelines', frames whose length is read off the table of rings such a plan lays none of.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
@@ -1152,7 +1153,11 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let groups = plan.transport().groups_from(&laid);
     let (read, sent) = groups.expect("the tables of the groups");
     assert_eq!((read.capacity(), read.size()), (asked, bytes));
+    #[cfg(not(wz_link_pipeline))]
     assert_eq!((sent.capacity(), sent.size()), (rings, ring));
+    // With no table of rings the length of their frames is stated beside the buffers.
+    #[cfg(wz_link_pipeline)]
+    assert_eq!(sent, crate::arena::GROUP_DATAGRAM);
 
     let none = client_config()
         .plan(&SessionLimits::defaults())

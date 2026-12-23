@@ -12,6 +12,20 @@ owner = "rx-session-1223"
 estimate = [6500, 16100]
 # Its step 5, which writes pump and row_turn again, owes back what IDLE-1 leaves of rxs-W3's cost to a
 # receive: 116 instructions and 28 L1 misses of receive/8, 25 of a receive of 1,024 B (note
-# rx-session.md 2.4). Judged from 5,186 and 242.25.
-deletes = ["Session::lead_read for a sole read", "Session::step_lent for a sole read", "Session::turn_rows", "Session::walk_rows", "Session::one_face_turn", "Session::one_face_wait", "Session::pass_books", "Session::session_turn", "Session::serve_stepped", "Session::pass_reading", "Session::row_turn", "Session::walk", "Session::walk_read", "Session::step_due", "Session::step_owed", "FaceStep", "Looked", "RowRx::take_held", "RowRx::serve", "LinkRx::stepped", "FaceRead::walk_beside", "walk::run_rx for a link", "ReadInput", "ThroughInput", "InputTurn", "OnUnit", "Asked", "EventSink::runs_on", "DirectSink::loud", "AfterRecord"]
+# rx-session.md 2.4). Judged from 5,186 and 242.25. The lines are instructions, and these steps give
+# them back:
+#   "own_waits tells its dials": Session::own_waits answers whether it put a dial's answer, and
+#     seat_wait reads its entries over no second time for it;
+#   "the take says the link is dry": a take that ended for want of a whole unit says so, and the walk
+#     asks the link and the sink no second time;
+#   step 5: Session::rung_alone goes with the wait it reads.
+# Step 5 deletes what one-read-4a and rxs-W3 grew in api: Session::look +281, Session::seat_wait
+# without lent rows +130, Session::pump +104, RowRx's drop and closure +48, Session::walk_read +35.
+# Not done while a session over sockets costs more than main bd712704361, in instructions: an idle
+# step of a dialler 1,102, of a listener of 1 and 8 faces 1,303 and 3,333, a receive of 8 B there
+# 3,365 and 6,616. With one-read-4a and rxs-W3 they are 1,124, 1,326, 3,503, 3,446 and 6,844, and with
+# IDLE-1 after them 1,022, 1,179, 2,922, 3,466 and 6,808: the two receives are owed, 101 and 192.
+# Owed besides, from main bd712704361 to IDLE-1 at 12b9af43127: 4,288 bytes of the C library's code, and
+# 25 L1 misses of a receive of 8 B, 28 of 1,024 B, on the program's transport.
+deletes = ["Session::lead_read for a sole read", "Session::step_lent for a sole read", "Session::turn_rows", "Session::walk_rows", "Session::one_face_turn", "Session::one_face_wait", "Session::pass_books", "Session::session_turn", "Session::serve_stepped", "Session::pass_reading", "Session::row_turn", "Session::walk", "Session::walk_read", "Session::step_due", "Session::step_owed", "FaceStep", "Looked", "RowRx::take_held", "RowRx::serve", "LinkRx::stepped", "FaceRead::walk_beside", "walk::run_rx for a link", "ReadInput", "ThroughInput", "InputTurn", "OnUnit", "Asked", "EventSink::runs_on", "DirectSink::loud", "AfterRecord", "Session::rung_alone", "Session::rows_due_us", "ReaderOwn::kept_ms", "Session::step_asks apart from Session::seat_wait", "the second body of a read's wait, in Session::lead_read beside Session::pump's", "ReadyRows on a step that asks its links"]
 after = ["one-drive-3b"]
