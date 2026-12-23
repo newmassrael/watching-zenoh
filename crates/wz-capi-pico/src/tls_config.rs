@@ -341,7 +341,8 @@ fn opt_is_true(value: &str) -> bool {
     feature = "tls-mbedtls"
 ))]
 struct Keys<'a> {
-    cfg: &'a crate::config::ConfigState,
+    /// The session's config, none where it states no key of the twelve.
+    cfg: Option<&'a crate::config::ConfigState>,
     /// The keys the link's locator states; none for the session's own material.
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     locator: Option<&'a LocatorTls<'a>>,
@@ -353,10 +354,20 @@ struct Keys<'a> {
     feature = "tls-mbedtls"
 ))]
 impl<'a> Keys<'a> {
+    /// The twelve keys' numbers, which follow one another.
+    const NUMBERS: core::ops::RangeInclusive<u8> =
+        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY..=Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY;
+
+    /// `cfg` where it states a key of the twelve, asked once: most sessions state none, and each
+    /// of their keys was looked for on its own.
+    fn stating(cfg: &'a crate::config::ConfigState) -> Option<&'a crate::config::ConfigState> {
+        cfg.entries.holds_any(Self::NUMBERS).then_some(cfg)
+    }
+
     /// The session's keys alone.
     fn of_session(cfg: &'a crate::config::ConfigState) -> Self {
         Self {
-            cfg,
+            cfg: Self::stating(cfg),
             #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
             locator: None,
         }
@@ -366,7 +377,7 @@ impl<'a> Keys<'a> {
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     fn of_endpoint(cfg: &'a crate::config::ConfigState, locator: &'a LocatorTls<'a>) -> Self {
         Self {
-            cfg,
+            cfg: Self::stating(cfg),
             locator: Some(locator),
         }
     }
@@ -377,7 +388,7 @@ impl<'a> Keys<'a> {
         if let Some(value) = self.locator.and_then(|own| own.get(key)) {
             return Some(value);
         }
-        self.cfg.get(key)
+        self.cfg?.get(key)
     }
 
     /// Whether the link is mutual TLS: off unless the key turns it on
@@ -820,6 +831,19 @@ mod tests {
         tls.endpoints
             .iter()
             .find(|own| own.role == role && own.row == row && own.endpoint == handed)
+    }
+
+    /// A session's config is read for the twelve keys where it states any one of them, and for none
+    /// where it states none. Turned red by [`Keys::NUMBERS`] leaving out a key, or by
+    /// [`Keys::stating`] answering the config whatever it states.
+    #[test]
+    fn a_config_is_read_for_the_keys_where_it_states_one() {
+        let none = config(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")]);
+        assert!(Keys::of_session(&none).cfg.is_none());
+        for key in KEY_IDS {
+            let cfg = config(&[(key, "1")]);
+            assert_eq!(Keys::of_session(&cfg).get(key), Some("1"), "{key:#x}");
+        }
     }
 
     /// pico's yes and no: a value is no when it opens with `0`, `n`, `N`, `f` or `F`, and every
