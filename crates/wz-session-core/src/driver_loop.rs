@@ -1797,9 +1797,8 @@ pub trait EventSink {
     /// Whether a Request of a link's `Frame`, of a rejoined message or of a group member's `Frame`
     /// read from a datagram its transport keeps is handed apart from the walk of its records: the
     /// walk stops before it unread and returns, and the receive lends that one record by itself
-    /// (`drive::lend_left_request`, `multicast_rx::lend_member_request`), then walks on after
-    /// it. What the Request's hand calls then runs on none of the record walk's frames. Asked once
-    /// a walk, and of each stop of a walk. Defaults to `false`: the walk lends a Request in its
+    /// (`driver_loop::walk_turn`), then walks on after it. What the Request's hand calls then runs
+    /// on none of the record walk's frames. Asked once a walk, and of each stop of a walk. Defaults to `false`: the walk lends a Request in its
     /// place among the frame's records, by the same lend (`Self::lend_request`).
     fn hands_requests_apart(&self) -> bool {
         false
@@ -3138,111 +3137,112 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     )
 }
 
-/// Walk `walk`'s records into `sink` as [`EventSink::walk_lent`] does, to their end: where the
-/// sink hands Requests apart ([`EventSink::hands_requests_apart`]) its walk stops before each and
-/// returns, the Request is lent by the one read of a Request ([`lend_request`]), and the walk goes
-/// on after it, as a link's receive does for a `Frame` it stopped in (`drive::lend_left_request`).
-/// For a receive that holds the whole payload and leaves none of it unread: a message rejoined from
-/// its fragments, a lean batch, a member's frame of a datagram no transport keeps, and a frame
-/// stepped over ([`LentWalk::unlent`]). How far the records went, and whether the walk stopped
-/// before their end.
-#[cfg(all(
-    any(
-        all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile",
-            any(
-                all(feature = "session-slot", not(feature = "alloc")),
-                feature = "alloc"
-            )
-        ),
-        all(
-            feature = "codec-frame",
-            feature = "session-unicast",
-            feature = "storage-profile"
+/// One turn of a walk of `walk`'s records into `sink`, how far it read and whether records follow
+/// it: the records up to the payload's end, to a record the sink takes no further, or to a Request
+/// the sink hands apart ([`EventSink::hands_requests_apart`]); or, for a walk `resumed` at such a
+/// Request, that one record, lent by the one read of a Request ([`EventSink::lend_request`]) on
+/// none of a walk's frames, its frame's records ended after it. Whoever walks the payload makes the
+/// next turn from there: [`walk_lending_requests`], or the walk of a datagram that reads the
+/// message again (`unit_walk::walk_units`), which asks its host of the Request first.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
         )
     ),
-    feature = "codec-request",
-    feature = "rx-request"
-))]
-// Out of line, one body for each sink: what a Request is handed to lies above this frame, and
-// inlined it was written again in each receive.
-#[inline(never)]
-pub(crate) fn walk_lending_requests<F: EventSink + ?Sized>(
-    mut walk: LentWalk<'_>,
-    sink: &mut F,
-) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    let id_at = |payload: &[u8], at: usize| payload.get(at).map(|header| header & 0x1F);
-    let mut at = 0usize;
-    let mut stopped = false;
-    loop {
-        // A Request in front is lent, not walked: the walk would stop before it unread.
-        let request = sink.hands_requests_apart()
-            && id_at(walk.payload, at) == Some(wz_codecs::wire_const::N_MID_REQUEST);
-        // Stopped by the sink, and not before a Request to be lent here.
-        if stopped && !request {
-            return Ok((at, true));
-        }
-        // The one walk of what is left, made here once for the two that take it.
-        let left = walk.rest(at);
-        if !request {
-            let read;
-            (read, stopped) = sink.walk_lent(left)?;
-            at = at.saturating_add(read);
-            if !stopped {
-                return Ok((at, false));
-            }
-            continue;
-        }
-        stopped = false;
-        let lent = sink.lend_request(left);
-        // A walk that lends nothing has no records to end.
-        if walk.lends {
-            sink.end_records();
-        }
-        let lent = lent?;
-        at = at.saturating_add(lent);
-        // The records end at the payload's end or at a transport message of the same batch, and a
-        // walk entered there would tell of an empty frame.
-        let follows = lent != 0
-            && id_at(walk.payload, at)
-                .is_some_and(|id| !crate::network_message::is_transport_mid(id));
-        if !follows {
-            return Ok((at, false));
-        }
-    }
-}
-
-/// [`EventSink::walk_lent`], in a build that reads no Request and so has none to lend apart.
-#[cfg(all(
-    any(
-        all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile",
-            any(
-                all(feature = "session-slot", not(feature = "alloc")),
-                feature = "alloc"
-            )
-        ),
-        all(
-            feature = "codec-frame",
-            feature = "session-unicast",
-            feature = "storage-profile"
-        )
-    ),
-    not(all(feature = "codec-request", feature = "rx-request"))
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
 ))]
 #[inline(always)]
+pub(crate) fn walk_turn<F: EventSink + ?Sized>(
+    walk: LentWalk<'_>,
+    resumed: bool,
+    sink: &mut F,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    {
+        let payload = walk.payload;
+        let id = |at: usize| payload.get(at).map(|header| header & 0x1F);
+        if resumed
+            && sink.hands_requests_apart()
+            && id(0) == Some(wz_codecs::wire_const::N_MID_REQUEST)
+        {
+            // A walk that lends nothing has no records to end.
+            let lends = walk.lends;
+            let lent = sink.lend_request(walk);
+            if lends {
+                sink.end_records();
+            }
+            let lent = lent?;
+            // The records end at the payload's end or at a transport message of the same batch, and
+            // a walk entered there would tell of an empty frame.
+            let follows = lent != 0
+                && id(lent).is_some_and(|id| !crate::network_message::is_transport_mid(id));
+            return Ok((lent, follows));
+        }
+    }
+    #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
+    let _ = resumed;
+    sink.walk_lent(walk)
+}
+
+/// Walk `walk`'s records into `sink` to their end, a turn ([`walk_turn`]) after another where the
+/// sink hands Requests apart. For a receive that holds the whole payload and leaves none of it
+/// unread: a message rejoined from its fragments, a lean batch, a member's frame of a datagram no
+/// transport keeps, and a frame stepped over ([`LentWalk::unlent`]); so `walk` may not stop before
+/// a record its sink takes no further. How far the records went, and that none is left.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
+// Out of line, one body for each sink: what a Request is handed to lies above this frame, and
+// inlined it was written again in each receive. A build that reads no Request makes the one turn.
+#[cfg_attr(all(feature = "codec-request", feature = "rx-request"), inline(never))]
+#[cfg_attr(
+    not(all(feature = "codec-request", feature = "rx-request")),
+    inline(always)
+)]
 pub(crate) fn walk_lending_requests<F: EventSink + ?Sized>(
     walk: LentWalk<'_>,
     sink: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    {
+        let mut walk = walk;
+        let mut at = 0usize;
+        loop {
+            // Every turn is one resumed: a Request in front is lent, and no host is asked of it.
+            let (read, follows) = walk_turn(walk.rest(at), true, sink)?;
+            at = at.saturating_add(read);
+            if !follows {
+                return Ok((at, false));
+            }
+        }
+    }
+    #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
     sink.walk_lent(walk)
 }
 
@@ -4956,7 +4956,8 @@ mod rejoined_frame_tests {
 ))]
 mod lending_walk_tests {
     use super::{
-        walk_lending_requests, EventSink, InPlaceRecord, IterationEvent, LentWalk, RecordKind,
+        walk_lending_requests, walk_turn, EventSink, InPlaceRecord, IterationEvent, LentWalk,
+        RecordKind,
     };
     use alloc::vec::Vec;
 
@@ -4994,8 +4995,22 @@ mod lending_walk_tests {
         fn takes_units(&mut self, _begun: bool) {}
     }
 
-    /// `payload` walked into such a host, its records lent or stepped over.
+    /// `payload` walked into such a host to its end, its records lent or stepped over.
     fn walked(payload: &[u8], lends: bool) -> ((usize, bool), Apart) {
+        read(payload, lends, |walk, host| {
+            walk_lending_requests(walk, host)
+        })
+    }
+
+    /// What `by` answers of the walk of `payload` into such a host, and the host after it.
+    fn read(
+        payload: &[u8],
+        lends: bool,
+        by: impl FnOnce(
+            LentWalk<'_>,
+            &mut Apart,
+        ) -> Result<(usize, bool), crate::parse_error::InboundParseError>,
+    ) -> ((usize, bool), Apart) {
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
         let walk = LentWalk::new(
@@ -5010,8 +5025,25 @@ mod lending_walk_tests {
         );
         let walk = if lends { walk } else { walk.unlent() };
         let mut host = Apart::default();
-        let answer = walk_lending_requests(walk, &mut host).expect("the payload walks");
+        let answer = by(walk, &mut host).expect("the payload walks");
         (answer, host)
+    }
+
+    /// One turn stops before a Request it was not resumed at, handing nothing; one resumed there
+    /// lends that Request alone, ends its records and says that a record follows. Turned red by a
+    /// turn that lends a Request its caller has not asked its host of (`resumed` read by nothing),
+    /// and by one that goes on past the Request.
+    #[test]
+    fn a_turn_lends_the_request_it_is_resumed_at_and_no_other() {
+        let query = crate::request_build::laid_out::literal(5, "demo/query");
+        let payload = [query.clone(), push()].concat();
+        let (answer, host) = read(&payload, true, |walk, host| walk_turn(walk, false, host));
+        assert_eq!(answer, (0, true));
+        assert_eq!((host.handed.len(), host.events, host.ended), (0, 0, 0));
+        let (answer, host) = read(&payload, true, |walk, host| walk_turn(walk, true, host));
+        assert_eq!(answer, (query.len(), true));
+        assert_eq!(host.handed, [RecordKind::Request]);
+        assert_eq!((host.events, host.ended), (0, 1));
     }
 
     fn push() -> Vec<u8> {

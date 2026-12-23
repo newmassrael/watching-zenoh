@@ -694,7 +694,8 @@ impl FrameRead {
 
 /// How the walk of one group `Frame` goes: from where an earlier walk stopped in it, whether it
 /// may stop before a record, and whether it stops before each Request for its caller to lend
-/// apart (the walk of a kept datagram, `KeptUnits`).
+/// apart, itself or, resumed there, by the walk's next turn (the walk of a kept datagram,
+/// [`walk_kept`]).
 #[derive(Debug, Clone, Copy)]
 struct FrameWalk {
     resume: Option<usize>,
@@ -819,7 +820,11 @@ where
         peer_idx,
         bytes.get(records_at..).unwrap_or_default(),
         (reliable, sn, priority),
-        MemberLend::Records { may_stop, apart },
+        MemberLend {
+            may_stop,
+            apart,
+            resumed: resume.is_some(),
+        },
         on_event,
         stats,
     );
@@ -855,11 +860,11 @@ where
     R: MulticastStatsRecorder + ?Sized,
 {
     let (reliable, sn, priority) = place;
-    let may_stop = match lend {
-        MemberLend::Records { may_stop, .. } => may_stop,
-        #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-        MemberLend::Request => false,
-    };
+    let MemberLend {
+        may_stop,
+        apart,
+        resumed,
+    } = lend;
     #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
     let _ = stats;
     let member = peer_idx
@@ -923,31 +928,22 @@ where
     let mut gated = crate::multicast_dispatch::GatedSink::new(rows.ingress_gate(), on_event);
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
-    match lend {
-        MemberLend::Records { apart: true, .. } => on_event.walk_lent(walk),
-        MemberLend::Records { apart: false, .. } => {
-            crate::driver_loop::walk_lending_requests(walk, on_event)
-        }
-        #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-        MemberLend::Request => {
-            let lent = on_event.lend_request(walk);
-            on_event.end_records();
-            lent.map(|read| (read, false))
-        }
+    if apart {
+        crate::driver_loop::walk_turn(walk, resumed, on_event)
+    } else {
+        crate::driver_loop::walk_lending_requests(walk, on_event)
     }
 }
 
-/// What [`lend_member_records`] lends of a member's frame.
+/// How [`lend_member_records`] lends the records of a member's frame: stopping before a record the
+/// host takes no further where `may_stop`; and, where `apart`, one turn of them
+/// (`driver_loop::walk_turn`), the walk of the datagram making the next, `resumed` where an earlier
+/// turn stopped.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum MemberLend {
-    /// Its records, stopping before a record the host takes no further where `may_stop`, and
-    /// before each Request for the walk's caller to lend apart where `apart` and the host hands
-    /// them so (`EventSink::hands_requests_apart`).
-    Records { may_stop: bool, apart: bool },
-    /// The one Request at the front, which the walk of its frame stopped before to hand it apart:
-    /// lent, and the frame's records ended after it.
-    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-    Request,
+pub(crate) struct MemberLend {
+    pub(crate) may_stop: bool,
+    pub(crate) apart: bool,
+    pub(crate) resumed: bool,
 }
 
 /// The reassembly-aware RX dispatch: [`dispatch_multicast_inbound`] PLUS the
@@ -1521,8 +1517,8 @@ where
 /// a link's datagram (`unit_walk::walk_units`) with each message's head read by a link's reader
 /// (`unit_walk::read_head`), whose `Frame` and `Fragment` arms read the member at `src` and
 /// whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused whole ends the
-/// walk: a member has no session to tell. A Request the walk of a `Frame` stopped before to hand it
-/// apart is lent once that walk's frames have returned ([`KeptUnits`]).
+/// walk: a member has no session to tell. A `Frame` is read a turn at a time (`FrameWalk::apart`),
+/// so a Request handed apart is lent once the walk that stopped before it has returned.
 #[cfg(feature = "reassembly")]
 fn walk_kept<const MAX_PEERS: usize, M: MemberChains<W::Chains>, F, R, Grow, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1541,54 +1537,8 @@ where
     let GroupDatagram { bytes, src, now_ms } = datagram;
     let GroupWalk { resume, may_stop } = walk;
     let from = resume.map(|resume| (resume.message, resume.record));
-    let units = KeptUnits {
-        dispatcher,
-        reasm,
-        params,
-        src,
-        now_ms,
-        may_stop,
-        stats,
-    };
-    let (_, stop) = crate::unit_walk::walk_units(bytes, from, may_stop, on_event, units);
-    stop.map(|(message, record, _)| GroupResume { message, record })
-}
-
-/// The reader of the messages of a group's datagram its transport keeps ([`walk_kept`]): each
-/// message the member at `src` sent, received at `now_ms`, read where it lies, stopping before a
-/// record the host takes no further where `may_stop`; and a Request the walk of a `Frame` stopped
-/// before to hand it apart lent by `lend_member_request`.
-#[cfg(feature = "reassembly")]
-struct KeptUnits<'k, 't, const MAX_PEERS: usize, M, R: ?Sized, Grow: TableGrowth, W: MemberRow> {
-    dispatcher: &'k mut TableRef<'t, MAX_PEERS, Grow, W>,
-    reasm: &'k mut M,
-    params: &'k MulticastParams,
-    src: SocketAddr,
-    now_ms: u64,
-    may_stop: bool,
-    stats: &'k R,
-}
-
-#[cfg(feature = "reassembly")]
-impl<const MAX_PEERS: usize, M, R, Grow, W, F> crate::unit_walk::UnitReader<F, ()>
-    for KeptUnits<'_, '_, MAX_PEERS, M, R, Grow, W>
-where
-    M: MemberChains<W::Chains>,
-    R: MulticastStatsRecorder + ?Sized,
-    Grow: TableGrowth,
-    W: MemberRow,
-    F: crate::driver_loop::EventSink + ?Sized,
-{
-    #[inline(always)]
-    fn read(&mut self, msg: &[u8], record: Option<usize>, on_event: &mut F) -> ((), usize, bool) {
+    let read = |msg: &[u8], record: Option<usize>, on_event: &mut F| {
         use crate::unit_walk::Head;
-        let (dispatcher, reasm, params, stats) = (
-            &mut *self.dispatcher,
-            &mut *self.reasm,
-            self.params,
-            self.stats,
-        );
-        let (src, now_ms, may_stop) = (self.src, self.now_ms, self.may_stop);
         let message = GroupDatagram {
             bytes: msg,
             src,
@@ -1673,91 +1623,9 @@ where
             Head::Lean => msg.len(),
         };
         ((), used, false)
-    }
-
-    // A member's Request a kept datagram waits at stays where it lies while the host takes no
-    // record now, or leaves it (`EventSink::leaves_request`), as a link's does; one a walk that
-    // keeps nothing stopped before is lent whatever the host says. Only the walk of a `Frame`
-    // stops before a Request to hand it apart; a stop of any other walk was ended where it stopped.
-    #[inline(always)]
-    fn lend_request(&mut self, msg: &[u8], record_at: usize, on_event: &mut F) -> Option<usize> {
-        #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-        {
-            let mid = |at: usize| msg.get(at).map(|header| header & 0x1F);
-            let apart = on_event.hands_requests_apart()
-                && mid(0) == Some(wire_const::T_MID_FRAME)
-                && mid(record_at) == Some(wire_const::N_MID_REQUEST);
-            if !apart {
-                return None;
-            }
-            if self.may_stop && !(on_event.takes_another() && !on_event.leaves_request()) {
-                // The frame's records end before the Request its datagram is kept at.
-                on_event.end_records();
-                return None;
-            }
-            Some(lend_member_request(
-                &mut *self.dispatcher,
-                (msg, self.src),
-                record_at,
-                on_event,
-                self.stats,
-            ))
-        }
-        #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
-        {
-            let _ = (msg, record_at, on_event);
-            None
-        }
-    }
-}
-
-/// Lend the Request at `record_at` of `message`, a `Frame` the member at its source sent, which
-/// the walk of a kept datagram admitted and stopped in before the Request to hand it apart, once
-/// that walk's frames have returned: the frame's head read again for the channel, SN and band its
-/// records carry, and the Request lent through what the group keeps of the member as the walk
-/// lends a record ([`lend_member_records`]), the frame's records ended after it. How far into
-/// `message` the read went: past the Request, or to its end where the Request does not decode,
-/// which ends the read of the message as the walk's own error does.
-// Out of line: the Request's view and its hand lie in this frame, above the walk of the datagram
-// and none of the frame's.
-#[cfg(all(
-    feature = "reassembly",
-    feature = "codec-request",
-    feature = "rx-request"
-))]
-#[inline(never)]
-fn lend_member_request<const MAX_PEERS: usize, F, R, Grow: TableGrowth, W: MemberRow>(
-    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    (message, src): (&[u8], SocketAddr),
-    record_at: usize,
-    on_event: &mut F,
-    stats: &R,
-) -> usize
-where
-    F: EventSink + ?Sized,
-    R: MulticastStatsRecorder + ?Sized,
-{
-    let held = Held::of(on_event);
-    let rules = dispatcher.get(held.hold()).chain_rules();
-    // The walk read the head and admitted it, so it reads the same here.
-    let Some(Ok((head, _))) = crate::inbound::parse_frame_in_place(rules, message) else {
-        held.lend().end_records();
-        return message.len();
     };
-    let peer_idx = dispatcher.get(held.hold()).peer_index_by_src(src);
-    let lent = lend_member_records(
-        dispatcher,
-        peer_idx,
-        message.get(record_at..).unwrap_or_default(),
-        (head.reliable, head.sn, head.priority()),
-        MemberLend::Request,
-        held,
-        stats,
-    );
-    match lent {
-        Ok((read, _)) => record_at.saturating_add(read),
-        Err(_) => message.len(),
-    }
+    let (_, stop) = crate::unit_walk::walk_units(bytes, from, may_stop, on_event, read);
+    stop.map(|(message, record, _)| GroupResume { message, record })
 }
 
 /// The reassembly-aware multicast sweep tick: reclaim stalled reassembly chains
@@ -4998,7 +4866,7 @@ mod apart_request_tests {
     /// walk lends it apart and reads on. The CONTROL, a host that hands no Request apart, is
     /// handed the query within the walk, the records ended once. Turned red by a group walk that
     /// hands the query within the walk where the host hands it apart (`FrameWalk::apart` false in
-    /// `KeptUnits::read`), and by one that lends a query its host leaves.
+    /// `walk_kept`), and by one that lends a query its host leaves.
     #[test]
     fn a_members_request_is_lent_apart_from_the_walk_of_its_frame() {
         use RecordKind::{Push, Request};

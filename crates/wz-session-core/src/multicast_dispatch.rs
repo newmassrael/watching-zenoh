@@ -3948,9 +3948,10 @@ mod tests {
             peer_idx,
             &batch,
             (true, 0, crate::qos::Priority::DEFAULT),
-            crate::multicast_rx::MemberLend::Records {
+            crate::multicast_rx::MemberLend {
                 may_stop: false,
                 apart: false,
+                resumed: false,
             },
             crate::group_hold::Held::of(&mut |event: IterationEvent<'_, '_>| {
                 let IterationEvent::InPlace(record) = event else {
