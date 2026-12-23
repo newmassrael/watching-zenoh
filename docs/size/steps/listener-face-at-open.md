@@ -956,9 +956,16 @@ rows, which the open does not write:
 4. The periodic jobs. They lie in the state, whose place is the engine's first, so their rows are not
    moved to the engine's end: they are lent to the table from the rows past the arena, where the
    application's lie, and the state's drop lets go of the jobs in them as now. The bytes are the same.
+   They are a span of their own, below the application's rows and no line of their description: on
+   the open's lane's branch those tables share one step, which a line more would widen, and their
+   end, where the keys start, is the page a first declaration writes. The span is counted where that
+   branch counts what lies past the arena (`past_arena`), has a row of its own in the report, and is
+   committed at the open where the memory commits in parts (`commit-rows`).
 5. The memory report. Its rows are the plan's list again, 672 B copied at every open for a report
    most programs never ask. The report lays the plan again from the config's counts and the limits,
-   both held by the state, and the copy goes.
+   both held by the state, and the copy goes. Two things the plan alone does not say are counted
+   beside it: the keys' bytes, which that branch reads off the limit, and the queues a link over a
+   program's transport takes apart, with the table they leave shorter.
 
 The rows of 1 to 3 then end the engine, before the filters' verdicts, ways and prepared puts, which
 `f312be7f07c` (on the open's lane's branch) leaves as the block is taken. The first rows to be used
@@ -1009,4 +1016,6 @@ written fields. It takes 4 KiB after an engine of two pages and 8 after one of t
 even with zenoh-pico and with no page to spare. The arena's rows an open writes would then follow
 that run on its third page, which has about 1,500 B left, so `AO-block-rows` may take a page more;
 that is not counted. Which arrays of the region stand past byte 6,670 is not read yet, and is the
-step's first task.
+step's first task. The head's length sets where in a page the arena starts, and so which pages a
+face's row and its link's buffers cross, which `AO-link-page` settles: this step is built after that
+one, and the pages of both are read again then.
