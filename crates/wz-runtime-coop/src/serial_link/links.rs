@@ -325,11 +325,12 @@ impl<N: CountKind> SerialShape<N> {
         let interfaces = self.interfaces;
         #[cfg(feature = "handshake-sieve")]
         let reads_through = self.reads_through;
+        let line = ErasedSocket::line(line).ok_or(LinkOpenError::Unsupported)?;
         // A line's ends are its device's name, which every row of the build holds.
         T::place(place, &self.cells, true, |place| {
             let link = StreamFlow::erased_in(
                 place,
-                ErasedSocket::line(line),
+                line,
                 rx,
                 held,
                 tx,
@@ -1316,13 +1317,9 @@ mod tests {
         }
     }
 
-    // A line is held only in a place that names no one stream type: one of two.
     crate::ip_link::places_behind_tables!(
         NoLinks,
-        crate::erased_socket::OneOf<
-            LineLease<TestLine, <OneTask as CountKind>::Shared>,
-            crate::stream_link::NoStream,
-        >
+        crate::erased_socket::OneLine<LineLease<TestLine, <OneTask as CountKind>::Shared>>
     );
 
     fn links(open: &TestOpen) -> SerialLinks<NoLinks, TestOpen> {
