@@ -2080,6 +2080,7 @@
  * @carries fields completed passenger
  * @carries fields control passenger
  * @carries fields counter_reason passenger
+ * @carries fields declined_by passenger
  * @carries fields direction passenger
  * @carries fields displaced passenger
  * @carries fields ended_by passenger
@@ -4832,6 +4833,8 @@ int wz_dissect_selector_fields(char **out);
  * you hand in, so it has its walk whatever the handle let go of, but for the row
  * that completed a message joined out of fragments, which declines.
  *
+ * @values fields declined_by
+ *
  * max_messages_shown_per_flow: 0 is UNBOUNDED, matching the command line's
  * default, and a capture holds an unbounded number of messages -- pass a
  * bound if you have a screen to fill. Each flow reports `shown` and
@@ -5399,11 +5402,12 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  *   `undecided`   records were judged and this capture does not carry what
  *                 deciding needs -- a keyexpr that never bound, an absent
  *                 clock, a body the byte ceiling took before the selector was
- *                 first asked. For that last cause, and no other, the row has
- *                 `undecided_by` `retired` after its `selected` (field-document
- *                 revision 104, row-facts 45, selection 10, selection_since 8):
- *                 the message was in the capture and this reader no longer has
- *                 it, so a later look at it here will not decide either.
+ *                 first asked. For that last cause, and no other, a row of the
+ *                 selection documents has `undecided_by` `retired` after its
+ *                 `selected` (selection revision 10, selection_since 8), and a
+ *                 row of these its `declined_by`: the message was in the
+ *                 capture and this reader no longer has it, so a later look at
+ *                 it here will not decide either.
  *   `unjudged`    the row's message did not decode, so it carries nothing a
  *                 term can read; and EVERY row, whatever it carries, when the
  *                 selector is AMBIGUOUS in this capture (see THE SELECTOR
@@ -10131,6 +10135,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @values row_facts completed
  * @values row_facts control
  * @values row_facts counter_reason
+ * @values row_facts declined_by
  * @values row_facts direction
  * @values row_facts displaced
  * @values row_facts ended_by
@@ -10190,6 +10195,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @carries row_facts completed passenger
  * @carries row_facts control passenger
  * @carries row_facts counter_reason passenger
+ * @carries row_facts declined_by passenger
  * @carries row_facts direction passenger
  * @carries row_facts displaced passenger
  * @carries row_facts ended_by passenger
@@ -10494,8 +10500,10 @@ int wz_dissect_live_set_progress(wz_dissect_live *h,
  *
  * @values selection direction
  * @values selection selected
+ * @values selection undecided_by
  * @carries selection direction passenger
- * @carries selection selected passenger */
+ * @carries selection selected passenger
+ * @carries selection undecided_by passenger */
 int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
                               char **out);
 
@@ -10645,9 +10653,11 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  *
  * @values selection_since direction
  * @values selection_since selected
+ * @values selection_since undecided_by
  * @values selection_since was
  * @carries selection_since direction passenger
  * @carries selection_since selected passenger
+ * @carries selection_since undecided_by passenger
  * @carries selection_since was passenger */
 int wz_dissect_live_selection_since(wz_dissect_live *h, const char *selector,
                                     uint64_t after_seq, char **out);

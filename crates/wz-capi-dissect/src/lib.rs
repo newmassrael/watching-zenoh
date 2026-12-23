@@ -17601,6 +17601,10 @@ mod tests {
         unsafe { wz_dissect_live_close(handle) };
         docs.push(first);
         docs.push(second);
+        // And one whose oldest bodies the byte ceiling took before it was asked.
+        let handle = handle_with_bodies_let_go();
+        docs.push(live_selection_since(handle, OF_A_BODY, 0).expect("a selector over a body"));
+        unsafe { wz_dissect_live_close(handle) };
         docs
     }
 
@@ -17835,7 +17839,30 @@ mod tests {
         let handle = replay(&capture, WZ_DISSECT_LIMITS_NONE).expect("the replay opens");
         docs.push(live_selection(handle, "zid == cbf383be").expect("an ambiguous selector"));
         unsafe { wz_dissect_live_close(handle) };
+        let handle = handle_with_bodies_let_go();
+        docs.push(live_selection(handle, OF_A_BODY).expect("a selector over a body"));
+        unsafe { wz_dissect_live_close(handle) };
         docs
+    }
+
+    /// A selector no row answers once its body is gone.
+    const OF_A_BODY: &str = "Frame.sn >= 0";
+
+    /// A handle that holds four puts of one flow and, under its byte ceiling, the
+    /// bodies of the last two.
+    fn handle_with_bodies_let_go() -> *mut live::LiveDissection {
+        let units: Vec<Vec<u8>> = (0..4).map(|sn| framed_put(sn, &[7u8; 32])).collect();
+        let handle = Box::into_raw(Box::new(live::LiveDissection::new(
+            wz_capture::DissectionLimits {
+                stream_bytes_total: Some(2 * units[0].len()),
+                ..Default::default()
+            },
+        )));
+        for (i, unit) in units.iter().enumerate() {
+            let seq = 1000 + (i * unit.len()) as u32;
+            push_live(handle, i as u64 * 1_000_000, &tcp_packet(seq, unit));
+        }
+        handle
     }
 
     /// Two spellings of zids that share their first eight digits, and two that
