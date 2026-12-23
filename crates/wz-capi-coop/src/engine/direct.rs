@@ -3071,15 +3071,15 @@ pub(super) struct FaceTx<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     every: PhantomData<&'a LinkSession<C, D>>,
 }
 
-/// The faces' legs of the plans are a column of the face table, a row's own.
+/// The faces' legs of the plans, a column of the face table `rows`, a row's own.
 #[cfg(wz_plans)]
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> plan::LegsOf
-    for DirectRows<L, C, Abi>
-{
-    fn legs_at(&self, at: usize) -> Option<(&plan::FaceLegs, u16)> {
-        self.get(at)
+fn legs_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    rows: &DirectRows<L, C, Abi>,
+) -> plan::LegsOf<'_, '_> {
+    plan::LegsOf::over(rows, |rows, at| {
+        rows.get(at)
             .map(|face| (&face.words.legs, face.words.gate.link()))
-    }
+    })
 }
 
 /// An operation deciding into a plan (`Session::begin_plan`): the slot it took and what it
@@ -3100,7 +3100,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn parts(&mut self) -> (&mut EngineState<L, C, Abi>, Legs<'_, C, L, Abi>) {
         let Self { engine, slot, held } = self;
         let (core, tx) = held.parts();
-        (core, Legs::planned(tx, Draft::new(slot, &*engine.direct)))
+        (
+            core,
+            Legs::planned(tx, Draft::new(slot, legs_of(&engine.direct))),
+        )
     }
 }
 
@@ -7158,33 +7161,45 @@ pub(super) struct DirectWords<
 /// place, the rooms of the link's session and body, and the engine's words.
 pub(super) type DirectFace<L, C, Abi> = PeerRow<super::FaceRec<C, L, Abi>>;
 
-/// A group's row as the group's step and a member's answer reach its send place: the group's
-/// send part the place holds (`RowTx::Group`), lent by a try of the place or with it waited for.
+/// Lend `f` the send part of the group whose row is `row`, the one its send place holds
+/// (`RowTx::Group`), the place taken under `key` as `take` says: whether it was lent.
 #[cfg(feature = "group")]
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
-    super::group::GroupRowPlace<SinkOf<L>, C> for DirectFace<L, C, Abi>
-{
-    fn try_tx(&self, key: PlaceKey<'_>, mut f: super::group::LendTx<'_, SinkOf<L>, C>) -> bool {
-        let lent = self.site.try_lend_under(key, |parts| {
-            let Some(group) = parts.tx().group() else {
+fn lend_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    row: &DirectFace<L, C, Abi>,
+    take: super::group::PlaceTake,
+    key: PlaceKey<'_>,
+    mut f: super::group::LendTx<'_, SinkOf<L>, C>,
+) -> bool {
+    match take {
+        super::group::PlaceTake::Try => {
+            let lent = row.site.try_lend_under(key, |parts| {
+                let Some(group) = parts.tx().group() else {
+                    return false;
+                };
+                f.call(group);
+                true
+            });
+            matches!(lent, Lend::Lent(true))
+        }
+        super::group::PlaceTake::Hold => {
+            let Some(mut send) = row.site.hold_send_under(key) else {
+                return false;
+            };
+            let Some(group) = send.tx().and_then(|tx| tx.group()) else {
                 return false;
             };
             f.call(group);
             true
-        });
-        matches!(lent, Lend::Lent(true))
+        }
     }
+}
 
-    fn hold_tx(&self, key: PlaceKey<'_>, mut f: super::group::LendTx<'_, SinkOf<L>, C>) -> bool {
-        let Some(mut send) = self.site.hold_send_under(key) else {
-            return false;
-        };
-        let Some(group) = send.tx().and_then(|tx| tx.group()) else {
-            return false;
-        };
-        f.call(group);
-        true
-    }
+/// The send place of the group's row `row` as the group reaches it with the row's type let go of.
+#[cfg(feature = "group")]
+fn group_send_place<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    row: &DirectFace<L, C, Abi>,
+) -> super::group::GroupRowPlace<'_, SinkOf<L>, C> {
+    super::group::GroupRowPlace::over(row, lend_group::<L, C, Abi>)
 }
 
 /// Place `sender`, the half of a join that sends, in the row `face` of its group as the link of a
@@ -12343,8 +12358,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let mut turn = self.place_turn();
         let (key, mut session) = turn.split();
-        super::group::GroupRowPlace::hold_tx(
+        lend_group(
             face,
+            super::group::PlaceTake::Hold,
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
@@ -12812,7 +12828,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(group) = groups_of(&core.faces).slot(at) else {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             };
-            group.seat_row(face);
+            // SAFETY: the row stays where it lies until the engine's drop (`DirectFace::init_at`); a
+            // send is made through the place only while the engine stands, and none once its drop
+            // lets the rows go.
+            let stands = unsafe { NonNull::from(face).as_ref() };
+            group.seat_row(group_send_place(stands));
             // The row is the group's from here on, which its read walks to.
             self.direct.hold_group(at_place);
             self.arm_life(face, 0);
@@ -18636,7 +18656,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .rx()
             .group()
             .filter(|pump| pump.holds_session())
-            .map(|pump| wz_session_core::group_step::StepClock::now_us(&pump.clock()))?;
+            .map(|pump| pump.clock().now_us())?;
         super::group::GROUP_WAIT.set(Some(alloc::boxed::Box::new(wait)));
         self.step_group(
             row,

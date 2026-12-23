@@ -226,7 +226,7 @@ mod tests {
         // SAFETY: both callbacks are safe from any thread and take no context.
         let source = unsafe { ReadCallback::context_last(read, core::ptr::null_mut()) };
         held.register(source).expect("room for one");
-        RegisteredOrSystem(held)
+        RegisteredOrSystem::over(held)
     }
 
     /// A registered source answers in place of the system clock (that nothing registered leaves

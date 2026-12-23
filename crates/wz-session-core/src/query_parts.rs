@@ -128,7 +128,7 @@ pub struct QueryAsk<'a> {
     pub node_fallback: crate::peer_target::NodeFallback,
     /// The caller's report of what became of each send of the query, link by link.
     #[cfg(feature = "link-report")]
-    pub link_report: Option<&'a dyn crate::link_report::LinkReport>,
+    pub link_report: Option<crate::link_report::ReportRef<'a>>,
     /// Whether the callback sees the timestamp of the replies.
     pub expose_timestamp: crate::timestamp_visibility::ExposeTimestamp,
     /// How the get tells its caller that its deadline passed before its answer did.

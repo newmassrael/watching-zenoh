@@ -5609,7 +5609,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.params.policy.keep_alive_pace(),
                 crate::policy::KeepAlivePace::AfterLastSend
             )
-            .then_some(&self.clock as &dyn crate::transport_tx::SendClock),
+            .then(|| {
+                crate::transport_tx::SendClock::over(&self.clock, |clock| clock.now_monotonic_ms())
+            }),
             #[cfg(all(
                 feature = "transport-multilink",
                 feature = "session-unicast",

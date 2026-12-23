@@ -70,6 +70,7 @@ macro_rules! thin_fn_mut {
         impl<'f, $($lt,)* $($gen,)*> $name<'f, $($lt,)* $($gen,)*> where $($bound)* {
             /// Borrow `f` for as long as this callback lives.
             #[inline]
+            #[allow(dead_code, reason = "a callback made over a value alone borrows no closure")]
             $vis fn new<F: FnMut($($ty),*) $(-> $ret)? + 'f>(f: &'f mut F) -> Self {
                 unsafe fn call<$($lt,)* F, $($gen,)*>(
                     ctx: ::core::ptr::NonNull<()>
@@ -91,6 +92,39 @@ macro_rules! thin_fn_mut {
                 }
             }
 
+            /// Borrow `held` for as long as this callback lives, each call made by `run` on it:
+            /// one function for a value called in several ways, `run` matching the one asked.
+            #[inline]
+            #[allow(dead_code, reason = "a callback of a closure alone is made over no value")]
+            $vis fn over<Held: 'f, Run>(held: &'f mut Held, run: Run) -> Self
+            where
+                Run: Fn(&mut Held $(, $ty)*) $(-> $ret)? + Copy,
+            {
+                unsafe fn call<$($lt,)* Held, Run, $($gen,)*>(
+                    ctx: ::core::ptr::NonNull<()>
+                    $(, $arg: $ty)*
+                ) $(-> $ret)?
+                where
+                    Run: Fn(&mut Held $(, $ty)*) $(-> $ret)?,
+                    $($bound)*
+                {
+                    // SAFETY: `ctx` is the `&'f mut Held` `over` was given, made of `Held` and not
+                    // used by any other path while the callback that holds it borrows it.
+                    let held = unsafe { ctx.cast::<Held>().as_mut() };
+                    // SAFETY: `Run` has no bytes, which `over` holds at build time, and `over` was
+                    // given a value of it, so any aligned address is a borrow of one.
+                    let run = unsafe { ::core::ptr::NonNull::<Run>::dangling().as_ref() };
+                    run(held $(, $arg)*)
+                }
+                const { ::core::assert!(::core::mem::size_of::<Run>() == 0, "`run` captures nothing") };
+                let _ = run;
+                Self {
+                    ctx: ::core::ptr::NonNull::from(held).cast::<()>(),
+                    call: call::<Held, Run, $($gen,)*>,
+                    borrow: ::core::marker::PhantomData,
+                }
+            }
+
             /// Lend the borrowed closure on for as long as the answer lives, this callback unusable
             /// meanwhile.
             #[inline]
@@ -107,9 +141,9 @@ macro_rules! thin_fn_mut {
                           dereferenced, if at all, by the closure's own unsafe block"
             )]
             $vis fn call(&mut self $(, $arg: $ty)*) $(-> $ret)? {
-                // SAFETY: `self.call` is `call::<F>` for the `F` `self.ctx` was made of (`new` and
-                // `reborrow` set both together and nothing else sets either), and `&mut self` makes
-                // this the one use of the closure's borrow while it runs.
+                // SAFETY: `self.call` is the `call` of the type `self.ctx` was made of (`new`,
+                // `over` and `reborrow` set both together and nothing else sets either), and
+                // `&mut self` makes this the one use of the borrow while it runs.
                 unsafe { (self.call)(self.ctx $(, $arg)*) }
             }
         }
@@ -179,6 +213,7 @@ macro_rules! thin_fn {
         impl<'f, $($lt,)* $($gen,)*> $name<'f, $($lt,)* $($gen,)*> where $($bound)* {
             /// Borrow `f` for as long as this callback, or a copy of it, lives.
             #[inline]
+            #[allow(dead_code, reason = "a callback made over a value alone borrows no closure")]
             $vis fn new<F: Fn($($ty),*) $(-> $ret)? + 'f>(f: &'f F) -> Self {
                 unsafe fn call<$($lt,)* F, $($gen,)*>(
                     ctx: ::core::ptr::NonNull<()>
@@ -200,6 +235,40 @@ macro_rules! thin_fn {
                 }
             }
 
+            /// Borrow `held` for as long as this callback, or a copy of it, lives, each call made
+            /// by `run` on it: one function for a value called in several ways, `run` matching the
+            /// one asked. An answer may borrow from `held`.
+            #[inline]
+            #[allow(dead_code, reason = "a callback of a closure alone is made over no value")]
+            $vis fn over<Held: 'f, Run>(held: &'f Held, run: Run) -> Self
+            where
+                Run: Fn(&'f Held $(, $ty)*) $(-> $ret)? + Copy,
+            {
+                unsafe fn call<'f, $($lt,)* Held: 'f, Run, $($gen,)*>(
+                    ctx: ::core::ptr::NonNull<()>
+                    $(, $arg: $ty)*
+                ) $(-> $ret)?
+                where
+                    Run: Fn(&'f Held $(, $ty)*) $(-> $ret)?,
+                    $($bound)*
+                {
+                    // SAFETY: `ctx` is the `&'f Held` `over` was given, made of `Held`; a shared
+                    // borrow is all a call takes, and `'f` is the lender's own.
+                    let held: &'f Held = unsafe { ctx.cast::<Held>().as_ref() };
+                    // SAFETY: `Run` has no bytes, which `over` holds at build time, and `over` was
+                    // given a value of it, so any aligned address is a borrow of one.
+                    let run = unsafe { ::core::ptr::NonNull::<Run>::dangling().as_ref() };
+                    run(held $(, $arg)*)
+                }
+                const { ::core::assert!(::core::mem::size_of::<Run>() == 0, "`run` captures nothing") };
+                let _ = run;
+                Self {
+                    ctx: ::core::ptr::NonNull::from(held).cast::<()>(),
+                    call: call::<Held, Run, $($gen,)*>,
+                    borrow: ::core::marker::PhantomData,
+                }
+            }
+
             /// Call the borrowed closure.
             #[inline]
             #[allow(
@@ -208,9 +277,9 @@ macro_rules! thin_fn {
                           dereferenced, if at all, by the closure's own unsafe block"
             )]
             $vis fn call(&self $(, $arg: $ty)*) $(-> $ret)? {
-                // SAFETY: `self.call` is `call::<F>` for the `F` `self.ctx` was made of (`new` sets
-                // both together and nothing else sets either), and the closure is borrowed shared
-                // for `'f`, which this callback does not outlive.
+                // SAFETY: `self.call` is the `call` of the type `self.ctx` was made of (`new` and
+                // `over` set both together and nothing else sets either), and what it is made of is
+                // borrowed shared for `'f`, which this callback does not outlive.
                 unsafe { (self.call)(self.ctx $(, $arg)*) }
             }
         }
@@ -389,6 +458,57 @@ mod tests {
             callback.call(name);
         }
         assert_eq!(kept, ["a", "bc"]);
+    }
+
+    /// What a tally is asked, one step of several through one function.
+    enum Ask {
+        Add(u32),
+        Total,
+    }
+
+    crate::thin_fn_mut! {
+        /// A tally asked one step at a time.
+        struct OnTally: FnMut(ask: Ask) -> u32;
+    }
+
+    /// A callback made over a value runs its one function on that value at each call, the step
+    /// asked handed to it, and lends it on as one made of a closure does. Turned red by an `over`
+    /// that calls on another value than the one it was made of, or drops the step.
+    #[test]
+    fn a_thin_callback_over_a_value_steps_that_value() {
+        let mut tally = 10u32;
+        let mut callback = OnTally::over(&mut tally, |tally, ask| {
+            if let Ask::Add(by) = ask {
+                *tally += by;
+            }
+            *tally
+        });
+        assert_eq!(callback.call(Ask::Add(2)), 12);
+        assert_eq!(callback.reborrow().call(Ask::Add(3)), 15);
+        assert_eq!(callback.call(Ask::Total), 15);
+        assert_eq!(tally, 15);
+    }
+
+    crate::thin_fn! {
+        /// The word at a place of a list, borrowed from the list.
+        struct WordAt<'a>: Fn(at: usize) -> Option<&'a str>;
+    }
+
+    /// A shared callback made over a value may answer a borrow of it that outlives the callback.
+    /// Turned red by an `over` whose function sees the value for the call alone.
+    #[test]
+    fn a_shared_thin_callback_over_a_value_answers_a_borrow_of_it() {
+        let words = [
+            std::string::String::from("a"),
+            std::string::String::from("bc"),
+        ];
+        let word = {
+            let at = WordAt::over(&words, |words, at| words.get(at).map(|word| word.as_str()));
+            let copy = at;
+            assert_eq!(copy.call(2), None);
+            at.call(1)
+        };
+        assert_eq!(word, Some("bc"));
     }
 
     crate::thin_fn! {

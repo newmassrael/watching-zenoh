@@ -204,7 +204,7 @@ pub struct QueryOptionsOf<'a> {
     /// ([`crate::link_report`]): `None` (the default, and upstream's behaviour) reports nothing.
     /// Lent for the call: options kept past it ([`Self::into_owned`]) keep none.
     #[cfg(feature = "link-report")]
-    pub link_report: Option<&'a dyn crate::link_report::LinkReport>,
+    pub link_report: Option<crate::link_report::ReportRef<'a>>,
     /// Reply target hint propagated to the peer. `None` (default)
     /// elides the wire byte → zenoh-pico decodes
     /// `Z_QUERY_TARGET_DEFAULT` = `BEST_MATCHING`. `Some(target)`
@@ -520,8 +520,8 @@ impl<'a> QueryOptionsOf<'a> {
 
     /// Have the engine note in `report` what became of each send of the query, link by link.
     #[cfg(feature = "link-report")]
-    pub fn with_link_report(mut self, report: &'a dyn crate::link_report::LinkReport) -> Self {
-        self.link_report = Some(report);
+    pub fn with_link_report(mut self, report: &'a impl crate::link_report::LinkReport) -> Self {
+        self.link_report = Some(crate::link_report::ReportRef::of(report));
         self
     }
 

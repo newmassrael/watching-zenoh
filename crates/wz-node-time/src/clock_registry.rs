@@ -137,19 +137,10 @@ impl EpochSource for ReadCallback {
     }
 }
 
-/// What a node reads of a registry, whatever the sources it holds and how many: a node holds the
-/// registry by this, so one node type reads the process's registry and a test's own.
-pub trait ClockSources: Sync {
-    /// Whether no source is registered.
-    fn is_empty(&self) -> bool;
-
-    /// The first registered source that can say what time it is, or the system clock when none is
-    /// registered: one reading of the registry, so a source removed meanwhile cannot leave a
-    /// reader with neither. `EpochUnavailable` when sources are registered and none can answer.
-    fn read_registered_or_system(&self) -> Result<SinceEpoch, EpochUnavailable>;
-
-    /// The standing of the clocks registered here, which the host reports through it.
-    fn standing(&self) -> &StandingCell;
+wz_session_core::thin_fn! {
+    /// One reading of a registry, whatever the sources it holds and how many, so one node type
+    /// reads the process's registry and a test's own ([`RegisteredOrSystem`]).
+    struct ReadNow: Fn() -> Result<SinceEpoch, EpochUnavailable>;
 }
 
 struct Entry<S> {
@@ -351,28 +342,34 @@ impl<S: EpochSource> Default for ClockRegistry<'_, S> {
     }
 }
 
-impl<S: EpochSource + Send + Sync> ClockSources for ClockRegistry<'_, S> {
-    fn is_empty(&self) -> bool {
-        ClockRegistry::is_empty(self)
-    }
-
-    fn read_registered_or_system(&self) -> Result<SinceEpoch, EpochUnavailable> {
-        ClockRegistry::read_registered_or_system(self)
-    }
-
-    fn standing(&self) -> &StandingCell {
-        ClockRegistry::standing(self)
-    }
-}
-
 /// The time a node reads: the registered sources when there are any, the system clock when there
 /// are none.
 #[derive(Clone, Copy)]
-pub struct RegisteredOrSystem(pub &'static dyn ClockSources);
+pub struct RegisteredOrSystem(ReadNow<'static>);
+
+// SAFETY: what it holds is a shared borrow of a registry that is `Sync`, as `over` asks of its
+// sources, and the address of a function.
+unsafe impl Send for RegisteredOrSystem {}
+// SAFETY: as above.
+unsafe impl Sync for RegisteredOrSystem {}
+
+impl RegisteredOrSystem {
+    /// The time read from `registry`.
+    pub fn over<S: EpochSource + Send + Sync>(
+        registry: &'static ClockRegistry<'static, S>,
+    ) -> Self {
+        const fn shared<T: Sync>(_: &T) {}
+        shared(registry);
+        Self(ReadNow::over(
+            registry,
+            ClockRegistry::read_registered_or_system,
+        ))
+    }
+}
 
 impl EpochSource for RegisteredOrSystem {
     fn try_since_epoch(&self) -> Result<SinceEpoch, EpochUnavailable> {
-        self.0.read_registered_or_system()
+        self.0.call()
     }
 }
 
@@ -451,7 +448,7 @@ mod tests {
 
     #[test]
     fn with_nothing_registered_the_node_reads_the_system_clock() {
-        let reading = RegisteredOrSystem(leaked(2))
+        let reading = RegisteredOrSystem::over(leaked(2))
             .try_since_epoch()
             .expect("the system clock answers");
         assert!(reading.secs > 1_700_000_000, "a post-2023 system time");
@@ -461,7 +458,7 @@ mod tests {
     fn a_registered_source_replaces_the_system_clock() {
         let registry = leaked(2);
         registry.register(Scripted::at(42)).expect("room");
-        let reading = RegisteredOrSystem(registry)
+        let reading = RegisteredOrSystem::over(registry)
             .try_since_epoch()
             .expect("the source answers");
         assert_eq!(reading.secs, 42);
@@ -473,7 +470,7 @@ mod tests {
         let first = Scripted::at(1);
         registry.register(first.clone()).expect("room");
         registry.register(Scripted::at(2)).expect("room");
-        let node = RegisteredOrSystem(registry);
+        let node = RegisteredOrSystem::over(registry);
 
         assert_eq!(node.try_since_epoch().expect("first").secs, 1);
         first.available.store(false, Ordering::Relaxed);
@@ -491,7 +488,7 @@ mod tests {
         only.available.store(false, Ordering::Relaxed);
         registry.register(only).expect("room");
         assert_eq!(
-            RegisteredOrSystem(registry).try_since_epoch(),
+            RegisteredOrSystem::over(registry).try_since_epoch(),
             Err(EpochUnavailable),
             "the system clock is not the fallback of a clock the application chose"
         );
@@ -530,7 +527,7 @@ mod tests {
         registry
             .register(Scripted::at(4))
             .expect("the removal made room");
-        let node = RegisteredOrSystem(registry);
+        let node = RegisteredOrSystem::over(registry);
 
         assert_eq!(node.try_since_epoch().expect("second").secs, 2);
         two.available.store(false, Ordering::Relaxed);
@@ -547,7 +544,7 @@ mod tests {
     fn removing_the_last_source_returns_to_the_system_clock() {
         let registry = leaked(1);
         let id = registry.register(Scripted::at(7)).expect("room");
-        let node = RegisteredOrSystem(registry);
+        let node = RegisteredOrSystem::over(registry);
         assert_eq!(node.try_since_epoch().expect("source").secs, 7);
         registry.unregister(id);
         assert!(node.try_since_epoch().expect("system").secs > 1_700_000_000);
@@ -647,7 +644,7 @@ mod tests {
         let id = registry.register(source).expect("room");
         assert_eq!(registry.register(source).err(), Some(RegistryFull));
         assert_eq!(
-            RegisteredOrSystem(registry).try_since_epoch(),
+            RegisteredOrSystem::over(registry).try_since_epoch(),
             Ok(SinceEpoch { secs: 9, nanos: 5 })
         );
         assert!(registry.unregister(id));
@@ -663,7 +660,7 @@ mod tests {
         let registry: &'static ClockRegistry<'static, Scripted> =
             Box::leak(Box::new(ClockRegistry::new()));
         assert_eq!(registry.register(Scripted::at(1)).err(), Some(RegistryFull));
-        assert!(RegisteredOrSystem(registry)
+        assert!(RegisteredOrSystem::over(registry)
             .try_since_epoch()
             .is_ok_and(|reading| reading.secs > 1_700_000_000));
 
@@ -672,7 +669,7 @@ mod tests {
         registry.register(Scripted::at(6)).expect("room");
         assert_eq!(registry.register(Scripted::at(7)).err(), Some(RegistryFull));
         assert_eq!(
-            RegisteredOrSystem(registry)
+            RegisteredOrSystem::over(registry)
                 .try_since_epoch()
                 .map(|r| r.secs),
             Ok(5)
@@ -689,7 +686,7 @@ mod tests {
         assert!(registry.is_empty());
         assert!(registry.take_back().is_none(), "given back once");
         assert_eq!(registry.register(Scripted::at(8)).err(), Some(RegistryFull));
-        assert!(RegisteredOrSystem(registry)
+        assert!(RegisteredOrSystem::over(registry)
             .try_since_epoch()
             .is_ok_and(|reading| reading.secs > 1_700_000_000));
 

@@ -472,7 +472,7 @@ pub fn clocks() -> &'static ClockRegistry<'static, ReadCallback> {
 #[cfg(feature = "clock-source")]
 #[inline(never)]
 pub fn epoch() -> RegisteredOrSystem {
-    RegisteredOrSystem(clocks())
+    RegisteredOrSystem::over(clocks())
 }
 
 /// `each` handed the process's registry of clocks, or the reason the instruments are closed
@@ -775,7 +775,7 @@ mod tests {
             owner.with_clocks(|clocks| clocks.register(source)).err(),
             Some(Closed::NotOpen)
         );
-        let node = RegisteredOrSystem(owner.clocks());
+        let node = RegisteredOrSystem::over(owner.clocks());
         assert!(node
             .try_since_epoch()
             .is_ok_and(|now| now.secs < 4_000_000_000));
@@ -848,7 +848,8 @@ mod tests {
             .expect("room");
         let released = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            let reading = scope.spawn(|| RegisteredOrSystem(owner.clocks()).try_since_epoch());
+            let reading =
+                scope.spawn(|| RegisteredOrSystem::over(owner.clocks()).try_since_epoch());
             while !dial.entered.load(Ordering::SeqCst) {
                 std::thread::yield_now();
             }

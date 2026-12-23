@@ -10537,9 +10537,10 @@ impl<'a> GetSend<'a> {
 #[test]
 fn a_gets_message_settles_its_report_as_each_link_made_of_it() {
     use link_report::{LinkOutcome, ReportedLegs};
+    use wz_session_core::link_report::ReportRef;
     use wz_session_core::link_restriction::FaceLink;
     let caller = crate::tests::Reported::with_room(8);
-    let reported = ReportedLegs::new(&caller);
+    let reported = ReportedLegs::new(ReportRef::of(&caller));
     let faces = registry::LEG_FACES.min(6);
     for at in 0..faces {
         reported.note_face(at, FaceLink::UNNAMED, None, LinkOutcome::Dropped);
@@ -10632,8 +10633,9 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
         #[cfg(feature = "link-report")]
         {
             use link_report::{LinkOutcome, ReportedLegs};
+            use wz_session_core::link_report::ReportRef;
             let caller = crate::tests::Reported::with_room(1);
-            let reported = ReportedLegs::new(&caller);
+            let reported = ReportedLegs::new(ReportRef::of(&caller));
             let unnamed = wz_session_core::link_restriction::FaceLink::UNNAMED;
             reported.note_face(0, unnamed, None, LinkOutcome::Dropped);
             let send = GetSend {
@@ -12393,7 +12395,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// Note in `report` a leg of each face the table places, and then one of a place no table has.
     #[cfg(feature = "link-report")]
-    pub(crate) fn note_legs_by_place(&self, report: &dyn wz_session_core::link_report::LinkReport) {
+    pub(crate) fn note_legs_by_place(&self, report: wz_session_core::link_report::ReportRef<'_>) {
         let Some(live) = self.live() else {
             return;
         };

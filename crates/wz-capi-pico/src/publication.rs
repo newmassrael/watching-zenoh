@@ -1588,7 +1588,7 @@ impl WriteStatements {
                 opts.link_report = self
                     .link_report
                     .as_ref()
-                    .map(|report| report as &dyn wz_session_core::link_report::LinkReport);
+                    .map(wz_session_core::link_report::ReportRef::of);
             }
         }
         #[cfg(not(feature = "publication-options"))]

@@ -1697,7 +1697,7 @@ pub(crate) unsafe fn get_on_session(
     // it for the call alone.
     #[cfg(feature = "link-report")]
     if let Some(report) = unsafe { ext.report() } {
-        query.link_report = Some(report);
+        query.link_report = Some(wz_session_core::link_report::ReportRef::of(report));
     }
     // A target reaches here only from `zext_get`'s destination, admitted by the session's
     // snapshot, so only a build whose domain allows the `targeted-query` policy on can be

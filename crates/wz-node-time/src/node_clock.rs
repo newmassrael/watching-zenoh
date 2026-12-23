@@ -348,7 +348,7 @@ enum StandingHome {
     /// source the application owns (`NodeClock::for_node_over_source_by`).
     Own(alloc::boxed::Box<crate::standing_cell::StandingCell>),
     #[cfg(feature = "clock-source")]
-    Shared(&'static dyn crate::clock_registry::ClockSources),
+    Shared(&'static crate::standing_cell::StandingCell),
 }
 
 #[cfg(feature = "time-hlc")]
@@ -357,7 +357,7 @@ impl StandingHome {
         match self {
             Self::Own(cell) => cell,
             #[cfg(feature = "clock-source")]
-            Self::Shared(registry) => registry.standing(),
+            Self::Shared(cell) => cell,
         }
     }
 }
@@ -751,8 +751,10 @@ impl PlacedNodeHlc {
                     zid,
                     whatami,
                     enabled,
-                    NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem(registry)),
-                    StandingHome::Shared(registry),
+                    NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem::over(
+                        registry,
+                    )),
+                    StandingHome::Shared(registry.standing()),
                     stamping,
                     max_delta,
                 )
@@ -780,11 +782,11 @@ impl PlacedNodeHlc {
     /// process's own: the registered sources when there are any, the system clock when there are
     /// none. For a host that keeps its registry elsewhere, and for a test that must not share one.
     #[cfg(feature = "clock-source")]
-    pub fn for_node_with_registry_by(
+    pub fn for_node_with_registry_by<S: wz_session_core::epoch::EpochSource + Send + Sync>(
         zid: &[u8],
         whatami: WhatAmI,
         enabled: TimestampingEnabled,
-        registry: &'static dyn crate::clock_registry::ClockSources,
+        registry: &'static crate::clock_registry::ClockRegistry<'static, S>,
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {
@@ -792,8 +794,8 @@ impl PlacedNodeHlc {
             zid,
             whatami,
             enabled,
-            NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem(registry)),
-            StandingHome::Shared(registry),
+            NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem::over(registry)),
+            StandingHome::Shared(registry.standing()),
             policy.clock_quality_stamping(),
             limits,
         )
@@ -985,11 +987,11 @@ impl NodeHlc {
 
     /// [`PlacedNodeHlc::for_node_with_registry_by`], counted.
     #[cfg(feature = "clock-source")]
-    pub fn for_node_with_registry_by(
+    pub fn for_node_with_registry_by<S: wz_session_core::epoch::EpochSource + Send + Sync>(
         zid: &[u8],
         whatami: WhatAmI,
         enabled: TimestampingEnabled,
-        registry: &'static dyn crate::clock_registry::ClockSources,
+        registry: &'static crate::clock_registry::ClockRegistry<'static, S>,
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {
