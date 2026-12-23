@@ -34,13 +34,13 @@ owner = "ao-rx-look-1224"
 # - a control record (read_control 720), 152 B and its callee's: this row.
 # - a send (TxRoute::push to the socket's write), 568 B and its callee's, its caller not read yet:
 #   this row.
-# Read by unwinding with this row's deletes in, over main 399f0a003b8 (section 8.14): three chains
-# still touch the third page in a run of a dial, a subscriber, a queryable and ten faces. A link's
-# placing, its last frame begun at 8,448 B (ST-8); a Declare taken, at 9,312 B (the declaration
-# receive lane); and the send, which is a face told what it is owed (look, turn_replay, transfer,
-# tell_owed 848, OwedSend 432, the session's send), its C library call begun at 8,768 B: this row.
-# look's frame is 576 B where it was 3,112. Images of the deletes against 399f0a003b8: nostd +0,
-# pdef -960, api -848 B of flash, RAM +0 in each; the DLL's image is not read here.
+# Read by unwinding over main 399f0a003b8 (section 8.14): three chains touched the third page in a
+# run of a dial, a subscriber, a queryable and ten faces. A link's placing (ST-8), a Declare taken
+# (the declaration receive lane) and the send, which is a face told what it is owed: this row.
+# This row's own is off it since: look's frame 3,112 to 576 to 288 B, the row's step 352 B off the
+# look's calls, tell_owed 848 to 736. The placing's last 48 B and its callees are ST-8's, and the
+# Declare's 1,120 B and its callees the declaration receive lane's.
+# Images are in the landing's round; the DLL's is not measured.
 # The row closes only when every chain is under.
 estimate = [-64, 64]
 deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire", "FaceRead::walk_beside's hand by value", "GroupPump::open_join's GroupRecords by value", "JoinFacts' MulticastParams made anew each join", "diag::__write's Record in each writer's frame", "Told's whole copy"]

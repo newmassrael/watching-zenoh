@@ -912,23 +912,39 @@ chain's frame are one of 784 B and four of 112 to 288 B, not yet named by the va
 **Read again with those deleted, by unwinding** (main `399f0a003b8` merged with them, the same
 form, one run on one machine). The third page was made unreadable again and again while one session
 of the same process dialled the listener, declared a subscriber and a queryable, and ten clients
-came; the thread was unwound where it touched the page, and each frame is the distance between two
-callers' frame addresses. Three chains touched it, not six: a life's look, the watches told and a
-control record that is no declaration did not in that run, which runs no lease out and makes no
-group join.
+came; the thread was unwound where it touched the page. A frame's size is the distance from its
+lower end to its caller's, and a depth is that of a lower end. Three chains touched it, not six: a
+life's look, the watches told and a control record that is no declaration did not in that run, which
+runs no lease out and makes no group join.
 
-| chain, below the read's turn | frames, B | starts the frame that crosses at | owner |
-|---|---|---:|---|
-| a link's placing | `look` 576 > `begin_handshake` 768 > `place_link_session` 1,328 > the wire's making 464 > `of_node` | 8,448 | `ST-8` |
-| a Declare taken | the walk's hand 1,056 > `walk_lent` 528 > `lend_view` 1,232 > `DirectSink::declare` | 9,312 | the declaration receive lane |
-| a face told what it is owed | `look` 576 > `turn_replay` 224 > `transfer` 64 > `tell_owed` 848 > `Reach::send` 32 > `OwedSend` 48 and 432 > the session's send 32, 64, 272 and 176 > `TxRoute::push` 272 > the batch's write 288 > the socket's 128 > the C library's `send` | 8,768 | `AO-rx-stack` |
+| chain | frames, B | crosses in | owner |
+|---|---|---|---|
+| a link's placing | `pump` 256 > `row_turn` 352 > `look` 576 > `begin_handshake` 768 > `place_link_session` 1,328 > `of_node` 464 | `of_node`, to 8,448 | `ST-8` |
+| a Declare taken | `pump` 256 > `row_turn` 352 > `walk_read` 256 > the link's read 192, 336 and 400 > `walk_lent` 1,056 > `lend_view` 528 > `DirectSink::declare` 1,232 | `declare`, to 9,312 | the declaration receive lane |
+| a face told what it is owed | `pump` 256 > `row_turn` 352 > `look` 576 > `replay_face` 224 > `transfer` 64 > `tell_owed` 848 > `OwedSend` 32 and 48 > `send_change` 432 > the session's send 32, 64 and 272 > `TxRoute::push` 176 > `push_within` 272 > the batch's write and the socket's 416 | `push_within` to 8,352, the C library's `send` past 8,768 | `AO-rx-stack` |
 
 The send whose caller was not read is the last: the read thread writing a new face the session's
-declarations. `look`'s own frame is 576 B where it was 3,112. A figure is the depth at which the
-frame that crosses begins, so a chain is under two pages when that and the frame itself are under
-8,192: the first asks 256 B and `of_node`'s frame, the third 576 B and the C library's. A chain
-the run did not take is not shown to be under; the two that hang on a lease or a join are read when
-the three are.
+declarations. Two of the three stood on frames neither needs, and that is what was taken out:
+
+- A look at a life is three parts, and the middle one held 288 B under the other two. The life's own
+  look (`look_life`) is a call of its own, between the placing of a taken link and the replay's
+  turn, and what a group is told is out of a link's look.
+- The turn of a row held the hand its walk reads by (`DirectSink`, 176 B) under the look it made
+  after. The step (`row_step`) answers that a look is owed, and its caller makes it: 352 B off both
+  chains. A message's own path makes the calls it made.
+- `tell_owed` held a change twice, as the tables' reader returned it and as the walk keeps it, and
+  a copy of the whole set of told rows. The reader writes the change where the walk keeps it, and the
+  sets are read in place. 848 to 736 B, and `transfer`, a call of it alone, is no frame.
+
+Read a third time with those in: the send does not touch the third page. Two chains do:
+
+| chain | frames, B | crosses in | left |
+|---|---|---|---|
+| a link's placing | `pump` 256 > `look` 288 > `begin_handshake` 768 > `place_link_session` 1,328 > `with_endpoint_config` 400 > `read_span` 272 > `walk_pairs` 224 | `walk_pairs`, to 8,240 | 48 B and its callees |
+| a Declare taken | as above | `declare`, to 9,312 | 1,120 B and its callees |
+
+A chain the run did not take is not shown to be under: the two that hang on a lease or a join are
+read when these two are.
 
 ### 8.15 The engine's fields the open writes, in two pages (`AO-engine-tail`)
 
