@@ -281,7 +281,7 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
                     "demo/lq/a",
                     &WireKey::literal(),
                     wz_capi_port::GetOf::Query(
-                        &get_for(Locality::SessionLocal)
+                        get_for(Locality::SessionLocal)
                             .with_consolidation(mode)
                             .ask(),
                     ),
@@ -732,7 +732,7 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
             &wz_capi_port::GetOrder::plain(
                 "demo/lq/b",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&get_unconsolidated().ask()),
+                wz_capi_port::GetOf::Query(get_unconsolidated().ask()),
             ),
             None,
             ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
@@ -1097,7 +1097,7 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
                 &wz_capi_port::GetOrder::plain(
                     "demo/shm/a",
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(&bytes.ask()),
+                    wz_capi_port::GetOf::Query(bytes.ask()),
                 ),
                 None,
                 quiet(),
@@ -1164,7 +1164,7 @@ fn ask_seen_in(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&opts.ask()),
+            wz_capi_port::GetOf::Query(opts.ask()),
         ),
         None,
         ReplyCallback::shared(move |reply: &ReplyRef<'_>| {

@@ -152,7 +152,7 @@ SANITIZER_LEGS = ("programs", "upstream")
 # zenoh-pico's own tests the sanitizer lanes run against the C library built as the release is, under
 # the lane's sanitizer (scripts/lib/pico_upstream_programs.py --sanitizer): its API tests, its client
 # test and its other test programs of public calls, each beside zenoh-pico's own build of its peers.
-# The example sets, which the lanes without a sanitizer play (docs/release-proof-pico-windows.md L22,
+# The example sets, which the lanes without a sanitizer play (docs/pico-windows-proof.md L22,
 # L23), are left out to keep the lane within its job's time; the script set is left out too, as its
 # leak case runs its programs under valgrind, which no sanitizer's process can be run under.
 UPSTREAM_SETS = ("tests",)

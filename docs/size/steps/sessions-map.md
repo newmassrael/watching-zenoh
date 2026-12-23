@@ -97,7 +97,7 @@ whole bodies, which counts zenoh-pico's containers too, it is 14,522 against 12,
 | SCOUT | 1,865 | `preset-scout`: OL-8i; `win-peer`: WP-8, WP-9; `ws-text-scout-1216`: WS-3; `unowned`: WW-S, left-scouting | 2,865 of 4,272 | owned, rest `unowned` |
 | KEYS | 1,841 | `decl-table-1218`: DT-2, DT-4; `doors-struct-1218`: KH-2 | 501 of 3,883 | owned |
 | FILTER | 1,631 | `l3-decl`: OL-2a (branch); `decl-table-1218`: DT-5; `perf-tx`: OL-8d; `unowned`: left-matching | 2,949 of 4,520 | owned, rest `unowned` |
-| REPLAY | 1,623 | `l3-sessions-1215`: WP-5; `group-one`: G0-L; `size-request-sendchange-1215`: S2-R1; `decl-table-1218`: DT-2 | 4,067 of 7,778 | owned |
+| REPLAY | 1,623 | `l3-session-owners`: WP-5; `group-one`: G0-L; `size-request-sendchange-1215`: S2-R1; `decl-table-1218`: DT-2 | 4,067 of 7,778 | owned |
 | FACES | 1,414 | `sz-get-1215`: PR-1, PR-2, router-egress-one-form; `link-slots`: WW-ROW; `l3-readturn-1215`: WP-1 | 570 of 4,169 | owned |
 | LIVE | 674 | - | 0 of 1,518 | **none** |
 | ADMIN | -424 | `unowned`: left-platform | 0 of 677 | none (under) |
@@ -285,7 +285,7 @@ and touches the sessions area only where a record kind is handed over (REMOTE, R
 | SCOUT | 1,865 | 4,272 | 2,407 | `preset-scout` (`preset-scout-ship-1217`, 24 hours) | weak |
 | KEYS | 1,841 | 3,883 | 2,042 | D5's KH; DT; `kxsize` | owned |
 | FILTER | 1,631 | 4,520 | 2,889 | D5 (`d5-engine-1218`); DT-5 | owned |
-| REPLAY | 1,623 | 7,778 | 6,155 | none: WP-5 (`l3-sessions-1215`) and S2-R1 (`size-request-sendchange-1215`) have no live branch | **no owner** |
+| REPLAY | 1,623 | 7,778 | 6,155 | none: WP-5 (`l3-session-owners`) and S2-R1 (`size-request-sendchange-1215`) have no live branch | **no owner** |
 | FACES | 1,414 | 4,169 | 2,755 | `link-slots` WW-ROW (`ww-row-r6-spike`); `sz-get-1215` PR-1 | owned |
 | LIVE | 674 | 1,518 | 844 | none | no owner (small) |
 | ADMIN | -424 | 677 | 1,101 | - | under |

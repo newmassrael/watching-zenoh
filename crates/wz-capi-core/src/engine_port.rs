@@ -649,14 +649,14 @@ impl wz_capi_port::SessionApi for SharedSession {
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        let query = match order.of {
+        let query = match &order.of {
             wz_capi_port::GetOf::Query(query) => query,
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
                 return self.liveliness_get_on_port(
                     order.keyexpr,
                     order.wire,
-                    (timeout_ms, told),
+                    (*timeout_ms, *told),
                     order.links,
                     token,
                     callback,

@@ -9,7 +9,7 @@ both forms share continue as stage 3 of that note.
 
 The design of the sessions lane that sends every message the session originates by one path: a
 put, a get, a reply, a declaration and the replay of the declarations to a new face. It is the
-first row of section 6 of `docs/design/c01-size-path.md` for the send half; the read half (one
+first row of section 6 of `docs/design/like-for-like-size-path.md` for the send half; the read half (one
 turn over the faces) is another lane's. Figures marked [measured] are read from the listings of
 main `74b76f732` (`size_ledger_gate.py --explain --lines '.'`, cases `pico-api-coop-nostd`, the
 C01 proxy, and `pico-client-coop-nostd`), by whole body; figures marked [estimate] are this
@@ -17,7 +17,7 @@ note's, and each stage's reading after it lands replaces them.
 
 ## 1. What the send cells of C01 held
 
-`c01-size-path.md` section 6 counted the send path as four cells, 80,847 B against zenoh-pico's
+`like-for-like-size-path.md` section 6 counted the send path as four cells, 80,847 B against zenoh-pico's
 13,932 [measured]. Those cells were cut by name and owner, and some of what they took is not a
 send: `Session::hold_leg` 3,163 (a get's pending row), `hand_ended_gets` 2,243 and
 `retire_gets_by` 1,965 (a get's callbacks), `make_get_call` 753, together 8,124 [measured]. This
@@ -34,7 +34,7 @@ note counts the send path by body, in layers, and the stages below are sized aga
 | L4 encoders | the lent writers: `RequestWriter::write_layout` 4,434, `LentDeclaration::lay` 1,664, `lay_push` 1,658, `MsgPutWire::write_printed` 1,647, the response writer 2,735 | 21,048 | 7,935 | `_z_*_encode` |
 
 L4 is the new codec lane's. The lock form stays: the owner's delegated ruling of 2026-12-01
-(`docs/design/u1-one-session-core.md`, 3.8 and 3.8.1) keeps a send lock per face and refused one
+(`docs/design/one-session-core.md`, 3.8 and 3.8.1) keeps a send lock per face and refused one
 send lock per transport for its head-of-line blocking across faces, and fixed the mechanism: the
 route decided into a bounded plan under the session's lock, the lock let go of, and each face's
 leg written under that face's own send lock. Its size is not a reason to fold it. What this lane

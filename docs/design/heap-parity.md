@@ -76,7 +76,7 @@ address, and the call instruction is the caller's. zenoh-pico's reference counts
 
 Two lanes change who holds cells; a step here prices only what is left after them.
 
-- **U3 TL1a to TL1d** (`docs/design/u3-closed-link-set.md`): a face's link lies in the face's row,
+- **U3 TL1a to TL1d** (`docs/design/closed-link-set.md`): a face's link lies in the face's row,
   every other holder keeps a handle of row and generation that counts nothing. What goes: the
   closed set's link cell claim, `ClosedLink`, the actions' cell, `OneFace`'s counted handles and
   every clone and drop of them. So `CellRc` over `IpLink`, `SessionLinkActions`,
@@ -84,7 +84,7 @@ Two lanes change who holds cells; a step here prices only what is left after the
   derefs and 109 B of clones above, and the `OnLent<OneFace>` count kind. **U3 C2** puts the
   group's driver, a port's share and the group handles in the session's one count kind, so one
   kind's `hold`, `let_go` and cell heads are left (about 150 to 350 B with their sites).
-- **U1 P1 and R1** (`docs/design/u1-one-session-core.md` on branch `u1-core-1130`): an entity is a
+- **U1 P1 and R1** (`docs/design/one-session-core.md` on branch `u1-core-1130`): an entity is a
   row of the core and the open's plan one `const fn`. An entity's object then lies in its row, the
   door holding row and generation: `Slot::take_entity`, `Lender`, `InSession`, `lent_engine`,
   `lent_count`, `retire_*`, `give_back_lent*`, `release_entity` (1,570 B twin, 455 client) go.

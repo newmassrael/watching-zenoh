@@ -267,7 +267,7 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
         &wz_capi_port::GetOrder::plain(
             "demo/t/a",
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&wz_session_core::query_parts::QueryAsk {
+            wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk {
                 owner: Some(wz_capi_port::GetsOwner::of_place(column.at())),
                 ..opts.ask()
             }),

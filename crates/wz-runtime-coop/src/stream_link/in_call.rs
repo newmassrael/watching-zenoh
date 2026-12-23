@@ -127,7 +127,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 took: false,
             };
         }
-        let region = tx.region();
+        let region = tx.ring_moves();
         region.unpark();
         let mut took = false;
         if self.unwritable() {

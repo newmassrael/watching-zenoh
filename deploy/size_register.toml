@@ -786,11 +786,11 @@ path = "docs/size/win-budget/lang-rt.md"
 about = "Size: the language area, what each feature adds to it, and why"
 
 [[document]]
-path = "docs/size/win-budget/release-dll-2026-11-25.md"
+path = "docs/size/win-budget/all-doors-dll-by-crate-2026-11-25.md"
 about = "the shipped DLL by crate and feature, read from its PDB, and its first step"
 
 [[document]]
-path = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+path = "docs/size/win-budget/all-doors-dll-by-capability-2026-12-14.md"
 about = "the release DLL by capability, each linked out of it alone, and the steps that take it back"
 
 [[document]]
@@ -924,6 +924,10 @@ about = "ST: the stack of a put, a get and a read: the pin's room and the send's
 [[document]]
 path = "docs/size/steps/open-stages.md"
 about = "ST-7: the open in stages, each stage's values alone on the stack (replacement ST-7)"
+
+[[document]]
+path = "docs/size/steps/open-in-place.md"
+about = "ST-8: the open built in place, every value written where the session keeps it (replacement ST-8)"
 
 [[document]]
 path = "docs/size/steps/payload-arena.md"

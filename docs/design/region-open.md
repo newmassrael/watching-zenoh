@@ -2,7 +2,7 @@
 
 Status: reference, 2026-12-07.
 
-Step R1 of the one session core (`u1-one-session-core.md` sections 3.6 and 5.2). Sections 1 to 3
+Step R1 of the one session core (`one-session-core.md` sections 3.6 and 5.2). Sections 1 to 3
 are the design as it was read at `bd34abe598`, every fact cited as file @ item; section 3.1 is the
 state of every part on main, and 5.1 the resident pages measured on the way. Nothing of R1 is left
 to start.
