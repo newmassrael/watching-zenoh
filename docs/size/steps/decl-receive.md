@@ -150,11 +150,15 @@ two such keys is in the tree already (`keyexpr_intersects_text_with` over `KeyFa
 |---|---:|---:|---:|---:|---:|---|
 | A | 260 | 260 | 260 | 130 | 130 | kept |
 | B | 800 | 700 | 950 | 430 | 270 | DRX-4 |
-| C | 300 | 300 | 300 | 150 | 150 | DRX-2 |
-| D | 1,250 | 1,250 | 750 | 500 | 300 | DRX-2, DRX-3 |
+| C | 300 | 300 | 300 | 80 | 80 | DRX-2 |
+| D | 1,250 | 1,250 | 750 | 490 | 275 | DRX-2, DRX-3 |
 | E | 500 | 0 | 500 | 0 | 0 | DRX-1, then rxs-T1 |
-| **sum (E)** | **3,110** | **2,510** | **2,760** | **1,210** | **850** | |
+| **sum (E)** | **3,110** | **2,510** | **2,760** | **1,130** | **755** | |
 | now (D) | 5,230.5 | 4,926 | 4,531 | 1,762 | 1,246 | |
+
+C and D of the one-record cases are a key's record alone, handed by an entry of its own (DRX-2):
+D keeps what the alias table's bind or unbind costs, at most 446 and 235 (D), and about 40 around
+it. The two-record cases hold one key's record each and would gain the same; it is not counted.
 
 E stays at 500 where a subscriber's record meets a filter: one relation and one word written. It is
 zero only where the record meets none.
@@ -164,20 +168,46 @@ zero only where the record meets none.
 | | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
 |---|---:|---:|---:|---:|---:|
 | reference | 8,238 | 9,004 | 7,580 | 4,631 | 3,541 |
-| 1. this note's targets, the wake's half as it is | 9,998 | 9,434 | 9,657 | 6,461 | 6,109 |
-| 2. with one-read 4 and 5 and rxs-L1 (-1,912) | 8,086 | 7,522 | 7,745 | 4,549 | 4,197 |
-| 3. and the bookkeeping of section 3 gone (at most -794) | 7,292 | 6,728 | 6,951 | 3,755 | 3,403 |
-| the wake's half may cost at most | 5,128 | 6,494 | 4,820 | 3,421 | 2,691 |
-| it must drop by at least | 1,760 | 430 | 2,077 | 1,830 | 2,568 |
+| 1. this note's targets, the wake's half as it is | 9,998 | 9,434 | 9,657 | 6,381 | 6,014 |
+| 2. with one-read 4 and 5 and rxs-L1 (-1,912) | 8,086 | 7,522 | 7,745 | 4,469 | 4,102 |
+| 3. and the bookkeeping of section 3 gone (at most -794) | 7,292 | 6,728 | 6,951 | 3,675 | 3,308 |
+| the wake's half may cost at most | 5,128 | 6,494 | 4,820 | 3,501 | 2,786 |
+| it must drop by at least | 1,760 | 430 | 2,077 | 1,750 | 2,473 |
 
 - **This lane alone wins none of the five cells.**
 - With the other lanes' estimates three cells win at line 2: decl/sub, decl/qbl and decl/pub.
-- undecl/sub and undecl/pub win only at line 3. undecl/pub does so by 138, less than the error of
-  the estimates, so it is not proved. It is the cell the wake's half must be judged by.
+- undecl/sub and undecl/pub win only at line 3, and undecl/pub is not proved (5.1).
 - -1,912 is `rx-session.md`'s estimate for receive/8: -1,362 of the turn and -550 of the link's
   read. Those are the receiving session's and the link's lanes'.
 - -794 is an upper bound read off the one-record cases. For the two-record cases it is an
   assumption: no receive/8 of that session was measured to compare with.
+
+### 5.1 undecl/pub is not proved
+
+Line 3 leaves undecl/pub 233 under the reference. The two cuts it rests on, -1,912 and -794, are
+estimates of 2,706 together, so an error of 9% in them is the whole margin.
+
+What was looked for in the record's half, and found:
+
+- `DirectSink::declare` builds a `TokenRoom` (a key's row and the token's news) for every Declare,
+  and reads its answer after. A key's record is no token. C goes from 181 to 80 without it (E).
+- `dispatch_declare_record` runs the token's plane, the id spaces and the remote table's match after
+  the alias is unbound. None has work for a key's record. D's own 152 goes to 40 without them (E).
+
+Both go with DRX-2 and are in the targets of section 4. No other body was found. **The record's half
+cannot prove this cell.** What stays is the walk (130), the read (270) and the unbind (at most 235),
+635 with no hand at all, and even that would leave a margin of 353 only. zenoh-pico's
+own record's half is 751, against the target of 755.
+
+So the margin has to come from the wake's half, which at line 3 is still 2,553 against zenoh-pico's
+1,163. Its largest bodies in this case, by their own cost (M): `seat_wait` 726, `row_turn` 340,
+`pump` 334, `StreamFlow::receive` 228, `take_input` 217, `step_reported` 210, `zext_session_step`
+200, `wait_ready` 176, `rows_due_us` 156. For the cell to win though those two estimates fall 10%
+short, the wake's half must be planned at 2,515, 38 under line 3; at 20% short, 2,245, 308 under.
+
+The -794 is the first to settle, since DRX-1 is written and can be measured. Where it lies
+is read off the inclusive figures (D): of the 802 undecl/pub's wake costs over receive/8's, 30 are in the link's read, 22 in the
+step around `pump`, and 750 in `pump` and `row_turn`, where the let-go and the ledger are.
 
 ## 6. Steps
 
@@ -192,7 +222,8 @@ to -794 more in each.
 **DRX-2. A Declare is handed by its kind once.** The key's record goes to the alias table and
 returns, as zenoh-pico's switch does; an entity's goes to its own table. Deletes the second and
 third match of the body (`SubscriberPeer::take_declare`'s own test, `DeclKind::named_by` in
-`lend_token` and again in `declarations_of_record`). What the record says of the Interest it answers
+`lend_token` and again in `declarations_of_record`), and for a key's record the `TokenRoom` and the
+declaration planes. What the record says of the Interest it answers
 is read before the match.
 
 **DRX-3. The filters are met by the relation of facts.** `SessionTables::write_filters_meet` asks
