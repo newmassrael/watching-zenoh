@@ -8305,6 +8305,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // left are paid once it was free after (`Session::pay_joined`), as with no hold.
             #[cfg(wz_joins_apart)]
             drop(self.joined_to.take());
+            #[cfg(all(test, feature = "std", wz_joins_apart, wz_face_places))]
+            self.engine.takes.before_joined_payment();
             let face_row = self.face.kernel_row();
             state
                 .engine
@@ -13021,9 +13023,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face, the pass's (`Self::pass_books`). What the life
     /// names is carried out by the look itself: under the lock as the life names it, and what calls
     /// the program once the lock is let go of, before the face's step hands out what it reads after
-    /// the change. The look waits for no send: a let go or a placing of the link it makes takes the
-    /// face's place by a try, and what the try finds held is left to the place
-    /// (`Self::begin_handshake`, `Self::leave_placing`). What the look came to (`Looked`), or `None` once
+    /// the change. The look waits for no link's room: a let go or a placing of the link it makes takes
+    /// the face's place by a try, and what the try finds held is left to the place
+    /// (`Self::begin_handshake`, `Self::leave_placing`), and the place a joined link leaves its
+    /// face's links under is waited for before the session's lock, for the one write a send holds it
+    /// for (`Self::lock_parting`). What the look came to (`Looked`), or `None` once
     /// the session closed. Out of line: each turn that looks, and the open, calls this one body
     /// rather than a copy of it.
     #[inline(never)]
@@ -13033,6 +13037,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "group"))]
         if grouped {
             self.takes.group_looks.fetch_add(1, Ordering::Relaxed);
+        }
+        #[cfg(all(test, feature = "std", wz_face_places))]
+        if face.words.end.over() {
+            self.takes.before_ended_look();
         }
         // The row's send place holds the link of a group's join: taken before the session's lock,
         // as every send on the row takes them, and waited for, since a group's look is made only
@@ -15151,7 +15159,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// them (`Left::JoinedOwed`), the table is marked (`FaceMarks::owes_parts`) and a tell is left
     /// to the held place, whose holder wakes that place's reader as it lets go; the session's own
     /// entry of the pass that wakening brings (`Self::session_came`) tries again
-    /// (`Self::pay_owed_parts`). The read waits for no send. Whether the parts were paid. Out of
+    /// (`Self::pay_owed_parts`). The payment waits for no send: the session's lock is held, which a
+    /// send that holds the place may wait for. Whether the parts were paid. Out of
     /// line and cold: a joined link's loss, a row's close and a placing into a row that owes reach
     /// it.
     #[cfg(wz_joins_apart)]

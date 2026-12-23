@@ -104,12 +104,18 @@ Each step deletes what it names, lands alone, and is measured on the api image b
 
 ### 4.1 The read waits for no send (L5)
 
-The invariant: the read never waits for a send. A send holds its face's send place while it may wait
-for the session's lock, and for its link's room, which only the peer's read gives; were the read to
-wait for the place, two sessions writing to each other with full buffers would each hold a send that
-waits for the other's read, and each read would wait for its own send: a cycle across the network, the
-textbook deadlock of finite buffers. So the read takes a face's place by a try alone, and what the try
-finds held is handed to the place's holder.
+The invariant: the read never waits for a link's room, nor for a face's place under the session's
+lock. Were a send to wait for its link's room with the place held, two sessions writing to each other
+with full buffers would each hold a send that waits for the other's read, and each read would wait for
+its own send: a cycle across the network, the textbook deadlock of finite buffers. So a send waits for
+room with no place held (`Session::until_room`), and holds the place for one write and for the
+session's lock at most. A look, under that lock, takes a face's place by a try alone, and what the try
+finds held is handed to the place's holder. With nothing of the session held the read waits for the
+place in two cases (LC-7 7c-6, `docs/design/put-link-choice.md`): for a write of its own its step may
+wait for (`DirectSink::sends`: a step of the handshake, a Close), and for the look at which a joined
+link leaves its face's links (`Session::lock_parting`), as the place's hold is what the link's batches
+are written under. In the form where every send ends in its call, a send does hold the place across its
+wait for room; there each of the two takes the session's send lock first, as that send did.
 
 The hand-off is one word beside the place (`FaceSite`'s next change): who finds the place held leaves
 a bit of what it would have done, and the holder carries out every bit left as it lets go, and looks
@@ -153,7 +159,9 @@ target, the let go of the place against the leave of a bit to it, with every bit
 ### 4.2 A lost joined link's parts go by the same hand-off (L7a)
 
 A joined link's sends reach it under the send place of the face it joined, so its parts may go only
-once that place was free after the link left the face. Before L7a the read that counted the loss let
+once that place was free after the link left the face. The look that takes the link out of the face's
+links holds the place and lets it go before it pays, so a held place is found only where a send that
+waited took it in between. Before L7a the read that counted the loss let
 the session's lock go and waited for that place: a wait of the read for a send, which section 4.1
 forbids. L7a tries the place instead (`Session::pay_joined`). Found free, the parts go under the
 session's lock. Found held, the row keeps them and is marked owing them, in the one state word a row

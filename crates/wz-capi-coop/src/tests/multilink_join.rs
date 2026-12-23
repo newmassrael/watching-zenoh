@@ -1185,14 +1185,15 @@ fn an_owned_face_whose_joined_link_reads_the_session_close_ends_at_its_owners_ne
 
 /// A joined link lost while a send of the face it joined holds the face's place is let go of only
 /// once that send lets go: the face's sends resolve the joined link under the face's place, not
-/// under the joined row's (`DirectFace::let_go`). A thread holds the listener's face's place
-/// across the cut of the second link: once the listener counted the joined link lost, its row
-/// still holds the link while the place is held, and lets it go after. The CONTROL is the join
-/// before the cut. Turned red by a loss that lets the joined link go at once under the session's
-/// lock: the row would hold no link while the place is still held. A debug build's: the hold of
-/// the place a test takes is compiled there (`Session::holding_the_send_place_of`). A build of the
-/// send-lock form holds a face's place only under the session's send lock, which the loss takes
-/// before it lets the link go, so the test is of each face's own place (`wz_face_places`).
+/// under the joined row's (`DirectFace::let_go`). A thread takes the listener's face's place once
+/// the second link's end was stepped, before the read's look at it: the look waits for the place
+/// (`Session::lock_parting`), so the face's links still count the joined link, and its row holds
+/// it, until the place is let go of, and the link goes after. The CONTROL is the join before the
+/// cut. Turned red by a loss that takes the link out of the face's links, or lets it go, under the
+/// session's lock alone. A debug build's: the hold of the place a test takes is compiled there
+/// (`Session::holding_the_send_place_of`). A build of the send-lock form holds a face's place only
+/// under the session's send lock, which the loss takes before it lets the link go, so the test is
+/// of each face's own place (`wz_face_places`).
 #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
 #[test]
 fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
@@ -1214,46 +1215,72 @@ fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
         let engine: &super::sim::IpEngine = &listener;
         std::thread::scope(|scope| {
             let (held, holds) = std::sync::mpsc::channel();
+            let (take, taken) = std::sync::mpsc::channel();
             let holder = scope.spawn(move || {
+                taken.recv_timeout(TAKEN_WITHIN).ok()?;
                 engine.holding_the_send_place_of(face, || {
                     let _ = held.send(());
+                    // Long enough for a look that waits for no place to take the link out.
                     let begun = Instant::now();
-                    while engine.links_standing_joined() != 0 {
-                        if begun.elapsed() > Duration::from_secs(10) {
-                            return None;
-                        }
+                    while engine.links_standing_joined() != 0
+                        && begun.elapsed() < Duration::from_millis(50)
+                    {
                         std::thread::yield_now();
                     }
-                    // The read that counted the loss left the link's parts owed to this place.
-                    std::thread::sleep(Duration::from_millis(50));
-                    Some(engine.rows_holding_joined_links())
+                    (
+                        engine.links_standing_joined(),
+                        engine.rows_holding_joined_links(),
+                    )
                 })
             });
-            holds.recv().expect("the holder holds the place");
+            *listener
+                .takes
+                .before_ended_look
+                .lock()
+                .expect("the hook's lock") = Some(Box::new(move || {
+                let _ = take.send(());
+                let _ = holds.recv();
+            }));
             sim.end_stream_at(second);
             sim.turns_until("the joined link to go", || {
                 listener.rows_holding_joined_links() == 0
             });
             assert_eq!(
                 holder.join().expect("the holder"),
-                Some(Some(1)),
-                "the lost joined link is held while its face's place is"
+                Some((1, 1)),
+                "the lost joined link stands in its face and its row while the face's place is held"
             );
         });
     });
 }
 
-/// The thread that holds the send place of the listener's face, the hold taken and sent over
-/// `held`, and let go of once `go` says so or ten seconds passed: whether `go` said so.
+/// How long a thread waits to be told to take the place, of the host's time.
 #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
-fn hold_until_told<'s>(
+const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The thread that takes the send place of the listener's face as the next lost joined link left
+/// the face and before its parts are paid (`Takes::before_joined_payment`), as a send does that
+/// waited for the place while the loss held it, and lets it go once `go` says so or ten seconds
+/// passed: whether `go` said so, `None` where no joined link was lost or the place holds no link.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+fn hold_from_the_loss<'s>(
     scope: &'s std::thread::Scope<'s, '_>,
     engine: &'s super::sim::IpEngine,
     face: usize,
-    held: std::sync::mpsc::Sender<()>,
     go: std::sync::mpsc::Receiver<()>,
 ) -> std::thread::ScopedJoinHandle<'s, Option<bool>> {
+    let (held, holds) = std::sync::mpsc::channel();
+    let (take, taken) = std::sync::mpsc::channel();
+    *engine
+        .takes
+        .before_joined_payment
+        .lock()
+        .expect("the hook's lock") = Some(Box::new(move || {
+        let _ = take.send(());
+        let _ = holds.recv();
+    }));
     scope.spawn(move || {
+        taken.recv_timeout(TAKEN_WITHIN).ok()?;
         engine.holding_the_send_place_of(face, || {
             let _ = held.send(());
             go.recv_timeout(std::time::Duration::from_secs(10)).is_ok()
@@ -1261,8 +1288,8 @@ fn hold_until_told<'s>(
     })
 }
 
-/// A joined link lost while a send of the face it joined holds the face's place leaves its parts
-/// owed to that place, and the read goes on: the turns return while the place is held, the row
+/// A joined link that left its face, a send taking the face's place before the link's parts are paid,
+/// leaves them owed to that place, and the read goes on: the turns return while the place is held, the row
 /// owes the parts and the table is marked so (`Session::pay_joined`). The row the link left is
 /// not a free place while it owes them (`Session::room_takes_link`): the next link taken is
 /// passed over that row and, the listener holding two faces at most, refused, its handshake never
@@ -1274,7 +1301,7 @@ fn hold_until_told<'s>(
 /// Before the cut the second link joined at both ends, and the place was held until the test let
 /// it go.
 ///
-/// Turned red by a loss that waits for the held place (the turns never return), one that lets the
+/// Turned red by a payment that waits for the held place (the turns never return), one that lets the
 /// parts go while it is held (no row owes them), a row that owes them given a link (none is passed
 /// over, or the third link joins at the client while they are owed), or owed parts never paid (it
 /// never joins).
@@ -1304,10 +1331,8 @@ fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_plac
             .expect("CONTROL: the listener's face holds a joined link");
         let engine: &super::sim::IpEngine = &listener;
         std::thread::scope(|scope| {
-            let (held, holds) = std::sync::mpsc::channel();
             let (go, told) = std::sync::mpsc::channel();
-            let holder = hold_until_told(scope, engine, face, held, told);
-            holds.recv().expect("the holder holds the place");
+            let holder = hold_from_the_loss(scope, engine, face, told);
             sim.end_stream_at(second);
             sim.turns_until("the lost link's parts to be owed", || {
                 listener.rows_owing_joined_parts() == (1, true)
@@ -1367,8 +1392,8 @@ fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_plac
     });
 }
 
-/// A joined link lost under its face's held place, the face's own link lost before, so the face
-/// goes with it: the face's row is free and no look of it comes again, yet the parts owed to its
+/// A joined link lost, a send taking its face's place before the link's parts are paid, the face's own
+/// link lost before, so the face goes with it: the face's row is free and no look of it comes again, yet the parts owed to its
 /// place are paid. What pays them is the tell the owing left to the place: as the holder lets go,
 /// it wakes the session's reader, before any turn of the world, and the next turn pays them. The
 /// rows and their buffers come back: a client that dials after is given the face's row, whose
@@ -1411,10 +1436,8 @@ fn parts_owed_to_the_place_of_a_face_that_went_with_them_are_paid_by_the_places_
             .expect("CONTROL: the listener's face holds a joined link");
         let engine: &super::sim::IpEngine = &listener;
         std::thread::scope(|scope| {
-            let (held, holds) = std::sync::mpsc::channel();
             let (go, told) = std::sync::mpsc::channel();
-            let holder = hold_until_told(scope, engine, face, held, told);
-            holds.recv().expect("the holder holds the place");
+            let holder = hold_from_the_loss(scope, engine, face, told);
             sim.end_stream_at(second);
             sim.turns_until("the face to go and the parts to be owed", || {
                 listener.faces_up() == 0 && listener.rows_owing_joined_parts() == (1, true)

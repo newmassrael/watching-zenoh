@@ -4068,6 +4068,17 @@ pub(crate) struct Takes {
     /// that wait, and looks at what it holds there (`tests::one_lock`).
     #[cfg(all(feature = "std", wz_one_lock))]
     pub(crate) before_session_wait: AfterBringUp,
+    /// What a test runs once, on the read's thread, before the look of a row whose link's session
+    /// ended takes any lock: the step that ended it let go of the face's send place, so a send on
+    /// another thread may take that place before the look (`direct`, `Session::look`).
+    #[cfg(all(feature = "std", wz_face_places))]
+    pub(crate) before_ended_look: AfterBringUp,
+    /// What a test runs once, on the thread whose look took a lost joined link out of its face's
+    /// links, the face's send place let go of and the link's parts not paid yet, the session held:
+    /// a send on another thread that waited for the place may take it there (`direct`,
+    /// `Session::pay_joined`).
+    #[cfg(all(feature = "std", wz_joins_apart, wz_face_places))]
+    pub(crate) before_joined_payment: AfterBringUp,
     /// What a test runs on the read's thread at the end of each Declare a take of units handed,
     /// the session still held: where another thread comes to wait for it (`direct`,
     /// `DirectSink::end_declare`).
@@ -4369,11 +4380,13 @@ impl Takes {
     /// (`after_bring_up`); the hook is taken out before it runs, so nothing is held while it does.
     #[cfg(feature = "std")]
     fn brought_up(&self) {
-        let hook = self
-            .after_bring_up
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
+        Self::run_once(&self.after_bring_up);
+    }
+
+    /// Run what a test set in `hook`, taken out before it runs, so nothing is held while it does.
+    #[cfg(feature = "std")]
+    fn run_once(hook: &AfterBringUp) {
+        let hook = hook.lock().ok().and_then(|mut hook| hook.take());
         if let Some(hook) = hook {
             hook();
         }
@@ -4383,14 +4396,21 @@ impl Takes {
     /// (`before_session_wait`), taken out before it runs, as [`Self::brought_up`] does.
     #[cfg(all(feature = "std", wz_one_lock))]
     fn before_session_wait(&self) {
-        let hook = self
-            .before_session_wait
-            .lock()
-            .ok()
-            .and_then(|mut hook| hook.take());
-        if let Some(hook) = hook {
-            hook();
-        }
+        Self::run_once(&self.before_session_wait);
+    }
+
+    /// Run, once, what a test set to run before the look of a row whose link's session ended
+    /// (`before_ended_look`).
+    #[cfg(all(feature = "std", wz_face_places))]
+    fn before_ended_look(&self) {
+        Self::run_once(&self.before_ended_look);
+    }
+
+    /// Run, once, what a test set to run between a joined link's leaving its face and the payment
+    /// of its parts (`before_joined_payment`).
+    #[cfg(all(feature = "std", wz_joins_apart, wz_face_places))]
+    fn before_joined_payment(&self) {
+        Self::run_once(&self.before_joined_payment);
     }
 
     /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`).

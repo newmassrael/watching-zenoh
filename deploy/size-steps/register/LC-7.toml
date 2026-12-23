@@ -139,6 +139,12 @@ owner = "link-pick-1221"
 #   tip before; test a_joined_link_leaves_under_the_send_lock_and_its_faces_place_where_sends_
 #   end_in_their_call holds the fixed order, the debug rank check (SendLock < SendPlace <
 #   Session) and the place assert at del_link's callers on its path.
+#   The tests that held a place across the end of its link now take it between the step of that
+#   end and the look (Takes::before_ended_look), or between a joined link's leaving and the
+#   payment of its parts (Takes::before_joined_payment), the windows a send may still take it in:
+#   the step's writes and the parting look wait for a send that held it before. So the owed parts
+#   (Left::JoinedOwed, FaceMarks::owes_parts, pay_owed_parts, l3-W1-L7a) are reached in that last
+#   window alone; paying them before the parting look lets the place go would leave them none.
 # Finished only when send_prepared's `reached.only()` branch is gone (by 7c's end): the walk of
 #   a set costs in the faces it reaches (one face, one turn and done), and held_past_first is
 #   read inside that walk, so no put has a fast path of its own.
