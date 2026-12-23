@@ -3267,6 +3267,15 @@
 "wz-capi-coop:tests::queryable:::e71b3f34 std" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 threads" = ""
 
+# A look that reads a face beside a group's member without a wait (`tests/quiet_read.rs`), which only
+# a build of a group with `multicast-beside-unicast` holds.
+"wz-capi-coop:tests::quiet_read:::57031d1d" = "wz-capi-coop|hook|tests::quiet_read::|"
+"wz-capi-coop:tests::quiet_read:::57031d1d group" = ""
+"wz-capi-coop:tests::quiet_read:::57031d1d listen" = ""
+"wz-capi-coop:tests::quiet_read:::57031d1d multicast-beside-unicast" = ""
+"wz-capi-coop:tests::quiet_read:::57031d1d query" = ""
+"wz-capi-coop:tests::quiet_read:::57031d1d queryable" = ""
+
 # What a callback's change of the declarations comes to on a link with no room, in the form of one
 # face and one thread that keeps nothing of what its peer was told (`wz_told_at_once`: neither
 # `threads` nor `listen`), which no other leg builds: the link is ended and told over the next,
