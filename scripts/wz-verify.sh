@@ -210,16 +210,19 @@ take_sources() {
 
 # The digest of $package's inputs in the directory <of>: by content and path alone, so a copy of them
 # in the fleet says what the checkout they came from says.
-sources_digest() (
-    cd -- "$1" || exit 2
-    set -o pipefail
-    held=()
-    for input in "${inputs[@]}"; do [[ ! -e "$input" ]] || held+=("$input"); done
-    ((${#held[@]} > 0)) || { echo "wz-verify.sh: $1 holds no source of $package" >&2; exit 2; }
-    said="$(find "${held[@]}" -path tools/wz-verify/target -prune -o \( -type f -o -type l \) -print0 |
-        LC_ALL=C sort -z | xargs -0 sha256sum -- | sha256sum)" || exit 2
+sources_digest() {
+    local of="$1" said input
+    local -a held=()
+    for input in "${inputs[@]}"; do [[ ! -e "$of/$input" ]] || held+=("$input"); done
+    ((${#held[@]} > 0)) || { echo "wz-verify.sh: $of holds no source of $package" >&2; return 2; }
+    said="$(
+        set -o pipefail
+        cd -- "$of" || exit 2
+        find "${held[@]}" -path tools/wz-verify/target -prune -o \( -type f -o -type l \) -print0 |
+            LC_ALL=C sort -z | xargs -0 sha256sum -- | sha256sum
+    )" || return 2
     printf '%s\n' "${said%% *}"
-)
+}
 
 # The store's entry for a binary of the sources whose digest is <digest>, printed; nothing when there
 # is no store.
@@ -362,9 +365,10 @@ store_selftest() {
         commit -q -m fixture
     export WZ_VERIFY_STORE="$fixture/store"
     # The entry of the checkout as it is now.
-    entry_now() (
+    entry_now() {
+        local dir
         dir="$(mktemp -d "$fixture/taken.XXXXXX")" && take_sources "$dir" && store_entry "$(sources_digest "$dir")"
-    )
+    }
     a="$(entry_now)"
     b="$(entry_now)"
     # Red when the key moves with nothing changed, or lies outside the store.
