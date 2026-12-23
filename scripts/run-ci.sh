@@ -9941,6 +9941,11 @@ layer_c1ay_cargo_test_router_hat() {
     wz_test_args wz-runtime-tokio router_hot_path_cost
     _runci_leg hot-path-allocations -- _runci_guarded_test "C1AY hot path allocations" \
         cargo test -p wz-runtime-tokio --features routing-router-hat "${WZ_TEST_ARGS[@]}" --quiet
+    # The same figures of the congested path, whose record differs with the timestamp stack: Layer
+    # C1's union of features holds the stack on, so this leg is what runs the record without it.
+    wz_test_args wz-runtime-tokio router_congested_fanout_cost
+    _runci_leg congested-fanout-allocations -- _runci_guarded_test "C1AY congested fan-out allocations" \
+        cargo test -p wz-runtime-tokio --features routing-router-hat "${WZ_TEST_ARGS[@]}" --quiet
     # R2734 — THE EIGHTH ARM, and it exists because the seven above cannot see
     # this round's third test. `a_group_query_reaches_a_client_hosted_queryable`
     # is `router-multicast-faces`-gated, because the method it drives
