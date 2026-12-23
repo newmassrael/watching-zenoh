@@ -5282,10 +5282,13 @@ impl Arena {
         };
         // SAFETY: the span starts `lent` bytes into the arena, a multiple of `ARENA_ALIGN` from a
         // base aligned to it; it lies inside the arena, and nothing was lent it before, as `lent`
-        // only grows; `span_bytes` answered, so `bytes` is within what a key arena addresses.
+        // only grows; its state first, then its blocks a multiple of `ARENA_ALIGN` past it;
+        // `span_bytes` answered, so `bytes` is within what a key arena addresses.
         let keys = unsafe {
+            let state = self.base.as_ptr().add(self.lent);
             crate::key_arena::KeySpace::over(
-                NonNull::new_unchecked(self.base.as_ptr().add(self.lent)),
+                NonNull::new_unchecked(state),
+                NonNull::new_unchecked(state.add(crate::key_arena::KeySpace::STATE_BYTES)),
                 bytes,
                 longest,
             )
