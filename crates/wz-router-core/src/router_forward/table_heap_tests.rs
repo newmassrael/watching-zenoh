@@ -170,6 +170,8 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
                 })
             }),
         );
+        // A build without the token tables drops a token's declaration and keeps nothing of it.
+        #[cfg(feature = "routing-token-tables")]
         read(
             "token(s)",
             kept_by_declarations(count, |n| {
