@@ -16,7 +16,7 @@
 //!
 //! What a table knows of its classes is in its value, not in the span: a span of the classes is
 //! exactly the sum of their chunks' bytes and of the bytes each class's holder keeps before its
-//! chunks, its lead ([`ChunkClass::lead`], [`ChunkTable::span`]), which the table never writes.
+//! chunks, its lead ([`ChunkPlan::of`]), which the table never writes.
 //! Where a class starts and the index of its first chunk are the sums of the classes laid before
 //! it, kept when the plan is made ([`ChunkPlan`]).
 //!
@@ -110,7 +110,7 @@ impl ChunkId {
     }
 }
 
-/// One class of a plan: `count` chunks of `size` bytes each, after `lead` bytes of its holder's.
+/// One class of a plan: `count` chunks of `size` bytes each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChunkClass {
     /// The bytes of each chunk: a multiple of [`LINK_BYTES`], at least one link, at most a
@@ -118,10 +118,6 @@ pub struct ChunkClass {
     pub size: usize,
     /// How many chunks the class has; zero is a class of none.
     pub count: usize,
-    /// The bytes laid just before the class's first chunk that the table neither writes nor hands
-    /// out ([`ChunkTable::class_start`]): its holder's, as what it keeps of each chunk of the class,
-    /// beside the chunks a take of the class writes. A multiple of [`LINK_BYTES`].
-    pub lead: usize,
 }
 
 /// One class of chunks laid one after another: the unit every table of chunks is made of. Five words: where its first chunk lies, the size and the count of
@@ -345,14 +341,14 @@ impl<const N: usize> ChunkTable<N> {
             bytes: 0,
             pools: [ChunkPool::NONE; N],
             firsts: [0; N],
-            order: ChunkPlan::<N>::NONE.order,
+            order: [0; N],
         }
     }
 
-    /// The bytes a span of `classes` takes, every class's lead and chunks one after another, in
+    /// The bytes a span of `classes` with no lead takes, every class's chunks one after another, in
     /// any order; `None` for classes no table is laid by ([`ChunkPlan::of`]).
     pub const fn span(classes: &[ChunkClass; N]) -> Option<usize> {
-        match ChunkPlan::of(classes, &listed()) {
+        match ChunkPlan::of(classes, &[0; N], &in_order()) {
             Some(plan) => Some(plan.bytes),
             None => None,
         }
@@ -521,7 +517,7 @@ impl<const N: usize> ChunkTable<N> {
         self.pools.get_mut(class)?.give_at(at).then_some(class)
     }
 
-    /// The first byte of class `class`'s chunks, where its lead ends ([`ChunkClass::lead`]);
+    /// The first byte of class `class`'s chunks, where its lead ends ([`ChunkPlan::of`]);
     /// `None` past the classes or for a table of no chunk.
     pub fn class_start(&self, class: usize) -> Option<NonNull<u8>> {
         NonNull::new(self.pools.get(class)?.first)
@@ -584,37 +580,46 @@ impl Planned {
 }
 
 impl<const N: usize> ChunkPlan<N> {
-    /// The plan of no chunk, which lays a table of none; its order is the classes' own.
+    /// The plan of no chunk, which lays a table of none. Its order names no class but the first and
+    /// is never read, so the whole value is zero bytes and an image keeps no copy of it to start
+    /// a plan from.
     pub const NONE: Self = Self {
         classes: [Planned::NONE; N],
-        order: in_order(),
+        order: [0; N],
         bytes: 0,
     };
 
     /// The plan of `classes`, each class's lead and then its chunks, the classes one after another
     /// in the order `order` names them, each class by its number in `classes`, and the indices
-    /// of the chunks in the order they lie. `None` for a plan no table is laid by: an order that
+    /// of the chunks in the order they lie. A class's lead, in `leads` by the class's number, is the
+    /// bytes just before its first chunk that the table neither writes nor hands out
+    /// ([`ChunkTable::class_start`]): its holder's, as what it keeps of each chunk of the class,
+    /// beside the chunks a take of the class writes. `None` for a plan no table is laid by: an order that
     /// does not name every class once, a chunk of no link, a size or a lead that is not a whole
     /// number of links or a size past a `u32`, more chunks than an index names, or more bytes than
     /// the address space holds.
-    pub const fn of(classes: &[ChunkClass; N], order: &[usize; N]) -> Option<Self> {
+    pub const fn of(
+        classes: &[ChunkClass; N],
+        leads: &[usize; N],
+        order: &[u8; N],
+    ) -> Option<Self> {
         let mut plan = Self::NONE;
         let (mut total, mut chunks) = (0usize, 0usize);
         let mut at = 0;
         while at < N {
-            let number = order[at];
+            let number = order[at] as usize;
             let mut before = 0;
             while before < at {
-                if order[before] == number {
+                if order[before] == order[at] {
                     return None;
                 }
                 before += 1;
             }
-            if number >= N || number > u8::MAX as usize {
+            if number >= N {
                 return None;
             }
             let class = &classes[number];
-            let Some((start, after, all)) = add_class(class, total, chunks) else {
+            let Some((start, after, all)) = add_class(class, leads[number], total, chunks) else {
                 return None;
             };
             // `add_class` holds the size, the count and the chunks before the class below a
@@ -625,7 +630,7 @@ impl<const N: usize> ChunkPlan<N> {
                 first: chunks as u32,
                 start,
             };
-            plan.order[at] = number as u8;
+            plan.order[at] = order[at];
             (total, chunks) = (after, all);
             at += 1;
         }
@@ -654,29 +659,19 @@ const fn in_order<const N: usize>() -> [u8; N] {
     let mut order = [0u8; N];
     let mut at = 0;
     while at < N {
-        // A table of more classes than a byte numbers is refused where its plan is made.
+        // A table of more classes than a byte numbers names one twice, and its plan is refused.
         order[at] = at as u8;
         at += 1;
     }
     order
 }
 
-/// The classes' numbers in the order they are listed, as an order a plan is laid in.
-const fn listed<const N: usize>() -> [usize; N] {
-    let mut order = [0; N];
-    let mut at = 0;
-    while at < N {
-        order[at] = at;
-        at += 1;
-    }
-    order
-}
-
-/// Where `class`'s chunks start past its lead, and the bytes and the chunks of a plan after it,
+/// Where `class`'s chunks start past its lead of `lead` bytes, and the bytes and the chunks of a plan after it,
 /// those before it being `total` and `chunks`; `None` for a class no table is laid by
 /// ([`ChunkTable::span`]).
 const fn add_class(
     class: &ChunkClass,
+    lead: usize,
     total: usize,
     chunks: usize,
 ) -> Option<(usize, usize, usize)> {
@@ -684,11 +679,11 @@ const fn add_class(
         && (class.size < LINK_BYTES
             || !class.size.is_multiple_of(LINK_BYTES)
             || class.size > u32::MAX as usize))
-        || !class.lead.is_multiple_of(LINK_BYTES)
+        || !lead.is_multiple_of(LINK_BYTES)
     {
         return None;
     }
-    let Some(start) = total.checked_add(class.lead) else {
+    let Some(start) = total.checked_add(lead) else {
         return None;
     };
     let Some(bytes) = class.size.checked_mul(class.count) else {
@@ -863,11 +858,7 @@ mod tests {
     }
 
     const fn class(size: usize, count: usize) -> ChunkClass {
-        ChunkClass {
-            size,
-            count,
-            lead: 0,
-        }
+        ChunkClass { size, count }
     }
 
     /// Give back the chunk whose first byte is `place` as a holder that keeps no mark of its own:
@@ -898,7 +889,7 @@ mod tests {
 
     /// The plan of `classes`, which the test lays.
     fn plan<const N: usize>(classes: [ChunkClass; N]) -> ChunkPlan<N> {
-        ChunkPlan::of(&classes, &core::array::from_fn(|at| at)).expect("a plan of whole links")
+        ChunkPlan::of(&classes, &[0; N], &in_order()).expect("a plan of whole links")
     }
 
     /// A plan of constants is made when the program is compiled, and a table laid by it holds the
@@ -906,9 +897,12 @@ mod tests {
     /// never made. Turned red by a plan that lays its classes in another order or at other places.
     #[test]
     fn a_plan_of_constants_is_laid_when_compiled_and_lays_its_classes_in_order() {
-        const PLAN: Option<ChunkPlan<3>> =
-            ChunkPlan::of(&[class(16, 2), class(0, 0), class(32, 1)], &[0, 1, 2]);
-        const REFUSED: Option<ChunkPlan<1>> = ChunkPlan::of(&[class(6, 1)], &[0]);
+        const PLAN: Option<ChunkPlan<3>> = ChunkPlan::of(
+            &[class(16, 2), class(0, 0), class(32, 1)],
+            &[0; 3],
+            &[0, 1, 2],
+        );
+        const REFUSED: Option<ChunkPlan<1>> = ChunkPlan::of(&[class(6, 1)], &[0], &[0]);
         let plan = PLAN.expect("a plan of whole links");
         assert_eq!((plan.bytes(), REFUSED), (64, None));
         let mut span = Span::zeroed();
@@ -1129,7 +1123,10 @@ mod tests {
             (table.bytes(), table.capacity(0), table.capacity(1)),
             (48, 1, 1)
         );
-        assert_eq!(ChunkPlan::of(&[class(6, 1), class(32, 1)], &[0, 1]), None);
+        assert_eq!(
+            ChunkPlan::of(&[class(6, 1), class(32, 1)], &[0; 2], &[0, 1]),
+            None
+        );
     }
 
     /// A table laid again over its span finds its chunks where the new plan lays them, by index
@@ -1262,20 +1259,8 @@ mod tests {
     /// numbers, or a lead read or written as a chunk.
     #[test]
     fn each_class_lies_past_its_lead_in_the_order_handed() {
-        let classes = [
-            ChunkClass {
-                size: 16,
-                count: 3,
-                lead: 16,
-            },
-            ChunkClass {
-                size: 32,
-                count: 1,
-                lead: 8,
-            },
-            class(16, 0),
-        ];
-        let plan = ChunkPlan::of(&classes, &[1, 2, 0]).expect("a plan of whole links");
+        let classes = [class(16, 3), class(32, 1), class(16, 0)];
+        let plan = ChunkPlan::of(&classes, &[16, 8, 0], &[1, 2, 0]).expect("a plan of whole links");
         assert_eq!(plan.bytes(), 8 + 32 + 16 + 3 * 16);
         assert_eq!(
             [0, 1, 2, 3].map(|class| plan.start_of(class)),
@@ -1283,8 +1268,8 @@ mod tests {
         );
         assert_eq!(
             ChunkTable::<3>::span(&classes),
-            Some(plan.bytes()),
-            "in any order"
+            Some(plan.bytes() - 16 - 8),
+            "the chunks alone, in any order"
         );
         let mut span = Span::dirty();
         let base = span.base();
@@ -1332,14 +1317,26 @@ mod tests {
     #[test]
     fn a_plan_of_an_order_that_misses_a_class_is_never_made() {
         let classes = [class(16, 1), class(32, 1), class(16, 0)];
-        assert_eq!(ChunkPlan::of(&classes, &[0, 0, 1]), None);
-        assert_eq!(ChunkPlan::of(&classes, &[0, 1, 3]), None);
-        let odd = [ChunkClass {
-            size: 16,
-            count: 1,
-            lead: 6,
-        }];
-        assert_eq!(ChunkPlan::of(&odd, &[0]), None);
+        assert_eq!(ChunkPlan::of(&classes, &[0; 3], &[0, 0, 1]), None);
+        assert_eq!(ChunkPlan::of(&classes, &[0; 3], &[0, 1, 3]), None);
+        assert_eq!(ChunkPlan::of(&[class(16, 1)], &[6], &[0]), None);
+    }
+
+    /// The plan of no chunk is zero bytes throughout, so a plan started from it takes no copy of
+    /// one in the image, and the table it lays finds no chunk and takes none. Turned red by a value
+    /// of it that is not zero, as an order that names each class.
+    #[test]
+    fn the_plan_of_no_chunk_is_zero_and_lays_a_table_of_none() {
+        let none = ChunkPlan::<3>::NONE;
+        assert_eq!((none.order, none.bytes), ([0; 3], 0));
+        assert_eq!(none.classes, [Planned::NONE; 3]);
+        let mut span = Span::zeroed();
+        let base = span.base();
+        // SAFETY: the array is aligned, zeroed and used by nothing else.
+        let mut table = unsafe { ChunkTable::over(base, &none) }.expect("an aligned span");
+        assert_eq!([0, 1, 2].map(|class| table.take_place(class)), [None; 3]);
+        assert_eq!(table.id_of(base), None);
+        assert_eq!(give_place(&mut table, base), None);
     }
 
     /// A table laid over a span of any bytes writes the link of each chunk and nothing else, and
@@ -1430,7 +1427,7 @@ mod tests {
         /// The table of [`CLASSES`] laid from the second page of `block`, the first `kept` chunks
         /// of each class guaranteed, and whether it was laid.
         fn laid(block: &Block, account: &LateBlock, kept: usize) -> (ChunkTable<2>, bool) {
-            let plan = ChunkPlan::of(&CLASSES).expect("a plan");
+            let plan = plan(CLASSES);
             let mut table = ChunkTable::none();
             // SAFETY: the block is zero, 202 pages, and it and the account outlive the table.
             let whole = unsafe {
