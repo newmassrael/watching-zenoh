@@ -3047,8 +3047,6 @@ pub struct Session<
     /// (`direct::WakeWait`).
     #[cfg(wz_tx_coalesce)]
     readers_waiting: crate::atomic::AtomicUsize,
-    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-    ways: FilterWays,
     /// The lock every keep and read of the prepared puts is made under where each face's send is
     /// apart: held for a copy of one slot and nothing more, under the session's lock by a take
     /// that keeps one, and alone by a put that reads one, as zenoh-pico's put reads its
@@ -3262,11 +3260,6 @@ pub struct Session<
     /// (`lend_session`).
     #[cfg(feature = "memory-rows")]
     memory: crate::held_memory::HeldMemory,
-    /// Beside the lock, the verdict of each of the session's write filters, and (`ways`) where a
-    /// dropped put is handed to the next holder each filter's plain way, which every hold that moved
-    /// what they are read off writes as it lets go (`Declarations::publish_verdicts`) and every put reads
-    /// with nothing of it held (`Session::way_of`).
-    verdicts: FilterVerdicts,
     /// The condition paired with the session's lock: a reader that must read waits on it for the
     /// reader's seat (`seat::SeatMonitor`), and a stand-up that finds one waiting, or what ends
     /// what the reader waits for, tells it under the lock.
@@ -3434,11 +3427,19 @@ pub struct Session<
     /// query is kept (`Self::close_held`).
     #[cfg(feature = "held-close")]
     close_until_ms: AtomicU64,
+    /// The verdict of each of the session's write filters, and (`ways`) where a dropped put is
+    /// handed to the next holder each filter's plain way, which every hold that moved what they are
+    /// read off writes as it lets go (`Declarations::publish_verdicts`) and every put reads with
+    /// nothing of it held (`Session::way_of`). These and `prepared` are the engine's last fields,
+    /// a row for each filter the build may declare: the open writes none of them, as each is empty
+    /// at the zero bytes the image is taken with, so the pages they span are first touched by a
+    /// filter, and every field the open writes lies before them.
+    verdicts: FilterVerdicts,
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    ways: FilterWays,
     /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
     /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
-    /// the session held but the place it is sent under (`Session::put_prepared`). Last: the open
-    /// writes none of it, so the pages it spans are first touched by a put kept, and every field
-    /// the open writes lies on the pages before it.
+    /// the session held but the place it is sent under (`Session::put_prepared`).
     #[cfg(wz_prepared_puts)]
     prepared: PreparedPuts,
 }
@@ -4560,8 +4561,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, a whole state is written at
-    /// [`Self::state_place`] and none of the fields this writes is; the engine is not moved from `at`
-    /// until it is dropped there.
+    /// [`Self::state_place`] and none of the fields this writes is; the fields it leaves empty are
+    /// as the image's take zeroed them; the engine is not moved from `at` until it is dropped there.
     unsafe fn init_lock_at(
         at: NonNull<Self>,
         #[cfg(any(feature = "listen", feature = "group"))] due: direct::SessionDue<L, C, Abi>,
@@ -4571,17 +4572,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe {
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at.as_ptr()).due).write(due);
-            addr_of_mut!((*at.as_ptr()).verdicts).write(FilterVerdicts::new());
-            // A slot is made as a put is first kept in it: the open makes none of the table.
+            left_empty(addr_of_mut!((*at.as_ptr()).verdicts));
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            left_empty(addr_of_mut!((*at.as_ptr()).ways));
             #[cfg(wz_prepared_puts)]
-            PreparedPuts::init_at(NonNull::new_unchecked(addr_of_mut!(
-                (*at.as_ptr()).prepared
-            )));
+            left_empty(addr_of_mut!((*at.as_ptr()).prepared));
             #[cfg(all(wz_prepared_puts, wz_face_places))]
             addr_of_mut!((*at.as_ptr()).prepared_lock)
                 .write(wz_host_sync::in_place::Mutex::new(()));
-            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
             #[cfg(all(test, feature = "std"))]

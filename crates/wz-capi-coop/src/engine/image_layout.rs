@@ -423,16 +423,28 @@ fn print_the_parts_of_a_sessions_image() {
     );
 }
 
-/// The prepared puts lie at the engine's end, so no field the open writes lies on the pages they
-/// span: only the engine's padding follows them. Turned red by a field declared after them.
-#[cfg(wz_prepared_puts)]
+/// The tables of a row for each write filter, which the open does not write, end the engine one
+/// right after another, so no field the open writes lies past the first of them: only the engine's
+/// padding does. Turned red by a field declared after or between them.
 #[test]
-fn the_prepared_puts_lie_last_in_the_engine() {
-    let end = offset_of!(Engine, prepared) + size_of::<PreparedPuts>();
-    assert!(
-        size_of::<Engine>() - end < core::mem::align_of::<Engine>(),
-        "the engine's {} bytes end {} bytes past its prepared puts",
-        size_of::<Engine>(),
-        size_of::<Engine>() - end,
-    );
+fn the_tables_of_the_write_filters_end_the_engine() {
+    let tables = [
+        (offset_of!(Engine, verdicts), size_of::<FilterVerdicts>()),
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        (offset_of!(Engine, ways), size_of::<FilterWays>()),
+        #[cfg(wz_prepared_puts)]
+        (offset_of!(Engine, prepared), size_of::<PreparedPuts>()),
+    ];
+    let ends = tables
+        .iter()
+        .skip(1)
+        .map(|(at, _)| *at)
+        .chain([size_of::<Engine>()]);
+    for ((at, bytes), next) in tables.iter().zip(ends) {
+        assert!(
+            next - (at + bytes) < core::mem::align_of::<Engine>(),
+            "{} bytes lie between the table at {at} and what follows it at {next}",
+            next - (at + bytes),
+        );
+    }
 }

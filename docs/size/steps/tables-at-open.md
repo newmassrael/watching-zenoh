@@ -324,6 +324,49 @@ rows on 6 pages, so the form is theirs as well.
 The fourth page of a listener's open is the end of the first face's row: the row is 4,640 B and the
 dial role's place writes its first 960 and its last 224.
 
+### 6.4 Whether every table in the form (c) comes under the on-use form: an estimate
+
+The measure of the finished replacement is the on-use form's memory, not the memory *before*: that
+the tables take their memory at the open is no reason for a process to hold more. In the readings of
+6.3 the memory outside the blocks is the grown figure less 4 KiB a page of the two blocks, so what
+the on-use form's four figures leave the blocks is a count of pages. An estimate throughout: no
+build of it was read.
+
+| reading | on use, KiB | outside the blocks now, KiB | pages both blocks may hold | they hold now |
+|---|---:|---:|---:|---:|
+| listener open | 80 | 68 | 3 | 4 |
+| listener joined | 132 | 100 | 8 | 12 |
+| dialler joined | 148 | 108 | 10 | 12 |
+| 1 of each on both | 176 | 116 | 15 | 30 |
+
+What takes pages off, and what each figure comes to with it and all above it, KiB:
+
+| step | pages it takes off | listener open | listener joined | dialler joined | 1 of each |
+|---|---|---:|---:|---:|---:|
+| now | | 84 | 148 | 156 | 236 |
+| the write filters' verdicts and the prepared puts' marks not written at the open (page 1, below) | page 1 of each block | 80 | 140 | 148 | 228 |
+| the face's row in the order its place is made and its link placed | page 4 of a listener with no face | 76 | 140 | 148 | 228 |
+| the form (c) in the application's three tables, the peers' pools and the keys' first block | 9 of a listener, 6 of a dialler, all first rows on one page of each | 76 | 140 | 148 | 168 |
+| a face's link's two buffers beside its row | pages 16 and 17 of a listener, onto the row's last page and the next | 76 | 132 | 140 | 160 |
+| on use | | 80 | 132 | 148 | 176 |
+
+Page 1 of the block is the end of the engine's value: the words of the write filters' verdicts
+(`FilterVerdicts`, 528 B for the 132 filters of the build) from byte 3,680, which the open wrote
+with zeros over the zeros the image was taken with, so the reading of the bytes written does not
+show them; then the marks of those words, the engine's lock and conditions, its flags and its zid
+to byte 4,272; then the prepared puts (`HeldPuts`, 8,448 B), whose marks the open wrote with zeros
+too. The step lays the engine's fields before the two tables, ends them on page 0, and leaves the
+tables as the image was taken.
+
+So the form (c) in every table does not bring the four under by itself. Three readings come under with
+the first three steps; the listener joined does not until the fourth, and comes out equal, with no
+page to spare. What stands in its way is no table's row: a listener lays its links' receive buffers
+and transmit slots after the rows of all its faces (byte 65,881 and byte 70,000 of the block), so
+its first link writes 48 B on two pages of their own, where a dialler's lie right after its one row.
+Laid in the block of its face, one stride for the row and its two buffers, a link's buffers lie by
+the row whichever face it is. That is the ground of `AO-link-page`, which this replacement needs in
+that form.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default

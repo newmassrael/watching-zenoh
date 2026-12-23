@@ -29,7 +29,7 @@
 
 use crate::atomic::{AtomicU32, Ordering};
 
-use crate::bounded::KeyBacking;
+use crate::bounded::{KeyBacking, ZeroEmpty};
 use crate::locality::Locality;
 use crate::session_tables::{WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
 
@@ -228,11 +228,18 @@ fn word_of(words: &[AtomicU32; FILTER_ROWS], filter: WriteFilterHandle, kept: u3
 }
 
 /// Whether each write filter of a session holds what it filters back, a word a row. See the
-/// module.
+/// module. No verdict is written at zero, so the block a session's open takes zeroed holds none
+/// and the open writes none (`crate::bounded::left_empty`). Laid out as declared (`repr(C)`), the
+/// places before the words, so the first rows' words lie by the places that name them.
+#[repr(C)]
 pub struct FilterVerdicts {
-    words: [AtomicU32; FILTER_ROWS],
     written: Places,
+    words: [AtomicU32; FILTER_ROWS],
 }
+
+// SAFETY: atomic words alone, each valid at zero, where no place is named and no word is a row's
+// (`PUBLISHED`); nothing of them is given back.
+unsafe impl ZeroEmpty for FilterVerdicts {}
 
 impl Default for FilterVerdicts {
     fn default() -> Self {
@@ -244,8 +251,8 @@ impl FilterVerdicts {
     /// No verdict written.
     pub const fn new() -> Self {
         Self {
-            words: [const { AtomicU32::new(0) }; FILTER_ROWS],
             written: Places::new(),
+            words: [const { AtomicU32::new(0) }; FILTER_ROWS],
         }
     }
 
@@ -416,10 +423,14 @@ mod ways {
     /// The plain way each write filter of a session keeps ([`WriteFilterRow::plain`]), a word a
     /// row, written as [`FilterVerdicts`] is: what a put that brings nothing of its own and found
     /// the session held is handed to the session's next holder by.
+    #[repr(C)]
     pub struct FilterWays {
-        words: [AtomicU32; FILTER_ROWS],
         written: Places,
+        words: [AtomicU32; FILTER_ROWS],
     }
+
+    // SAFETY: as `FilterVerdicts`': a word of zero states no way.
+    unsafe impl ZeroEmpty for FilterWays {}
 
     impl Default for FilterWays {
         fn default() -> Self {
@@ -431,8 +442,8 @@ mod ways {
         /// No way written.
         pub const fn new() -> Self {
             Self {
-                words: [const { AtomicU32::new(0) }; FILTER_ROWS],
                 written: Places::new(),
+                words: [const { AtomicU32::new(0) }; FILTER_ROWS],
             }
         }
 
