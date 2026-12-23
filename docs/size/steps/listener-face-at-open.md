@@ -860,7 +860,7 @@ open.
 
 The row was written from one chain, a link's placing, and asked 184 B of it beside the stack
 lane's parameters. Read again at `a8cac6893a1` (`region_pages`, release, the twin's features and
-limits, one run on one machine), the thread's third page is reached by five chains, not one. The
+limits, one run on one machine), the thread's third page is reached by six chains, not one. The
 figures are the return addresses the thread's stack held after the open and with ten faces up,
 each with the frame its function takes in the machine code; a depth is counted from the top of
 the stack's mapping, and 4,360 B of it lie above the thread's own entry (the C library's
@@ -877,12 +877,28 @@ descriptor, the static thread-locals and its start). Two pages are 8,192 B.
 
 The last column but one is each owner's target: that much off its chain, by deleting what puts
 a large value on the stack, not by a body moved out of line below it, which leaves the deepest
-path as it was. The row closes on the day all five are under.
+path as it was. The row closes on the day all six are under.
 
 The send stood in the watches' row before: the words a stack keeps are of calls made at different
 times, and the frames above `TxRoute::push` were written over by the watches' and the control
 record's own. Who calls it is read by stopping the thread at its first write of the third page and
 walking its frames there, not by the words it leaves.
+
+Deleted since, each read in the listing by source line and none of them measured again yet:
+
+- The hand of a link's walk (`DirectSink`, 176 B) stood three times in `walk_read`'s frame: made,
+  handed back by `FaceRead::walk_beside` with what the walk came to, and unwrapped for its end. The
+  walk lets it go where it was made. 352 B off each chain a record is handed under (a Declare taken,
+  the watches told, a control record), with two copies of 168 B a walk.
+- The record the log facade reads (`diag::__write`, 96 B) was built in the frame of each function
+  that writes a diagnostic: `look`, `control_unit` and `read_control_in_place` here. One body
+  builds it now, off every path that writes none.
+- `look` made a group's join records of four 224 B constants, twice over, and the join's
+  parameters (`MulticastParams`) in its own frame, and copied both to the row. The row holds what
+  is written at its place; the parameters, one value for every join of a group, are written once.
+  The same constant stood in `place_link_session`'s frame, by the link's making of its records.
+- A watch's event was copied whole, key room and all, into a second `Told` of
+  `tell_decl_watches`' frame before it took the first's place. Its key's own bytes are copied.
 
 The page comes back only when all of them are under 8,192 B: a step on one of them takes no page, so
 the 4 KiB a session is the gain of all of them together. What the row names to delete, the stage

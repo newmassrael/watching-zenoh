@@ -21,7 +21,7 @@ owner = "ao-rx-look-1224"
 # (WireBuilt, 224 B) build_wire hands back by value and place_wire copies into PlacedWire; both
 # written in the row's place where they are made. The wait's walk is at 2 pages already and is not
 # this step's.
-# Read again at a8cac6893a1 (section 8.14): five chains reach the third page, by 1,624 (a link's
+# Read again at a8cac6893a1 (section 8.14): six chains reach the third page, by 1,624 (a link's
 # placing and a Declare taken), 1,000 (a life's look), 568 (the declaration watches told) and 152 B
 # (a control record). This step's two deletes are 360 B of the first chain alone, so the step as
 # written takes no page; it takes one once the other four are under as well.
@@ -30,9 +30,11 @@ owner = "ao-rx-look-1224"
 # - a Declare taken, 1,624 B: the declaration receive lane (DirectSink::declare, walk_lent,
 #   lend_view).
 # - a life's look (SessionState::look 3,112), 1,000 B and its callee's: this row, first.
-# - the declaration watches told (tell_decl_watches), 568 B and its callee's: this row.
-# - a control record (read_control 712), 152 B and its callee's: this row.
-# The row closes only when all five are under.
+# - the declaration watches told (tell_decl_watches 928), 8 B and its callee's: this row.
+# - a control record (read_control 720), 152 B and its callee's: this row.
+# - a send (TxRoute::push to the socket's write), 568 B and its callee's, its caller not read yet:
+#   this row.
+# The row closes only when all six are under.
 estimate = [-64, 64]
-deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire"]
+deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire", "FaceRead::walk_beside's hand by value", "GroupPump::open_join's GroupRecords by value", "JoinFacts' MulticastParams made anew each join", "diag::__write's Record in each writer's frame", "Told's whole copy"]
 after = ["AO"]
