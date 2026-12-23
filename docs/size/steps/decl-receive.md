@@ -432,6 +432,8 @@ each function takes at its entry with its return address, and tell what a step m
   images), so about 1,220 stay to go.
 - **The largest is `walk_lent`**: 1,064 B in that note's build and 256 in the pdef image. At 256 about 420 would
   stay (E): these steps do not bring the chain under by themselves.
+- **Above `walk_lent` 352 B more go (E)** with the walk's hand that stood three times in `walk_read`, which is
+  the listener's lane's (`AO-rx-stack`). About 870 stay then, and about 60 with `walk_lent` at 256.
 - `dispatch_declare_record` holds no key of its own, 624 B in the pdef image: a plane's key is written where the
   table keeps it.
 - What more `declare` can give is chosen from its slots in the build that note reads, not from these images.
