@@ -1,0 +1,35 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session's read owners and its open's policies are each reached by a place, not through a list kept beside them. The owner pool keeps no register of sessions: a session is listed by the seat inside its own record, its owners are made when its read starts and at no later time, and the pool is laid at the first start, as wide as the width named then. The open resolves the policies and the limits by their places in the tables, and a refusal carries its places and is named only where it is read. Two replacements move one step each, RL-6 step 4b and RL-10 step 1; neither is finished, so their bytes are recorded here and judged when each is complete. The branch carries RL-3 step 1 and the first half of RL-12a with them, and one defect fix: a reader that stands up between a close's mark and its release leaves the rows to the close.
+'''
+changes = '''
+- wz-capi-coop engine/owners.rs: the pool's register of sessions is deleted; PoolSeat in each session's Owners lists it, and a reach holds the session by its count in place of a box
+- wz-capi-coop engine/owners.rs: owners are made at a read's start alone (open_owners); a host that gives no thread refuses the start, and the last close ends them
+- wz-capi-coop engine/owners.rs: a row's mark is its run's low 24 bits and its owner's place; a run marked as a placed one of its session is given no row, and an owner releases a row only while its run holds its place
+- wz-capi-coop name_read_team: a width past the places the first start laid is refused, and the width named before is kept
+- wz-capi-coop engine.rs: CloseMark says open, closed or released, and a reader hands the rows' close over on the last alone
+- wz-session-core policy_document: resolve_placed_into resolves the open by places; resolve_profile_into, FoundLimit::is_read, LimitRow's admit and outside, and the search of a profile's limits by id at the open are deleted
+- wz-capi-coop engine/path_tasks.rs: a path task's name is joined without core::fmt
+- wz-runtime-coop erased_socket: a held socket's calls are reached by the rank of its type in its place, and a type the place does not hold is refused at the open (RL-3 step 1)
+- docs/size/steps/reloc-free.md and the register rows RL-3, RL-6 and RL-10: the measured images, the open call's steps A to K, and the owner of every item of the .rodata
+'''
+verification = '''
+- the last commit of code is 3d38e838819 for RL-6 and e5a6d78d712 for the whole branch; the commits after them touch documents and the register alone, and every line below names the one it was read at
+- cargo test -p wz-capi-coop --all-features --lib at 3d38e838819, the modules owners, listen_host, faces, close_mark, host_dtls, host_group and held_sockets by name: exit 0, 135 run, 128 passed and 7 ignored
+- the same at e5a6d78d712, the modules path_tasks and owners: exit 0, 42 passed
+- cargo test -p wz-session-core at e5a6d78d712, the policy and limit tests by name: exit 0, 147 passed
+- cargo test -p wz-capi-pico with config-document and shared-key-ids at e5a6d78d712, config_policy::tests: exit 0, 50 passed
+- red proof: with seat_run's compare of marks made idle, a_run_marked_as_a_placed_runs_of_its_session_is_given_no_row ran and failed at its own assertion, exit 101
+- red proof: with leave not asking whether the run holds its place, an_owner_releases_no_row_of_a_later_run_its_mark_reads_as_its_own ran and failed, the row's owner None where Some(0) is asserted, exit 101
+- red proof: a_reader_up_between_the_close_mark_and_its_release_leaves_the_rows_to_the_close failed at the commit before its fix, exit 101
+- clippy with warnings denied, all targets, wz-capi-coop with all features: exit 0 at 3d38e838819 and at e5a6d78d712
+- clippy with warnings denied, all targets, wz-capi-coop with no default feature and std, push and listen, at 3326ac437c5: exit 0
+- before main 28cedd45878 was merged, clippy with warnings denied: exit 0 for wz-capi-coop in its default form, wz-runtime-coop with all features, wz-session-core, and wz-capi-pico in its default form and with config-policy
+- nineteen static gates: exit 0 at 3d38e838819 and e5a6d78d712, and the eight that read documents and the register again at the tip; fact_owner_gate --entities exited 1 before main was merged and was not run again
+- size against the merge base 28cedd45878, the same at both commits: nostd +112, pdef -40, api +88 of flash, RAM +0 in all three; so RL-10 step 1 adds nothing to any of the three
+- not run: the ship image, the resident memory, the instruction counts of the open call at this tip, the whole suite of wz-capi-coop, Windows, and clippy of any other feature form
+- wz-capi-coop, the whole library test run with all features at 3326ac437c5, whose tree the submitted tip 61e12892977 repeats byte for byte with its two merges made again: 2,297 passed, 8 failed, the eight heap tests that are red on the base
+'''
+carry = '''
+RL-6 step 3 and RL-10 step 2 stand open, and so do RL-10's steps A to K for the open call. The nostd image grows by 112 bytes and the api image by 88. The largest line of both nostd and pdef, PushWire::write_wire at +353, is no growth: the closure it was inlined in, put_written's, goes by 356 in the same image, so the body moved out of the closure when the writer came to call a message's own writer, and no payback is owed for it. What grows in nostd is the link constructors and their callers: IpLinks::begin_by +76, Session::place_link_session +65, PeerRow's drop_link +52, Session::close +32 and end_with_links +23. For begin_by the source shows the cause, the refusal every link constructor answers since RL-3 step 1; the other four were read by name and not traced to a line. RL-3 step 3, a place that states its socket types as types, deletes that refusal, so it is the step that pays this back; it is judged with RL-3 when complete.
+'''
