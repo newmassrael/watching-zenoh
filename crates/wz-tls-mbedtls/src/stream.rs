@@ -909,6 +909,17 @@ mod over_memory {
         (client, server)
     }
 
+    /// Run `body`, which one thread makes: with the model checker as its simulation, where a wait
+    /// on a pipe nobody else moves is a deadlock it names, and without it as it is, where that wait
+    /// never ends. A test takes the library's guard before it, so a body that fails keeps no other
+    /// test waiting.
+    fn on_the_models_clock(body: impl FnOnce() + Send + 'static) {
+        #[cfg(feature = "model")]
+        wz_host_sync::model::simulate(body);
+        #[cfg(not(feature = "model"))]
+        body();
+    }
+
     /// What `stream` has to read now.
     fn read_now(stream: &TlsStream<End>) -> Vec<u8> {
         let mut got = Vec::new();
@@ -929,40 +940,42 @@ mod over_memory {
     #[test]
     fn a_write_the_stream_had_no_room_for_is_finished_by_the_next_with_the_same_bytes() {
         let _library = crate::tests::library();
-        let (client_end, server_end, to_server, _) = End::pair();
-        let (client, server) = opened((client_end, server_end), identities());
-        assert_eq!(
-            client.write(b"control"),
-            Ok(7),
-            "CONTROL: a stream with room takes it whole"
-        );
-        assert_eq!(read_now(&server), b"control");
+        on_the_models_clock(|| {
+            let (client_end, server_end, to_server, _) = End::pair();
+            let (client, server) = opened((client_end, server_end), identities());
+            assert_eq!(
+                client.write(b"control"),
+                Ok(7),
+                "CONTROL: a stream with room takes it whole"
+            );
+            assert_eq!(read_now(&server), b"control");
 
-        to_server.hold(0);
-        let first: Vec<u8> = (0..100u8).collect();
-        assert_eq!(
-            client.write(&first),
-            Ok(0),
-            "no room: nothing reached the stream below"
-        );
-        to_server.hold(usize::MAX);
-        assert_eq!(
-            client.write(&first[..50]),
-            Err(TlsStreamError::Tls(TlsError::State)),
-            "fewer bytes than the record the session began"
-        );
-        let mut longer = first;
-        longer.extend_from_slice(b"and what follows it");
-        assert_eq!(
-            client.write(&longer),
-            Ok(longer.len()),
-            "the record finished, and what follows it written"
-        );
-        assert_eq!(
-            read_now(&server),
-            longer,
-            "the peer reads each byte once, in order"
-        );
+            to_server.hold(0);
+            let first: Vec<u8> = (0..100u8).collect();
+            assert_eq!(
+                client.write(&first),
+                Ok(0),
+                "no room: nothing reached the stream below"
+            );
+            to_server.hold(usize::MAX);
+            assert_eq!(
+                client.write(&first[..50]),
+                Err(TlsStreamError::Tls(TlsError::State)),
+                "fewer bytes than the record the session began"
+            );
+            let mut longer = first;
+            longer.extend_from_slice(b"and what follows it");
+            assert_eq!(
+                client.write(&longer),
+                Ok(longer.len()),
+                "the record finished, and what follows it written"
+            );
+            assert_eq!(
+                read_now(&server),
+                longer,
+                "the peer reads each byte once, in order"
+            );
+        });
     }
 
     /// A dial that counts each connection it is asked for, and makes none.
@@ -1040,39 +1053,41 @@ mod over_memory {
     #[test]
     fn a_handshake_whose_flight_finds_no_room_waits_for_room() {
         let _library = crate::tests::library();
-        let (client_end, server_end, _, to_client) = End::pair();
-        let listener = TlsDial::new(
-            wz_runtime_coop::stream_link::NoDial,
-            identity(c"CN=wz-server"),
-        )
-        .with_accept(AcceptBudget {
-            clock: never,
-            timeout_ms: 1_000,
-        })
-        .listener(Handing(RefCell::new(Some(server_end))))
-        .expect("a listener");
-        assert!(listener.accepted().expect("the handshake begins").is_none());
-        assert!(
-            !listener.waits_for_room(),
-            "CONTROL: it waits for the client's hello"
-        );
-        to_client.hold(0);
-        let mut client = handshaking(client_end, Role::Client, identity(c"CN=wz-client"));
-        assert!(!client.connected().expect("the client's hello is sent"));
-        assert!(listener
-            .accepted()
-            .expect("the handshake goes on")
-            .is_none());
-        assert!(listener.waits_for_room(), "its flight found no room");
-        to_client.hold(usize::MAX);
-        assert!(listener
-            .accepted()
-            .expect("the handshake goes on")
-            .is_none());
-        assert!(
-            !listener.waits_for_room(),
-            "the flight went: it waits for the client's"
-        );
+        on_the_models_clock(|| {
+            let (client_end, server_end, _, to_client) = End::pair();
+            let listener = TlsDial::new(
+                wz_runtime_coop::stream_link::NoDial,
+                identity(c"CN=wz-server"),
+            )
+            .with_accept(AcceptBudget {
+                clock: never,
+                timeout_ms: 1_000,
+            })
+            .listener(Handing(RefCell::new(Some(server_end))))
+            .expect("a listener");
+            assert!(listener.accepted().expect("the handshake begins").is_none());
+            assert!(
+                !listener.waits_for_room(),
+                "CONTROL: it waits for the client's hello"
+            );
+            to_client.hold(0);
+            let mut client = handshaking(client_end, Role::Client, identity(c"CN=wz-client"));
+            assert!(!client.connected().expect("the client's hello is sent"));
+            assert!(listener
+                .accepted()
+                .expect("the handshake goes on")
+                .is_none());
+            assert!(listener.waits_for_room(), "its flight found no room");
+            to_client.hold(usize::MAX);
+            assert!(listener
+                .accepted()
+                .expect("the handshake goes on")
+                .is_none());
+            assert!(
+                !listener.waits_for_room(),
+                "the flight went: it waits for the client's"
+            );
+        });
     }
 
     /// A stream that two threads reach at once, searched under every schedule of the threads up to
