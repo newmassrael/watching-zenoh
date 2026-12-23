@@ -10239,8 +10239,8 @@
 "wz-tls-mbedtls:quic:8d8d19a5 quic" = ""
 "wz-tls-mbedtls:quic:8d8d19a5 vendored" = ""
 
-# Two threads on one stream of the channel, a write beside a read and two ends that fill each
-# other's stream, under every schedule up to the model checker's bound (`model`).
+# Two threads on one stream of the channel, a write beside a read and a write that waits for room
+# beside the read that makes it, under every schedule up to the model checker's bound (`model`).
 "wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd" = "wz-tls-mbedtls|hook|stream::over_memory::searches::|"
 "wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd model" = ""
 "wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd vendored" = ""

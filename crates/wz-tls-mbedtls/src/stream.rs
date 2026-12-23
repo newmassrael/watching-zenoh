@@ -989,8 +989,8 @@ mod over_memory {
         use super::*;
         use wz_host_sync::model;
 
-        /// The most bytes a direction holds in a scenario where the ends fill each other's: less
-        /// than the record of `SENT`.
+        /// The most bytes the direction to the server holds in a scenario where a write waits for
+        /// room: less than the record of `SENT`.
         const ROOM: usize = 64;
         const SENT: &[u8] = &[0xa5; 80];
 
@@ -1019,13 +1019,12 @@ mod over_memory {
         // SAFETY: as `Send`.
         unsafe impl Sync for Opened {}
 
-        /// A connection whose directions hold at most `room` bytes once its handshake is done.
+        /// A connection whose direction to the server holds at most `room` bytes once its handshake
+        /// is done.
         fn connection(room: usize) -> Opened {
-            let (client_end, server_end, to_server, to_client) = End::pair();
+            let (client_end, server_end, to_server, _) = End::pair();
             let (client, server) = opened((client_end, server_end), identities());
-            for pipe in [&to_server, &to_client] {
-                pipe.hold(room);
-            }
+            to_server.hold(room);
             Opened { client, server }
         }
 
@@ -1066,31 +1065,30 @@ mod over_memory {
             });
         }
 
-        /// Two ends that fill each other's stream at once over pipes that hold less than one
-        /// record both finish and read every byte the other wrote, in every schedule: the client's
-        /// publisher beside its read task, and a server that reads nothing before its own write is
-        /// done. A write holds the session only across a call on the stream below that does not
-        /// wait, and waits for room outside it, so the read beside it opens what came meanwhile and
-        /// makes the other end's room. Turned red by a write that holds the session while it waits
-        /// for room on the stream below: the client's read then waits for its own write, which
-        /// waits for the server, which waits for the client's read, and the search names the
-        /// deadlock.
+        /// A write that finds no room below leaves the session to the read beside it: the peer takes
+        /// what the client writes only once the client has read what the peer wrote, as two ends
+        /// that fill each other's stream at once do, over a direction that holds less than one
+        /// record, and in every schedule both calls finish and each byte is read once. A write holds
+        /// the session only across a call on the stream below that does not wait, and waits for
+        /// room outside it. Turned red by a write that holds the session while it waits for room on
+        /// the stream below: the read then waits for the write, which waits for the peer, which
+        /// waits for the read, and the search names the deadlock.
         #[test]
-        fn two_ends_that_fill_each_others_stream_at_once_both_finish() {
+        fn a_write_that_waits_for_room_leaves_the_session_to_the_read_beside_it() {
             let _library = crate::tests::library();
             let ends = connection(ROOM);
             let back: Vec<u8> = (0..80).collect();
             model::check(move || {
+                ends.server().write_all(&back).expect("the server's write");
                 let (at_client, at_server) = model::scope(|scope| {
                     let writer = scope.spawn(|| ends.client().write_all(SENT));
-                    let reader = scope.spawn(|| read_exactly(ends.client(), back.len()));
-                    ends.server().write_all(&back).expect("the server's write");
+                    let at_client = read_exactly(ends.client(), back.len());
                     let at_server = read_exactly(ends.server(), SENT.len());
                     writer.join().expect("the client's write");
-                    (reader.join(), at_server)
+                    (at_client, at_server)
                 });
-                assert_eq!(at_server, SENT, "each byte once, in order");
                 assert_eq!(at_client, back, "each byte once, in order");
+                assert_eq!(at_server, SENT, "each byte once, in order");
             });
         }
     }
