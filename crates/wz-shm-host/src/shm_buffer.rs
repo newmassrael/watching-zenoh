@@ -914,7 +914,7 @@ impl Reactor {
     }
 
     /// Whether the reactor's thread runs.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "model", all(unix, feature = "session-extshm"))))]
     pub(crate) fn running(&self) -> bool {
         self.state.lock().thread.is_some()
     }
