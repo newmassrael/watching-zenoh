@@ -78,6 +78,37 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
     engine.stop_ticker(id);
 }
 
+/// A job's period is whole wherever in a millisecond of the clock the job started: a read a
+/// microsecond short of it runs nothing, and one a millisecond later runs it. Turned red by a due
+/// counted from the clock's millisecond reading, which a job started late in a millisecond meets
+/// before its period has passed.
+#[test]
+fn a_job_started_inside_a_millisecond_waits_its_whole_period() {
+    const PERIOD_MS: u64 = 5;
+    const PLACES: u64 = 1_000;
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    for place in 0..PLACES {
+        sim.advance_us(1_000 / PLACES);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let id = engine
+            .start_ticker(PERIOD_MS, counting(&runs))
+            .expect("the engine runs periodic jobs");
+        sim.advance_us(PERIOD_MS * 1_000 - 1);
+        SessionDrive::read(&*engine, false).expect("the session is open");
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "place {place}: a microsecond short of the period"
+        );
+        sim.advance_us(1_001);
+        SessionDrive::read(&*engine, false).expect("the session is open");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "place {place}: past it");
+        engine.stop_ticker(id);
+    }
+}
+
 /// A read with no job due takes the session's lock only as its form's pass takes it, the jobs
 /// taking none of their own: the step looks for a due job under the take that serves the session's
 /// own entry, by its own reading of the clock. Where the session keeps its own entries in the
@@ -140,13 +171,13 @@ fn the_sessions_dues_end_at_the_next_jobs_time() {
         .expect("the engine runs periodic jobs");
     let started = engine.dues_left_ms();
     assert!(
-        (PERIOD_MS - 1..=PERIOD_MS).contains(&started),
+        (PERIOD_MS..=PERIOD_MS + 1).contains(&started),
         "the dues end at the job's time: {started} ms"
     );
     sim.advance_ms(u64::from(MOVED_MS));
     let moved = engine.dues_left_ms();
     assert!(
-        (PERIOD_MS - MOVED_MS - 1..=PERIOD_MS - MOVED_MS).contains(&moved),
+        (PERIOD_MS - MOVED_MS..=PERIOD_MS - MOVED_MS + 1).contains(&moved),
         "the job's time nearer by the clock: {moved} ms"
     );
     engine.stop_ticker(id);

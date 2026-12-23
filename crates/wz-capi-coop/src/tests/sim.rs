@@ -4628,7 +4628,7 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(any(feature = "lease-beside-read", feature = "query"))]
+    #[cfg(any(feature = "lease-beside-read", feature = "query", feature = "ticker"))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);

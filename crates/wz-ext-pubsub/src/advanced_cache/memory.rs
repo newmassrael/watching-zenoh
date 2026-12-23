@@ -208,10 +208,11 @@ impl CacheIn {
 
     /// Admit `body`, asked before the put takes a time or a number: the room it will be kept in,
     /// taken now, so no other cache's put takes it before it is kept, which the put keeps
-    /// ([`Self::keep`]) or withdraws ([`Self::withdraw`]) once. Refused with
-    /// [`PublishError::ExceedsCacheRoom`] when the cache cannot keep it, or its memory's bytes
-    /// were let go of: the put then sends nothing, as a sample sent and not kept would leave empty
-    /// a recovering subscriber's `get` that upstream's cache answers.
+    /// ([`Self::keep`]) or withdraws ([`Self::withdraw`]) once. A sample the cache
+    /// cannot keep is admitted with no room under [`Overflow::EvictOldest`], so its put sends it
+    /// unkept as upstream's does, and refused with [`PublishError::ExceedsCacheRoom`] under
+    /// [`Overflow::RefuseNew`], whose put then sends nothing. A cache whose memory's bytes were let
+    /// go of refuses every sample.
     pub fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
         self.memory
             .get()
@@ -219,15 +220,15 @@ impl CacheIn {
             .unwrap_or(Err(PublishError::ExceedsCacheRoom))
     }
 
-    /// Give back the room [`Self::check_room`] took for a put that failed after it and keeps
-    /// nothing.
+    /// Give back the room [`Self::check_room`] took for a put refused its time after it, which
+    /// keeps nothing.
     pub fn withdraw(&self, room: CacheRoom) {
         self.memory
             .get()
             .with_table(|table| self.rows.withdraw(table, room));
     }
 
-    /// Keep a sample a put published, with the stamps it went out with, in the room it was
+    /// Keep a sample a put publishes, with the stamps it goes out with, in the room it was
     /// admitted to, letting the cache's own oldest go past its depth.
     pub fn keep(
         &self,

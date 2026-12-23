@@ -302,10 +302,12 @@ impl End {
 
     /// Send `whole` to the endpoint of `to`, known as 2.
     fn send(&self, whole: &[u8], to: &End) {
-        let recipients = [zext_transfer_recipient_t {
-            number: 2,
-            node: to.zid(),
-        }];
+        self.send_to(whole, to.zid());
+    }
+
+    /// Send `whole` to the endpoint known as 2, at `node`.
+    fn send_to(&self, whole: &[u8], node: z_id_t) {
+        let recipients = [zext_transfer_recipient_t { number: 2, node }];
         // SAFETY: a live endpoint, the message left as it is until the test ends, and a local
         // list.
         let code = unsafe {
@@ -384,6 +386,19 @@ unsafe fn ready(world: &Sim, from: &End, to: &End) {
 /// receiver answers no one), puts a piece to the key or to no node, or settles a put wrongly.
 #[test]
 fn bound_endpoints_move_a_message_over_their_sessions() {
+    a_bound_message_moves(End::zid);
+}
+
+/// The same with a receiver whose node the sender does not say: the answer comes from the node at
+/// the far end of the link, where the pieces are put. Turned red by a binding that answers for the
+/// session, or a zero node put to.
+#[test]
+fn a_bound_sender_learns_its_receiver_s_node() {
+    a_bound_message_moves(|_| z_id_t { id: [0; 16] });
+}
+
+/// A message moves between two bound endpoints, its receiver said to be at `node` of it.
+fn a_bound_message_moves(node: fn(&End) -> z_id_t) {
     let world = Sim::new();
     // SAFETY: every endpoint and session is let go of before the world ends.
     unsafe {
@@ -391,7 +406,7 @@ fn bound_endpoints_move_a_message_over_their_sessions() {
         let receiver = End::bound(&world, open(&world, false, c"on", 4), 2);
         ready(&world, &sender, &receiver);
         let whole = message(50);
-        sender.send(&whole, &receiver);
+        sender.send_to(&whole, node(&receiver));
         let mut received = Vec::new();
         let mut over = false;
         world.turns_until(c"the message moved", || {
