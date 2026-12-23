@@ -4655,9 +4655,8 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     get_due: &'a mut u64,
     begun: GetBegun,
     gate: Option<P::Key>,
-    mode: crate::query_mode::ConsolidationMode,
-    until: u64,
-    told: crate::reply_sink::DeadlineTold,
+    /// What the get is begun with, read where its caller wrote it.
+    ask: &'a PendingGetAsk<'a>,
     #[cfg(feature = "liveliness-get")]
     interest: crate::wire_id::InterestId,
 }
@@ -4683,11 +4682,11 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
     ) -> (GetBegun, &'a PendingGet<F, P>) {
         let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
-            mode: self.mode,
+            mode: self.ask.mode,
             owed: Default::default(),
-            until: self.until,
+            until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
-            told: self.told,
+            told: self.ask.told,
             expose,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
@@ -4700,7 +4699,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             owner,
             callback: Latched::new(callback),
         });
-        lower_due(self.get_due, self.until);
+        lower_due(self.get_due, self.ask.deadline);
         (self.begun, row)
     }
 }
@@ -7726,7 +7725,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         ask: PendingGetAsk<'_>,
         callback: F::Reply,
     ) -> Result<GetBegun, Refused<F::Reply>> {
-        match self.reserve_get(ask) {
+        match self.reserve_get(&ask) {
             // The tables' own get hands nothing itself, so no timestamp is shown to it.
             Ok(slot) => Ok(slot
                 .fill(
@@ -7746,22 +7745,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// its caller holds it, as zenoh-pico registers a query's record before it writes the callback
     /// into it (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `_z_pending_query_t *pq = _z_unsafe_register_pending_query(zn);`). The slot is freed again
-    /// where the reservation is dropped unfilled.
-    pub fn reserve_get(
-        &mut self,
-        ask: PendingGetAsk<'_>,
-    ) -> Result<GetSlot<'_, F, P>, RegisterError> {
-        let PendingGetAsk {
-            kind,
-            accept,
-            mode,
-            deadline,
-            told,
-        } = ask;
+    /// where the reservation is dropped unfilled. `ask` stays where its caller wrote it until the
+    /// fill reads the row's columns off it.
+    pub fn reserve_get<'a>(
+        &'a mut self,
+        ask: &'a PendingGetAsk<'a>,
+    ) -> Result<GetSlot<'a, F, P>, RegisterError> {
+        let kind = ask.kind;
         if !self.has_room_for_get(kind) {
             return Err(RegisterError::TableFull);
         }
-        let gate = match accept {
+        let gate = match ask.accept {
             crate::reply_acceptance::ReplyAcceptance::Any => None,
             crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
                 Some(KeyMaker::key(&self.keys, key).map_err(unkept)?)
@@ -7791,9 +7785,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             get_due: &mut self.get_due,
             begun: GetBegun { handle, asked },
             gate,
-            mode,
-            until: deadline,
-            told,
+            ask,
             #[cfg(feature = "liveliness-get")]
             interest,
         })

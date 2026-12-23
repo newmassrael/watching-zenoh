@@ -2993,14 +2993,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Offer `message`, a reply lent for the call, at once, with no wait for the socket.
     fn offer(&self, message: &OutboundMessage<'_>) -> ReplyOffer {
-        match self.send(message, true) {
-            // One sent on a link that went is lost with it, as what is sent after it is.
-            PushOutcome::Pushed | PushOutcome::Lost => ReplyOffer::Taken,
-            PushOutcome::Refused(_) => ReplyOffer::Unwritten,
-            PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
-                ReplyOffer::Refused
-            }
-        }
+        reply_offer(self.send(message, true))
     }
 
     /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
@@ -3012,6 +3005,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             wz_capi_port::BatchStep::Flush => self.actions.batch_flush(),
             wz_capi_port::BatchStep::Stop => self.actions.batch_stop(),
         };
+    }
+}
+
+/// What became of a reply whose send was `sent`.
+fn reply_offer(sent: PushOutcome) -> ReplyOffer {
+    match sent {
+        // One sent on a link that went is lost with it, as what is sent after it is.
+        PushOutcome::Pushed | PushOutcome::Lost => ReplyOffer::Taken,
+        PushOutcome::Refused(_) => ReplyOffer::Unwritten,
+        PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
+            ReplyOffer::Refused
+        }
     }
 }
 
@@ -3098,15 +3103,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Send one reply to a member's query, its `parts` lent for the call, at once: dropped and
     /// counted where the socket has no room for it, and answered by the Err in its place where its
-    /// own bytes cannot be written (`MulticastReplySink`).
+    /// own bytes cannot be written (`MulticastReplySink`). Whether what was written went: not where
+    /// it was dropped, lost with the link, or nothing could be written, which its caller is
+    /// refused, as a link's reply is
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
     #[cfg(feature = "queryable")]
-    pub(super) fn reply(&self, parts: &ReplyParts<'_>) {
-        MulticastReplySink::new(
-            StageReplies(self),
+    pub(super) fn reply(&self, parts: &ReplyParts<'_>) -> bool {
+        let sink = MulticastReplySink::new(
+            StageReplies::of(self),
             self.actions.declare_form(),
             wz_session_core::policy::ErrForm::of(&self.actions.params.policy),
-        )
-        .send_reply_parts(*parts);
+        );
+        sink.send_reply_parts(*parts);
+        sink.queue().1.get()
     }
 
     /// Offer the Final of the query `rid`, of `qos`, at once: whether it is over, taken by the
@@ -3126,12 +3135,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         };
         #[cfg(wz_owes_answers)]
         {
-            StageReplies(self).offer(last) != ReplyOffer::Refused
+            StageReplies::of(self).offer(last) != ReplyOffer::Refused
         }
         // No row keeps it: sent as a reply is, dropped and counted where one is.
         #[cfg(not(wz_owes_answers))]
         {
-            let _ = StageReplies(self).enqueue_reply(last);
+            let _ = StageReplies::of(self).enqueue_reply(last);
             true
         }
     }
@@ -3141,8 +3150,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 /// once (`GroupTx::offer`). A member's answer (`replay::answer_member`) counts a
 /// refusal nowhere, as the answer it stops is owed whole; a query's answer and a reply of the
 /// group's session count it as the replies' drop (`MulticastReplyEnqueue`). A query's reply the
-/// wire cannot carry is answered by the Err in its place (`MulticastReplySink`).
-struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(&'t GroupTx<K, C>);
+/// wire cannot carry is answered by the Err in its place (`MulticastReplySink`). Beside it, whether
+/// the last reply offered went (`GroupTx::reply`).
+struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(&'t GroupTx<K, C>, Cell<bool>);
+
+impl<'t, K: ?Sized + DynSink, C: ClockSource> StageReplies<'t, K, C> {
+    fn of(tx: &'t GroupTx<K, C>) -> Self {
+        Self(tx, Cell::new(true))
+    }
+}
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
     // Out of line: the one body that encodes every kind of reply onto the group, whichever door
@@ -3160,9 +3176,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
                 Some(true) => {}
             }
         }
-        reply
-            .encoded(|message| self.0.offer(message))
-            .unwrap_or(ReplyOffer::Unwritten)
+        let sent = reply.encoded(|message| self.0.send(message, true));
+        self.1.set(matches!(sent, Some(PushOutcome::Pushed)));
+        sent.map_or(ReplyOffer::Unwritten, reply_offer)
     }
 }
 
@@ -3903,7 +3919,7 @@ impl<
                 ask,
                 &mut AnswerProgress::start(tables),
                 self.slot.row().facts().answering,
-                MemberReplies::new(&|reply| StageReplies(tx).offer(reply)),
+                MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
             );
             return;
         }
@@ -4031,7 +4047,7 @@ impl<
             &ask,
             progress,
             self.slot.row().facts().answering,
-            MemberReplies::new(&|reply| StageReplies(tx).offer(reply)),
+            MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
         );
         // Without `group-answer-resume` an answer put off to its frame's end is written there
         // once, and stops at the reply the socket refused as one written at once does.
