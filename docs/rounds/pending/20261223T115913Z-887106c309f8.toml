@@ -1,0 +1,37 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put sent under promises keeps them on its own stack in every build, so a put to a set of nodes, or to all of its faces or none, takes no block of the heap. The rule that nothing is allocated after the open is held where the tables are placed at the open; there a face may take the batches of its link's pipeline alone, counted block by block, until those are the open's too.
+A kernel made of its session parameters as a value keeps them: the place they are written in hands back an owner that drops them unless told to keep them, and the making told it nothing. Such an owner may no longer be dropped unread by a statement: it is must_use, which every clippy form of the tree denies. The heap tests' item carries the fix because it is the front of the queue.
+'''
+changes = '''
+- wz-session-core promises: one Promises over a row a face, on the publishing thread's stack; RowsOnUse, PlacedRows of that module and the trait PromiseRows are deleted
+- wz-capi-coop engine/push/atomic.rs: the type of the promises is one for every build, where tables on use named another
+- tests listener_heap and relisten_heap: held to the open's memory where the tables are placed there; a build with tables on use keeps the controls, as its rows are taken at the face or the port
+- tests listener_heap: a face's link takes exactly the blocks its pipeline names and nothing beside them, none without link-pipeline, and a tcp face gives back what it took as it goes
+- tests sim: what a stream of the simulated world gives back at its drop is not counted as the session's
+- crates/wz-session-core/src/session_actions.rs: KernelParams for SessionInitParams keeps what it wrote
+- crates/wz-session-core/src/placed.rs: ValueWritten is must_use
+- crates/wz-session-core/src/session_actions/bundle_tests.rs: a kernel made of a value holds the cookie's bytes, and its key signs as the one stated
+- crates/wz-capi-pico: PicoSession::entity_keys, which only handed the handle's value on, is gone; its two callers read the handle
+'''
+verification = '''
+- red on main cd00a9bd7de first: the eight tests failed, with 76 and 73 blocks for a tcp face, 15 for a udp face, 1 and 3 for a port listened on again, 1 and 1 over the program's transport, and 1 block of 288 bytes for each promised put
+- each block was named by a backtrace: all but the pipeline's are rows of tables on use, and the same tests over a build without that feature read 73, 9 and 0 blocks
+- cargo test -p wz-capi-coop --all-features --lib at 666e2a618b9, the modules listener_heap, promised_put_heap, relisten_heap and redial_heap by name: 22 passed
+- the same tests at 666e2a618b9 with every feature but tables-on-use: 22 passed
+- cargo test -p wz-session-core --all-features --lib promises, before main was merged: 5 passed
+- clippy with warnings denied, all targets: exit 0 for wz-capi-coop with all features at 666e2a618b9; exit 0 before main was merged for wz-capi-coop in its default form and wz-session-core with all features
+- eighteen static gates at 666e2a618b9: exit 0; fact_owner_gate --entities exits 1, read before main was merged, and names no type this change touches
+- size of the tip against its merge base 28cedd45878: nostd +0, pdef +0, api +0 and ship +0, flash and RAM
+- not run on this branch by the lane: the other feature forms and Windows
+- the defect was read in the source: 54a0ba1ef9f writes the parameters and lets go of their owner in one statement
+- on tips that merge main f296cfbac0f, before this fix: two tests of wz-capi-coop died of SIGSEGV in two feature forms without session-fixed-storage, and one of wz-capi-core of SIGABRT with malloc's own report; that this fix ends them was not yet run when this was submitted
+- wz-capi-coop, the whole library test run with all features at 666e2a618b9, before main was merged: 2,298 passed, 0 failed
+- the clippy form of wz-capi-pico that returned this item before named entity_keys alone
+- not run when this was submitted: the new test of wz-session-core, the clippy forms after the fix, the sizes
+'''
+carry = '''
+- link-pipeline allocates as a face comes up, against the rule that nothing is allocated after the open: 9 blocks of 7,088 bytes for a udp face and 73 blocks of 73,112 bytes for a tcp face, at a batch of 1,024 bytes. It stays when tables on use are retired. Owner: the lane ALLOC-open.
+- whether the crashes seen on the merged tips all end with this fix is read by the lanes that saw them
+- the parameters by value are the way of every session the tokio engine makes; what ran on main f296cfbac0f to 05cd8a1ac35 by that way is to be read again
+'''
