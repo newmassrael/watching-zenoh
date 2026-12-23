@@ -2,7 +2,7 @@
 
 Status: design, 2026-12-17, read at `17ea7f8284` (the link-slot lane merged onto main at
 `ffd7551167`), from the size receipts of that commit's tree, `52dcd486ed` (nostd, pdef and api
-under one toolchain, ship as the release DLL). Documentation only; the steps in section 4 are
+under one toolchain, ship as the all-doors DLL). Documentation only; the steps in section 4 are
 code, each measured on its own against one base and reverted if no image shrinks.
 
 ## 0. The area and its contract
@@ -38,7 +38,7 @@ in them (`crates/wz-session-core/src/link_restriction.rs` @ `#[cfg(feature = "li
 |---|---|---:|---:|
 | nostd (pico-client-coop-nostd) | none | 0 | 0 |
 | pdef (pico-default) | none | 0 | 0 |
-| api (pico-api-coop-nostd, the release's twin) | none | 0 | 0 |
+| api (pico-api-coop-nostd, the package's twin) | none | 0 | 0 |
 | ship (host-peer-ext-admin DLL) | all | 18 | 1,964 |
 
 The ship bodies:

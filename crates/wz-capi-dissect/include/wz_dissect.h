@@ -4578,7 +4578,7 @@ int wz_dissect_selector_bind(const char *selector, const char *names_json,
  * `utc_offset_minutes` is the offset east of UTC in minutes: 540 for +09:00,
  * -330 for -05:30, 0 for UTC. Past 23:59 either way (1439) is
  * WZ_DISSECT_ERR_INVALID_ARG and no string. An offset and not a zone name: it
- * is the offset the list shows that is written, and this library ships no
+ * is the offset the list shows that is written, and this library carries no
  * table of zones; a capture that crosses a change of summer time is read at
  * the one offset given.
  *
@@ -4852,7 +4852,7 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  *                                carries none, so a deployment that has a
  *                                schema declares it
  *     #profile=c:u16be,f:u8      a format DEFINITION: a record this
- *                                library does not ship, described so a rule
+ *                                library does not carry, described so a rule
  *                                can name it like any other format
  *     #demo-a={...}              field-document revision 34 -- an end-to-end
  *                                protection PROFILE: the JSON description
@@ -6339,7 +6339,7 @@ int wz_dissect_declarations_match(const char *declarations, const char *keyexpr,
  * options written in the .proto are read; nanopb's separate .options file is not.
  *
  * WHERE AN OPTION IS DEFINED (revision 4). Every option row also carries
- * `origin`, so a consumer can tell the general columns from a customer's own
+ * `origin`, so a consumer can tell the general columns from a schema's own
  * without reading the .proto: always {"class":C,"name":N,"package":P,"file":F}.
  *
  *     `class`   `standard` for a name written without parentheses (the language

@@ -7,7 +7,7 @@
 # Every switch a build can turn is declared here, and everything else is derived from this file by
 # `scripts/lib/wz_config.py`, which `--check`s each derived file against it:
 #
-#   * `deploy/Kconfig.capabilities`   the capabilities a Zephyr or Linux deployer selects from
+#   * `deploy/Kconfig.capabilities`   the capabilities a Zephyr or Linux build selects from
 #                                     (generated; `--check` fails when it is stale);
 #   * `deploy/Kconfig.limits`         the limits an image states for itself (generated);
 #   * `crates/wz-session-core/src/caps_generated.rs`
@@ -51,7 +51,7 @@
 # has in its own default build what any ABI that exports the capability has in its. The generated
 # Kconfig states the pico ABI's default, as an image built from it is a pico node, and each crate's
 # Cargo `default` states its own ABI's. zenoh-pico's own switches for a capability are the `maps`
-# rows to it under the upstream switches below, so a deployer who already writes a pico `config.h` can state the same
+# rows to it under the upstream switches below, so a build that already writes a pico `config.h` can state the same
 # intent: the capability is on when one of them is on, or when all are where it says
 # `pico_combine = "all"`. `pico_flags_all` is for a capability no row reaches but which pico has
 # whenever several switches are all on (the liveliness get, which pico declares inside both the
@@ -456,7 +456,7 @@ system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux.so.2"]
 loader = "/lib/ld-linux.so.2"
 help = "Linux on 32-bit x86 with glibc. Layer C1p32 builds the pico C library and the crates it links for it and runs their tests on the x86_64 host; the entry has not packaged for it."
 
-# The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and
+# The platform the pico C library is built for as a DLL (scripts/lib/pico_windows_package.py builds and
 # tests the package; the entry does not package for it, so its lane is none and it is `built`).
 # `os_provides` is what the Windows paths of the host crates use: Winsock TCP, UDP and IP multicast
 # (wz-host-net multicast.rs), GetAdaptersAddresses (link_interfaces.rs), the system's random source,
@@ -473,9 +473,9 @@ std = "prebuilt"
 lane = "none"
 support = "built"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
-help = "Windows on x86_64 with the MSVC C runtime, the platform of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+help = "Windows on x86_64 with the MSVC C runtime, the platform of the packaged pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
 
-# The 32-bit width of the same package (pico_windows_package.py ARCHES x86, a release matrix row):
+# The 32-bit width of the same package (pico_windows_package.py ARCHES x86, a package matrix row):
 # the same host code and so the same facilities as the x86_64 row above.
 [[platform]]
 id = "windows-x86-msvc"
@@ -486,7 +486,7 @@ std = "prebuilt"
 lane = "none"
 support = "built"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
-help = "Windows on 32-bit x86 with the MSVC C runtime, the 32-bit width of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+help = "Windows on 32-bit x86 with the MSVC C runtime, the 32-bit width of the packaged pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
 
 # ─── Assessed packages and their features (docs/target-build-contract.md T9) ──────────────────
 #
@@ -943,7 +943,7 @@ package = "wz-capi-pico"
 # The ABI crate is an rlib: the file is its C library's crate, which names the ABI crate's features
 # through its dependency on it. The library has no `std` form, so it is built by the profile that
 # does not unwind, with that profile's configuration, for the platform's triple, and on a GNU/Linux
-# platform in the release form beside it (`wz_package.library_form`).
+# platform in the package form beside it (`wz_package.library_form`).
 build_package = "wz-capi-pico-lib"
 build_dependency = "abi"
 cargo_profile = "capi-nostd"
@@ -1177,7 +1177,7 @@ help = "The advanced publisher and subscriber (cache, history, miss detection)."
 # (zext_declare_advanced_publisher, zext_declare_advanced_subscriber and their sizes and defaults).
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico keeps both in its own
 # memory and has no such door, so a build without it keeps them where ze_declare_advanced_* does.
-# The doors are the advanced plane's, so it implies `advanced`; the release profiles turn it on.
+# The doors are the advanced plane's, so it implies `advanced`; the host profiles turn it on.
 [[capability]]
 id = "advanced-lent-storage"
 kconfig = "WZ_CAP_ADVANCED_LENT_STORAGE"
@@ -1471,7 +1471,7 @@ implies = []
 help = "Commit the memory of a session's tables, and of the pools of the objects a program holds, past a guaranteed number of rows each (WZ_LIMIT_OPEN_COMMITTED_ROWS, WZ_LIMIT_HELD_COMMITTED_SLOTS) as the rows are first used, in chunks (wz-own). The addresses are reserved whole either way. A row past the guaranteed ones is refused with an out-of-memory error where the system has no page left for it, and one a peer asks for as at capacity. Off, the whole reservation is committed at once."
 
 # The report a panic of the C library on a host writes before it ends the process, formatted whole
-# with `core::fmt` (its message's arguments written out), for a debug build. The shipped library
+# with `core::fmt` (its message's arguments written out), for a debug build. The packaged library
 # is held to no panic reachable from what it is given, so a report only locates a defect, which the
 # place it was raised does: off, a debug build's report is that place alone, written with no
 # `core::fmt` linked for it, and a release build writes none and reads nothing of the panic, so
@@ -1864,7 +1864,7 @@ help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); 
 # A step of a session the program runs on its own cycle (zext_session_step and its report),
 # opened without its read task; the read task steps the session without it. Off in a build that
 # names nothing, as in the zenoh-pico preset: zenoh-pico's multi-threaded arm has no call that steps
-# a session on the program's thread, and the release's twin measures zenoh-pico's API alone. Either
+# a session on the program's thread, and the package's twin measures zenoh-pico's API alone. Either
 # threading arm carries it: in the single-threaded one it is zp_spin_once with a bound on its wait
 # and a report of what is next due.
 [[capability]]
@@ -1910,7 +1910,7 @@ help = "A session's declarations told to its peers again (zext_session_redeclare
 # (rule H4 of docs/design/zext-conventions.md). A build with it exports them and its config.h states
 # them declared; a program's sessions never need one. Off by default, named by no profile and
 # implied only by a capability of a test door, and `wz_config.py --check` refuses it in every
-# release profile (RELEASE_PICO_PROFILES), so neither the doors nor their header reach a release.
+# host profile (RELEASE_PICO_PROFILES), so neither the doors nor their header reach a package.
 [[capability]]
 id = "testing-doors"
 kconfig = "WZ_CAP_TESTING_DOORS"
@@ -1919,7 +1919,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a release."
+help = "wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a package."
 
 # A hold of every link's transmit admission, kept by the calling thread across its calls, for a test
 # that makes another thread's sends find their links held: the engine's hold behind the test door
@@ -1934,7 +1934,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["multi-thread", "testing-doors"]
-help = "The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a release."
+help = "The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a package."
 
 # A session opened with its declarations as one step, so each link's first telling of the
 # session's declarations carries the whole set, and closed with them. Off by default: zenoh-pico
@@ -2690,7 +2690,7 @@ help = "The payload of a catalog message set and read field by field, by path, u
 # beside the message payloads and the instance keys, over wz-app-frame's text reader (its tokenizer,
 # parser and linker). Without it those doors read a schema only from the FileDescriptorSet protoc
 # compiled the files into when the program was built, and no text reader is linked. Off by default
-# and off in the release package: neither zenoh-pico nor zenoh-c has such doors, and a device
+# and off in the package: neither zenoh-pico nor zenoh-c has such doors, and a device
 # program compiles its schema. A build that reads the text a person hands over turns it on. The
 # pico ABI's doors are zext_* and part of its unstable surface; it turns neither capability whose
 # doors it adds on.
@@ -3263,7 +3263,7 @@ kconfig = "WZ_CAP_CONFORMANCE_DIGEST"
 default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: the digest is how a tester asks a
 # library which build it is, which a library
-# made as upstream is does not answer. A package that ships a build statement (host-peer-ext-admin) turns
+# made as upstream is does not answer. A package that carries a build statement (host-peer-ext-admin) turns
 # it on.
 os_needs = []
 upstream_off = ["zenoh-pico"]
@@ -3276,7 +3276,7 @@ id = "capability-query"
 kconfig = "WZ_CAP_CAPABILITY_QUERY"
 # Off by default: an image built for one deployment knows its build when it is compiled, so the
 # MCU presets and the zenoh-pico preset, which has no such door, leave it out. A host program
-# shipped once may run under libraries of several builds and asks before it calls a door, so the
+# built once may run under libraries of several builds and asks before it calls a door, so the
 # host profiles that carry the extension doors (host-peer-ext, host-peer-ext-admin) turn it on.
 # The ids are declared in every build, and zext_version_info is exported by every build whatever
 # this capability (docs/design/zext-conventions.md, V4 and D1).
@@ -14033,7 +14033,7 @@ defaults = "off"
 # The policies the Zephyr node reads. A policy is a field of the build's session policy, and a build
 # gives it a value only where the code that reads it is in the image and is run by it, so the image
 # names the policies it reads and a policy it does not name has no symbol in its Kconfig tree: a
-# deployer who asks for one gets Zephyr's refusal of an undefined symbol, not a setting that changes
+# build that asks for one gets Zephyr's refusal of an undefined symbol, not a setting that changes
 # nothing. What each row rests on is the call path from the image's own sources, not the crates it
 # links: the session factory of every profile builds its transmit queue from the build's policy
 # (`TxQueueConf::default()`), which is where the two transmit policies are read, and the declaration

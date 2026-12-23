@@ -1053,7 +1053,7 @@ async fn router_egress_helper_reaches_group_subscriber() {
     // R2333 — the production helper's face stops on ASK, on a real socket. The
     // only door to `Stopped` is the signal (link loss yields `LinkLost`, and this
     // helper runs with no iteration budget so `IterationLimit` is unreachable),
-    // so this outcome IS the proof that a shipped router can leave its group.
+    // so this outcome IS the proof that an in-tree router can leave its group.
     assert_eq!(
         mcast_stop.stop().await,
         Some(MulticastOutcome::Stopped),

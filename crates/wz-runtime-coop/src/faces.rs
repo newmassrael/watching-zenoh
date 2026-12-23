@@ -775,7 +775,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     const TELLS: bool = PlaceLock::<K, InPlace<P>>::WAITS && P::TELLS_READER;
 
     /// Whether the place keeps its reader in no more room than an `Option` of its parts takes:
-    /// what a build asserts of the parts it ships, so a place that keeps its reader grows no
+    /// what a build asserts of the parts it carries, so a place that keeps its reader grows no
     /// face's row.
     pub const KEEPS_READER_IN_PLACE: bool = core::mem::size_of::<InPlace<P>>()
         == core::mem::size_of::<Option<P>>()

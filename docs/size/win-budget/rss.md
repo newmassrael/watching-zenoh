@@ -93,7 +93,7 @@ The crate's default features are the Kconfig defaults, not zenoh-pico's own defa
 reference zenoh-pico of that run was built with each switch the declaration answers set from those
 features (`wz_config.pico_reference`), so arm P carried the advanced publisher and subscriber, the
 unstable API and the connectivity events too, which pico's default build does not, and arm W carried
-three planes of its own no pico switch has. Read from `vendor/zenoh-pico/cmake/feature_config.cmake`
+three planes of its own no pico switch has. Read from `vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_UNSTABLE_API 0`
 (pico's defaults), the declaration's `upstream_switch` rows (`deploy/wz-config.toml`) and
 `configs/zenoh-pico_defconfig` (zenoh-pico's preset in wz, generated from the same declaration):
 
@@ -579,7 +579,7 @@ more.
   made again differs by what changed. SCRIPT `-` writes nothing, which reads arm P's executed bytes too.
 - `crates/wz-capi-pico/link/run-text.ld`, its statement empty until a trace fills it (an output section with
   nothing in it is not written, so the library links as before), and `crates/.cargo/capi-run-text.toml`, in the
-  size gate's release form (`capability_cost_gate.NOSTD_RELEASE_FORM`), which its `pico-client-coop-nostd` case
+  size gate's package form (`capability_cost_gate.NOSTD_RELEASE_FORM`), which its `pico-client-coop-nostd` case
   and the Linux twin of the Windows like-for-like library (`pico-api-coop-nostd`) both take, and so in arm W of
   the matrix (`bench_case`). The zenoh-pico reference is not linked with it: the order is wz's own.
 - The library's build script reruns when a link script changes, so a new list relinks the library.
@@ -658,7 +658,7 @@ from the link cargo holds and writes neither again. Each is kept under the conte
 read from there, and a link whose copy is gone is made again (`linked_with`).
 
 `pico_windows_package.py --build` runs the two: the one library is linked twice in any event, again under
-the name it ships as (`named_link`), so the layout costs no link. `--run-text LIST` names the list, wz's
+the name the package gives it (`named_link`), so the layout costs no link. `--run-text LIST` names the list, wz's
 committed one when it is not given; a repository whose library has other features names its own. The order
 file is not committed: it is the build's own names. `--dll-check-release` reads the map of the DLL it links
 on Linux the same way, so a map that no longer reads is found there. The split form's two DLLs keep the

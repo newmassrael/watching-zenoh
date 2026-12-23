@@ -19,7 +19,7 @@ Instructions are Callgrind's, measured by the measuring lane on 2026-12-22. The 
 deterministic simulator: two sessions in one process, and only the receiving session is counted.
 Each figure is `(n_hi - n_lo) / (hi - lo)` over two run lengths.
 
-- wz is the release library, read line by line from its own line tables.
+- wz is the all-doors library, read line by line from its own line tables.
 - zenoh-pico is the simulator's pico arm. That harness is not `scripts/pico-compare.sh`'s, so its
   figures are not that script's.
 - The reference implementation gives layer sums only.

@@ -551,7 +551,7 @@ static int check_live_door(void) {
     }
     wz_dissect_live_close(h);
 
-    /* A CEILING THAT BITES IS COUNTED, through the shipped preset rather than a
+    /* A CEILING THAT BITES IS COUNTED, through the library's preset rather than a
      * number invented for a test.
      *
      * WZ_DISSECT_LIMITS_LIVE_TAP keeps 10 000 decoded messages per flow, so
@@ -4061,7 +4061,7 @@ int main(void) {
      * `#[no_mangle] pub extern "C"` function that only Rust tests call is not
      * known to be linkable: the Rust side proves what the caps DO (an eviction
      * that the unbounded door cannot report), and this proves the symbol
-     * survives into the cdylib a consumer ships against. The two claims are
+     * survives into the cdylib a consumer links against. The two claims are
      * separate and this file owns the second one.
      *
      * The same hand-laid pcap: too small for any cap to bite, which is right
@@ -4406,7 +4406,7 @@ int main(void) {
     rc = wz_dissect_pcap_fields(NULL, 0, 0, &fields);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "fields null bytes rc=%d", rc);
 
-    /* R311y856 -- the payload seam a product LINKS. The Rust side owns the
+    /* R311y856 -- the payload seam a program LINKS. The Rust side owns the
      * claim that a declared rule decodes real bytes, which needs a capture
      * with a payload in it; this file owns that both symbols survive into the
      * cdylib, that the declaration dialect is accepted here, and that an
@@ -4586,7 +4586,7 @@ int main(void) {
      * revision.
      *
      * Asserted HERE and not only in Rust because that is the whole claim: a
-     * revision a linking product cannot read is not a signal to a consumer. */
+     * revision a linking program cannot read is not a signal to a consumer. */
     /* R2114 (open-debt item 237) -- the expected revision is PER DOCUMENT now,
      * because `readable_surfaces` moved to 2 when it grew
      * `payload_field_types`. A single literal 1 across the table would have
@@ -4772,7 +4772,7 @@ int main(void) {
     revisioned[2].name = "fields";
     /* R2175 (item 552) -- 2 when the PAYLOAD PLANE joined the pin. Revision 1
      * covered the document as emitted with no mapping declared, so
-     * `payload_decode` and its fifteen keys shipped to consumers under no
+     * `payload_decode` and its fifteen keys were emitted under no
      * revision at all, and its `state` vocabulary widened at R2170 with nothing
      * to say so.
      * R2182 (item 555) -- 3 when `fields[].kind` gained a declared vocabulary.

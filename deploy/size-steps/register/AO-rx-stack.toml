@@ -1,15 +1,26 @@
-title = "the receive thread's stack with faces up at the reference's pages: 3 to 2 dialling"
+title = "the receive thread's stack at a link's placing in the reference's pages: 3 to 2"
 design = "docs/size/steps/listener-face-at-open.md"
 section = "8.11"
 status = "not-started"
 families = ["read-turn"]
 cases = ["*"]
 owner = "ao-1222"
-# AO's step 1 of 4 still to land. Release, pico form: the listener's receive thread writes 2
-# pages at the open and 3 with faces up; the reference product 2 dialling and 3 listening,
-# zenoh-pico's executor 2 (deepest write 7,944 B). The depth with faces up is the wait's walk
-# over the faces (face_entries, row_wait, placed_wait and their callers), not the handshake's
-# branch, which is the stack lane's (ST-7). The bodies it deletes are named from d9's release
-# chain of frames before the step is written.
+# AO's step 1 of 4 still to land. d9's release chain of the listener's receive thread, pico form
+# (opt-level 3; the 62,312 B read before was the opt-level 0 build's and is withdrawn):
+# - placing a taken link (begin_handshake 768 > place_link_session 1,824 > place_actions 1,216 >
+#   init_core 48 > memcpy): 9,448 B, 3 pages; wz's own frames 4,920 B. The deepest write is
+#   init_core's copy of SessionInitParams (1,072 B) to the heap.
+# - the wait's walk taking a KeepAlive (read_control 720): 7,392 B, 2 pages; own frames 2,864 B.
+# - zenoh-pico at its accept: 7,944 B, 2 pages; its own frames 1,600 B.
+# Target: the placing in 2 pages (8,192 B), its own frames near zenoh-pico's 1,600 B. That needs
+# 1,256 B off the placing's chain. SessionInitParams built once at the open, the link's kernel in
+# its place, is the stack lane's body (ST-8d) and takes 1,072 B; this step takes the other 184 B
+# or more from what place_link_session and place_actions hold besides it, without waiting on
+# ST-8d. The bodies it deletes, read from the copies of the chain: the receive stage (136 B) that
+# RxRead::placing hands back by value and PumpPlace carries to place_link, and the built wire
+# (WireBuilt, 224 B) build_wire hands back by value and place_wire copies into PlacedWire; both
+# written in the row's place where they are made. The wait's walk is at 2 pages already and is not
+# this step's.
 estimate = [-64, 64]
+deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire"]
 after = ["AO"]

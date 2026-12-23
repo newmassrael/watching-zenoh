@@ -80,6 +80,32 @@ pub fn is_ttcn3_identifier(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The words SCE's TTCN-3 export refuses as a name, read from the pinned source so that this
+/// list is the export's and not a copy of it.
+#[cfg(test)]
+pub(crate) fn export_reserved_words() -> Vec<String> {
+    let path = wz_codegen_build::data("vendor/sce/sce-build/src/ttcn3_export/names.rs");
+    let text = std::fs::read_to_string(path).unwrap();
+    let start = text
+        .find("pub const RESERVED: &[&str] = &[")
+        .expect("the export states its reserved words");
+    let body = &text[start..];
+    let body = &body[..body.find("\n];").expect("the list ends")];
+    let words: Vec<String> = body
+        .lines()
+        .skip(1)
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix('"')?
+                .strip_suffix("\",")
+                .map(String::from)
+        })
+        .collect();
+    assert!(words.iter().any(|w| w == "timeout"), "{words:?}");
+    words
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

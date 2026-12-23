@@ -52,7 +52,7 @@ The chain's steps, driver area only (wz adds, zenoh-pico adds, excess):
 | `advanced` (with `unstable-api`) | 5,040 | 389 | 4,651 | `docs/c-abi-migration/feat-adv.md`; its lock sites TD4 |
 | `connectivity` | 6,153 | 22 | 6,131 | `docs/c-abi-migration/feat-conn-scout.md`; its lock sites TD4 |
 | `multi-thread` | 12,192 | 4,404 | 7,788 | TD4, TD5 here |
-| the release profile's behaviours (sixteen capabilities, below) | 15,275 | 0 | 15,275 | contract of the profile: each a switch, off in the zenoh-pico preset |
+| the host profile's behaviours (sixteen capabilities, below) | 15,275 | 0 | 15,275 | contract of the profile: each a switch, off in the zenoh-pico preset |
 | **total** | **141,842** | **26,087** | **115,755** | |
 
 The behaviours, driver bytes each: `udp-listen` 7,268, `advanced-node-clock` 2,456,
@@ -60,8 +60,8 @@ The behaviours, driver bytes each: `udp-listen` 7,268, `advanced-node-clock` 2,4
 `dial-address-reader` 452, `link-admission` 359, `advanced-source-retention` 274, `tx-probe`
 129, `multicast-locator-keys` 94, `handshake-regions` 82, `tx-expiry-run` 34,
 `tx-fragment-credit` 26, `query-replies-with-final` 9, `config-limits` -12. The twin's profile
-(`configs/profiles/host-peer.conf`) kept each on as the release library does until D-API-1
-(`docs/c-abi-migration/api-size.md` section 4.1, 2026-11-28): the twin is now the zenoh-pico preset with the release's
+(`configs/profiles/host-peer.conf`) kept each on as the package library does until D-API-1
+(`docs/c-abi-migration/api-size.md` section 4.1, 2026-11-28): the twin is now the zenoh-pico preset with the package's
 four switches, which turns them off, and each is a row of its own over it.
 
 ## 3. The driver area by job, body by body
@@ -97,7 +97,7 @@ ruling holds it, and a step that moves it up is not landed.
 | step | job | change | estimate, B | receive | lane, state |
 |---|---|---|---:|---|---|
 | **TD1** | J7 | the runtime of every form whose read steps its faces and its groups itself (`not(wz_round)`) is `RuntimeForm::Taskless`, a build that joins groups too: since `docs/c-abi-migration/feat-mcast.md`'s F4 the read builds and steps each group's session in its row of the read slots' table (`GroupPump`), and no group is a task there; the cells the open added for groups (`RuntimeForm::Opening`), the walks of many cells and the store that takes memory while the open lasts are the round form's alone | -3,500 to -4,500 (`Taking::take`, `run_among`, `claim_among`, `drop_among`, `TaskStore::try_new::<false>`, most of `RuntimeTables::runtime`); language -100 to -300; two allocations of the open fewer (the added cells' table and its `Taking` box) | none: the read never passes over the runtime's cells in this form | this lane, **landed** (section 6) |
-| TD2 | J4 | each question of the host's interfaces answered by a walk of `getifaddrs`' list where the system holds it, as the scout's question already is (`walk_multicast_interface_addresses`), the rule one function of the walked entries for the host's list and for a table alike; `InterfaceTable` stays the form a test or a caller that keeps rows reads, and the release build makes none | -1,500 to -2,500; language -300 to -800 (the rows' `String`s and the table's growth and drop); the allocations of a join's plan, one a row, gone | none: an open and a join only | this lane, **landed** (section 6.2); it takes the host's half of `lang-rt.md` L7 (names read as bytes), which `peer-rest-1128` carries on an older form of the file |
+| TD2 | J4 | each question of the host's interfaces answered by a walk of `getifaddrs`' list where the system holds it, as the scout's question already is (`walk_multicast_interface_addresses`), the rule one function of the walked entries for the host's list and for a table alike; `InterfaceTable` stays the form a test or a caller that keeps rows reads, and the package build makes none | -1,500 to -2,500; language -300 to -800 (the rows' `String`s and the table's growth and drop); the allocations of a join's plan, one a row, gone | none: an open and a join only | this lane, **landed** (section 6.2); it takes the host's half of `lang-rt.md` L7 (names read as bytes), which `peer-rest-1128` carries on an older form of the file |
 | TD3 | J3 | one plan a group: the group's join resolves its locator's keys and the link's default interface once (`Plan::resolve`, `with_link_default_iface`) and makes both sockets from that plan, where `bind_joined` and `bind_sender` each resolve their own | -1,500 to -3,000 | none: a join only | this lane, **landed** (section 6.3) |
 | TD4 | J1 | the typed lock's take and release at the doors out of line: a door enters the session through one non-generic body that takes the session's lock and one that lets it go (`docs/c-abi-architecture.md` P7, one session lock at the façade), where 88 door bodies each inline the exchange and a release on each exit path; the engine's sites on the read keep their exchange in line (`docs/c-abi-migration/base-driver.md` section 2: the receive's 2,586 kept on purpose) | -6,000 to -10,000, read by line before it is promised: the owner view gives 25,311 B to `wz_host_sync` over 152 bodies and does not split them by site | none: no door is on the read; the read's sites are not touched | read by line (section 6.5): 505 sites, about 17,700 B; the step is `docs/c-abi-migration/arch-l4-facade.md`'s door entry, this lane's design in 6.5 |
 | TD5 | J1 | the free thread record found by one word of the pool, not by a walk of its 64 records: the line read (section 6.4) found `start_reader`'s 2,371 bytes to be one copy, not one a body type, and 1,981 of them the walk of `take_record` unrolled over the pool's constant 64 records, an exchange each | -1,700 to -1,900 | none: once at the read's start | this lane, **landed** (section 6.4) |
@@ -111,7 +111,7 @@ ruling holds it, and a step that moves it up is not landed.
 client's (-3,268) and this note's TD1 to TD5 (-17,750) put the area at about 109,200 B, **4.18**
 (3.81 to 4.55) against 26,087. What is left, and why:
 
-- **The release profile's behaviours, 15,275 B**: contract of the profile (section 2); the
+- **The host profile's behaviours, 15,275 B**: contract of the profile (section 2); the
   zenoh-pico preset turns them off, which reads the area at about 93,900, 3.60.
 - **The group's transmit stage that D2 keeps, and the rest of J2 after F4, F5 and F7, about
   12,000**: `docs/c-abi-migration/feat-mcast.md` section 4.1 rules a send that never blocks the session on a full
@@ -190,7 +190,7 @@ lifetime in an argument's `impl Trait`, which the pinned compiler refuses (E0658
 Entry<'a>>, ..)`). The verification of section 8 did not see it: `interfaces`, `multicast` and
 `scouting` are compiled only with `host-multicast` (`crates/wz-runtime-posix/src/lib.rs`), not a
 default of the crate, and the commands named no feature, so they built neither module and their
-filters ran no test. The release library (`pico-api-coop-nostd`) was the first build to compile
+filters ran no test. The package library (`pico-api-coop-nostd`) was the first build to compile
 them; the commands of section 8 now name the feature, as the non-default tests gate's row
 `wz-runtime-posix|hook|host-multicast|` does.
 
@@ -529,7 +529,7 @@ twin's driver area; each is read on the explain report after it lands.
 | step | change | bodies it takes | estimate, B | receive |
 |---|---|---|---:|---|
 | **TL1** one link value a face, held by its row | where the build closes its link set (`ClosedSet`, the direct read), the face's row in the read slots' table holds its `IpLink` by value, written in place by the variant's maker as `ip_link` writes it into a cell now; the pump, the session's sends, the face's wait and the supervisor reach it as a borrow of the row for the turn they run in (the session's actions take the link as a parameter of the call, `TxRoute` and `SessionLinkActions` keyed on the link's type as `size.md` 9.6 keyed them on the sink, not holding a handle). `ClosedLink`, the closed set's `heap_link` claim and its two refusals, the `OneFace` count kind and its `hold` and `let_go` go; the open set (`OpenSet`, the round form and the stacks a program extends) keeps its counted cells | `place_link_session`'s claim and clones, `link_cells`' `OneFace` half, the cell's offset sum at each call on the link (`link_cells::value_at`), the handles' drops | -2,500 to -4,500 | lower: each call on the link loses the cell's load and offset |
-| **TL2** a cell's source is the preset's type | `CountKind::Cells`, `Buffers` and `Ports` name the preset's source, not an `Option` of a table and the heap; `RxBuffer` and `TxBuffer` are the source's buffer, not a sum of both; the axis (`table-memory`, proposed in `docs/c-abi-migration/contract-switches.md` section 1; `docs/size/steps/heap-native.md` section 9) decides it once a build. Which arm each preset keeps is the axis owner's: a release build (`at-open`) its lent tables, the zenoh-pico preset (`on-use`) what `docs/size/steps/heap-native.md` lays for it | `own_link_buffers`, `heap_link_buffers`, the `Owned` arms of every buffer access, `TxLender::acquire`'s refusal of a table not lent, `heap_head` or `head_in` (one of the two a preset) | -1,500 to -3,000 | lower: one arm a buffer access |
+| **TL2** a cell's source is the preset's type | `CountKind::Cells`, `Buffers` and `Ports` name the preset's source, not an `Option` of a table and the heap; `RxBuffer` and `TxBuffer` are the source's buffer, not a sum of both; the axis (`table-memory`, proposed in `docs/c-abi-migration/contract-switches.md` section 1; `docs/size/steps/heap-native.md` section 9) decides it once a build. Which arm each preset keeps is the axis owner's: a package build (`at-open`) its lent tables, the zenoh-pico preset (`on-use`) what `docs/size/steps/heap-native.md` lays for it | `own_link_buffers`, `heap_link_buffers`, the `Owned` arms of every buffer access, `TxLender::acquire`'s refusal of a table not lent, `heap_head` or `head_in` (one of the two a preset) | -1,500 to -3,000 | lower: one arm a buffer access |
 | **TL3** a link opened from its plan, once | the endpoint read once into T-OPEN's `LinkPlan` (`size.md` section 8, lane T-LINK's dependency): the kind, the address or the host text, the keys, a `Copy` value; `IpLink::open_in(row, plan)` makes the variant in the row (TL1) as zenoh-pico's `_z_open_link` fills its `_z_link_t`; `open_links`, `begin_initiator` and `Dial::answer_on` read the plan, not the locator text, and the listener's accept writes the accepted variant in its row the same way | the locator text read in each of the three, `LinkPlace::tcp`'s second placing, the dial's endpoint copies (`docs/c-abi-migration/arch-l0-driver.md` 6b-3 is the life's half) | -1,500 to -3,000 | none: an open only |
 | **TL4** a face's session as fields of its row | the session kernel and the link state of a face, each behind a shared handle locked on its own (`R::Shared`, a critical section's lock where `threads` is on), are fields of the face's row where the read holds the row whole (`FaceHeld`), as TL1 makes the link one; `docs/size/steps/peer-rows.md` section 5.5's row data is the end of the same road, and this step its locks' half | the critical sections inside the session's actions (`cs` owner's share in them), the handles' counts and drops (`kept`), the clones at the session's placing | -800 to -1,500 here, more in sessions | lower: no lock a call inside a face the read holds |
 
@@ -553,7 +553,7 @@ names no further step there.
   set's tests unchanged. Red if a face reads a link another row holds, or a dropped row's link is
   read again.
 - TL2: a build of each storage moment links no body of the other's source (a cost-gate row: the
-  `Owned` arm's bodies absent from the release twin, the lent arm's from a preset that lays none);
+  `Owned` arm's bodies absent from the package twin, the lent arm's from a preset that lays none);
   the buffer tests of `link_storage` per moment.
 - TL3: an endpoint whose text is refused is refused by the plan before any socket (as TD3 holds a
   group's keys); the dial and accept tests of `faces` and `ip_stack` over plans.
@@ -639,7 +639,7 @@ buffer access and `head_in`'s heap arm (section 9.3's -1,500 to -3,000); `heap_h
 anything of the build calls `CellRc::try_on_heap`. Receive Ir: one arm a buffer access, so lower or
 equal.
 
-## 10. The release profile's behaviours as contract-switches rows
+## 10. The host profile's behaviours as contract-switches rows
 
 Section 2's sixteen behaviours (15,275 driver bytes of the twin) each have a row of
 `docs/c-abi-migration/contract-switches.md` (branch `contract-rows-1128`, `a605a9b7b2`), with its
@@ -651,22 +651,22 @@ stays the owner's.
 
 | row | capability | twin driver B | what breaks if off (the row's reading, short) | recommendation |
 |---|---|---:|---|---|
-| C21 | `udp-listen` | 7,268 | a `udp/` endpoint to listen on is refused by name and a peer that dials `udp/` is not accepted, where zenoh listens on unicast UDP | on in the release profiles, off in the zenoh-pico preset, as the row; the figure is the port (`IpUdpListener::accept` 2,043, the port's reads 1,002 and book 538, `PortPeer`'s drop 315) and the largest of the sixteen; section 9's TL1 leaves the port's shared count (`Atomic`) as it is, since several faces read one port |
+| C21 | `udp-listen` | 7,268 | a `udp/` endpoint to listen on is refused by name and a peer that dials `udp/` is not accepted, where zenoh listens on unicast UDP | on in the host profiles, off in the zenoh-pico preset, as the row; the figure is the port (`IpUdpListener::accept` 2,043, the port's reads 1,002 and book 538, `PortPeer`'s drop 315) and the largest of the sixteen; section 9's TL1 leaves the port's shared count (`Atomic`) as it is, since several faces read one port |
 | C18 | `advanced-node-clock` | 2,456 | an advanced publisher stamps from the system clock, two puts in one tick are not ordered by the stamp, `trusted-only` holds nothing back | on wherever `advanced` is (zenoh stamps from the session's HLC), off in the preset; the figure is `wz_node_time` (J10) |
-| C5 | `tx-stream-owed` | 1,827 | a frame is written whole by a send that waits for its stream, so one slow stream holds the caller and, with one thread, every link | on in the release (zenoh's link write is its own task), off in the preset; the row's 2,429 + 179 is the client's reading of the bodies whole, the twin's the feature's driver bytes alone |
-| C6 | `dial-in-flight` | 957 | an unanswered connect holds the open or a redial for the system's whole connect timeout | on in the release, off in the preset |
-| C4 | `tx-held-wait` | 724 | a droppable message that finds its conduit or session held is dropped at once under every queue profile | on in the release (zenoh waits up to `wait_before_drop`), off in the preset; the row's "to measure (M14)" reads 724 in the driver area of the twin |
-| C25 | `accept-cookie` | 596 | each accept is held by its link's session until the OpenSyn, bounded by `MAX_ACCEPT_PENDING`, and the InitAck carries an empty cookie | on in the release (zenoh's acceptor is stateless), off in the preset; the driver holds 596 of the row's 7,000 to 9,000, the rest in transport, sessions and codec (section 7.1, W1's split) |
-| C7 | `dial-address-reader` | 452 | every host text goes to the C library's resolver, whose grammar then decides what an address is | on in the release, off in the preset |
-| C23 | `link-admission` | 359 | two nodes that dial each other hold two faces and deliver each sample twice | on in the release (zenoh keeps one transport a node), off in the preset; C24 (the dial role standing by, `read_node` 481 in section 9.2's reading) is proposed as part of this switch, which the twin's figure would then carry |
+| C5 | `tx-stream-owed` | 1,827 | a frame is written whole by a send that waits for its stream, so one slow stream holds the caller and, with one thread, every link | on in the package (zenoh's link write is its own task), off in the preset; the row's 2,429 + 179 is the client's reading of the bodies whole, the twin's the feature's driver bytes alone |
+| C6 | `dial-in-flight` | 957 | an unanswered connect holds the open or a redial for the system's whole connect timeout | on in the package, off in the preset |
+| C4 | `tx-held-wait` | 724 | a droppable message that finds its conduit or session held is dropped at once under every queue profile | on in the package (zenoh waits up to `wait_before_drop`), off in the preset; the row's "to measure (M14)" reads 724 in the driver area of the twin |
+| C25 | `accept-cookie` | 596 | each accept is held by its link's session until the OpenSyn, bounded by `MAX_ACCEPT_PENDING`, and the InitAck carries an empty cookie | on in the package (zenoh's acceptor is stateless), off in the preset; the driver holds 596 of the row's 7,000 to 9,000, the rest in transport, sessions and codec (section 7.1, W1's split) |
+| C7 | `dial-address-reader` | 452 | every host text goes to the C library's resolver, whose grammar then decides what an address is | on in the package, off in the preset |
+| C23 | `link-admission` | 359 | two nodes that dial each other hold two faces and deliver each sample twice | on in the package (zenoh keeps one transport a node), off in the preset; C24 (the dial role standing by, `read_node` 481 in section 9.2's reading) is proposed as part of this switch, which the twin's figure would then carry |
 | C17 | `advanced-source-retention` | 274 | a source keeps its row until the subscriber goes or a new source takes the oldest row | on wherever `advanced` is (the owner's ruling of 2026-11-27), off in the preset |
-| C1 | `tx-probe` | 129 | a listener whose faces outnumber its slots sends to each face in turn under the session, the slowest holding every other | on in the release, off in the preset; the row's "to measure" reads 129 in the twin's driver area (its bytes are in the transport and sessions areas) |
-| C10 | `multicast-locator-keys` | 94 | `#ttl=`, `#bind=` and `#dscp=` on a group endpoint are refused by name | on in the release, off in the preset; after TD3 its `#bind=` refusal is part of the one link plan, so the figure does not grow with it |
-| C8 | `handshake-regions` | 82 | neither region extension read or written; a peer that states a region gets no bound | on in the release, off in the preset |
-| C2 | `tx-expiry-run` | 34 | a kept expiry never closes the session, and a statement of `TX_EXPIRY_CLOSE_AFTER` is refused | on in the release, off in the preset; the row's "to measure" reads 34 in the driver area |
-| C3 | `tx-fragment-credit` | 26 | a chain cut after some fragments left sends no stop fragment, and no budget bounds a session's fragments | on in the release, off in the preset; 26 in the driver area, its share of the row's 1,302 lies in transport |
-| C14 | `query-replies-with-final` | 9 | each reply leaves as made and the Final after the callbacks, perhaps in a later frame; no wire contract broken | on in the release, off in the preset; its bytes are not the driver's |
-| C9 | `config-limits` | -12 | `ZEXT_CONFIG_LIMITS_KEY` held unread, each session opened at the preset's bound | on in the release, off in the preset; -12 is the layout's noise, its bytes are the doors' (`docs/c-abi-migration/base-doors.md` W1) |
+| C1 | `tx-probe` | 129 | a listener whose faces outnumber its slots sends to each face in turn under the session, the slowest holding every other | on in the package, off in the preset; the row's "to measure" reads 129 in the twin's driver area (its bytes are in the transport and sessions areas) |
+| C10 | `multicast-locator-keys` | 94 | `#ttl=`, `#bind=` and `#dscp=` on a group endpoint are refused by name | on in the package, off in the preset; after TD3 its `#bind=` refusal is part of the one link plan, so the figure does not grow with it |
+| C8 | `handshake-regions` | 82 | neither region extension read or written; a peer that states a region gets no bound | on in the package, off in the preset |
+| C2 | `tx-expiry-run` | 34 | a kept expiry never closes the session, and a statement of `TX_EXPIRY_CLOSE_AFTER` is refused | on in the package, off in the preset; the row's "to measure" reads 34 in the driver area |
+| C3 | `tx-fragment-credit` | 26 | a chain cut after some fragments left sends no stop fragment, and no budget bounds a session's fragments | on in the package, off in the preset; 26 in the driver area, its share of the row's 1,302 lies in transport |
+| C14 | `query-replies-with-final` | 9 | each reply leaves as made and the Final after the callbacks, perhaps in a later frame; no wire contract broken | on in the package, off in the preset; its bytes are not the driver's |
+| C9 | `config-limits` | -12 | `ZEXT_CONFIG_LIMITS_KEY` held unread, each session opened at the preset's bound | on in the package, off in the preset; -12 is the layout's noise, its bytes are the doors' (`docs/c-abi-migration/base-doors.md` W1) |
 
 None of the sixteen reads as form on the twin: each figure is the behaviour's own work as the
 switch gates it, so no step of this note moves them, and the like-for-like reading stays on the

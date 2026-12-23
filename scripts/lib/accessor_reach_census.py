@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-"""R2128 (no register item) — which dissection ACCESSORS no shipped surface asks.
+"""R2128 (no register item) — which dissection ACCESSORS no consumption surface asks.
 
 The citation is `no register item` for the reason `debt_plane_census.py` gives
 for its own: the item this closes -- unregistered open-debt item 479 -- lives in
@@ -13,7 +13,7 @@ to resolve. The item is named here in prose instead.
 
 wz-capture answers questions about a capture through public `&self` accessors on
 the types a dissection hands back. An accessor whose only callers are tests
-SHIPS -- it compiles into the cdylib a product links -- while no surface asks
+STAYS IN -- it compiles into the cdylib a program links -- while no surface asks
 it, and `dead_code` is structurally blind to it because a `pub` method on a
 `pub` type is externally reachable by definition. `#[cfg(test)]` methods are a
 different thing entirely; the compiler knows about those.
@@ -40,7 +40,7 @@ own draft could not have seen.
 
 ## What answers instead: the linker
 
-Reach is read from SYMBOLS in the built shipped artifacts. Rust's mangling --
+Reach is read from SYMBOLS in the built surface artifacts. Rust's mangling --
 legacy `_ZN` and v0 `_R` alike -- writes a path as a run of `<len><ident>`
 pairs, so `10Dissection5flows` names the method AND the impl type it hangs off.
 No name collision is possible: `FieldNote::flow` mangles under `9FieldNote`.
@@ -54,7 +54,7 @@ WRONG here and was removed after being written: v0 appends a disambiguator digit
 directly after the identifier (`22evict_flows_beyond_cap0NC`), so requiring a
 non-alphanumeric on the right rejects real matches.
 
-An accessor absent from every shipped artifact is unreached. The direction of
+An accessor absent from every surface artifact is unreached. The direction of
 any residual error is safe: a call the linker dropped reports the accessor as
 unreached (over-report), never the reverse, because `#[cfg(test)]` code is not
 compiled into these artifacts at all.
@@ -114,7 +114,7 @@ DOCS = artifact("target/doc/wz_capture")
 ROOT = "Dissection"
 
 # The two consumption surfaces, which are the two `analysis_surface_parity.py`
-# names as the surfaces a product can reach: the command line and the C ABI a
+# names as the surfaces a program can reach: the command line and the C ABI a
 # framework links. A missing artifact is a FAIL, never a skip.
 SHIPPED = (
     ("wz-analyze", artifact("target/debug/wz-analyze")),
@@ -143,7 +143,7 @@ ROSTER: frozenset[tuple[str, str]] = frozenset(
         # a VIEW of its stream (an offset and a length) instead of a copy of its
         # bytes, so a library caller that holds the `EncryptedFlow` snapshot reads
         # a record's bytes through this accessor, as `decrypt_with` hands them to
-        # an opener. Neither shipped surface reads a record: the command line and
+        # an opener. Neither surface reads a record: the command line and
         # the C ABI decrypt through `decrypt_with`, which reads the stream itself,
         # and report the census. Filed here, with the accessor, for the same reason
         # `EncryptedFlow::totals` stands below.
@@ -153,7 +153,7 @@ ROSTER: frozenset[tuple[str, str]] = frozenset(
         # which is the way out this comment describes. R2513 gave the keyexpr
         # tables an anchor, and the anchor is a capture-global packet index: the
         # run map is what turns a stream frame's byte offset into one, so the
-        # field document now asks it for every row it renders and both shipped
+        # field document now asks it for every row it renders and both
         # surfaces reach it.
         #
         # Struck rather than left with a note, because the gate is a ratchet in
@@ -164,7 +164,7 @@ ROSTER: frozenset[tuple[str, str]] = frozenset(
         ("FragmentStats", "any"),
         # Open-debt item 924 (step 2, R3475) — `MessageList` stopped being a slice
         # behind `Deref`, so `is_empty` became an inherent method beside `len`,
-        # which both shipped surfaces ask. Clippy's `len_without_is_empty`
+        # which both surfaces ask. Clippy's `len_without_is_empty`
         # requires it next to a public `len`, the same reason
         # `StreamAssembler::is_empty` stands below; no surface asks it. The
         # list's other unasked accessors (`last`, and `Rows`' `len`, `get` and
@@ -179,19 +179,19 @@ ROSTER: frozenset[tuple[str, str]] = frozenset(
         # Step 4c — the scouting list is read the same way, through `Scoutings`
         # (each message decoded again from its logged payload), and stopped
         # being a slice behind `Deref`; its `is_empty` stands beside the `len`
-        # both shipped surfaces ask, for clippy's `len_without_is_empty`, and no
+        # both surfaces ask, for clippy's `len_without_is_empty`, and no
         # surface asks it.
         ("Scoutings", "is_empty"),
         # R3055 -- `StreamAssembler::fin_seen` and `StreamAssembler::rst_seen`
         # LEFT this roster by being asked: a flow's `halves` in the field document
         # reports, per direction, whether a FIN and an RST were observed, and both
-        # shipped surfaces render that document. They were observed at the stream
+        # surfaces render that document. They were observed at the stream
         # layer since the assembler existed and read by nothing outside it, which
         # is the debt this roster files, so the rows are struck and not kept with
         # a note: the gate is a ratchet in both directions.
         # R3743 -- `StreamAssembler::synced_from_syn` left the same way: the
         # zenoh test's `stream_framing` check is weighed only for a direction
-        # synchronised from its SYN, and both shipped surfaces carry the test.
+        # synchronised from its SYN, and both surfaces carry the test.
         ("StreamAssembler", "held_segments"),
         ("StreamAssembler", "is_empty"),
         ("Tunnel", "depth"),
@@ -320,7 +320,7 @@ def symbols() -> str:
 
 
 def reached(blob: str, ty: str, name: str) -> bool:
-    """Does any shipped artifact name this method of this type?
+    """Does any surface artifact name this method of this type?
 
     `<len><ident>` pairs, so the extent of the identifier is already pinned on
     the right by the length that introduces it. Guard the LEFT only -- a digit
@@ -352,19 +352,19 @@ def judge(pop, hit, miss) -> list[str]:
         return problems
     if not hit:
         problems.append(
-            f"NOTHING in a population of {len(pop)} is reached by any shipped "
+            f"NOTHING in a population of {len(pop)} is reached by any surface "
             f"artifact. That is a broken symbol read, not a finding."
         )
         return problems
     for ty, name in sorted(miss - ROSTER):
         problems.append(
-            f"NEW: {ty}::{name} is asked by no shipped surface and is not on "
+            f"NEW: {ty}::{name} is asked by no consumption surface and is not on "
             f"the roster. Wire it to a surface, or file it and add the row in "
             f"the round that files it."
         )
     for ty, name in sorted(ROSTER & hit):
         problems.append(
-            f"ROTTED: {ty}::{name} is on the roster but a shipped surface now "
+            f"ROTTED: {ty}::{name} is on the roster but a consumption surface now "
             f"asks it. Remove the row -- the debt is paid."
         )
     for ty, name in sorted(ROSTER - set(pop)):
@@ -481,7 +481,7 @@ def main() -> int:
     print(
         f"accessor-reach-census: ok -- {len(pop)} public &self accessor(s) across "
         f"{len(closure())} dissection result type(s); {len(hit)} reached by a "
-        f"shipped surface, {len(miss)} on the roster."
+        f"consumption surface, {len(miss)} on the roster."
     )
     return 0
 

@@ -10,6 +10,12 @@
        xmlns:sce="http://sce.dev/ext"
        version="1.0" sce:kind="test-suite" name="zenoh_conformance">
   <sce:import kind="feature-model" src="pics_features.scxml" as="Pics"/>
+  <sce:import kind="test-case" src="cases/tp_init_1.scxml" as="TpInit1"/>
+  <sce:import kind="test-case" src="cases/tp_init_2.scxml" as="TpInit2"/>
+  <sce:import kind="test-case" src="cases/tp_init_3.scxml" as="TpInit3"/>
+  <sce:import kind="test-case" src="cases/tp_open_1.scxml" as="TpOpen1"/>
+  <sce:import kind="test-case" src="cases/tp_ext_1.scxml" as="TpExt1"/>
+  <sce:import kind="test-case" src="cases/tp_ext_2.scxml" as="TpExt2"/>
   <sce:module-parameter id="T_VERSION" type="uint8" value="9"/>
   <sce:module-parameter id="T_FSN_RES" type="uint8" value="8"/>
   <sce:module-parameter id="T_RID_RES" type="uint8" value="8"/>
@@ -19,8 +25,8 @@
   <sce:module-parameter id="T_KA_PER_LEASE" type="uint64" value="1"/>
   <sce:module-parameter id="T_FRAG_MAX" type="uint64" value="1"/>
   <sce:module-parameter id="X_TEST_METHOD" type="string[11]" value="coordinated"/>
-  <sce:module-parameter id="X_IUT_LOCATORS" type="string[256]" value=""/>
-  <sce:module-parameter id="X_LT_LOCATORS" type="string[256]" value=""/>
+  <sce:module-parameter id="X_IUT_LOCATORS" type="string[255]" value=""/>
+  <sce:module-parameter id="X_LT_LOCATORS" type="string[255]" value=""/>
   <sce:module-parameter id="X_TEST_LINK_INTERFACE" type="string[64]" value=""/>
   <sce:module-parameter id="X_TMP_CHANNEL_KIND" type="string[17]" value="network-interface"/>
   <sce:module-parameter id="X_TMP_CHANNEL" type="string[64]" value=""/>
@@ -35,4 +41,10 @@
   <sce:module-parameter id="X_LINK_RATE_CONTROL" type="string[14]" value="receive-window"/>
   <sce:module-parameter id="X_PAUSE_SENDER" type="string[64]" value=""/>
   <sce:module-parameter id="X_TIMER_TOLERANCE_MS" type="uint64" value="0"/>
+  <sce:execute test-case="TpInit1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpInit2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpInit3" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpOpen1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpExt1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpExt2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
 </scxml>

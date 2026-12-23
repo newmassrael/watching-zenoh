@@ -119,7 +119,7 @@ open provides its memory (`zext_memory_provide`) and keeps today's table.
 The host package compiles it: a few hundred bytes of text (the claim's two forms), its open's
 reservation 704 KiB smaller, and 64 KiB more for each link it holds. The per-link slope is the
 package's batch (65,535 bytes against zenoh-pico's 2,048, `Z_BATCH_UNICAST_SIZE`,
-`vendor/zenoh-pico/cmake/feature_config.cmake:3`), which this change does not move.
+`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BATCH_UNICAST_SIZE 2048`), which this change does not move.
 
 ## 7. Before it: attribute the 12 MB
 
