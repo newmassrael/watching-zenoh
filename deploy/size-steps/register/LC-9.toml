@@ -1,0 +1,23 @@
+title = "one body below a send's walk, with no name for a message no link cuts"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# Built after LC-7 and LC-8 are on main; W is LC-10. Step 7c-7, a sender's name made only for a
+# chain, is part of this body and no step of its own.
+# The parts: publish_kept laid in its one caller, the publisher's door; the dispatch, TxRoute::push
+# and push_within as one body every sender passes, its first step the join of an open frame, ahead
+# of the deadline, the frame's limits and the name; the send place taken in the walk.
+# The group's own send calls TxRoute::push too. Unless it enters the one body, an image with groups
+# keeps a second copy of push and push_within.
+# Every count here is an ESTIMATE, by site in the executed stores of an 8 B put: 110 stores named for
+# it and 39 for LC-10, on 238.4 left by the steps before them (LC-7's 5 is measured, the rest are
+# counts). To come to 199.1, 40 of 100 named must come out with this step alone and 28 with LC-10.
+# LC-7 gave 25 of 100, and at that share both together miss by 5, so nothing is claimed before a
+# build is counted.
+# The blocking wait stays bounded in time. A put that joins a frame reads no clock today: what goes
+# is the record of a wait of zero.
+deletes = ["Session::publish_kept as a frame of its own", "TxRoute::push", "FrameEmit", "PushOn", "Session::leg_place_of", "a sender's name made for every put"]
+after = ["LC-7", "LC-8P"]

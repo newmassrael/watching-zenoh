@@ -1,0 +1,13 @@
+title = "a put's wait and its walk's state made only where a face has no room"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# Step W of the one send. The legs' record, the set of faces with no room and SendWait are made where
+# a face answers no room, and the kept plan holds its first place and its set.
+# ESTIMATE, by site in the executed stores of an 8 B put: 39 stores and 45 cycles. LC-9 says what
+# share of it is needed.
+deletes = ["a first pass's UnheldLegs, DroppedOn and SendWait"]
+after = ["LC-9"]
