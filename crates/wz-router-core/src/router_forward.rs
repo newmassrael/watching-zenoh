@@ -13886,7 +13886,7 @@ impl<
     ///
     /// Refused, with nothing sent and no subscriber handed it, when the codec cannot build the
     /// Push, which is the same on every face; the faces' own answers come too late to be this one
-    /// (a face sends a fragment chain on a thread of its own). No bound of a receiver refuses it:
+    /// (a send that finds no room is made once the tables are let go). No bound of a receiver refuses it:
     /// a face sends a message past its batch as a fragment chain, as upstream's pipeline cuts
     /// what does not fit a batch (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `// too large for the current batch size: we need to fragment.`), and a receiver that
@@ -26334,31 +26334,24 @@ mod tests {
             "the session's own subscriber is handed it"
         );
 
-        // The chain is sent off the router's threads: read once its last fragment is there.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let chain = loop {
-            let fragments: Vec<(bool, bool, Priority, Vec<u8>)> = (0..sink.frame_count())
-                .filter_map(|i| match parse_inbound(&sink.frame_bytes(i)) {
-                    Ok(InboundFrame::Fragment {
-                        reliable,
-                        more,
-                        priority,
-                        payload,
-                        ..
-                    }) => Some((reliable, more, priority, payload)),
-                    _ => None,
-                })
-                .collect();
-            if fragments.last().is_some_and(|(_, more, _, _)| !more) {
-                break fragments;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the face was sent no last fragment ({} frames)",
-                sink.frame_count()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        // The publisher sends the chain itself, before its publish returns.
+        let chain: Vec<(bool, bool, Priority, Vec<u8>)> = (0..sink.frame_count())
+            .filter_map(|i| match parse_inbound(&sink.frame_bytes(i)) {
+                Ok(InboundFrame::Fragment {
+                    reliable,
+                    more,
+                    priority,
+                    payload,
+                    ..
+                }) => Some((reliable, more, priority, payload)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            chain.last().is_some_and(|(_, more, _, _)| !more),
+            "the face was sent no last fragment ({} frames)",
+            sink.frame_count()
+        );
         assert!(
             chain.len() > 1,
             "a message past the face's batch is cut into fragments"

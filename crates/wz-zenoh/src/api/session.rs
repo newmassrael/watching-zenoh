@@ -8976,7 +8976,7 @@ mod tests {
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_put_of_the_node_past_a_receivers_bound_leaves_and_only_the_receiver_drops_it() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         const BATCH: usize = 1_024;
         const BOUND: usize = 4_096;
         let port = unautoselected_port();
@@ -9024,17 +9024,13 @@ mod tests {
         let past = vec![0x5Au8; 4 * BOUND];
         let after = vec![0xC3u8; 2 * BATCH];
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let first = loop {
+        // Put again until the reader's subscription has reached the node.
+        let first = (0..50).find_map(|_| {
             node.put("demo/past", within.clone())
                 .wait()
                 .expect("a put within the bound");
-            match heard.recv_timeout(Duration::from_millis(200)) {
-                Ok(bytes) => break Some(bytes),
-                Err(_) if Instant::now() < deadline => {}
-                Err(_) => break None,
-            }
-        };
+            heard.recv_timeout(Duration::from_millis(200)).ok()
+        });
         assert!(
             first.as_deref() == Some(within.as_slice()),
             "CONTROL: a put within the reader's bound is rejoined whole: {:?} bytes",
@@ -9053,10 +9049,9 @@ mod tests {
             .wait()
             .expect("a declared publisher's put past it is the same Ok");
         node.put("demo/past", after.clone()).wait().expect("puts");
-        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let bytes = heard
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .recv_timeout(Duration::from_secs(10))
                 .expect("the reader hears the put after the long ones");
             assert_ne!(
                 bytes.len(),
