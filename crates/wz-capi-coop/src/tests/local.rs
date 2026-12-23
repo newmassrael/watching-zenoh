@@ -831,7 +831,7 @@ fn a_panic_inside_a_call_ends_the_calls_left_and_the_close_returns() {
         let last: Arc<Mutex<Option<EntityRow>>> = Arc::default();
         let drops: [Arc<AtomicUsize>; 3] = Default::default();
         for (index, dropped) in drops.iter().enumerate() {
-            let (handed, taken, weak) = (handed.clone(), last.clone(), weak.clone());
+            let (handed, taken) = (handed.clone(), last.clone());
             let owned = Dropped(dropped.clone());
             let id = session
                 .declare_entity_on_wire(
