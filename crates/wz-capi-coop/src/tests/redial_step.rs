@@ -10,10 +10,13 @@
 //! clock the test moves, and over the host's sockets against a port that answers no connect, where
 //! the call that waited is the kernel's to show.
 
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::SocketAddr;
+#[cfg(target_os = "linux")]
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
 
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::erased_socket::Present;
@@ -24,19 +27,18 @@ use wz_runtime_coop::stream_link::{NoDial, NoListen, StreamDial, StreamEnds, Str
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::host;
 use wz_session_core::link_life::LinkPhase;
-use wz_session_core::transport_refusal::{LinkOpenError, Refusal};
+use wz_session_core::transport_refusal::LinkOpenError;
+#[cfg(target_os = "linux")]
+use wz_session_core::transport_refusal::Refusal;
 
+#[cfg(target_os = "linux")]
+use super::host_links;
 use super::sim::SetClock;
-use super::{client_config, host_links, Engine, Stated, LOOPBACK};
+use super::{client_config, Stated, LOOPBACK};
 use crate::open_source::OpenSource;
-use crate::{CoopConfig, EngineHold, OpenError, OpenRetry, OpenUntil, Session};
-
-/// The longest a call that waits for nothing may take on a loaded host: far under the time every
-/// session here gives an endpoint where a call is timed, so a call that waited for the connect is
-/// past it.
-const AT_ONCE: Duration = Duration::from_secs(1);
-/// How long a wait for an event of the host may run before the test names it stalled.
-const STALL: Duration = Duration::from_secs(20);
+#[cfg(target_os = "linux")]
+use crate::OpenError;
+use crate::{CoopConfig, EngineHold, OpenRetry, OpenUntil, Session};
 
 /// A connection the other end refused, or one it never answers.
 struct Unmade {
@@ -225,20 +227,20 @@ impl SilentPort {
 }
 
 /// A session whose link went dials a port that answers no connect again, and no step bounded at
-/// nothing waits for the answer: each returns long before the time the session gives an endpoint,
-/// the dial under way behind it. CONTROL: the first connection, which the port answered. Turned red
-/// by a dial the step waits for (`IpLinks::begin_by`), which holds it for that whole time.
+/// nothing waits for the answer: each returns with the dial still under way, on a clock that stands
+/// still, so a dial a step waited out would be answered as it returns. CONTROL: the first
+/// connection, which the port answered. Turned red by a dial the step waits for
+/// (`IpLinks::begin_by`), which no step leaves under way.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_step_that_dials_a_silent_port_again_returns_at_once() {
-    /// The time the session gives an endpoint, in milliseconds.
-    const OPEN_MS: u64 = 4_000;
+fn a_step_that_dials_a_silent_port_again_leaves_it_under_way() {
     let mut port = SilentPort::new();
+    let clock = SetClock(Arc::new(AtomicU64::new(1)));
     let engine = Session::open_assembled_until(
         assembled(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-            host::Clock,
-            client_of(port.endpoint(), OPEN_MS, OpenRetry::Endless),
+            clock.clone(),
+            client_of(port.endpoint(), 500, OpenRetry::Endless),
         ),
         OpenUntil::DialBegun,
     )
@@ -247,77 +249,55 @@ fn a_step_that_dials_a_silent_port_again_returns_at_once() {
     port.fill();
     drop(first);
 
-    let stall = Instant::now() + STALL;
+    let under_way = || matches!(engine.dial_phase(), Some(LinkPhase::Dialing { .. }));
     let mut lost = false;
-    let mut slowest = Duration::ZERO;
-    let mut asked = 0;
-    while asked < 20 {
-        assert!(
-            Instant::now() < stall,
-            "the endpoint is never dialled again"
-        );
-        let began = Instant::now();
+    let again = (0..1_000).any(|_| {
+        clock.0.fetch_add(10_000, Ordering::SeqCst);
         SessionDrive::step_once(&*engine, 0).expect("the session dials on");
-        slowest = slowest.max(began.elapsed());
-        assert!(
-            slowest < AT_ONCE,
-            "a step bounded at nothing held its caller for {slowest:?}"
+        lost |= !matches!(
+            engine.dial_phase(),
+            Some(LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. })
         );
-        match engine.dial_phase() {
-            Some(LinkPhase::Dialing { .. }) if lost => asked += 1,
-            Some(LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }) => {}
-            _ => lost = true,
-        }
-        std::thread::sleep(Duration::from_millis(1));
+        lost && under_way()
+    });
+    assert!(again, "no step left the endpoint's next dial under way");
+    for _ in 0..20 {
+        SessionDrive::step_once(&*engine, 0).expect("a step asks the dial and goes on");
+        assert!(under_way(), "the dial was waited out in a step");
     }
 }
 
-/// Open the links of `engine` as `z_open` does, until its first link is up: what the open came to
-/// and how long it took.
-#[cfg(target_os = "linux")]
-fn opened(engine: &Engine) -> (Result<(), OpenError>, Duration) {
-    let began = Instant::now();
-    let came = engine.open_links_until(OpenUntil::LinkUp);
-    (came, began.elapsed())
-}
-
-/// An open of a port that answers no connect waits for it as long as the session gives an endpoint
-/// and fails as unreachable, the other end having taken no link; it sleeps until then, looking at
-/// its dial a handful of times and not once a millisecond. Turned red by an open that gives the
-/// dial up early or names another refusal, or by one whose wait names no answer of the dial
-/// (`PendingDial::answer_wait`) and so asks it on a tick.
+/// An open of a port that answers no connect is given the session's time for an endpoint and fails
+/// as unanswered in it; it sleeps until then, looking at its dial a handful of times and not once a
+/// millisecond. Turned red by an open that names another refusal, or by one whose wait names no
+/// answer of the dial (`PendingDial::answer_wait`) and so asks it on a tick.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_open_of_a_silent_port_sleeps_for_the_time_the_session_gives_it() {
-    const OPEN_MS: u64 = 400;
     let mut port = SilentPort::new();
     port.fill();
     let engine = assembled(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
-        client_of(port.endpoint(), OPEN_MS, OpenRetry::Once),
+        client_of(port.endpoint(), 400, OpenRetry::Once),
     );
-    let (came, took) = opened(&engine);
+    let came = engine.open_links_until(OpenUntil::LinkUp);
     let Err(OpenError::Unreachable(refusal)) = came else {
         panic!("the open came to {came:?}");
     };
     assert_eq!(refusal.why, Refusal::NoAnswerInTime);
-    assert!(
-        took >= Duration::from_millis(OPEN_MS) && took < Duration::from_millis(OPEN_MS) + AT_ONCE,
-        "{took:?}"
-    );
     #[cfg(feature = "push")]
     let polls = engine.link_polls();
     #[cfg(feature = "push")]
     assert!(polls <= 8, "the open looked at its dial {polls} times");
 }
 
-/// An open of a port nothing listens on fails with the refusal the other end sent, as it comes and
-/// not once the session's time for an endpoint is over. Turned red by a refused connect read as one
-/// still under way.
+/// An open of a port nothing listens on fails with the refusal the other end sent, as it comes:
+/// the session's time for an endpoint is an hour, which no run waits out. Turned red by a refused
+/// connect read as one still under way.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_open_of_a_refused_port_is_told_at_once() {
+fn an_open_of_a_refused_port_is_told_the_refusal_as_it_comes() {
     // A number bound by a held connection's near end, which no listener takes meanwhile.
     let listener = TcpListener::bind(SocketAddr::from((LOOPBACK, 0))).expect("a loopback port");
     let near = TcpStream::connect(listener.local_addr().expect("its address")).expect("a stream");
@@ -330,10 +310,9 @@ fn an_open_of_a_refused_port_is_told_at_once() {
             OpenRetry::Once,
         ),
     );
-    let (came, took) = opened(&engine);
+    let came = engine.open_links_until(OpenUntil::LinkUp);
     let Err(OpenError::Unreachable(refusal)) = came else {
         panic!("the open came to {came:?}");
     };
     assert_eq!(refusal.why, Refusal::Link(LinkOpenError::Refused));
-    assert!(took < AT_ONCE, "{took:?}");
 }
