@@ -202,6 +202,15 @@ const OWED_JOBS: u8 = 8;
 /// The bits of a row's owner that name the owner's place; the run it was given in is above them.
 const PLACE_BITS: u32 = 8;
 
+/// How many runs a row's mark tells apart (`mark`): a run this many after another is marked as
+/// it is, which every compare of a mark pairs with the run read in full (`marked_alike`).
+pub(crate) const RUN_MARKS: usize = 1 << (u32::BITS - PLACE_BITS);
+
+/// Whether the runs `a` and `b` differ and a row's mark reads them as one.
+fn marked_alike(a: usize, b: usize) -> bool {
+    a != b && a % RUN_MARKS == b % RUN_MARKS
+}
+
 /// The owners a row's mark may name: the pool's places, and past them the tasks of the session's
 /// paths (`path_tasks`), which own rows of their own session alone.
 #[cfg(feature = "link-tasks")]
@@ -217,7 +226,7 @@ const _: () = assert!(MARKED < (1 << PLACE_BITS) - 1);
 fn mark(member: usize, run: usize) -> Option<u32> {
     let place = u32::try_from(member).ok().filter(|_| member < MARKED)?;
     // Only the run's low bits: the runs a row's owner is read across are next to each other.
-    let run = u32::try_from(run % (1 << (u32::BITS - PLACE_BITS))).ok()?;
+    let run = u32::try_from(run % RUN_MARKS).ok()?;
     Some((run << PLACE_BITS) | place)
 }
 
@@ -1224,6 +1233,16 @@ impl OwnerPool {
             made,
         } = of;
         let mut state = self.lock();
+        // Under the lock a registered run's rows are read by their marks alone, so no two runs of
+        // a session the marks read as one are registered at once: the later goes to no owner.
+        if state
+            .register
+            .iter()
+            .flatten()
+            .any(|reg| reg.session == session && marked_alike(reg.run, run))
+        {
+            return false;
+        }
         let Some(member) = self.choose(&mut state, made) else {
             return false;
         };
@@ -1546,6 +1565,7 @@ impl OwnerPool {
             // Released under the pool's lock with the run's count of rows on their way back, so a
             // run is never seen with neither a mark nor a row on its way (`given_back`).
             let mut state = self.lock();
+            let of = (entry.place, entry.session, run);
             entry.mine.faces.retain(|owned| {
                 if !which(owned.at) {
                     return true;
@@ -1553,7 +1573,7 @@ impl OwnerPool {
                 if let (Some(set), Some(on)) = (set, owned.on) {
                     set.let_go(on);
                 }
-                if owners.release(owned.at, me, run) {
+                if release_registered(&state.register, of, owners, owned.at, me) {
                     back.lend(owned.at);
                     released = released.saturating_add(1);
                 }
@@ -1909,6 +1929,24 @@ fn marked(reg: &Registered) -> bool {
             .marked_by(at, reg.run)
             .is_some_and(|member| member < MOST_OWNERS)
     })
+}
+
+/// Release row `at` of the owner `me` in the run of `of` (its place in `register`, its session,
+/// the run), where that run is registered still: a run leaves the register once no row is marked
+/// its own, so a mark that reads as its run's after that is a later run's (`marked_alike`), which
+/// is not this owner's to release. Whether it was released.
+fn release_registered(
+    register: &[Option<Registered>],
+    (place, session, run): (usize, usize, usize),
+    owners: &Owners,
+    at: usize,
+    me: usize,
+) -> bool {
+    register
+        .get(place)
+        .and_then(Option::as_ref)
+        .is_some_and(|reg| reg.session == session && reg.run == run)
+        && owners.release(at, me, run)
 }
 
 /// Seat `reg` in the register's first vacant place, or after its last: the place it is in.
@@ -3253,9 +3291,74 @@ mod tests {
             !owners.release(MAX_FACE_SETS, 0, RUN),
             "no row past the table"
         );
-        let wrapped = RUN + (1 << 24);
+        let wrapped = RUN + super::RUN_MARKS;
         owners.give(7, 1, wrapped);
         assert!(owners.release(7, 1, RUN), "a run past the bits wraps");
+    }
+
+    /// A run of a session whose mark reads as a registered run's of that session (`RUN_MARKS`
+    /// runs apart) is given no row, its row left with the seat: under the pool's lock a registered
+    /// run's rows are read by their marks alone. A run of other bits, and another session's run of
+    /// the same bits, are given theirs. CONTROL: the registered run's row is given. Turned red by a
+    /// give that tells the registered runs apart by their full value alone (`marked_alike` not
+    /// asked in `OwnerPool::give_held`).
+    #[test]
+    fn a_run_marked_as_a_registered_runs_of_its_session_is_given_no_row() {
+        let pool = pool(2);
+        let (session, other) = (Fake::new(), Fake::new());
+        assert!(
+            session.give(pool, 0, RUN),
+            "CONTROL: the run's row is given"
+        );
+        assert!(
+            !session.give(pool, 1, RUN + super::RUN_MARKS),
+            "a run the marks read as the registered one"
+        );
+        assert_eq!(session.owners.owner_of(1), None, "its row stays the seat's");
+        assert!(session.give(pool, 2, RUN + 1), "a run of other bits");
+        assert!(
+            other.give(pool, 1, RUN + super::RUN_MARKS),
+            "another session's run of the same bits"
+        );
+        stop_all(pool, &[&session, &other]);
+    }
+
+    /// An owner lets go of a row of its run where that run is registered still: a run leaves the
+    /// register once no row is marked its own, so a row marked as its run's after that is a later
+    /// run's of the same bits, which stays that run's. CONTROL: the mark alone reads the later run's
+    /// row as the earlier run's, and the later run's owner releases it. Turned red by a release that
+    /// reads the mark alone (`release_registered` not asking the register).
+    #[test]
+    fn an_owner_releases_no_row_of_a_later_run_its_mark_reads_as_its_own() {
+        use super::{release_registered, Registered};
+
+        let session = Fake::new();
+        let later = RUN + super::RUN_MARKS;
+        let register = std::vec![Some(Registered {
+            session: session.at(),
+            run: later,
+            reach: session.clone(),
+            leaving: 0,
+        })];
+        session.owners.give(1, 0, later);
+        assert!(
+            session.owners.owns(1, 0, RUN),
+            "CONTROL: the mark alone reads it as the earlier run's"
+        );
+        assert!(
+            !release_registered(&register, (0, session.at(), RUN), &session.owners, 1, 0),
+            "the earlier run left the register"
+        );
+        assert_eq!(
+            session.owners.owner_of(1),
+            Some(0),
+            "the later run's row stays"
+        );
+        assert!(
+            release_registered(&register, (0, session.at(), later), &session.owners, 1, 0),
+            "CONTROL: the later run's owner releases it"
+        );
+        assert_eq!(session.owners.owner_of(1), None);
     }
 
     /// A run is seated in the first vacant place of the register, and a place that holds a run

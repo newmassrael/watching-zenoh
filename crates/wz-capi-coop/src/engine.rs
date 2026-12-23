@@ -22251,6 +22251,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.reader_run.load(Ordering::Acquire) >> 1
     }
 
+    /// Move the engine's run of read tasks to `run`, no task running in it: a test reaches a run
+    /// as many runs on as a row's mark tells apart (`owners::RUN_MARKS`) at once.
+    #[cfg(all(test, feature = "group-host", wz_owners, target_os = "linux"))]
+    pub(crate) fn move_run_to(&self, run: usize) {
+        self.reader_run.store(run << 1, Ordering::Release);
+    }
+
     /// A read task is started or armed in the run now, which is answered, its caller holding the
     /// reader's lock.
     #[cfg(feature = "threads")]
