@@ -8164,6 +8164,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
+    // Out of line, for the stack, as `Self::join`: the peer's facts lie in this frame.
+    #[inline(never)]
     fn bring_up(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, now_us: u64) {
         // A group is a transport of the session's once joined, and has no peer of its own to
         // bring up: each member comes up as it is heard.
