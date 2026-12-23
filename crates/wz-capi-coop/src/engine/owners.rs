@@ -3379,7 +3379,7 @@ mod tests {
             &mut pool.lay().lock(),
             other.at(),
             RUN,
-            &reach,
+            HoldSession::new(&reach),
             &other.owners
         ));
         other.owners.give(0, 0, RUN);
@@ -3498,7 +3498,7 @@ mod tests {
             &mut pool.lay().lock(),
             other.at(),
             RUN,
-            &reach,
+            HoldSession::new(&reach),
             &other.owners
         ));
         other.owners.give(0, 0, RUN);
@@ -3944,7 +3944,7 @@ mod tests {
                 &mut state,
                 session.at(),
                 later,
-                &reach,
+                HoldSession::new(&reach),
                 &session.owners
             ));
             let place = seated(&state).next().map(|(_, seat)| seat.place(0));
@@ -4003,7 +4003,13 @@ mod tests {
         let mut state = pool.lay().lock();
         for fake in [&first, &second, &third] {
             let reach = || Some(Reach::of(fake.clone()));
-            assert!(seat_run(&mut state, fake.at(), RUN, &reach, &fake.owners));
+            assert!(seat_run(
+                &mut state,
+                fake.at(),
+                RUN,
+                HoldSession::new(&reach),
+                &fake.owners
+            ));
         }
         let numbers = |state: &super::State| -> Vec<(usize, usize)> {
             seated(state)
@@ -4026,11 +4032,17 @@ mod tests {
             &mut state,
             first.at(),
             RUN + 1,
-            &reach,
+            HoldSession::new(&reach),
             &first.owners
         ));
         assert!(
-            !seat_run(&mut state, first.at(), RUN + 2, &reach, &first.owners),
+            !seat_run(
+                &mut state,
+                first.at(),
+                RUN + 2,
+                HoldSession::new(&reach),
+                &first.owners
+            ),
             "no third run"
         );
         assert_eq!(placed(&state).count(), 4);
@@ -4054,7 +4066,7 @@ mod tests {
             &mut state,
             fourth.at(),
             RUN,
-            &reach,
+            HoldSession::new(&reach),
             &fourth.owners
         ));
         assert_eq!(
