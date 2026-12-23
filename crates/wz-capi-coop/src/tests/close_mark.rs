@@ -123,21 +123,32 @@ fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
     );
 }
 
-/// A close that finds the seat free reads the peer out itself for as long as the peer is given: a
-/// link whose peer has not ended its stream is waited for there, by the thread that holds the
-/// rows' read slots. Turned red by a close that lets go of the link with its peer unread
-/// (`Session::read_out_links`).
+/// A close that finds the seat free reads the peers out itself for as long as a peer is given: links
+/// whose peers have not ended their streams are waited for there side by side, by the thread that
+/// holds the rows' read slots, so two silent peers hold the close no longer than one. CONTROL: both
+/// links were up. Turned red by a close that leaves each link's peer to that link's own end
+/// (`Session::read_out_links` left out of `Session::let_go_links`), which waits for one after
+/// the other.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
-fn a_close_that_sits_down_waits_for_its_peers_end() {
+fn a_close_that_sits_down_waits_for_its_peers_ends_side_by_side() {
+    let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
     let sim = Sim::new(super::sim::SEEDS[0]);
     let _router = sim.tcp_stand_in(super::sim::STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+    let _second = sim.tcp_stand_in(second_at, 0xd9, CatchAll::None);
     let engine = sim.open_ip(over_tcp());
+    engine
+        .attach_face(&format!("tcp/{second_at}"))
+        .expect("a free face is dialled");
+    sim.reads_until(&engine, "the attached face to come up", || {
+        engine.faces_up() == 2
+    });
     sim.turns_to_rest();
+    assert_eq!(engine.links_held(), 2, "CONTROL: a link to each peer");
     sim.break_every_stream();
     let waited = sim.waits_on_one_stream();
     wz_capi_port::SessionDrive::close(&*engine);
-    assert_eq!(engine.links_held(), 0, "the close let the link go");
+    assert_eq!(engine.links_held(), 0, "the close let the links go");
     assert_eq!(
         (sim.waits_on_one_stream() - waited) as u64,
         wz_session_core::caps::LINK_CLOSE_LINGER_US as u64

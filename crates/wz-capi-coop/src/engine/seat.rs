@@ -587,7 +587,7 @@ mod tests {
     /// condition: a wake lost is a deadlock there.
     #[cfg(all(feature = "threads", feature = "model"))]
     mod searches {
-        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::model::{check, check_with, scope, Search, PREEMPTIONS};
         use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
         use super::super::SeatMonitor;
@@ -645,28 +645,32 @@ mod tests {
         /// mark and closes them. Neither doing it would leave the peers of the links read by nobody
         /// and their sockets open. Turned red by the close's fence made after its sit or left out
         /// (`ReaderSeat::sit_after_a_mark`), by a close that marks after its sit, or by the
-        /// stand-up's fence left out (`Seated::drop`).
+        /// stand-up's fence left out (`Seated::drop`). The reader sits before the close starts, and
+        /// a run has one preemption more than a search's own: the close found the seat taken, the
+        /// reader stood up before the close's late fence, and the reader read the word it had
+        /// before the mark.
         #[test]
         fn a_close_beside_a_stand_up_leaves_the_rows_to_one_of_the_two() {
-            check(|| {
+            let search = Search {
+                preemptions: PREEMPTIONS + 1,
+                ..Search::default()
+            };
+            check_with(search, || {
                 let monitor = Monitor {
                     lock: Mutex::new(()),
                     changed: Condvar::new(),
                 };
                 let seat = seat(3);
                 let closed = AtomicU32::new(0);
+                let held = seat.sit(&monitor).expect("CONTROL: a free seat is sat in");
                 scope(|threads| {
-                    let reader = threads.spawn(|| {
-                        // A seat found taken is the close's, which lets the rows go.
-                        let Some(held) = seat.sit(&monitor) else {
-                            return false;
-                        };
-                        drop(held);
-                        closed.load(Ordering::Relaxed) != 0
+                    let close = threads.spawn(|| {
+                        closed.store(1, Ordering::Relaxed);
+                        seat.sit_after_a_mark(&monitor).is_some()
                     });
-                    closed.store(1, Ordering::Relaxed);
-                    let closes = seat.sit_after_a_mark(&monitor).is_some();
-                    let reads = reader.join();
+                    drop(held);
+                    let reads = closed.load(Ordering::Relaxed) != 0;
+                    let closes = close.join();
                     assert!(closes || reads, "nobody closes the rows");
                 });
             });
