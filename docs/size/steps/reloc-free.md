@@ -804,8 +804,9 @@ goes past the configuration's reading, and is in the order its steps are made. "
 | | | sum | | 30,810 |
 
 C and E are made in one change (RL-10ce): `ReadEndpoints` cuts and judges each endpoint once and
-every reader of the open takes its rows. The call is not measured with them yet, so the table keeps
-its estimates.
+every reader of the open takes its rows. Measured at 783cb3c1e25: the call of session 2 is 60,701
+and of session 1 59,549, so 7,316 and 9,091 less than RL-10's step 1, against the 7,300 estimated.
+The one-session stack grew by 392 B with them and is over the reference; that is paid back before F.
 
 The end is 38,500 (estimate), 5 % under the reference, which is less than these estimates can
 promise. So each step is measured at its tip, the call of both sessions and the images, and a step
