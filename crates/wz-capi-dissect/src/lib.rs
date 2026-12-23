@@ -22066,15 +22066,10 @@ mod tests {
                 "{name}: {with_verdicts} rows carry a verdict for {} frames; the profile judged nothing",
                 frames.len()
             );
-            // What may still begin the walk is the session grouping moving,
-            // which the field memory holds to equality: per flow, the list
-            // appearing, the far end's Init naming it, and the flow's zenoh
-            // word latching once its first messages are read. Three per flow
-            // with the first call among them, and none of them an end-to-end
-            // reason; each costs the messages after the cursor, which the
-            // bound below holds.
+            // Every flow's session opens before its traffic, so nothing a row
+            // already written read moves: the first call alone begins the walk.
             assert!(
-                work.restarted <= 3 * flows as u64,
+                work.restarted == 1,
                 "{name}: the walk began {} times over {steps} steps: {work:?}",
                 work.restarted
             );
