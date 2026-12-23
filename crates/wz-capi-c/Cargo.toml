@@ -709,6 +709,22 @@ config-surface = []
 # participant that sends to a deployment which splits its large messages turns it on. The writer
 # is the application frame's, not the capture crate's, so the feature links no analysis plane.
 segment-sender = ["dep:wz-app-frame"]
+# `wz_capi_c_transfer_endpoint_*` (`src/transfer_endpoint.rs`): a node that sends and receives
+# messages larger than a sample by a transfer protocol the program describes, the program carrying
+# each sample: offers answered, pieces cut and joined and the protocol's times kept, with no
+# allocation per sample or message. The pico ABI's `zext_transfer_endpoint_*` under this ABI's
+# names, one body of the two. OFF by default: zenoh-c has no such doors; a participant that moves
+# such messages turns it on. The endpoint is `wz-app-frame`'s, over the session core's machines.
+# An endpoint bound to a session (`wz_capi_c_transfer_endpoint_bind`) hears each sample from the
+# node at the far end of its link and puts a sample to one node: the engine names the link's peer
+# of each sample (`link-peer`) and carries a publish to one node (`publish-target`).
+transfer-endpoint = [
+    "dep:wz-app-frame",
+    "wz-app-frame/transfer-endpoint",
+    "wz-capi-coop?/link-peer",
+    "wz-capi-coop?/publish-target",
+    "wz-session-core/link-peer",
+]
 # `wz_capi_c_declare_subscriber_offloaded` and `wz_capi_c_subscriber_offload_stats`
 # (`src/offload.rs`): a subscriber whose callback runs on a thread of its own behind a bounded
 # delivery lane that every face feeds, the session core's copied lane. OFF by
@@ -1065,7 +1081,8 @@ rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"]
 # message, and this crate was 212 KB of the 1.9 MB of symbols of its minimal library.
 wz-capture = { path = "../wz-capture", default-features = false, features = ["reassembly"], optional = true }
 # The piece writer behind `segment_sender`, the sending side of a declared segment profile. At its
-# defaults (`alloc`), which the writer is behind. Optional, behind `segment-sender`.
+# defaults (`alloc`), which the writer is behind. Optional, behind `segment-sender` and
+# `transfer-endpoint`.
 wz-app-frame = { path = "../wz-app-frame", optional = true }
 # The shared memory of the process, behind `zenoh-c-shared-memory`: the providers, the buffers
 # and the segments are `zenoh-shm`'s, as zenoh-c's are, and a builder of that crate resolves by

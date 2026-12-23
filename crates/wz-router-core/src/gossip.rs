@@ -40,6 +40,17 @@ pub use wz_routing_graph::{AutoConnectStrategies, AutoConnectStrategy};
 // The rules, over rows a store holds (`docs/design/gossip-fixed-rows.md`).
 pub mod rows;
 
+/// How long a peer's open waits, in milliseconds, for the nodes it connects to behind the ones it
+/// dials first, those its gossip names among them: `scouting/delay`'s shipped default
+/// (`commons/zenoh-config/src/defaults.rs` @ `pub const delay: u64 = 500;`). zenoh's open adds a
+/// node its gossip names to the conditions it waits for
+/// (`zenoh/src/net/protocol/gossip.rs` @ `runtime.start_conditions().add_peer_connector_zid(zid);`)
+/// and waits for them no longer than this
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`),
+/// then returns without them, their dials going on behind it. The one default every reader of a
+/// configuration and every ABI that states none takes.
+pub const SCOUTING_DELAY_MS: u64 = 500;
+
 /// The roles a node of role `whatami` gossips to: `scouting/gossip/target`'s shipped default
 /// (`commons/zenoh-config/src/defaults.rs` @ `pub mod gossip {`), a router or a peer for a
 /// router or a peer and nobody for a client.

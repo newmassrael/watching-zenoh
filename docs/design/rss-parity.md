@@ -680,3 +680,285 @@ A `match` over a closed set of policies is the selector D2 names: the compiler l
 table of offsets from the table itself in a library built position-independent, so nothing in it is
 relocated. A policy whose capability the build does not carry has no field, no arm and no
 `PolicyField` (`carried_cfg`), so the build links none of its readers, as it linked no row of it.
+
+## 10. The pages an open writes
+
+The judge machine's perf run (`PERF_MEM`, median of three) reads the resident set of the release
+library above the reference by about 108 KiB in the publish cell, 92 in the subscribe cell and 44
+in the ping cell. Its smaps reading puts the difference in two places: the anonymous pages of the
+two reservations an open maps (`wz_host_sync::pages::reserve`, fresh pages, `MADV_NOHUGEPAGE`),
+and the libc code the dial's address reading reaches (`getaddrinfo`), which a numeric address no
+longer reaches (`wz-runtime-posix` `net::resolve`). This section reads the first.
+
+### 10.1 Reservations are not resident; the pages an open writes are
+
+| reservation | where | sized by |
+|---|---|---|
+| the process's region, 9,859,072 B | `wz-capi-pico` `process_pool`: `Reserved::region`, `build_memory`, `arena_memory`, the first config's `z_config_default` | the build's bounds: the context, every pool of `open_plan(&Held::BUILD)`, the payload arena (`HELD_PAYLOAD_BYTES`), the instruments' tail |
+| a session's block, 3,260,416 B | `wz-capi-coop` `image::take_block` under `open::region::lend_session`, from `z_open` | the image head (`ImageHead`: the session's state and the build's tables) and the rows the open's limits lay out (`ArenaPlan`) |
+
+A page of either is resident once written and not before, so the size of a reservation is no part
+of the resident set: a block of 452,000 B and one of 13.6 MB, opened alike, both held 68 to 92 KiB.
+What the resident set counts is how many pages the open's writes fall on.
+
+### 10.2 Reading
+
+`crates/wz-capi-pico/tests/region_pages.rs`, `a_listening_sessions_resident_pages_measured`, run
+with `--ignored --nocapture` in the form of the release library's Linux twin (its features with
+`object-pool,session-memory`, the limits `WZ_LIMIT_PICO_FRAG_MAX_BYTES=300000`,
+`WZ_LIMIT_MAX_PENDING_QUERIES=10000`, `WZ_LIMIT_HELD_SAMPLES=800`,
+`WZ_LIMIT_HELD_PAYLOAD_BYTES=6106304`). Each held page is listed with the bytes on it that are
+not zero; a row's page is where the rows before it in the report end.
+
+A listening session, open, no face (written bytes by page):
+
+| part | pages | bytes written |
+|---|---|---:|
+| the image head: the state and the build's tables (bytes 0 to 2,200,576) | 0 (297), 3 (733), 4 (947), 6 (189) | 2,166 |
+| link rooms, runtime state, the ABI's place records | 537 (137) | 137 |
+| the advanced caches' place record | 543 (3) | 3 |
+| endpoint texts; the links' receive heads and transmit record | 546 (160), 547 (2) | 162 |
+| the reassembly record | 553 (4) | 4 |
+| the peers' alias pool | 773 (405) | 405 |
+| read waits, port rows, the first face row | 781 (631), 782 (883) | 1,514 |
+| the block | 12 pages, 48 KiB | 4,391 |
+| the process's region | 0 (262), 88 (19), 92 (5), 93 (2), 914 (0), 915 (280), 2406 (3): 7 pages, 28 KiB | 571 |
+
+A second session of the same process (dialling the first): its own block 13 pages, 5,118 B; the
+region unchanged, 7 pages, 573 B; the first session's block one page more for the face (783).
+A dialling session in a process of its own: block 13 pages, 4,936 B; region 7 pages, 573 B. Ten
+faces: the listener's block 30 pages, 25,475 B, a face row about 1,500 B over its 5,520 B, the
+transmit slots 44 B a page.
+
+So the open writes 4,962 B of the two reservations and holds 19 pages for them: 76 KiB where
+2 pages would hold the bytes. The bytes are few; they are scattered, one table's head to a page.
+
+### 10.3 The structure
+
+Allocation stays at the open, once, at the build's bounds (the owner's ruling of 2026-12-19). What
+changes is where in each reservation the bytes the open writes lie: all of them together at its
+front, the bodies the open does not write after them.
+
+| step | what | the pages of the open, one listener | removes |
+|---|---|---|---|
+| C1 | the block's rows: each table's head (its record, flags, free head) and each small row the open writes in one head section, first in the arena; the bodies after it, the face rows first | 8 to 3 (-20 KiB) | the record-then-entries span of each table as the open lays it, and the plan's one cursor |
+| C2 | the image head: the state's fields the open writes first in it | 4 to 1 (-12 KiB) | the field order that scatters them |
+| C3 | the process's region: the context, each pool's head, the payload allocator's control and the instruments' head at its front | 7 to 1 (-24 KiB) | the region's layout of each pool's head beside its slots |
+
+Each step is judged by the run of section 5 (`PERF_MEM`, the median of three) and by this test's
+pages, its images and static RAM at 0 or less. C2 first reads which fields of the state lie on the
+pages 0, 3, 4 and 6 (`-Zprint-type-sizes` of the twin's build).
+
+### 10.4 C1, measured
+
+C1 is two steps (register row `rss-C1`). The first laid the head's rows at the arena's front and
+the bodies after them. The second gives each transport table's record a slot of its own at the
+head's front, a constant of the build (`TableRecord`), and lays the table's links with its cells
+in the body. The record holds the distances to both. So the plan keeps one place for each table.
+The ABI's tables keep their walking cursor: their records take one head row past the runtime state.
+
+| | the listener's block | pages outside the image head | images (nostd, pdef, api, ship) |
+|---|---|---|---|
+| before C1 | 12 pages | 8 | |
+| step 1 | 8 pages | 4 | +16, +16, +768, +792 |
+| steps 1 and 2 | 8 pages: 0, 3, 4, 6, 537, 545, 546, 560 | 4 | +64, +16, +800, +840 |
+
+RAM is +0 in all four. Pages 537 (the records, link rooms, runtime state and endpoint texts,
+711 B), 545 and 546 (read waits, port rows, the first face row) and 560 (the ABI's tables, 37 B)
+are what C1 leaves. A session's report of its memory counted a table's links in the state row, since they no longer
+share a row with the record; the third step gives them a row of their own (10.5).
+
+### 10.5 C1, the completion proof
+
+Every figure is a size verdict against the merge base `d9c30d7c65`, read off its receipts; RAM is
++0 in all four images at every row. The third step writes a table's record in one body out of line
+(`Laid::cells_record`), keeps the plan's two sums in 32 bits with one mark past them, and reads
+the kept publishes' table where the plan put it, in place of a walk at the open. It also gives the
+tables' links a row of their own in a session's report of its memory, which section 10.4 left in
+the state row.
+
+| tip | nostd | pdef | api | ship |
+|---|---|---|---|---|
+| steps 1 and 2 (`19f145bd97`) | +64 | +16 | +800 | +840 |
+| the record's one body (`f45e5aa87d`) | +288 | +16 | +352 | +368 |
+| the plan's sums in 32 bits (`064b2cd815`, the tip) | +288 | -128 | +208 | +224 |
+| the transport's tables inline in the open (spike, dropped) | +176 | -128 | +384 | +260 |
+| S6a: the transport's records by one loop over shapes (spike, `b008d2226f`) | +176 | -128 | +1008 | +1084 |
+| S6b: an ABI place's record by the same loop (spike, `cebdd3dc4a`) | +776 | -128 | +1200 | +1216 |
+
+At the tip, what C1 deleted (a) and what it added (b), in bytes linked:
+
+| image | (a) deleted | (b) added | (b)-(a) | verdict |
+|---|---|---|---|---|
+| nostd | 106: `SharedChunks` take 57, give 41, the open 8 | 366: `TransportRows::laid` 202, `Laid::cells_record` 72, `PlaceRow::lend` 72, `PicoPlaces::laid` 20 | +260 | +288 |
+| pdef | 120: `SharedChunks` take 41, give 31, the regions 48 | 0 | -120 | -128 |
+| api | 175: `take_block` 45, `SharedChunks` take 41, give 37, the regions 48, `PlaceRow::lend` 4 | 392: the open 210, `Laid::cells_record` 117, `PicoPlaces::laid` 32, `TransportRows::laid` 29, `lay_peer_pools` 4 | +217 | +208 |
+| ship | 180: `SharedChunks` take 53, give 38, `take_block` 41, the regions 48 | 422: the open 189, `Laid::cells_record` 135, `TransportRows::laid` 43, `PicoPlaces::laid` 42, `lay_peer_pools` 9, `PlaceRow::lend` 4 | +242 | +224 |
+
+The sums differ from the verdict by the alignment between functions (nostd +28, pdef -8, api -9,
+ship -18). The nostd image opens by one region, so its plan is a constant: a record written inline folds to
+four stores of constants, and the out-of-line body costs it 224 bytes. The api and ship images
+open by one of six regions, chosen at the open, so no record folds there, and five inline copies of
+about 100 bytes each cost them 448 and 472. Making the transport's tables inline in the open helps
+the one and hurts the others again (the spike's row). No placement of the one body wins in all four.
+
+What is left, and what each would delete; estimates, not measured:
+
+| step | deletes | nostd | pdef | api | ship |
+|---|---|---|---|---|---|
+| S4: every place an offset from the arena's first byte, the plan laid out twice so the body starts past the head | `At`'s body bit and the choice of base at each place read (12 in the api image), `Laid`'s second base, the open's check of head plus body | -20 to -40 | -20 | -110 to -165 | -110 to -165 |
+| S5: an ABI table's record in the slot of its row | the record cursor `PlaceRow::lend` steps, `CellsAt` | -40 to -60 | 0 | -30 to -50 | -30 to -50 |
+
+S6, every record written by one loop over the shapes the plan keeps, was measured as a spike in two
+commits, kept on the branch `rss-s6-1221` and not on this one. It deleted what it named: the
+record writes of `TransportRows::laid` (nostd -202, api -146 against the tip), the per-table
+places of the plan, and at its second commit `Laid::cells_record` and the lend that wrote its own
+record. What it added is larger in every image but pdef, for two reasons the code cannot avoid in
+this form:
+
+- The shapes are data in the plan, twelve bytes a table, so every region's plan carries them:
+  `PRESET_REGIONS` +288 in api and ship, and +280 in nostd once the loop no longer folds there.
+  Before, the plan's fields became immediates of the code that read them.
+- The loop's trip counts are constants of its callers (the transport's slots, an ABI's one row),
+  so the compiler unrolls it to the longest: `Laid::lay_records` 67 bytes in nostd with one caller,
+  430 with two, 634 to 930 in api and ship. Rolled, its body is about 130 bytes, still above the
+  76 of `cells_record`, as it reads each shape from memory.
+
+| image | S6b's `lay_records` | its regions | `PlaceRow::lend` | the open | verdict |
+|---|---|---|---|---|---|
+| nostd | 430 | +280 | 108 | +37 | +776 |
+| api | 898 | +288 | 83 | +188 | +1200 |
+| ship | 930 | +288 | | +161 | +1216 |
+
+Rolled, the loop would bring nostd, api and ship each to about +450 to +500. S6 does not
+close the proof in any form measured or estimated here, and S4 and S5 do not close it without it:
+with them api and ship come to about -7 to +68 and +9 to +84, and nostd to about +190 to +230. A
+step of a structural replacement starts on a completion proof that closes in all four images, so
+no further step of C1 starts on this table.
+
+### 10.6 C1's second step alone, and what would take its bytes back
+
+The step the reading of resident memory credited (`db7c09fac7`, code `19f145bd97`: the head's
+rows at the arena's front, each transport table's record in a slot), measured alone against the
+merge base `d9c30d7c65`: nostd +64, pdef +16, api +800, ship +840, RAM +0 in all four. No image is
+at or below 0, so the step does not land by itself either.
+
+| image | grew | shrank |
+|---|---|---|
+| nostd | `PlaceRow::lend` 86, `PicoPlaces::laid` 20, the open 17 | `SharedChunks` take 57, give 41 |
+| pdef | the regions 96 | `SharedChunks` take 41, give 31 |
+| api | `TransportRows::laid` 462, the open 247, `PlaceRow::lend` 103, the regions 96, `PicoPlaces::laid` 32, `lay_peer_pools` 4 | `take_block` 45, `SharedChunks` take 41, give 37 |
+| ship | `TransportRows::laid` 452, the open 245, `PlaceRow::lend` 104, the regions 96, `PicoPlaces::laid` 42, `lay_peer_pools` 9 | `take_block` 41, `SharedChunks` take 53, give 38 |
+
+What would take each growth back, against this step:
+
+| growth | its cause | the body that would go | nostd | pdef | api | ship | basis |
+|---|---|---|---|---|---|---|---|
+| `TransportRows::laid` | five records written inline from a plan the open chose of six, so none folds | the inline writes, for one out-of-line record body in a build that opens by its preset regions (`wz_preset_regions`, which the coop crate would have to be handed), inline where the plan is a constant | 0 | 0 | -448 | -472 | measured in `f45e5aa87d`, whose nostd paid +224 for having it out of line too |
+| the regions | the plan's two sums as `Option<usize>` | the two sums in 32 bits with one mark past them | 0 | -144 | -144 | -144 | measured in `064b2cd815` |
+| the open | the choice of base at each place read, the second base, the check of head plus body | S4 of 10.5 | -20 to -40 | -20 | -110 to -165 | -110 to -165 | estimate |
+| `PlaceRow::lend`, `PicoPlaces::laid` | the cursor of two sections an ABI table steps | S5 of 10.5 | -40 to -60 | 0 | -30 to -50 | -30 to -50 | estimate |
+
+Together, on this step: nostd about -36 to +4, pdef about -148, api about -7 to +68, ship about +9
+to +84. Only pdef is certain to close; the others close only at the favourable end of the two
+estimates, and a step starts on a proof that closes, so C1 stops here and C4 goes first.
+
+## 11. The code a run executes, together whatever the build (C4)
+
+Status: design, 2026-12-22, after C1 of section 10. Nothing was built or run for this section;
+its figures are the judge machine's reading of the numeric dial host fix (`c048b7912fe` against
+`d9c30d7c65`, `PERF_MEM` and `smaps_rollup`, the median of three runs a cell).
+
+### 11.1 Reading
+
+| reading | value |
+|---|---|
+| the library's `.text` | 148,796 B against 148,926: less than a page more |
+| libc's code resident, the dialling roles (`pub`, `ping`) | 1,184 KiB against 1,120 (-64), every run |
+| libc's code resident, the listening roles (`sub`, `pong`) | unchanged |
+| the library's code resident, every role and cell | +88 to +176 KiB, the listening roles too |
+| the whole resident set | +36 to +180 KiB; one cell 0 |
+
+The text grew by a few hundred bytes and the library's resident code by up to 44 pages, in roles
+that run none of the new code. A read fault on the text maps the 64 KiB window around it (6.1); a
+text of 145 KiB is three windows, so the code a process holds is the number of windows its run's
+functions fall in, a whole window each, and a shift of a few hundred bytes moves a function the run
+executes across a window's edge. That is a property of the binary, not of the host: three runs of
+one build read the same, so a median of three removes the host's noise and none of this, and two
+builds compared differ by their layouts as well as by their code.
+
+### 11.2 What exists, and why it did not hold here
+
+Sections 6 and 7 built the means: a list of the functions a traced run executed, laid out ahead of
+`.text` (`.text.run`, `run_text.py`), made by path so it holds across crate hashes (6.3 S1), ordered
+so each role holds the windows from the run's head to its own last function (S2); and L4 (7.2),
+each link of the library laid out by its own trace, whose matrix half landed (`PICO_CMP_RUN_TEXT=own`,
+`perf_matrix.pair_layout`) and whose release half did not. What the judge reads is neither: a
+library a pinning repository builds with its own features (7.1, third point), linked by wz's
+committed list, made from another build's trace and read STALE (6.3 S4), or by none. Its run's
+functions lie in the linker's order, so its residency moves with any change of code before them.
+What is missing is not a means but three uses of it: the release half of L4, a trace for a build
+wz does not make, and a reading that tells layout from code.
+
+### 11.3 The structure
+
+**The order, and what keeps it from decaying.** The order is the measured call order of the build
+it lays out: L4's short trace of each cell under callgrind, the functions each process executed,
+ordered by S2. The committed artifacts are the generator and its inputs (`run_text.run_text_plan`,
+the cells and message counts of `perf_matrix.py`), which no landing makes stale; the list itself
+is an intermediate of the build, kept in its target directory by its key (`run_text.plan_key`). A
+committed list was the first form and decays with every landing that moves a function on the run's
+path (7.1: four hand edits, a regeneration that outlasts its job, 277 of 639 lines matching), and
+it lays out the trace of one feature set in builds of others. Kept by construction: link B's
+functions and their sizes are link A's (`run_text.py same`), and the share of the plan's lines that
+name a function of the build is 1 (`run_text.check_listed`), so a build whose plan names another
+build's functions fails rather than ships. Until the release half lands, the committed list is
+held by the size gate's finding for a list that placed nothing (`capability_cost_gate.link_findings`).
+A pinning repository's library is laid out by the same steps over its own programs
+(`capi_library_build.release_command --run-text`, from `run_text.py make` of their trace): wz gives
+it the steps and their selftests, not a list.
+
+**Hot and cold apart.** The trace places what a run executes; what it does not execute (refusals,
+diagnostics, the config's parse, the paths only a failure takes) lies after `.text.run` without a
+mark. Two things the order cannot reach are marked in the code: a function only those paths call,
+which in a build with no plan (a development link, a consumer without a trace) still lies among the
+run's, and a cold block inside a function the run executes, which keeps the function's window
+whole. The first is `#[cold]` with `#[inline(never)]`, whose function LLVM puts in
+`.text.unlikely.<name>` and GNU ld's own script lays together ahead of `.text.*`; the second is P1
+of 7.4 (LLVM's hot-cold splitting), adopted where the release case's bytes do not rise.
+
+**Each linker.**
+
+| linker | where | how the order is applied | cold code |
+|---|---|---|---|
+| GNU ld 2.42 (`-fuse-ld=bfd`) | the Linux release form (`capi_library_build.RELEASE_FORM`), arm W | the plan as an INSERT script before `.text` (`-T`) | its default script lays `.text.unlikely.*` together |
+| lld (ELF) | a pinning repository that links with it | the same INSERT script (6.3 S1: the same `.text.run` from both); `--symbol-ordering-file` takes exact names and is not used | read on a link before C4-4 relies on it: lld keeps `.text.unlikely` apart only under `-z keep-text-section-prefix` |
+| mold 2.30 | development builds only | none: it reads no SECTIONS script and has no ordering option (`mold --help`); the size gate refuses a release form it linked (`link_findings`) | none |
+| lld-link | the Windows DLL (`crates/.cargo/capi-nostd.toml`) | `/ORDER:@file` of exact COFF names from link A's map (`/lldmap`, `/demangle:no`), L4-3 (`capi_library_build.ordered_link_args`) | a function a COMDAT, placed after the order |
+| MSVC link.exe | a pinning repository that links the DLL with it | the same `/ORDER:@file`, the names read from its `/MAP`, a form `run_text.link_sections` does not read yet | as lld-link |
+
+**A reading that layout does not sway.**
+
+- R1. A residency reading is of a laid-out library: it refuses one with no `.text.run`, one whose
+  plan's held share is below 1, and one whose `.comment` names a linker the table gives no order.
+- R2. Both sides of a comparison are laid out, each by its own trace (`perf_matrix.pair_layout`);
+  never one laid out and one not.
+- R3. The resident set is read by part, each step judged on the part it changes: anonymous memory
+  (C1 to C3), the library's code, libc's code, the rest. The library's code is judged by windows:
+  `perf_matrix.py resident-text` exits 0 (no page past the window of the run's last function) and the
+  windows the run spans, a number of the binary and its trace, not of the host.
+- R4. A cross-check on the judge machine with fault-around off (`fault_around_bytes` 4096, root)
+  reads the pages a run touched without the 64 KiB rounding, so a change of code is seen page by
+  page.
+
+The median of three stays for the host's noise; it is not a remedy for layout.
+
+### 11.4 Steps, after C1
+
+| step | what | judged by |
+|---|---|---|
+| C4-1 | the reading of R1 to R3 in the judge's measurement | the judge machine (its own tree) |
+| C4-2 | the release half of L4: the release form links by its own plan; the committed list and the fixed path of `capi-run-text.toml` go | R3 on the release library; the size gate (alignment alone, 5.4) |
+| C4-3 | a pinning repository's library laid out by the same steps over its own programs; wz's part is the command and its selftests | R3 on that library |
+| C4-4 | `#[cold]` and `#[inline(never)]` on the functions only refusal, diagnostic and parse paths reach; then P1 | the size verdict (images at 0 or less) and R3 |
+| C4-5 | the Windows DLL's second link by its order file (L4-3), its working set read on Windows | the Windows reading |

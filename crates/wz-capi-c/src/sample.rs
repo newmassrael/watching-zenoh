@@ -180,6 +180,14 @@ pub(crate) struct SampleMarshal {
     /// The loaned view `z_sample_encoding` returns, aimed at this marshal's own
     /// [`Self::encoding`] — the same borrow contract `loaned_payload` has.
     loaned_encoding: z_loaned_encoding_t,
+    /// The node at the far end of the link the sample came over, as that link's handshake named
+    /// it: `None` for a sample of the session's own and one a program made. Read by a transfer
+    /// endpoint's binding, which answers the node a sample came from.
+    #[cfg(all(
+        feature = "transfer-endpoint",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    link_peer: Option<wz_session_core::session_zid::SessionZid>,
 }
 
 impl SampleMarshal {
@@ -211,6 +219,11 @@ impl SampleMarshal {
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
             loaned_encoding: z_loaned_encoding_t::null_value(),
+            #[cfg(all(
+                feature = "transfer-endpoint",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            link_peer: None,
         }
     }
 
@@ -272,6 +285,13 @@ impl SampleMarshal {
     /// [`Self::release`] runs before `view`'s borrow ends: until then the marshal reads it.
     unsafe fn reload(&mut self, view: &SampleRef<'_>) {
         self.loaned_keyexpr = z_loaned_keyexpr_t::alias(view.keyexpr);
+        #[cfg(all(
+            feature = "transfer-endpoint",
+            not(feature = "zenoh-c-no-unstable-api")
+        ))]
+        {
+            self.link_peer = view.link_peer;
+        }
         // The stream's common case, a plain Put after a plain Put, asks the view ONE question
         // and not six: everything it varies in comes back together.
         if self.plain {
@@ -421,6 +441,22 @@ unsafe fn marshal<'a>(this_: *const z_loaned_sample_t) -> Option<&'a SampleMarsh
     }
     // SAFETY: as above.
     Some(unsafe { &*at.cast::<SampleMarshal>() })
+}
+
+/// The node at the far end of the link the loaned sample came over, as that link's handshake
+/// named it: `None` for a null sample, one of the session's own and one a program made.
+///
+/// # Safety
+/// As [`marshal`].
+#[cfg(all(
+    feature = "transfer-endpoint",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+pub(crate) unsafe fn link_peer(
+    this_: *const z_loaned_sample_t,
+) -> Option<wz_session_core::session_zid::SessionZid> {
+    // SAFETY: the caller's contract, delegated.
+    unsafe { marshal(this_) }.and_then(|marshal| marshal.link_peer)
 }
 
 /// Borrow a delivered sample's keyexpr (zenoh-c `z_sample_keyexpr`).
@@ -1397,6 +1433,11 @@ impl SampleMarshal {
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
             loaned_encoding: z_loaned_encoding_t::null_value(),
+            #[cfg(all(
+                feature = "transfer-endpoint",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            link_peer: self.link_peer,
         })
     }
 }

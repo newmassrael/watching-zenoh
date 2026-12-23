@@ -1,0 +1,22 @@
+title = "the open's statements read where they lie and its input lent to the assembly"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7"
+change = "Ib6fe9125346be0c8b4c1649a27e3c507a7a8adc8"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Step 3 of 4 of ST-7, its first part ahead of ST-7b: the eleven steps of the folded ST-4c
+# (the plan laid out in place, the clock and its parts made before the input, the links' parts
+# and their secure channel written where the open keeps them), taken by their changes.
+# Measured at ae5470b83c over 2224ad142f: s1 10,072 to 7,880 (-2,192), place_session 3,728
+# (-208), assemble_at 2,416 (-912), endpoint_extent off the chain, no 215 B copy; s2 11,720
+# unchanged. 1,256 B remain to 6,624. Their images at a4ddb13c79 were api +64, ship +208,
+# paid at ST-7's completion.
+deletes = [
+    "the plan's copy out of the lend",
+    "the links' parts as a value of the assembly's frame",
+    "the secure channel's move into the parts",
+]
+after = ["ST-7a"]

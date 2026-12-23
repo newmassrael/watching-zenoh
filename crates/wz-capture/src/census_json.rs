@@ -94,7 +94,8 @@ use wz_session_core::json::{escape_into, u64_into};
 use wz_session_core::passive::Direction;
 
 use crate::agg::{
-    KeyexprCounts, KeyexprRow, KeyexprSubtree, ThroughputGaps, ThroughputTable, UnmeasuredPayloads,
+    KeyexprAggregate, KeyexprCounts, KeyexprSubtree, ThroughputGaps, ThroughputTable,
+    UnmeasuredPayloads,
 };
 use crate::node::NodeCensus;
 
@@ -1031,7 +1032,7 @@ pub fn payloads_json(c: &crate::payload::PayloadCensus) -> String {
     out
 }
 
-fn push_row(row: &KeyexprRow, t: &ThroughputTable, out: &mut String) {
+fn push_row(row: &KeyexprAggregate, t: &ThroughputTable, out: &mut String) {
     out.push_str("{\"keyexpr\":");
     escape_into(&row.keyexpr, out);
     out.push_str(",\"a_to_b\":");

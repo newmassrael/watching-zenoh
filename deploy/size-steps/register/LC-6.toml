@@ -1,0 +1,37 @@
+title = "the bytes LC-4 grew on the put path, paid back"
+design = "docs/design/put-link-choice.md"
+section = "12"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# LC-4 merged with main measured pdef +1,568 and nostd +272 (note 12). Steps: 6a the head kept
+# from the take's own write (-250 to -350 B), 6b put_on_faces as put_on_links' body (-80 to -150),
+# 6c a write's options read once in SendParts (-150 to -300), 6d OwedSend::send_to read against its
+# base (-100 to -177); with LC-5a (-100 to -250) -680 to -1,227 against +1,568.
+# The +454 of capi-pico's SendParts is LC's own: e6a85c0310c, a step of LC-4 that is not on
+# main, so 6c repays this replacement's bytes and no other lane's.
+# Ir a put (note 12.1): target <= 1,323 at 8 B and <= 1,477 at 64 B, from 1,997 and 2,018.
+# Steps b to f fold the put's layers into one body; each step's measured Ir a put is written here.
+# 6a: Ir pending (d9).
+# 6c (cc57307179f): the first pass of a put's legs walks its faces inline: Ir 1,848.0/1,871.5
+#   -> 1,765.0/1,788.5 (8 B/64 B, d9), the walk 490 -> 407; .text +4,272 (two copies of
+#   legs_unheld, unheld_pass twice): not taken.
+# 6c (6efbf00b9bb): every pass is one body (unheld_pass) with the walk and the leg inlined in it;
+#   legs_unheld one body; walk_lent_legs and LentLeg the promise passes' alone. Ir a put
+#   1,847.9/1,871.3 -> 1,782.8/1,806.4 (8 B/64 B, -65, -3.5%, d9), the walk 490 -> 425, the door
+#   308 unchanged; .text +944 (MT twin, 15 B an Ir). Taken as a step of LC.
+#   Left to delete at the finish: walk_lent_legs's dyn walk (promise_faces, send_under_promises).
+# 6f (4dd50421cc0, on lc6f2-1222): write_family_of::<NoOptions>/<StatedOptions>. Ir a put
+#   1,782.8 -> 1,760.9 (-22, the door 308 -> 286, d9); .text +1,744 (a second body of 1,568 B
+#   beside 2,141 B, 79 B an Ir): not landed. Absorbed into 6e-3, which reads NULL options with the
+#   door's other open judgements as the plan's standing; af16858fea7 before it, not landed either.
+# 6e-1 (9b1ebed15a2): a kept plan is read only while the session's close has not begun.
+# 6e-2 (36fe10e16ad): Session::publish_filtered inlined into its caller. Ir a put 1,782.8/1,806.4
+#   -> 1,780.8/1,804.4 (-2, d9), the door 308 -> 300; .text -64, .eh_frame -24. Of the 13 Ir the
+#   frame cost, 11 came back in put_on_links and publish_stated: a frame inlined moves its work.
+# 6e-1 tests (f8945c6bdc5): the groups' kept put reads none once a close begins (fix), and the
+#   links' end and a prepared session's start pinned.
+estimate = [680, 1227]
+deletes = ["Session::kept_head_on and its closure's SendTo::send_to", "SessionLinkActions::kept_head", "put_on_faces as a frame of its own", "SendParts::stated_levels and SendParts::release as bodies of their own"]
+after = ["LC-4"]

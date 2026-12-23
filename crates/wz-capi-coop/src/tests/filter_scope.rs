@@ -20,6 +20,7 @@ use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::publish_options::PublishOptions;
 
 use super::sim::{each_seed, IpEngine as Engine, Sim, StandIn};
+use super::DoorPut;
 use super::{CatchAll, Command};
 use crate::EngineHold;
 
@@ -264,14 +265,14 @@ fn a_lifted_filter_sends_every_write_to_every_face() {
                 wz_session_core::publish_options::QosLevels::of_plain(&params),
             ));
             assert_eq!(
-                engine.publish_filtered(filter, b"x", bare),
+                engine.put_as_door(filter, b"x", bare),
                 FilteredPut::Suppressed,
                 "CONTROL: {scope:?}: a filter not lifted holds it back"
             );
             assert!(engine.lift_write_filter(filter), "{scope:?}: lifted");
             for _ in 0..3 {
                 assert_eq!(
-                    engine.publish_filtered(filter, b"x", bare),
+                    engine.put_as_door(filter, b"x", bare),
                     FilteredPut::Sent(Ok(0)),
                     "{scope:?}"
                 );

@@ -1,0 +1,40 @@
+title = "a face a listener takes after the open allocates nothing: the pipeline's blocks are rows of the arena"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "5"
+status = "not-started"
+families = ["heap"]
+cases = ["*"]
+owner = "ao-1222"
+# A structural replacement; its steps still to land are rows of their own (AO-rx-stack, AO-head,
+# AO-block-rows, AO-pools, section 8.11), as the register files a replacement's steps. A6 and A8
+# are built on branch ao-a8h-1222 with A7 (rss-C1), queued to land; each is filed as a step of its
+# own once main holds it. "not-started" is the register's word for a replacement not finished.
+#
+# The target (section 8.11), KiB of anonymous memory, the four roles of d9's R4 (pub, sub, ping,
+# pong): the process under the reference product's 148, 168, 148, 168, where it is 276, 296,
+# 296, 316 (+128, +128, +148, +148). AO's cells, the receive thread's stack, the session's block
+# and the process pools, now 136, 156, 148, 176, go to 28, 36, 32, 40 (stack 8, 12, 8, 12;
+# block with the pools 20, 24, 24, 28), under the reference's same cells (36, 52, 32, 52, the
+# most they may hold with the reference's total) by 8, 16, 0, 12; against zenoh-pico's heap and
+# executor stack of a TCP round trip (28 + 8 = 36, docs/design/rss-parity.md 1): under for pub
+# and ping, equal for sub, over for pong by 4. The rest of the gap is the stack lane's (ST-*)
+# and the reloc-free lane's (RL-*): RELRO 12, .bss 4, a 4 KiB mapping and the main thread's
+# stack, +24 to +32 a role.
+# Not passed, why: the receive thread's stack matches both references (2 pages dialling, 3
+# listening) and goes no lower, its top page the thread's descriptor and a face's read deeper
+# than the rest of it (zenoh-pico's deepest write 7,944 B, 2 pages); ping's block matches the
+# reference's at 6 pages, its two tables a page each; zenoh-pico's 36 is no listener's reading,
+# so sub and pong are judged against it when d9 reads zenoh-pico listening.
+#
+# Pages are of the release build (cargo test --release), the form a deployer runs: the debug
+# build lays the state region's fields in another order (section 8.11). Measured by
+# region_pages in the pico form with the twelve limits of section 8.5.1, at origin/main
+# 76754640715 against branch ao-a8h-1222 (A6, A7, A8): the listener's block at the open 14 to
+# 8 pages, the dialler's 14 to 10, ten faces 32 to 28; the pools 7 to 6; the receive thread's
+# stack 2 at the open and 3 with faces up on both.
+# A6: images nostd, pdef, api, ship +0 B, RAM +0 (merge base 9224477a52).
+# A7 (rss-C1): images +256, -128, +192, +224, RAM +0, a structural step's growth.
+# A8: images 0, -16, -16, -16 against A7, RAM +0 (base 70a1e1fbcb, +A7).
+# The estimate is of the four images, which compile no link pipeline (section 6).
+estimate = [-400, 200]
+deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "link_cells::OnHeap", "link_storage::HeapBuffers", "Tlsf::write_free tag of the block that ends the area", "arena record-then-entries span and the plan's one cursor (A7, rss C1)", "the prepared puts amid the engine's written fields and their marks after their slots (A8, rss C2)"]

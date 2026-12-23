@@ -3208,14 +3208,17 @@ mod tests {
                 &runs as *const AtomicUsize as *mut c_void,
             )
         };
-        // No `call`, so the closure is not "live" by upstream's check — but its
-        // drop still has to run, which is why `check` reads `call` and the drop
-        // path does not.
-        assert!(!unsafe { z_internal_closure_link_event_check(&owned) });
+        // No `call`, but a drop and a context: the closure holds something, as zenoh-c's check
+        // reads one (the closure arm of `crate::abi::owned_type!`), and its drop has to run.
+        assert!(unsafe { z_internal_closure_link_event_check(&owned) });
 
         let mut moved = z_moved_closure_link_event_t { _this: owned };
         unsafe { z_closure_link_event_drop(&mut moved) };
         assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(
+            !unsafe { z_internal_closure_link_event_check(&moved._this) },
+            "a dropped closure is left its gravestone"
+        );
         unsafe { z_closure_link_event_drop(&mut moved) };
         assert_eq!(
             runs.load(Ordering::SeqCst),

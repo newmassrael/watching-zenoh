@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  ResponseFinal: the id of the request it ends, and the extensions (B-RESP-2).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="response_final">
+  <sce:import src="net_ext_entry.scxml" kind="codec" as="net_ext_entry"/>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="mid" bit="0" width="5" fixed="0x1a"/>
+      <sce:flag name="X5" bit="5"/>
+      <sce:flag name="X6" bit="6"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:field id="request_id" sce:type="uint32" sce:byte="1" sce:bit-size="vle"/>
+    <sce:tlv-chain id="extensions" type="net_ext_entry" sce:byte="2" max-depth="ext_max=16"
+                   terminate-on="entry-flag" entry-flag-name="Z" sce:present-if="header.Z"/>
+  </datamodel>
+</scxml>

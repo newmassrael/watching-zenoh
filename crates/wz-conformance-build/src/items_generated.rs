@@ -128,7 +128,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("segment-sender", &["core", "pico", "c"]),
     ("transfer-receiver", &["core", "pico"]),
     ("transfer-sender", &["core", "pico"]),
-    ("transfer-endpoint", &["core", "pico"]),
+    ("transfer-endpoint", &["core", "pico", "c"]),
     ("e2e-supervision", &["core", "pico"]),
     ("replay-cache", &["core", "pico"]),
     ("message-catalog", &["core", "pico"]),

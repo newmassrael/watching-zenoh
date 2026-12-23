@@ -279,6 +279,32 @@ pub(crate) fn null_string() -> z_owned_string_t {
     }
 }
 
+/// Write the gravestone into the caller's refusal slot, when it gave one: what a wz-own door that
+/// tells why it refuses leaves there before it acts.
+///
+/// # Safety
+/// `out` is null or writable for a `z_owned_string_t`.
+#[cfg(any(feature = "segment-sender", feature = "transfer-endpoint"))]
+pub(crate) unsafe fn clear_refusal(out: *mut z_owned_string_t) {
+    if !out.is_null() {
+        // SAFETY: the caller's contract.
+        unsafe { *out = null_string() };
+    }
+}
+
+/// Write `text` as the caller's refusal, when it gave a slot for one: an owned string the program
+/// drops with `z_string_drop`.
+///
+/// # Safety
+/// `out` is null or writable for a `z_owned_string_t`.
+#[cfg(any(feature = "segment-sender", feature = "transfer-endpoint"))]
+pub(crate) unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
+    if !out.is_null() {
+        // SAFETY: the caller's contract.
+        unsafe { *out = owned_string_from(text.as_bytes()) };
+    }
+}
+
 /// Construct an EMPTY owned string (zenoh-c `z_string_empty`).
 ///
 /// # Safety

@@ -3401,7 +3401,7 @@ mod egress_gate {
                 meta: &none,
                 head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
             };
-            let kept = actions.kept_head(key, &parts).expect("the key's own head");
+            let kept = parts.kept_head(key).expect("the key's own head");
             let before = written(&link);
             assert_eq!(
                 actions.send_kept(
@@ -4974,11 +4974,6 @@ mod lent_frame_refusal {
     fn a_head_is_kept_only_where_the_push_is_written_from_it() {
         use crate::lent_push::PutHead;
         use crate::sample::{QosLevel, SampleKind};
-        let link = DryLink::of_width(512, true);
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link;
-        let actions =
-            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
-                .expect("the heap has room");
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
         let key = crate::named_key::NamedKey::under(
             "home/head",
@@ -4998,9 +4993,7 @@ mod lent_frame_refusal {
             head,
         };
         assert!(
-            actions
-                .kept_head(key, &parts(SampleKind::Put, &plain, own))
-                .is_some(),
+            parts(SampleKind::Put, &plain, own).kept_head(key).is_some(),
             "CONTROL: a plain Put of its own head"
         );
         for (name, kind, meta, head) in [
@@ -5014,54 +5007,20 @@ mod lent_frame_refusal {
             ),
             ("no head", SampleKind::Put, &plain, None),
         ] {
-            assert_eq!(
-                actions.kept_head(key, &parts(kind, meta, head)),
-                None,
-                "{name}"
-            );
+            assert_eq!(parts(kind, meta, head).kept_head(key), None, "{name}");
         }
         // A build that carries no QoS writes every head at the default one.
         #[cfg(feature = "pubsub-qos")]
         assert_eq!(
-            actions.kept_head(
-                key,
-                &parts(
-                    SampleKind::Put,
-                    &plain,
-                    PutHead::new(7, QosLevel::from_raw(0x1a))
-                )
-            ),
+            parts(
+                SampleKind::Put,
+                &plain,
+                PutHead::new(7, QosLevel::from_raw(0x1a))
+            )
+            .kept_head(key),
             None,
             "another QoS"
         );
-    }
-
-    /// A session that rewrites the keys it originates keeps no head: its Push is the owned
-    /// message's. Turned red by a kept head that leaves the rewrite out.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "routing-namespace",
-        feature = "codec-frame",
-        feature = "codec-declare"
-    ))]
-    #[test]
-    fn a_session_that_rewrites_its_keys_keeps_no_head() {
-        let (actions, _link) = super::bundle_in_namespace();
-        let id = crate::wire_key::MappedId::new(7).expect("not zero");
-        let key = crate::named_key::NamedKey::under(
-            "home/head",
-            crate::named_key::Prefix::of(id, "home/head"),
-        )
-        .expect("a key under its declaration");
-        let plain = crate::metadata::PushMetadata::default();
-        let parts = super::super::PushParts {
-            kind: crate::sample::SampleKind::Put,
-            value: crate::byte_run::RunRef::of(b"v"),
-            meta: &plain,
-            head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
-        };
-        assert!(actions.rewrites_originated_keys(), "CONTROL: it rewrites");
-        assert_eq!(actions.kept_head(key, &parts), None);
     }
 
     /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
@@ -5103,7 +5062,7 @@ mod lent_frame_refusal {
             let before = runs();
             assert_eq!(
                 one_frame(&|actions| {
-                    let kept = actions.kept_head(key, &parts).expect("the key's own head");
+                    let kept = parts.kept_head(key).expect("the key's own head");
                     actions
                         .send_kept(
                             key,
@@ -13708,6 +13667,79 @@ mod offered_push {
 /// How a session's sends of the caller's own ask for room, as its owner names it
 /// (`SessionLinkActions::set_room_ask`): waiting, trying once with no wait, or as a send whose wait
 /// was spent with nothing of the session held.
+/// The mark a sender leaves on its conduit (`SenderInside`) on a session's own route, which a
+/// droppable sender whose try of the conduit failed reads to tell a sender from the writer's flush.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "alloc",
+    not(feature = "tx-lend-only")
+))]
+mod conduit_sender_mark {
+    use super::*;
+    use crate::qos::Priority;
+    use crate::transport_tx::{ConduitTake, FrameClass, FrameEmit, PushOn, Pushed};
+    use crate::tx_deadline::PushDeadline;
+
+    /// A push of one message on the session's default conduit: whether the conduit read as held
+    /// by a sender while the message was written, whether it still reads so once the push
+    /// returned, and whether the push wrote.
+    fn marked_around_a_push(
+        actions: &SessionLinkActions<PlainRuntime, StillClock>,
+    ) -> (Option<bool>, bool, bool) {
+        let route = actions.route();
+        let marked = || {
+            crate::runtime_cell::FlagCell::load(
+                route.tx.conduits.sender_flag(Priority::DEFAULT),
+                Ordering::Relaxed,
+            )
+        };
+        let inside = core::cell::Cell::new(None);
+        let probe = |out: &mut crate::tx_buf::Layout<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+            inside.set(Some(marked()));
+            out.bytes(&[0xAA, 0xBB]);
+            Ok(())
+        };
+        let pushed = route.push(
+            ConduitTake::Wait,
+            PushOn {
+                priority: Priority::DEFAULT,
+                held: false,
+                reserved: false,
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
+                #[cfg(feature = "transport-lowlatency")]
+                lean: false,
+            },
+            FrameEmit {
+                class: FrameClass::Reliable,
+                deadline: PushDeadline::new(false, &params().tx_queue),
+                worst_case_payload: 2,
+            },
+            crate::tx_buf::WireWriter::new(&probe),
+        );
+        (
+            inside.get(),
+            marked(),
+            matches!(pushed, Pushed::Written(Ok(_))),
+        )
+    }
+
+    /// Where a try of the conduit can fail, a sender marks the conduit for as long as it writes
+    /// and lets the mark go as it returns. Turned red by a write that marks nothing on a session's
+    /// own route, or a mark left behind.
+    #[test]
+    fn a_sender_marks_its_conduit_while_it_writes_where_a_try_of_it_can_fail() {
+        let (actions, _link) = bundle();
+        actions.enter_established();
+        let (inside, after, written) = marked_around_a_push(&actions);
+        assert!(written, "CONTROL: the push wrote");
+        assert_eq!(inside, Some(true), "marked while it wrote");
+        assert!(!after, "and unmarked once it returned");
+    }
+}
+
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod room_ask {
     use alloc::sync::Arc;

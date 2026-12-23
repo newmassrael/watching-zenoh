@@ -137,7 +137,7 @@ pub use engine::{
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
-    each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
+    each_group_member, each_known_node, each_peer, reaches_node, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
     answer_as, answer_query, CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal,

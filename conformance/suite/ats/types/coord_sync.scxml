@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A synchronisation point between the components of one test case: a component that reaches a
+  point says so to the main test component, which tells every component to go on once all have.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="event-schema" name="coord_sync"
+       sce:event-name="coord.sync">
+  <datamodel>
+    <data id="point" sce:type="string[32]" sce:direction="in"/>
+  </datamodel>
+</scxml>

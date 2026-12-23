@@ -93,31 +93,51 @@ const PASSED: &str = "blocked-callback runs passed";
 #[cfg(feature = "concurrent-reads")]
 const WIDTH: usize = READERS + 1;
 
+/// Whether the build holds the owners a run names (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`). A
+/// build of fewer refuses that width at the name rather than narrowing it, and a pool no wider
+/// than the threads a run blocks leaves the dialers no owner, so no run of this file can be made
+/// in it.
+#[cfg(feature = "concurrent-reads")]
+const RUNS: bool = wz_session_core::caps::MOST_RECEIVE_OWNERS >= WIDTH;
+
+/// What a build that holds too few owners for a run states in its place: the width a run names is
+/// refused, naming the owners the build holds, and the width named before is kept.
+#[cfg(feature = "concurrent-reads")]
+fn the_build_refuses_a_runs_width() {
+    eprintln!(
+        "blocked_callback: the build holds {} owners, fewer than the {WIDTH} a run names; \
+         judging the refusal of that width, no run",
+        wz_session_core::caps::MOST_RECEIVE_OWNERS
+    );
+    let before = wz_capi_coop::read_team_width();
+    assert_eq!(
+        wz_capi_coop::name_read_team(core::num::NonZeroUsize::new(WIDTH)),
+        Err(wz_capi_coop::ReadTeamRefused {
+            named: WIDTH,
+            most: wz_session_core::caps::MOST_RECEIVE_OWNERS,
+        }),
+        "a width past the owners the build holds is refused: in this build the lease cannot be \
+         judged, as every owner a pool may have is blocked, and the verdict is the refusal"
+    );
+    assert_eq!(
+        wz_capi_coop::read_team_width(),
+        before,
+        "a refused width moves nothing"
+    );
+}
+
 /// Where the faces go to the process's pool of owners, name it [`WIDTH`] wide, if it is not
 /// already: the owner left takes the dialers' faces off the blocked ones (`wz-capi-coop`'s
 /// `src/engine/owners.rs`), as it would any face whose read slot is free. A pool no count names
 /// is two wide, and the run then blocks all of it. Asked before the listener opens: the first start
 /// of a read lays the pool as wide as it is named then, and a width past the places laid is
-/// refused. `false` where the build holds fewer owners than that
-/// (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`), which refuses the width rather than narrowing it,
-/// as asserted here: no run of this file can be made in such a build.
-fn leave_the_dialers_an_owner() -> bool {
+/// refused.
+fn leave_the_dialers_an_owner() {
     #[cfg(feature = "concurrent-reads")]
     if wz_capi_coop::read_team_width() <= READERS {
-        if let Err(refused) = wz_capi_coop::name_read_team(core::num::NonZeroUsize::new(WIDTH)) {
-            assert_eq!(
-                refused,
-                wz_capi_coop::ReadTeamRefused {
-                    named: WIDTH,
-                    most: wz_session_core::caps::MOST_RECEIVE_OWNERS,
-                },
-                "a width is refused only past the owners the build holds"
-            );
-            assert!(refused.most < WIDTH, "a width the build holds is named");
-            return false;
-        }
+        wz_capi_coop::name_read_team(core::num::NonZeroUsize::new(WIDTH))
+            .expect("the build holds the owners a run names (`RUNS`)");
     }
-    true
 }
 
 /// What the listener's callbacks state: whether one ran, how long the first blocked and when the
@@ -316,12 +336,9 @@ struct Run {
 }
 
 /// A listener whose keep-alives go where `lease` says, dialled by [`READERS`] dialers, each
-/// thread of its read blocked for [`BLOCK`] by the first sample it takes. `None` in a build whose
-/// pool of owners cannot leave the dialers one (`leave_the_dialers_an_owner`).
-fn run(lease: Option<LeaseBesideRead>) -> Option<Run> {
-    if !leave_the_dialers_an_owner() {
-        return None;
-    }
+/// thread of its read blocked for [`BLOCK`] by the first sample it takes.
+fn run(lease: Option<LeaseBesideRead>) -> Run {
+    leave_the_dialers_an_owner();
     let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
     let blocked: &'static Blocked = Box::leak(Box::default());
     let mut listening = listener(&endpoint, lease);
@@ -389,52 +406,55 @@ fn run(lease: Option<LeaseBesideRead>) -> Option<Run> {
         .lock()
         .unwrap()
         .expect("the callback returned");
-    Some(Run {
+    Run {
         blocked: Duration::from_millis(blocked.blocked_ms.load(Ordering::SeqCst) as u64),
         ended_while_blocked: ended
             .iter()
             .filter(|ended| ended.is_some_and(|ended| ended < released))
             .count(),
-    })
+    }
 }
 
 /// How many dialers lose their link to the same listener with its keep-alives left to its read,
 /// zenoh-pico's contract, while every thread that reads its faces is blocked: what a dialer of
-/// this harness does with a listener that fell silent. `None` in a build that refuses the run its
-/// owners (`run`).
-fn dialers_lost_to_silence() -> Option<usize> {
-    let run = run(None)?;
+/// this harness does with a listener that fell silent.
+fn dialers_lost_to_silence() -> usize {
+    eprintln!("blocked_callback: the build holds the owners a run names; judging the lease");
+    let run = run(None);
     assert!(
         run.blocked >= LEASE + Duration::from_secs(2),
         "the callback blocked {:?}, too short for a lease to run out",
         run.blocked
     );
-    Some(run.ended_while_blocked)
+    run.ended_while_blocked
 }
 
 /// The runs of the test that named `runs`, in this process, which no other test started a read
 /// in: the control, and where `runs` is [`JUDGED`] the judged run after it.
 fn child_runs(runs: &str) {
-    // A build of fewer owners than a run names refuses that width, which `run` asserts.
-    if let Some(lost) = dialers_lost_to_silence() {
-        assert_eq!(
-            lost, READERS,
-            "CONTROL: a dialer kept its link to a listener that fell silent, so one kept to a \
-             listener that did not says nothing"
+    #[cfg(feature = "concurrent-reads")]
+    if !RUNS {
+        the_build_refuses_a_runs_width();
+        std::println!("{PASSED}");
+        return;
+    }
+    assert_eq!(
+        dialers_lost_to_silence(),
+        READERS,
+        "CONTROL: a dialer kept its link to a listener that fell silent, so one kept to a \
+         listener that did not says nothing"
+    );
+    if runs == JUDGED {
+        let run = run(Some(LeaseBesideRead));
+        assert!(
+            run.blocked >= LEASE + Duration::from_secs(2),
+            "the callback blocked {:?}, too short for a lease to run out",
+            run.blocked
         );
-        if runs == JUDGED {
-            let run =
-                run(Some(LeaseBesideRead)).expect("the build left the dialers an owner before");
-            assert!(
-                run.blocked >= LEASE + Duration::from_secs(2),
-                "the callback blocked {:?}, too short for a lease to run out",
-                run.blocked
-            );
-            assert_eq!(
-                run.ended_while_blocked, 0,
-                "a dialer lost its link while the callbacks blocked"
-            );
-        }
+        assert_eq!(
+            run.ended_while_blocked, 0,
+            "a dialer lost its link while the callbacks blocked"
+        );
     }
     std::println!("{PASSED}");
 }

@@ -5123,15 +5123,39 @@ pub(crate) unsafe fn write_family(
     #[cfg(test)]
     send_rows::hand(write.facts);
     guarded(|| {
+        // A publisher's put that brings nothing of its own is sent from the plan a take of its
+        // filter kept where one stands, before anything of the write is judged: the plan stands
+        // for every answer those judgements give such a put (`publisher_kept`).
+        let mut taken = None;
+        if let WriteSource::Publisher(publisher) = source {
+            if write.kind == SampleKind::Put
+                && write.options.is_null()
+                && stated.is_none()
+                && matches!(retry.admitted(), Ok(None))
+            {
+                let buf = match crate::bytes::take_moved_bytes(payload) {
+                    Ok(Some(buf)) => buf,
+                    Ok(None) => return Z_ERR_NULL,
+                    Err(no_room) => return no_room.code(),
+                };
+                if let Some(sent) = publisher_kept(publisher, buf.flat().unwrap_or_default()) {
+                    return publish_code(sent);
+                }
+                taken = Some(buf);
+            }
+        }
         let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
         }
         let buf = if write.kind == SampleKind::Put {
-            match crate::bytes::take_moved_bytes(payload) {
-                Ok(Some(buf)) => Some(buf),
-                Ok(None) => return Z_ERR_NULL,
-                Err(no_room) => return no_room.code(),
+            match taken {
+                Some(buf) => Some(buf),
+                None => match crate::bytes::take_moved_bytes(payload) {
+                    Ok(Some(buf)) => Some(buf),
+                    Ok(None) => return Z_ERR_NULL,
+                    Err(no_room) => return no_room.code(),
+                },
             }
         } else {
             None
@@ -5184,6 +5208,34 @@ pub(crate) unsafe fn write_family(
             ),
         }
     })
+}
+
+/// A bare put of the publisher at `publisher` sent from the plan a take of its filter kept
+/// (`SessionApi::publish_kept`); `None` where none stands, nothing sent, and for a publisher
+/// whose session is gone or protects its samples, which the general path answers. A plan stands
+/// only for a put no door judgement would turn from the plain way: a session closed or not
+/// started keeps none (the take keeps one only of an open, started session, and the engine reads
+/// none once its close began), and a publisher's word comes to say more than its row's facts
+/// only by a change that withdraws the row's plain way first (`WriteFilter::change_held`,
+/// `WriteFilter::change_metadata`), which forgets every plan.
+///
+/// # Safety
+/// `publisher` is null or a live loan.
+unsafe fn publisher_kept(
+    publisher: *const z_loaned_publisher_t,
+    payload: &[u8],
+) -> Option<Result<usize, FanoutError>> {
+    // SAFETY: the caller's.
+    let handle = unsafe { filtered_at(publisher.cast()) }?.reach()?;
+    // A put a sample judge protects is sent as the judge frames it, never from a plan.
+    #[cfg(feature = "config-e2e")]
+    if handle.engine.sample_judge().is_some() {
+        return None;
+    }
+    let facts = handle.publisher.facts(&handle.engine)?;
+    handle
+        .engine
+        .publish_kept(handle.publisher.id(), payload, facts)
 }
 
 /// Send a write on a session's key, [`write_family`]'s for a session. The text the key holds is
@@ -5254,7 +5306,7 @@ unsafe fn send_on_session<'a>(
     #[cfg(feature = "publication-options")]
     if let Some((stated, node)) = stated.and_then(|stated| Some((stated, stated.destination()?))) {
         if !opts.allowed_destination.allows_remote()
-            || !crate::publication::reaches(engine, node, stated.falls_back())
+            || !wz_capi_port::reaches_node(engine, node, stated.falls_back())
         {
             stated.no_route();
             return Z_OK;

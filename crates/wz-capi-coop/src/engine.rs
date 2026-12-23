@@ -374,6 +374,9 @@ mod registry;
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
+// The parts of a session's image, printed by a measurement.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod image_layout;
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
@@ -1627,9 +1630,32 @@ impl InterestTimeout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterestTimeout {}
 
-/// What [`CoopConfig::gossip`] holds: the policy the session gossips under (`gossip`).
+/// What [`CoopConfig::gossip`] holds: the policy the session gossips under, and how long its open
+/// waits for the nodes that gossip makes it dial (`gossip`).
 #[cfg(feature = "gossip")]
-pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GossipAsk {
+    /// The policy the session gossips under.
+    pub policy: wz_router_core::gossip::GossipPolicy,
+    /// How long the open waits for the faces it dials to the nodes its gossip names, in
+    /// milliseconds from when it begins to wait for its faces besides the dial role's: zenoh's
+    /// `scouting/delay`, past which the open returns with them still under way. Zero waits for
+    /// none, as zenoh's open where `open/return_conditions/connect_scouted` is off.
+    pub start_window_ms: u32,
+}
+
+#[cfg(feature = "gossip")]
+impl GossipAsk {
+    /// `policy`, its open waiting `scouting/delay`'s shipped default for the nodes the gossip
+    /// names ([`wz_router_core::gossip::SCOUTING_DELAY_MS`]): what an ABI that states no delay
+    /// asks.
+    pub const fn of(policy: wz_router_core::gossip::GossipPolicy) -> Self {
+        Self {
+            policy,
+            start_window_ms: wz_router_core::gossip::SCOUTING_DELAY_MS as u32,
+        }
+    }
+}
 
 #[cfg(wz_gossip_rows)]
 impl CoopConfig {
@@ -2859,31 +2885,50 @@ fn session_zid(
     }
 }
 
-/// The node clock of the session opened with `config`, whose zid is `zid`, under `policy`: the one
-/// its config asks for, over the zid as the session's ABI reads it (`wz_capi_port::SessionApi::zid`), or a
-/// disabled one where it asks for none. Refused where the clock's bound is one it does not honour,
-/// as the tokio engine refuses its open.
+/// The bound of the node clock the session opened with `config`, whose zid is `zid`, asks for,
+/// resolved before the open takes anything ([`node_clock_of`] builds the clock over it where the
+/// engine keeps it); none where it asks for no clock. Refused where the clock's bound is one it
+/// does not honour, as the tokio engine refuses its open.
+#[cfg(feature = "node-clock")]
+fn node_clock_bound(
+    config: &CoopConfig,
+    zid: &SessionZid,
+) -> Result<Option<wz_node_time::node_clock::NodeClockBound>, OpenError> {
+    let Some(ask) = config.node_clock else {
+        return Ok(None);
+    };
+    wz_node_time::node_clock::PlacedNodeHlc::bound_configured_by(
+        &zid.to_padded(),
+        config.whatami,
+        ask.enabled,
+        ask.limits,
+        ask.max_delta_ms,
+    )
+    .map(Some)
+    .map_err(OpenError::ClockRefused)
+}
+
+/// The node clock of the session opened with `config`, whose zid is `zid`, under `policy`, over
+/// the bound the open resolved (`bound`, [`node_clock_bound`]): the one its config asks for, over
+/// the zid as the session's ABI reads it (`wz_capi_port::SessionApi::zid`), or a disabled one where
+/// it asks for none.
 #[cfg(feature = "node-clock")]
 fn node_clock_of(
     config: &CoopConfig,
     zid: &SessionZid,
     policy: &SessionPolicy,
-) -> Result<wz_node_time::node_clock::PlacedNodeHlc, OpenError> {
-    let Some(ask) = config.node_clock else {
-        return Ok(wz_node_time::node_clock::PlacedNodeHlc::disabled());
-    };
-    let clock = wz_node_time::node_clock::PlacedNodeHlc::for_node_configured_by(
-        &zid.to_padded(),
-        config.whatami,
-        ask.enabled,
-        policy,
-        ask.limits,
-        ask.max_delta_ms,
-    )
-    .with_drop_future_timestamp(ask.drop_future_timestamp);
-    match clock.clock_refused() {
-        Some(refused) => Err(OpenError::ClockRefused(refused.clone())),
-        None => Ok(clock),
+    bound: Option<wz_node_time::node_clock::NodeClockBound>,
+) -> wz_node_time::node_clock::PlacedNodeHlc {
+    match (config.node_clock, bound) {
+        (Some(ask), Some(bound)) => wz_node_time::node_clock::PlacedNodeHlc::for_node_bounded(
+            &zid.to_padded(),
+            config.whatami,
+            ask.enabled,
+            policy,
+            bound,
+        )
+        .with_drop_future_timestamp(ask.drop_future_timestamp),
+        _ => wz_node_time::node_clock::PlacedNodeHlc::disabled(),
     }
 }
 
@@ -2998,11 +3043,6 @@ pub struct Session<
     readers_waiting: crate::atomic::AtomicUsize,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
-    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
-    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
-    /// the session held but the place it is sent under (`Session::put_prepared`).
-    #[cfg(wz_prepared_puts)]
-    prepared: PreparedPuts,
     /// The lock every keep and read of the prepared puts is made under where each face's send is
     /// apart: held for a copy of one slot and nothing more, under the session's lock by a take
     /// that keeps one, and alone by a put that reads one, as zenoh-pico's put reads its
@@ -3388,6 +3428,13 @@ pub struct Session<
     /// query is kept (`Self::close_held`).
     #[cfg(feature = "held-close")]
     close_until_ms: AtomicU64,
+    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
+    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
+    /// the session held but the place it is sent under (`Session::put_prepared`). Last: the open
+    /// writes none of it, so the pages it spans are first touched by a put kept, and every field
+    /// the open writes lies on the pages before it.
+    #[cfg(wz_prepared_puts)]
+    prepared: PreparedPuts,
 }
 
 /// What the session's one reader owns while it reads ([`seat::ReaderSeat`]): the buffer its waits
@@ -9492,11 +9539,7 @@ fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(tx: LinkTx<'_, C
 /// another holds it: the question goes unanswered, and nothing may be decided on it.
 #[cfg(all(
     feature = "push",
-    any(
-        feature = "key-wire-forms",
-        feature = "static-key-ids",
-        wz_prepared_puts
-    )
+    any(feature = "key-wire-forms", feature = "static-key-ids")
 ))]
 fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
@@ -10901,18 +10944,6 @@ pub(crate) struct OpenHolds {
     pub(crate) links_wake: usize,
 }
 
-/// What an open lays its plan out from (`lend_session`): a region whose every row was laid out
-/// with it, which the open takes whole, or (`runtime-plan`) the config's rows and after them the
-/// places the open's holds name.
-enum OpenFrom<'h> {
-    /// The region the build laid out for the open's kind of session.
-    Region(&'h ShapeRegion),
-    /// The holds the open's engine names, and the config's shape over the session's links, which
-    /// the rows are laid out by.
-    #[cfg(any(feature = "runtime-plan", test))]
-    Config(OpenHolds, crate::arena::PlanShape),
-}
-
 /// The bytes of the place of the one wake the links of `L` park on (`SessionLinks::WAKE_LAYOUT`),
 /// which the arena lays on its own alignment: a stack whose wake asks a stricter one does not
 /// build, as its layout is the stack's, known before any open.
@@ -10983,7 +11014,8 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
 }
 
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits` whose
-/// engine holds `holds`: the faces' rooms, the span of its runtime and the ABI's places first,
+/// engine holds `holds`: the records of the transport's tables, the faces' rooms, the span of its
+/// runtime and the ABI's places first,
 /// each sized by the engine's types alone, so where they lie is a constant of the engine
 /// (`Session::RUNTIME_AT`) and no word of the plan; then the rows the limits size
 /// ([`ArenaPlan::lay_out`]), the cells `holds.cells` sizes for each link and the places of the
@@ -10998,8 +11030,11 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     shape: crate::arena::PlanShape,
     limits: &wz_session_core::limits::SessionLimits,
 ) -> Result<(), ArenaRefused> {
+    // The records of the transport's tables first, each in its slot (`crate::arena::TableRecord`).
     // The rooms of a session whose tables take their memory on use lie in an allocation of their
     // own (`state_places::RoomsPlace`) and take no place of the arena.
+    #[cfg(not(wz_on_use))]
+    plan.lay_table_records();
     #[cfg(not(wz_on_use))]
     plan.lay_rooms(holds.rooms);
     #[cfg(not(wz_on_use))]
@@ -11041,10 +11076,12 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
     plan.lay_port_rows(holds.port_rows);
-    #[cfg(wz_face_spans)]
-    plan.lay_face_rows(holds.face_row);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links_wake);
+    // The faces' rows are the head's last: the open writes the first face's row, which then lies
+    // where the body starts, beside the head's other written rows.
+    #[cfg(wz_face_spans)]
+    plan.lay_face_rows(holds.face_row);
     // The program's queues are the last row: a memory that gives each link its own queues takes
     // the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -14375,7 +14412,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// The parts of an engine the open made apart from its place and its state, each written into
 /// the engine where it lies (`Session::engine_of`): the room a claimed read holds
 /// (`claim_room`), the Router of the dial role's link (`router`) or the rows of the faces' read
-/// slots (`taken`) where they lie inline in the engine, the node's clock (`node_clock`), the row
+/// slots (`taken`) where they lie inline in the engine, the bound of the node's clock, which is
+/// built where the engine keeps it (`node_clock`), the row
 /// the open claimed for it (`row`), the session's ingress rules (`ingress_rules`) and its judge
 /// of received samples (`sample_judge`), each where its build has it.
 struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
@@ -14387,7 +14425,7 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     ))]
     router: Option<SessionReassembly>,
     #[cfg(feature = "node-clock")]
-    node_clock: wz_node_time::node_clock::PlacedNodeHlc,
+    node_clock: Option<wz_node_time::node_clock::NodeClockBound>,
     #[cfg(any(feature = "listen", feature = "group"))]
     taken: direct::FaceSlots<L, C, Abi>,
     #[cfg(any(feature = "engine-rows", test))]
@@ -14540,15 +14578,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     };
 
     /// Where every plan of this engine lays its runtime's span out (`lay_out_open`): past the
-    /// faces' rooms, which lie at the arena's start.
+    /// faces' rooms, which lie past the transport's records.
     #[cfg(not(wz_on_use))]
     pub(crate) const RUNTIME_AT: wz_session_core::bounded::At =
-        wz_session_core::bounded::At::START.past(link_rooms_bytes::<L>());
+        crate::arena::ROOMS_AT.past(link_rooms_bytes::<L>());
 
-    /// Where every plan of this engine lays the ABI's places out: past the runtime's span.
+    /// Where every plan of this engine lays the ABI's places out: their records past the
+    /// runtime's span, their links and places first in the body, which no row before them
+    /// reaches.
     #[cfg(not(wz_on_use))]
-    pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::At =
-        Self::RUNTIME_AT.past(Self::RUNTIME_BYTES);
+    pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::CellsAt =
+        wz_session_core::bounded::CellsAt {
+            record: Self::RUNTIME_AT.past(Self::RUNTIME_BYTES),
+            cells: wz_session_core::bounded::At::BODY,
+        };
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the
@@ -14595,17 +14638,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The region the build named for the open's kind of session, laid out with the places of this
-    /// engine over the links its maker named (`Self::open_region_over`): those this open is
-    /// handed. The shape the build laid it out for is the config's, which the build's own code
-    /// makes beside the name, so it is not counted again; a config whose links hold more handles
-    /// than the region's is that code's defect, which a debug build stops at.
+    /// The plan of the region the build named for the open's kind of session, laid out with the
+    /// places of this engine over the links its maker named (`Self::open_region_over`): those
+    /// this open is handed. The shape the build laid it out for is the config's, which the build's
+    /// own code makes beside the name, so it is not counted again; a config whose links hold more
+    /// handles than the region's is that code's defect, which a debug build stops at.
     fn by_region<'r>(
         region: &'r ShapeRegion,
         config: &CoopConfig,
         groups: &[GroupJoin<&str>],
         #[cfg(not(wz_on_use))] shape: wz_runtime_coop::session_drive::LinksShape,
-    ) -> Result<OpenFrom<'r>, ArenaRefused> {
+    ) -> Result<&'r crate::arena::RegionPlan, ArenaRefused> {
         #[cfg(not(wz_on_use))]
         debug_assert_eq!(
             region.cell_bytes(),
@@ -14619,19 +14662,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
         region.admit_credentials(config)?;
-        Ok(OpenFrom::Region(region))
+        Ok(region.plan())
     }
 
-    /// The plan of an open laid out from its config ([`OpenFrom::Config`]): after the rows its
-    /// limits size, the cells of links of the shape `links`, the span the runtime's `tables` are placed in
-    /// and the ABI's places ([`Self::open_holds`]).
+    /// The plan of an open laid out from its config, in `laid_out`, under `limits`
+    /// ([`lay_out_open`]): after the rows its limits size, the cells of links of the shape
+    /// `links`, the span the runtime's `tables` are placed in and the ABI's places
+    /// ([`Self::open_holds`]). The plan is laid out where it lies, so no frame of the open moves
+    /// it, and what it was laid out from is no value of the frame the lend runs in.
     #[cfg(any(feature = "runtime-plan", test))]
-    fn from_config<'h>(
+    fn from_config<'p>(
+        laid_out: &'p mut core::mem::MaybeUninit<crate::arena::RegionPlan>,
         #[cfg(not(wz_on_use))] links: wz_runtime_coop::session_drive::LinksShape,
         #[cfg(feature = "lookup-walk")] lookup: Option<core::alloc::Layout>,
         #[cfg(not(wz_on_use))] tables: RuntimeTables,
         shape: crate::arena::PlanShape,
-    ) -> Result<OpenFrom<'h>, OpenError> {
+        limits: &SessionLimits,
+    ) -> Result<&'p crate::arena::RegionPlan, OpenError> {
         #[cfg(not(wz_on_use))]
         let holds = OpenHolds {
             links_in_place: !links.take_cells,
@@ -14651,7 +14698,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // states it.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds { lookup, ..holds };
-        Ok(OpenFrom::Config(holds, shape))
+        #[cfg(feature = "runtime-plan")]
+        let plan = laid_out.write(OpenPlan::blank());
+        #[cfg(not(feature = "runtime-plan"))]
+        let plan = laid_out.write(ArenaPlan::vacant());
+        lay_out_open(plan, &holds, shape, limits)?;
+        Ok(plan)
     }
 
     /// [`Self::assemble`] and [`Self::open_assembled`] of the input `source` makes, read inside
@@ -14828,7 +14880,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::assemble`] of the links `links` makes where the engine keeps them, once the
     /// session's image is taken: the plan reads their shape before ([`LinksAt::shape`]), and the
     /// lend makes them at their place in the engine's transport and lends them there, so they are
-    /// never a value of the open's frames and never moved.
+    /// never a value of the open's frames and never moved. The input's endpoint texts were judged
+    /// where it was built (`OpenInput.judged`), so no reading of a text lies under this frame;
+    /// what was found is answered where the lend counts their rows.
     #[inline(never)]
     pub fn assemble_at<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
@@ -14846,6 +14900,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             endpoints,
             #[cfg(feature = "link-settings")]
             link_settings,
+            judged,
         } = input;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
         // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its
@@ -14862,8 +14917,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "auth-usrpwd",
             feature = "auth-pubkey",
             feature = "handshake-offer",
-            feature = "sample-verdict",
-            feature = "time-base"
+            feature = "sample-verdict"
         ))]
         let mut config = config;
         #[cfg(feature = "handshake-offer")]
@@ -14965,17 +15019,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the plan reads of the links, which are made once the image is taken.
         #[cfg(not(wz_on_use))]
         let links_shape = links.shape();
-        let (from, handles) = match plan {
+        // The plan of the config's shape is laid out here, where the lend reads it.
+        #[cfg(any(feature = "runtime-plan", test))]
+        let mut laid_out = core::mem::MaybeUninit::uninit();
+        let (plan, handles) = match plan {
             PlanFrom::Regions { regions, at } => {
                 let region = regions.region_at(at)?;
-                let from = Self::by_region(
+                let plan = Self::by_region(
                     region,
                     &config,
                     endpoints.groups,
                     #[cfg(not(wz_on_use))]
                     links_shape,
                 )?;
-                (from, region.handles())
+                (plan, region.handles())
             }
             // The config's shape under the open's own policy, over the links it opens on: a stack
             // of datagrams alone opens no stream its config names.
@@ -14985,7 +15042,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .under_held_publish_drop(policy.held_publish_drop())
                     .over::<L>();
                 let handles = shape.handles().ok_or(ArenaRefused::TooLarge)?;
-                let from = Self::from_config(
+                let plan = Self::from_config(
+                    &mut laid_out,
                     #[cfg(not(wz_on_use))]
                     links_shape,
                     #[cfg(feature = "lookup-walk")]
@@ -14995,8 +15053,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(not(wz_on_use))]
                     tables,
                     shape,
+                    limits,
                 )?;
-                (from, handles)
+                (plan, handles)
             }
         };
         // What the open asks of its config and of the heap that reads nothing of its image, asked
@@ -15060,8 +15119,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map_err(|_| OpenError::EntropyUnavailable)?;
             (keys, entropy)
         };
+        // The clock's bound alone: the clock is built where the engine keeps it, once nothing
+        // refuses (`Self::engine_of`).
         #[cfg(feature = "node-clock")]
-        let node_clock = node_clock_of(&config, &wire, &policy)?;
+        let node_clock = node_clock_bound(&config, &wire)?;
         // The link admission, over a row for each link the plan holds buffers for, which the lend
         // hands it (`LinkBookRows`): a link the session takes after its open is admitted in place. A
         // link taken off a port supersedes the ones its node held that the session's
@@ -15095,18 +15156,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             waits,
         } = lend_session::<L, C, Abi, M>(
             links,
-            &from,
+            plan,
             memory,
             open::LendAsks {
                 #[cfg(any(
                     feature = "app-transport",
-                    feature = "link-settings",
                     feature = "lookup-walk",
                     feature = "queryable"
                 ))]
                 config: &config,
                 limits,
                 texts: &endpoints,
+                judged,
                 #[cfg(feature = "reassembly-router")]
                 policy: &policy,
                 #[cfg(feature = "group")]
@@ -15144,12 +15205,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
         // The session's watch of its time base's word, made of the config's hold, which the config
-        // lets go of: from here the watch is the session's hold (`StateHolds::time`).
+        // lets go of once it lies where the engine keeps it: from there the watch is the session's
+        // hold (`StateHolds::time`). The config is never taken apart here, so it goes from the
+        // input to the engine's place in one copy.
         #[cfg(feature = "time-base")]
         let time = config
             .clock_moves
-            .take()
-            .map(|hold| wz_node_time::time_base::TimeBaseWatch::new(&hold));
+            .as_ref()
+            .map(wz_node_time::time_base::TimeBaseWatch::new);
         #[cfg(all(feature = "threads", feature = "query"))]
         // SAFETY: the ledger is a field of the session's state declared before its wake
         // (`EngineHalf::wake`), and a local declared after it until it is written there.
@@ -15214,10 +15277,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = beside;
         // The gossip over the rows the lend filled.
         #[cfg(wz_gossip_rows)]
-        let session_gossip = gossip
-            .and_then(|rows| gossip::SessionGossip::of(&wire, config.whatami, config.gossip, rows));
+        let session_gossip = gossip.and_then(|rows| {
+            gossip::SessionGossip::of(
+                &wire,
+                config.whatami,
+                config.gossip.map(|ask| ask.policy),
+                rows,
+            )
+        });
         #[cfg(all(feature = "gossip", not(wz_gossip_rows)))]
-        let session_gossip = gossip::SessionGossip::of(&wire, config.whatami, config.gossip);
+        let session_gossip =
+            gossip::SessionGossip::of(&wire, config.whatami, config.gossip.map(|ask| ask.policy));
         // The engine's place, claimed by the lend, its state's parts the lend wrote there, the links
         // among them. The rest of the state is written below where it stays, each field from the
         // local it was made in, so no part of it is moved whole on its way, and the lock is made
@@ -15458,6 +15528,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.group_redial_ms)
                 .write(NonZeroU64::new(limits.multicast_reopen_interval_ms() as u64));
             addr_of_mut!((*at).engine.config).write(config);
+            #[cfg(feature = "time-base")]
+            drop((*at).engine.config.clock_moves.take());
             addr_of_mut!((*at).engine.limits).write(*limits);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
@@ -16044,7 +16116,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).decl_watches).write(decl_watches);
             addr_of_mut!((*at).zid).write(wire);
             #[cfg(feature = "node-clock")]
-            addr_of_mut!((*at).node_clock).write(node_clock);
+            addr_of_mut!((*at).node_clock).write(node_clock_of(
+                &core.engine.config,
+                &wire,
+                &core.engine.policy,
+                node_clock,
+            ));
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
@@ -16813,7 +16890,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let dialled = match life.role() {
                     LinkRole::Dial => life.endpoint_row() == row,
                     LinkRole::Added { row: added } => usize::from(added) == row,
-                    LinkRole::Taken => false,
+                    LinkRole::Taken | LinkRole::Attached => false,
                 };
                 dialled && FaceRec::facts(place).is_some()
             })
@@ -25876,6 +25953,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         params: &wz_session_core::publish_options::PlainPutParams,
     ) -> wz_capi_port::FilteredPut {
         Session::put_plain_filtered(self, filter, payload, params)
+    }
+
+    #[cfg(feature = "push")]
+    #[inline(always)]
+    fn publish_kept(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
+        Session::publish_kept(self, filter, payload, facts)
     }
 
     #[cfg(feature = "push")]
