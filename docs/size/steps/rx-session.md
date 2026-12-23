@@ -838,7 +838,7 @@ name a time sooner than the session needs, which costs one empty step.
 
 | what may go wrong | why it does not | the test |
 |---|---|---|
-| another thread read the session between the door and the seat | who sits clears the kept due first, so the seated check differs and the full look is made | a hook between the two; its control skips the check |
+| another thread read the session between the door and the seat | who sits clears the kept due first, so the seated check differs and the full look is made; the same due again was kept by a look made since, which read all | a step made between a door and its seat, the link gone in it |
 | the turn places or lets go a link, or leaves its row owing or holding | the row's count of its entry, its facts and whether it was looked at are read after the turn; any of them moved, and nothing is left | a link closed by the peer, in the step that reads its Close |
 | input for a second link while the first is turned | its mark is in the word, and the bits kept name it | `a_short_step_finds_what_came_since_the_last` with two links |
 | a send brings a due forward beside the turn | it sets the flag, which this step does not clear | `a_short_step_reads_a_due_a_send_brought_forward` |

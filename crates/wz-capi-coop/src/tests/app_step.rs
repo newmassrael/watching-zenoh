@@ -853,16 +853,24 @@ fn a_short_step_finds_what_came_since_the_last() {
     }
 }
 
-/// Once a look asked each link, the steps after it ask the one word of the links' marks, those that
-/// hand a sample out among them, until a link comes: the next look names it too, and its samples are
-/// handed out as the others' are. The CONTROLs are the samples, and that a look asked each link before.
-/// Turned red by bits kept past a wait gathered anew (`SessionWaits::MARKED` in `Session::seat_wait`),
-/// by a look that answers by them whatever the rows tell, whose sample from the later link never
-/// comes, and by a look that never leaves them. A build whose stacks keep a timer of their own asks
-/// each link at every look, as no row tells of one that moved.
+/// The steps of `session` that turned the rows their door found marked, and those that asked its
+/// links' stack.
+#[cfg(not(feature = "quic"))]
+fn turned_or_asked(session: &Driven) -> [usize; 2] {
+    let takes = &session.engine.takes;
+    [&takes.marked_turns, &takes.links_asked].map(|count| count.load(Ordering::SeqCst))
+}
+
+/// Once a look asked each link, a step that hands a sample out turns its link's row with no look
+/// before or after, until a link comes: the next look names it too, and its samples are handed out
+/// the same. The CONTROLs are the samples. Turned red by a step that looks again before its turn or
+/// after it (`Session::turn_marked`), by bits kept past a wait gathered anew
+/// (`SessionWaits::MARKED` in `Session::seat_wait`), and by a look that names no later link. A build
+/// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
+/// moved.
 #[cfg(not(feature = "quic"))]
 #[test]
-fn a_step_asks_one_word_of_the_links_until_one_comes() {
+fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let mut world = World::with_room(
         [1, 2],
         client_config().limits,
@@ -871,34 +879,80 @@ fn a_step_asks_one_word_of_the_links_until_one_comes() {
         || None,
     );
     let heard = world.subscribed();
-    let each = |world: &World| {
-        let takes = &world.subject.engine.takes;
-        takes.links_asked_each.load(Ordering::SeqCst)
-    };
     let hands_out = |world: &World, peer: usize, sample: u8| {
+        let before = turned_or_asked(&world.subject);
         world.peers[peer].put(&[sample]);
-        let _ = world.subject.step();
+        let next_ms = world.subject.step();
         assert_eq!(
             heard.lock().unwrap().last(),
             Some(&sample),
             "sample {sample}"
         );
+        assert_ne!(next_ms, 0, "sample {sample} leaves nothing due at once");
+        let after = turned_or_asked(&world.subject);
+        let made: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
+        assert_eq!(made, [1, 0], "sample {sample}");
+        assert_eq!(short(&world.subject, 5), [5, 0], "after sample {sample}");
     };
-    let asked = each(&world);
-    assert!(asked > 0, "CONTROL: a look asked each link");
+    let _ = short(&world.subject, 2);
     for sample in 1..=3 {
         hands_out(&world, 0, sample);
-        assert_eq!(short(&world.subject, 5), [5, 0], "after sample {sample}");
     }
-    assert_eq!(each(&world), asked, "no link asked by itself since");
+    let asked = turned_or_asked(&world.subject)[1];
     world.joins(None);
     world.settles("the later link's declarations", |_| true);
-    assert!(each(&world) > asked, "a later link is asked by itself");
-    let asked = each(&world);
+    assert!(
+        turned_or_asked(&world.subject)[1] > asked,
+        "a later link is asked by itself"
+    );
+    let _ = short(&world.subject, 2);
     for sample in 4..=7 {
         hands_out(&world, usize::from(sample) % 2, sample);
     }
-    assert_eq!(each(&world), asked, "and no more once it was");
+}
+
+/// A step whose door found a link marked, and which sits only once another step read that link's
+/// end, looks for itself: no row is turned by the old marks, and the steps after it end at the door.
+/// The CONTROL is the same step with nothing between. Turned red by a read that turns rows by what
+/// its door read before another sat (`Session::turn_marked`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    not(feature = "quic")
+))]
+#[test]
+fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
+    let mut world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    let _ = short(&world.subject, 2);
+    let engine = &world.subject.engine;
+    world.peers[0].put(&[1]);
+    let before = turned_or_asked(&world.subject);
+    engine.steps_after(|| {});
+    assert_eq!(*heard.lock().unwrap(), [1], "CONTROL: its own turn");
+    assert_eq!(
+        turned_or_asked(&world.subject),
+        [before[0] + 1, before[1]],
+        "CONTROL: by the door's marks"
+    );
+    drop(world.peers.pop());
+    let turned = turned_or_asked(&world.subject)[0];
+    let engine = &world.subject.engine;
+    engine.steps_after(|| {
+        for _ in 0..STEPS {
+            let _ = engine.step_reported(0);
+            if engine.faces_up() == 0 {
+                return;
+            }
+        }
+        panic!("STALL: the link's end was never read");
+    });
+    assert_eq!(
+        turned_or_asked(&world.subject)[0],
+        turned + 1,
+        "the step between turned the row, and no other did"
+    );
 }
 
 /// A step that finds nothing takes no seat, so it neither waits for a read nor turns one away. The

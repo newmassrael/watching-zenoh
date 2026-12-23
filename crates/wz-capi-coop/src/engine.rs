@@ -4037,9 +4037,10 @@ pub(crate) struct Takes {
     /// The steps that asked their links' stack what it holds (`direct`, `Session::step_asks`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) links_asked: core::sync::atomic::AtomicUsize,
-    /// Those of them that asked each link by itself (`direct`, `Session::ask_each`).
+    /// The steps that turned the rows their door found marked, with no look of their own
+    /// (`direct`, `Session::turn_marked`).
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub(crate) links_asked_each: core::sync::atomic::AtomicUsize,
+    pub(crate) marked_turns: core::sync::atomic::AtomicUsize,
     /// How many steps ended with nothing asked of the rows, the last look still standing
     /// (`Session::stands_quiet`).
     #[cfg(any(feature = "listen", feature = "group"))]
