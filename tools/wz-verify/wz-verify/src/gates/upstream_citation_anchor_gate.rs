@@ -3230,11 +3230,12 @@ pub fn anchor_lines(cx: &Context, paths: &[String]) -> Report {
         Ok(pico) => pico,
         Err(message) => return Report::refused(message),
     };
-    let source = PicoSource {
-        dir: pico.dir.as_deref().map(|dir| PicoDir {
+    let source = CheckoutSource {
+        dir: pico.dir.as_deref().map(|dir| CheckoutDir {
             dir,
             reader: pico.tracer.outside(PICO_CHECKOUT),
         }),
+        root: PICO_ROOT,
         cache: Mutex::new(HashMap::new()),
     };
     for rel in paths {
@@ -5138,8 +5139,9 @@ fn case_anchor_lines(s: &mut Sel) {
     let fx = s.fx;
     let protocol = p(&["commons", "zenoh-protocol", "src", "lib.rs"]);
     let (src, _, _) = pico_paths();
-    let source = PicoSource {
+    let source = CheckoutSource {
         dir: Some(fx.pico_dir()),
+        root: PICO_ROOT,
         cache: Mutex::new(HashMap::new()),
     };
     let text = format!(
