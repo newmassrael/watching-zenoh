@@ -857,9 +857,27 @@ the refusal of a door (`door_refused`) and the call into the engine (`issue`). T
 only the reading of its own kind. The target is the three doors together at most `order_get`'s
 bytes in each image (api 2,686). This is judged with the finished replacement, beside the op side.
 
-Step S4b does this. `issue`, `Moved::take`, `Moved::adopt`, `Moved::lend` and `write_query` are
-each one body out of line, called by every door that needs them. The op read names them in the
-get's entry stage.
+Measured by stages (`opcount`, host-peer-admin, tcp, 8 B, the asking side, Ir a get):
+
+| | S1 | S4a | S4b's first form |
+|---|---:|---:|---:|
+| op | 11,258.2 | 11,145.2 | 11,198.4 |
+| entry | 495.0 | 495.0 | 548.0 |
+| register | 1,118.9 | 1,006.9 | 1,006.9 |
+| `faces_reached` | 167.0 | 55.0 | 55.0 |
+
+S4a takes 113, and the register is under zenoh-pico's 1,031.1. `faces_reached` is 25 over its target
+of 30. S4b's first form put the five shared parts out of line for every get and gave 53 back, all in
+the entry: `Moved::take` 40, `Moved::lend` 37, `Moved::adopt` 24 and `write_query` 18. The measured
+get moves no value in, so three of those four made, asked and lent a record of nothing.
+
+Step S4b, its form now: a door keeps a record of what its options move in only where they move
+something in. `Moved::take` tests the options' pointers for null, as zenoh-pico's door does at its
+drops, and the bodies that take a value and lend it (`Moved::taken`, `Moved::lend_held`) are one
+each, out of line, run by a get that carries one. A get that carries none states no value, or its
+querier's encoding over no bytes. The closure is adopted in the door. `write_query` and `issue` are
+one body each, called by the doors that need them: every get completes its query and is issued.
+The entry of this form is not measured yet; it is to stay under S4a's 495.
 
 ### 10.2.4 GET-S2: the issue one body over the order
 

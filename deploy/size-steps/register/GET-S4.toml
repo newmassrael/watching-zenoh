@@ -12,6 +12,8 @@ owner = "get-1222"
 # filter, node or gate. The link-slot, filter and node sets are the steps after it. Complete when
 # a get's op side costs no more than zenoh-pico's in the same run and no judged image is larger
 # than at its base, the doors S1 made repaid (get.md 10.2.3).
+# Ir, op side: 11,258.2 to 11,145.2, faces_reached 167 to 55 (target 30), register 1,006.9 against
+# zenoh-pico's 1,031.1.
 deletes = [
   "faces_reached's walk of every placed face and its up judgement at each get and each put",
   "up_wires_on in the builds where faces_reached was its one reader",
