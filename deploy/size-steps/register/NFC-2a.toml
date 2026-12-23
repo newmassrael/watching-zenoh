@@ -1,0 +1,28 @@
+title = "a client's declaration and its key's chunks in rows named by place, not in blocks of a persistent map"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "router-walk-1224"
+change = "If309b5d5721533ffe7dc2b79fae246cbe2846cf4"
+families = ["declare", "peers"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-1ab"]
+# Step 2 of 4 of the replacement node-on-first-client, its part a, judged with the replacement
+# finished. What it takes back is heap a declaration of a node, 980 bytes to 192 past the 64th (the
+# note, section 10), and no image of the verdict carries a router. The image that does,
+# capic-router-node of the cost gate, reads (text): 4,175,390 on the main the step started from,
+# bd712704361, 4,186,451 after step 1 and 4,074,597 at 1865dfe1f78 of this part.
+# Step 1's 11,061 (9,541 of it in symbols) is not a body kept twice: the set of face ids a tier was
+# (8,830) is gone. In its place the tier's bits are 10,549, a persistent map instance of their own.
+# Walking them is inlined in route_declaration (+2,166), advertise_change and the other walks of a
+# tier; the snapshots give back 6,510. Step 3, which names a face by its place, takes the bits out
+# of that map and with them the instance. The finished replacement is at or below main here.
+# Owed before it is finished: over declaration_cost's three shapes of key, a key found by its text
+# costs 20 or 21 instructions more than the map this replaces, and one missed 24 or 25. The other
+# six operations are lower: a declaration made and withdrawn 12,458 to 5,933 for the short key, the
+# keys a literal key meets 5,687 to 4,413.
+deletes = [
+  "KeyexprIndex's IndexNode, a block a chunk and three maps in it, and its sweep of empty leaves",
+  "ClientStore::by_key and the persistent maps of ids in it and in ClientStore::by_face",
+]

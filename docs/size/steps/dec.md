@@ -483,6 +483,13 @@ without `ext-body-rules` and `BySet` in one with it; `ChainAdmission` reading by
 present pin that line alone saves 7.0 Ir asking and 17.1 answering and grows the images by 864 to
 1,252 B.
 
+**Which bodies are whose.** The decode's steps are taken in the bodies that turn bytes into fields:
+the implementations of `LentView::lend`, `lend_where_read`, `read_request`, `read_response`,
+`read_push`, `ChainAdmission`, the generated reads and the second readers of an extension
+(`decode_responder_ext_body`, `decode_source_info_payload`). The walk of a batch and the hand of a
+record (`receive`, `walk_lent`, `hand_records`, `lend_next`, `lend_request`, `hand_over`) belong to the
+receive lane, and `lend_view` is split between the two: its decode here, its hand there.
+
 ## 9. What this note does not claim
 
 - No image's bytes: none were read for this note.

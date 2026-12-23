@@ -72,9 +72,10 @@ pub trait FaceRx {
     }
 
     /// What the link holds walked at `now_ms`: a unit, and on a unit at a time for as long as the
-    /// next lies whole in it and `sink` runs on to it ([`EventSink::runs_on`]), nothing read of
-    /// the link's stack for those that follow. Whether one was taken.
-    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
+    /// next lies whole in it and `sink` reads on to it ([`EventSink::reads_on`]), up to `most`
+    /// units, nothing read of the link's stack for those that follow. How many were taken: the
+    /// walk bounds its run by them, however many one take brings.
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize;
 
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
@@ -346,10 +347,6 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.reads_on()
     }
 
-    fn runs_on(&mut self) -> bool {
-        self.0.runs_on()
-    }
-
     fn takes_units(&mut self, begun: bool) {
         self.0.takes_units(begun);
     }
@@ -447,7 +444,7 @@ fn serve_rx<R: FaceRx, H: EventSink>(rx: &mut R, now_ms: u64, hand: &mut H) -> W
 }
 
 /// The body of [`FaceRead::walk`]: `input` walked at `now_ms` by `rx`, each record handed to
-/// `hand`, each take that brought something counted in `taken`, and the walk ended
+/// `hand`, each unit taken counted in `taken`, and the walk ended
 /// ([`FaceRx::end`]).
 fn walk_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
@@ -503,10 +500,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // handshake's deadline goes and the lease's and keep-alive's are read from the establishment,
     // which the session stamped by its own reading as it took the unit; a deadline that reading
     // has not reached yet stands in the link's due for the next walk.
-    let took = rx.take_held(now_ms, hand);
-    if took {
-        *taken = taken.wrapping_add(1);
-    }
+    let mut run = rx.take_held(now_ms, RUN_UNITS, hand);
+    let took = run != 0;
+    *taken = taken.wrapping_add(run);
     let opened = took && !settled && rx.established();
     // A unit that took the session out of its establishment (the peer's Close) is served after
     // it as well, so the walk that took it finds the session ended and ends the link, as
@@ -517,13 +513,13 @@ fn run_rx<R: FaceRx, H: EventSink>(
     if (due || !took || opened || left) && rx.serve(now_ms, hand) {
         return Walked::Ended;
     }
-    let mut run = 1_usize;
     while took && settled && !left && rx.takes_on(run) && hand.reads_on() {
-        if !rx.take_held(now_ms, hand) {
+        let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
+        if units == 0 {
             break;
         }
-        *taken = taken.wrapping_add(1);
-        run = run.wrapping_add(1);
+        *taken = taken.wrapping_add(units);
+        run = run.wrapping_add(units);
     }
     Walked::Done
 }
@@ -535,8 +531,8 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
         (**self).begin(now_ms, sink);
     }
 
-    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        (**self).take_held(now_ms, sink)
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
+        (**self).take_held(now_ms, most, sink)
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -615,15 +611,15 @@ mod tests {
     }
 
     impl FaceRx for Rx {
-        fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
             if self.held == 0 {
-                return false;
+                return 0;
             }
             self.held -= 1;
             self.established |= self.opens;
             self.closed |= self.closes;
             sink.event(IterationEvent::AppWake);
-            true
+            1
         }
 
         fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
@@ -678,11 +674,6 @@ mod tests {
 
         fn reads_on(&self) -> bool {
             !self.closed
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -788,15 +779,15 @@ mod tests {
     }
 
     impl FaceRx for Opening {
-        fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        fn take_held<F: EventSink>(&mut self, now_ms: u64, _most: usize, sink: &mut F) -> usize {
             self.note(Asked::Take(now_ms));
             if self.held == 0 {
-                return false;
+                return 0;
             }
             self.held -= 1;
             self.established = true;
             sink.event(IterationEvent::AppWake);
-            true
+            1
         }
 
         fn serve<F: EventSink>(&mut self, now_ms: u64, _sink: &mut F) -> bool {
@@ -956,14 +947,14 @@ mod tests {
     }
 
     impl FaceRx for Scripted {
-        fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        fn take_held<F: EventSink>(&mut self, now_ms: u64, _most: usize, sink: &mut F) -> usize {
             self.note(Asked::Take(now_ms));
             if self.held == 0 {
-                return false;
+                return 0;
             }
             self.held -= 1;
             sink.event(IterationEvent::AppWake);
-            true
+            1
         }
 
         fn serve<F: EventSink>(&mut self, now_ms: u64, _sink: &mut F) -> bool {
@@ -995,10 +986,14 @@ mod tests {
         let mut took = false;
         let mut served = false;
         let mut run = 0_usize;
-        while rx.take_held(now_ms, hand) {
+        loop {
+            let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
+            if units == 0 {
+                break;
+            }
             took = true;
-            *taken = taken.wrapping_add(1);
-            run = run.wrapping_add(1);
+            *taken = taken.wrapping_add(units);
+            run = run.wrapping_add(units);
             if due && !served {
                 served = true;
                 if rx.serve(now_ms, hand) {
@@ -1126,14 +1121,14 @@ mod tests {
     }
 
     impl FaceRx for Leased {
-        fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
             if self.held == 0 {
-                return false;
+                return 0;
             }
             self.held -= 1;
             self.heard = true;
             sink.event(IterationEvent::AppWake);
-            true
+            1
         }
 
         fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
@@ -1187,14 +1182,14 @@ mod tests {
     }
 
     impl FaceRx for Flooded {
-        fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        fn take_held<F: EventSink>(&mut self, now_ms: u64, _most: usize, sink: &mut F) -> usize {
             if self.held == 0 {
-                return false;
+                return 0;
             }
             self.held -= 1;
             self.last_taken_at = now_ms;
             sink.event(IterationEvent::AppWake);
-            true
+            1
         }
 
         fn serve<F: EventSink>(&mut self, now_ms: u64, _sink: &mut F) -> bool {
@@ -1254,7 +1249,8 @@ mod tests {
 
     /// A face's receive over a stream its peer keeps full: each read of the stack brings
     /// `per_read` whole units and the part of one more, so the buffer it fills holds input whose
-    /// rest is still in the stack until the stack's `left` units are read.
+    /// rest is still in the stack until the stack's `left` units are read. A take brings every unit
+    /// held whole, up to the most it is asked.
     struct Streamed {
         per_read: usize,
         left: usize,
@@ -1263,19 +1259,22 @@ mod tests {
     }
 
     impl FaceRx for Streamed {
-        fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, most: usize, sink: &mut F) -> usize {
             if self.whole == 0 {
                 if self.left == 0 {
-                    return false;
+                    return 0;
                 }
                 let brought = self.per_read.min(self.left);
                 self.left -= brought;
                 self.whole = brought;
                 self.reads += 1;
             }
-            self.whole -= 1;
-            sink.event(IterationEvent::AppWake);
-            true
+            let units = self.whole.min(most);
+            self.whole -= units;
+            for _ in 0..units {
+                sink.event(IterationEvent::AppWake);
+            }
+            units
         }
 
         fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
@@ -1297,7 +1296,8 @@ mod tests {
     /// on from there; a run whose stack runs dry ends at it, holding nothing. Turned red by a run
     /// that stops at what one read brought (3 units a walk, each next read behind a wait), by one
     /// with no bound (the 1,000 units in one walk, a listener's other faces waiting for as long as
-    /// that peer sends), or by a `&mut` receive that does not pass `takes_on` on.
+    /// that peer sends), by one that counts its takes for units (96 units in a walk) or lets a take
+    /// past what is left of the run (33), or by a `&mut` receive that does not pass `takes_on` on.
     #[test]
     fn a_run_reads_its_stack_on_to_its_bound() {
         let mut rx = Streamed {
@@ -1416,11 +1416,6 @@ mod tests {
             *self.0 += 1;
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -1522,10 +1517,6 @@ mod tests {
                 false
             }
 
-            fn runs_on(&mut self) -> bool {
-                self.host.runs_on()
-            }
-
             fn takes_units(&mut self, begun: bool) {
                 self.host.takes_units(begun);
             }
@@ -1585,11 +1576,6 @@ mod tests {
                 waits
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -1605,36 +1591,26 @@ mod tests {
         assert_eq!(stepped, 1, "the step that waits is run once");
     }
 
-    /// A take of whole units through a wrapping read runs on and begins and ends as the hand the
-    /// read passes on says, so a run of a peer's units is one take whether a router reads the face.
-    /// Turned red by an `Around` that does not pass `runs_on` or `takes_units` on.
+    /// A take of whole units through a wrapping read begins and ends as the hand the read passes
+    /// on says, so a run of a peer's units is one take whether a router reads the face. Turned red
+    /// by an `Around` that does not pass `takes_units` on.
     #[test]
     fn a_walk_through_another_hand_takes_units_as_that_hand_says() {
         struct Runs {
-            runs: bool,
             takes: [Option<bool>; 2],
         }
 
         impl EventSink for Runs {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-            fn runs_on(&mut self) -> bool {
-                core::mem::replace(&mut self.runs, false)
-            }
-
             fn takes_units(&mut self, begun: bool) {
                 self.takes[usize::from(!begun)] = Some(begun);
             }
         }
 
-        let mut runs = Runs {
-            runs: true,
-            takes: [None; 2],
-        };
+        let mut runs = Runs { takes: [None; 2] };
         let mut around = Around(&mut runs);
         around.takes_units(true);
-        assert!(around.runs_on(), "the hand runs on");
-        assert!(!around.runs_on(), "the hand runs on no further");
         around.takes_units(false);
         assert_eq!(runs.takes, [Some(true), Some(false)]);
     }
@@ -1656,8 +1632,8 @@ mod tests {
         feature = "rx-control"
     ))]
     impl FaceRx for Declares {
-        fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
-            false
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, _sink: &mut F) -> usize {
+            0
         }
 
         fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
@@ -1745,11 +1721,6 @@ mod tests {
             } else {
                 crate::driver_loop::Admission::Deliver
             }
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}

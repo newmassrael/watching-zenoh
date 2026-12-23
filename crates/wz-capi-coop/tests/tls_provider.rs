@@ -76,7 +76,7 @@ fn dial_config(roots: &Authority, client: Option<&End>, mutual: bool) -> CapiTls
     CapiTlsConfig {
         root_ca_pem: Some(bytes(roots.root_pem())),
         connect_cert_pem: client.map(|c| bytes(c.chain_pem())),
-        connect_key_pem: client.map(|c| bytes(c.key_pem())),
+        connect_key_pem: client.map(|c| bytes(c.key_pem()).into()),
         require_client_auth: mutual,
         ..CapiTlsConfig::default()
     }
@@ -87,7 +87,7 @@ fn dial_config(roots: &Authority, client: Option<&End>, mutual: bool) -> CapiTls
 fn listen_config(server: &End, client_roots: Option<&Authority>) -> CapiTlsConfig {
     CapiTlsConfig {
         listen_cert_pem: Some(bytes(server.chain_pem())),
-        listen_key_pem: Some(bytes(server.key_pem())),
+        listen_key_pem: Some(bytes(server.key_pem()).into()),
         root_ca_pem: client_roots.map(|a| bytes(a.root_pem())),
         require_client_auth: client_roots.is_some(),
         ..CapiTlsConfig::default()
@@ -357,7 +357,7 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
     // A key that is not the chain's own is the library's refusal, where it is read.
     let other = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let crossed = CapiTlsConfig {
-        listen_key_pem: Some(bytes(other.key_pem())),
+        listen_key_pem: Some(bytes(other.key_pem()).into()),
         ..listen_config(&server, None)
     };
     let refused =

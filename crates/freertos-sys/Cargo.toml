@@ -38,6 +38,10 @@ path = "src/lib.rs"
 # libfreertos.a inside $OUT_DIR (same crate lwip-sys uses for its C build).
 cc = "1"
 
+[dev-dependencies]
+# The compiler `tests/tick_rate.rs` reads a config with, as the build script does.
+cc = "1"
+
 [lints]
 workspace = true
 
