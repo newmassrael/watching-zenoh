@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five answers of the C ABIs that differed from the pinned upstream now follow it, each shown wrong on main first. zenoh-c's environment door fails with its I/O code whatever failed. Its get tells a key it cannot read from a key that names nothing. Its AUTO consolidation resolves to LATEST under a time range in a build without the unstable API. zenoh-pico's put answers a publication that cannot be encoded as a failed send, as pico's write answers every failure of its send. A put, a delete or a reply stamped by an id with no set byte is refused before anything of it is written: such an id names no clock and a zenoh peer cannot decode it.
+
+Whether a reply's id names a clock is asked in one body out of line, because an id a reply lends may be shorter than sixteen bytes and each asker had inlined the walk of its bytes. A put keeps its id in sixteen bytes and reads them as one word, which came out smaller than the call.
+'''
+changes = '''
+- crates/wz-capi-c/src/config.rs: zc_config_from_env answers Z_EIO for a variable that is missing, empty or not text and for a file that does not read, where it gave the default config; a get answers Z_EINVAL for a null or non-UTF-8 key and Z_EUNAVAILABLE for a key with no value
+- crates/wz-capi-c/src/get.rs: AUTO under a time range is NONE only in a build with the unstable API, and LATEST under zenoh-c-no-unstable-api
+- crates/wz-capi-pico/src/pubsub.rs: publish_code answers Z_ERR_TRANSPORT_TX_FAILED for ExceedsCapacity and every refusal with no code of its own, where it answered the generic error
+- crates/wz-session-core: TimestampZid::names_a_clock judges a put's kept id as one word, and names_a_clock, out of line, a reply's id of any length; the push and response writers refuse a stamp that names no clock, and ReplyError gains UnnamedClock
+- crates/wz-capi-coop/src/engine.rs, crates/wz-capi-pico/src/query.rs and crates/wz-capi-c/src/query.rs: a reply so stamped is refused, by pico's failed-send code and by zenoh-c's Z_EGENERIC
+'''
+verification = '''
+- before the fixes, on b426578754a: the pico code test failed (1 failed, 4 passed); the zenoh-c env, get and reply tests failed (3 failed, 1 passed); the zenoh-c AUTO test failed under zenoh-c-no-unstable-api (1 failed); the engine's put test failed (1 failed)
+- the engine's own reply test was never seen red: its feature was off in that run, so it was not compiled; the reply defect was seen red at the zenoh-c door alone
+- on 13ce9663311, the final tip, the named tests: wz-session-core with all features, 4 passed, and with pubsub-timestamp off, 4 passed; wz-capi-c by default, 5 passed, under zenoh-c-no-unstable-api, 2 passed, and its config_heap_refused test, 1 passed; wz-capi-pico with query and queryable, 6 passed; wz-capi-coop with local-subscriber and queryable, 3 passed
+- the tests of an id's length ask 1, 15 and 16 bytes, all zero and with a byte set; they were not run on a tree that judges a short id wrongly
+- clippy with warnings denied on 13ce9663311, exit 0: wz-session-core with all features, and its library with session-slot, codec-push and codec-response and no allocator; wz-capi-c by default and under zenoh-c-no-unstable-api; wz-capi-pico by default; wz-capi-coop by default and with all features
+- the static gates the lane may run, on 13ce9663311: exit 0, but for the entity-holders verdict, exit 1, which was not compared with main's; the lane adds no type
+- size of 13ce9663311 against 36bbdf6af4a: nostd grew by 48 bytes of flash with RAM 0; pdef, api and ship were still being measured at submission
+- size of two earlier tips, to read those three against: with the walk inlined, 2697fdbb6ff against 28cedd45878, pdef +224, api +176 and ship +352; with one body for the put and the reply, 2bdcec15846 against 05cd8a1ac35, nostd +176 and pdef +112, its api and ship not measured because the build tool's files went missing under the run; RAM 0 in each image measured
+- in pdef the one body took send_reply from +151 to -88 and write_wire from +29 to +132, beside the 27 bytes of the body
+- what is left of nostd's growth: lay_push +28 is the refusal itself, read once as a word; write_family +24, where only the last arm of publish_code changed, and publish_stated +11, whose source did not change, were not disassembled
+- not run by the lane: the whole suites of the crates, and the size register gate
+'''
+carry = '''
+- The sizes of pdef, api and ship on 13ce9663311 are being measured; the register row takes them in the next commit, and an image larger than on either earlier tip is reported at once.
+- A zenoh-c put stamped by an id of no set byte answers WZ_CAPI_C_E_VALUE_TOO_LARGE; upstream's timestamp cannot hold such an id, so it has no code to follow.
+- A reply routed for another node is refused for such a stamp by the codec alone, with no test of its own at the router.
+- A reply that cannot be written for another reason is still answered by an Err in its place, where zenoh-pico answers a failed send; that choice is the next item of the lane.
+- zenoh-c's get still reads no default config tree, so a key nobody set answers Z_EUNAVAILABLE where upstream gives its default.
+'''
