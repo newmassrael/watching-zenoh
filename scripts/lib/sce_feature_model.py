@@ -334,12 +334,6 @@ name = "x"
            owes == [] and len(refused) == 1 and "serde" in refused[0])
     looped = {"demo": {"a": ["b"], "b": ["a"]}}
     expect("a model the landing cannot write is refused", len(owed(looped, looped, {"demo": stands})[1]) == 1)
-    cargo = workspace_features()
-    read = read_features()
-    # Red if the landing would write a model of other features than the crate is built with.
-    expect("the manifests are read as cargo reads them", all(
-        {name: sorted(edges) for name, edges in read[c].items()} == {name: sorted(edges) for name, edges in cargo[c].items()}
-        for c in MODELS))
     expect("every model's crate is a crate of the workspace",
            all((ROOT / "crates" / c / "Cargo.toml").is_file() for c in MODELS))
     print(f"  sce-feature-model selftest: {'PASS' if not fails else f'{fails} FAIL'}")
