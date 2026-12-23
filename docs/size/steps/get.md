@@ -861,6 +861,29 @@ Step S4b does this. `issue`, `Moved::take`, `Moved::adopt`, `Moved::lend` and `w
 each one body out of line, called by every door that needs them. The op read names them in the
 get's entry stage.
 
+### 10.2.4 GET-S2: the issue one body over the order
+
+`Session::issue_order` judges the get, walks its legs and settles them, in one body. `ask_legs` and
+`GetAsked` are deleted: what the get asks, its timeout, its links and what its querier's filter
+counts are read off the door's `GetOrder` where it lies. The ends the issue's holds wrote are handed
+out after what the legs hold is let go of, as they were when the legs were a body of their own.
+`GetSend` holds the order in place of a key and a query's parts of its own. The row is written in
+place: `GetSlot` lends the `PendingGetAsk` its caller wrote and `GetSlot::fill` reads the row's
+columns off it, where the slot carried a copy of three of them.
+
+What section 10.2 lists and this step keeps, and why:
+
+- `GetSend`'s `rid` and `abi`. They are decided under the session's lock and read by each leg's write
+  after it is let go of, where the row cannot be read.
+- `GetSend`'s `shm` and `report`. No order states the buffer, and the report is the issue's own notes
+  over the caller's.
+- `GetBy` and its `Option`. A get refused inside the hold drops its callback once the hold is let go
+  of, so the callback stays outside the hold until the row takes it.
+- `PendingGetAsk` as a type: it is what the reservation judges.
+
+Compiled, `ask_legs` was already inlined into `issue_order`, so this step is not expected to close the
+register's gap by itself. Its images and its Ir are not measured yet.
+
 ### 10.3 The executor: a wake runs the row its wait found
 
 zenoh-pico, line by line (its runtime's executor and its background executor):

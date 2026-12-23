@@ -1,0 +1,19 @@
+title = "the issue of a get one body, read off the door's order, its row written in place"
+design = "docs/size/steps/get.md"
+section = "10.2.4"
+status = "branch"
+branch = "gets4-1222"
+change = "I3fa8ef7ff41f7d4429950cca4b2ada7155dba2ee"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+after = ["GET-S4b"]
+# Step S2 of GET, judged with the replacement finished: register at most 900 Ir (zenoh-pico 1,031,
+# wz 1,117 at GET-4). GetSend's rid and abi stay: a leg's write reads them after the session's lock
+# is let go of, where the row cannot be read (get.md 10.2.4). Images and Ir are not measured yet.
+deletes = [
+  "Session::ask_legs",
+  "GetAsked with its query, snapshot and kind",
+  "GetSend::keyexpr and GetSend::request",
+  "GetSlot's copy of PendingGetAsk's mode, deadline and told",
+]
