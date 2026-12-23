@@ -1856,17 +1856,28 @@ pub struct IpStack<U: DatagramSocket, D, L = NoDial, H = core::convert::Infallib
     lanes: core::marker::PhantomData<fn() -> H>,
 }
 
-// Not derived: a derive would ask `U: Clone`, and the stack holds no socket, only the network
-// its sockets are bound in.
+// A node hands its stack to the session host and to its dialler, each by value. Never `Copy`: the
+// dial of a secure channel may hold its key by count, and which build has one is not the node's to
+// know. Not derived: a derive would ask `U: Clone`, and the stack holds no socket, only the
+// network its sockets are bound in.
 #[cfg(feature = "session-slot")]
-impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, H> Clone for IpStack<U, D, L, H> {
+impl<U: DatagramSocket<Net: Clone>, D: Clone, L: Clone, H> Clone for IpStack<U, D, L, H> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            net: self.net.clone(),
+            local: self.local,
+            rx: self.rx,
+            tx: self.tx,
+            dial: self.dial.clone(),
+            tls: self.tls.clone(),
+            idle_wait_ms: self.idle_wait_ms,
+            interface_bind: self.interface_bind,
+            dial_wait_ms: self.dial_wait_ms,
+            datagrams: core::marker::PhantomData,
+            lanes: core::marker::PhantomData,
+        }
     }
 }
-
-#[cfg(feature = "session-slot")]
-impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, H> Copy for IpStack<U, D, L, H> {}
 
 #[cfg(feature = "session-slot")]
 impl<U, D> IpStack<U, D>
