@@ -1737,6 +1737,18 @@ impl RankHeld {
         }
     }
 
+    /// Run `f` as a thread that holds no lock of a rank would: the calling thread's marks are set
+    /// aside for the call and counted again once it returns or unwinds, so a wait `f` makes is
+    /// checked against the marks `f` makes alone. What a test runs inside a wait to stand for a
+    /// second thread, which reaches the wait's interleaving only by its schedule; every mark `f`
+    /// makes is dropped before it returns.
+    #[inline]
+    pub fn apart<R>(f: impl FnOnce() -> R) -> R {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        let _apart = Apart::enter();
+        f()
+    }
+
     /// Whether the calling thread holds a lock of a rank later than `rank`, as far as the marks
     /// say: never in a build that keeps none.
     #[inline]
@@ -1774,6 +1786,24 @@ impl Drop for RankHeld {
             }
             held.set(counts);
         });
+    }
+}
+
+/// The calling thread's marks set aside by [`RankHeld::apart`], counted again as it drops.
+#[cfg(all(debug_assertions, feature = "std"))]
+struct Apart([usize; RANKS]);
+
+#[cfg(all(debug_assertions, feature = "std"))]
+impl Apart {
+    fn enter() -> Self {
+        Self(ranks_held::HELD.with(|held| held.replace([0; RANKS])))
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "std"))]
+impl Drop for Apart {
+    fn drop(&mut self) {
+        ranks_held::HELD.with(|held| held.set(self.0));
     }
 }
 
@@ -2514,6 +2544,45 @@ mod face_place_tests {
                 "{rank:?} waited on with every mark dropped"
             );
         }
+    }
+
+    /// What runs apart from the calling thread's marks waits on a rank under none of them, and the
+    /// marks are counted again once it returns and once it unwinds. The CONTROL is the place held
+    /// outside barring that wait there. Turned red by an `apart` that leaves the marks counted,
+    /// one that does not count them again, or one that counts them again on return alone.
+    #[test]
+    fn what_runs_apart_waits_under_none_of_the_callers_marks_and_gives_them_back() {
+        extern crate std;
+        use super::{HoldRank, RankHeld};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let marked = cfg!(all(debug_assertions, feature = "std"));
+        let _place = RankHeld::waited(HoldRank::SendPlace);
+        assert_eq!(
+            catch_unwind(|| drop(RankHeld::waited(HoldRank::SendLock))).is_err(),
+            marked,
+            "CONTROL: the send lock is not waited on under the place"
+        );
+        RankHeld::apart(|| {
+            assert!(
+                !RankHeld::later_held(HoldRank::Seat),
+                "nothing is held apart"
+            );
+            drop(RankHeld::waited(HoldRank::SendLock));
+        });
+        assert_eq!(
+            RankHeld::later_held(HoldRank::SendLock),
+            marked,
+            "the place counted again"
+        );
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            RankHeld::apart(|| panic!("what ran apart unwinds"))
+        }));
+        assert!(unwound.is_err(), "the call unwound");
+        assert_eq!(
+            RankHeld::later_held(HoldRank::SendLock),
+            marked,
+            "the place counted again after an unwind"
+        );
     }
 
     /// A place lends nothing before its link is up, lends what it holds after, and keeps what a
