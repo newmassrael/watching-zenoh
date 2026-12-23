@@ -398,7 +398,7 @@ inputs = [
 ]
 products = ["target/fixtures/wz-capi-c-release/release/libwz_capi_c.so"]
 
-# The node the `slot-group` declaration names, packaged as a deployer receives it: a member of a
+# The node the `slot-group` declaration names, packaged as it is deployed: a member of a
 # multicast group that pico peers join (Layer M, `wz_declared_group_pico_interop`).
 [[fixture]]
 name = "wz-declared-node-slot-group"

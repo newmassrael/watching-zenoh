@@ -728,7 +728,7 @@ fn = "layer_c1pw_pico_windows_release_check"
 class = "E"
 # Never measured: postsubmit until a run on main measures it under the unit budget
 # (docs/design/two-tier-verification.md, section 4). It is to be presubmit once measured: it is
-# the one lane that compiles the release profiles (docs/design/hosted-verdict-flow.md, 2.3).
+# the one lane that compiles the host profiles (docs/design/hosted-verdict-flow.md, 2.3).
 tier = "postsubmit"
 cadence = "change"
 reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
@@ -902,7 +902,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "its images are linked with the machine's C start files and linker driver, and the DLL's profile is resolved with kconfiglib, which provision-kconfiglib.sh installs; the key holds neither, and each reading names them in its fingerprint"
 # landing_size.py read builds the three cases of the cost gate (the artifact crate of wz-capi-pico)
-# and links the release DLL of the profile below with the cargo configuration below
+# and links the all-doors DLL of the profile below with the cargo configuration below
 # (docs/design/size-per-landing.md).
 packages = [".:wz-capi-pico-lib"]
 decl = ["configs/profiles/host-peer-admin.conf", "crates/.cargo/capi-nostd.toml"]
@@ -915,7 +915,7 @@ class = "E"
 tier = "postsubmit"
 cadence = "change"
 reason = "it compiles and links a probe library with the C compiler, GNU ld and the toolchain's lld, and walks it with GDB, programs the machine provides and the key does not hold"
-# The link script of the release form, which the probe is linked with by its path.
+# The link script of the package form, which the probe is linked with by its path.
 decl = ["crates/wz-capi-pico/link/discard-unwind-tables.ld"]
 
 [[lane]]
@@ -963,7 +963,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it counts under the machine's valgrind, C library and C compiler, which the key does not hold"
 # The library is built by perf_matrix.py preset-arm, whose cargo argv list the lane's reader cannot follow: zenoh-pico's
-# preset in the release's form. The earlier commit it is read beside is named by deploy/opcount_ratchet.json, and
+# preset in the package form. The earlier commit it is read beside is named by deploy/opcount_ratchet.json, and
 # zenoh-pico and Mbed TLS are built from their submodules by cmake for the headers the programs are compiled over.
 packages = [".:wz-capi-pico-lib"]
 decl = ["deploy/opcount_ratchet.json", "deploy/opcount-ratchet/lowered.json", "scripts/host-bench/bench_api.h", "scripts/host-bench/bench_window.h", "scripts/host-bench/count_sub.c", "scripts/host-bench/get_relay.c", "scripts/host-bench/op_probe.c", "crates/.cargo/capi-nostd.toml", "configs/zenoh-pico_defconfig", "deploy/Kconfig", "deploy/Kconfig.*", "deploy/wz-config.toml", "vendor/zenoh-pico", "vendor/mbedtls", "vendor/tf-psa-crypto"]
@@ -997,7 +997,7 @@ cadence = "nightly"
 cadence_reason = "its job, nightly.yml pico-upstream-linux, ran 81 min in the night 48298372495 (timeout 150), past the 60 min a change run's job may take"
 reason = "it plays zenoh-pico's programs beside the router, the Mbed TLS, the C and C++ compilers and the valgrind the machine provides, which the key does not hold"
 # pico_upstream_programs.py builds the library by a cargo argv list its reader cannot follow: the
-# release profile's library without std, by the profile and the configuration named here. It
+# host profile's library without std, by the profile and the configuration named here. It
 # builds zenoh-pico and Mbed TLS from their submodules by cmake, which no cargo closure holds, so
 # their pointers are declared: a pin that moves moves the key. Its leg pico-reference holds the
 # drawn reference of the pico differential to what the tree draws.
@@ -1711,7 +1711,7 @@ packages = ["crates/wz-fuzz:*"]
 id = "Fzl"
 fn = "layer_fzl_fuzz_lint"
 class = "E"
-# Presubmit so that a landing which adds a capability to the release profile, or moves a door of
+# Presubmit so that a landing which adds a capability to the host profile, or moves a door of
 # the library, is judged by the fuzz targets that build on both. Measured per package with bx
 # (2026-12-09, clippy of each member): 12 to 76 s, the six together under the unit budget.
 tier = "presubmit"

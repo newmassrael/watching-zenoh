@@ -82,7 +82,7 @@ MAX_PAYLOADS = 256
 # walks and engines behind them.
 INGRESS = ("ingress_frames", "codec_roundtrip", "session_unicast", "slot_session", "coop_read")
 
-# The targets of the pico C ABI's own doors (`zext_*`), built as the release
+# The targets of the pico C ABI's own doors (`zext_*`), built as the all-doors
 # package builds the library (`crates/wz-fuzz/pico-ext`). `pico_transport`
 # reads its input as an ingress target does.
 PICO_EXT = ("pico_transport", "pico_config", "pico_e2e", "pico_instance_key", "pico_catalog", "pico_payload",
@@ -109,7 +109,7 @@ DEFAULT_PACKAGE = "wz-fuzz"
 # The packages whose features are not written in their manifest but resolved
 # when they are built, and the manifest whose `[features]` forwards each name
 # to the library unchanged. The pico C ABI's own doors are fuzzed in the build
-# the release package makes, `configs/profiles/host-peer-ext-admin.conf` resolved by
+# the package build makes, `configs/profiles/host-peer-ext-admin.conf` resolved by
 # the resolver the verification lanes use (`verify_plan.Resolver.profile`), so
 # the targets follow the profile with no second copy of its list to drift.
 RESOLVED_PACKAGES = {"wz-fuzz-pico-ext": "crates/wz-fuzz/pico-ext/Cargo.toml"}
@@ -838,7 +838,7 @@ def forwarding_findings(table: dict[str, list[str]]) -> list[str]:
 
 
 def features_of(package: str) -> str:
-    """The features `package` is built with, comma separated: the release profile's, for a package of
+    """The features `package` is built with, comma separated: the host profile's, for a package of
     `RESOLVED_PACKAGES`, and none for a package whose manifest states its own."""
     manifest = RESOLVED_PACKAGES.get(package)
     if manifest is None:
@@ -856,7 +856,7 @@ def features_of(package: str) -> str:
         raise FeatureError(str(error)) from None
     missing = [feature for feature in wanted if feature not in table]
     if missing:
-        raise FeatureError(f"the release profile names {', '.join(missing)}, which {manifest} does not forward: "
+        raise FeatureError(f"the host profile names {', '.join(missing)}, which {manifest} does not forward: "
                            f"add a row `<name> = [\"{FORWARDED_TO}/<name>\"]` for each")
     return ",".join(wanted)
 
