@@ -3875,8 +3875,7 @@ impl MadeIn {
 /// the kernel is made, or written there already by the making of the link
 /// ([`SessionCore::params_place`]), so they are never a value of its frames.
 pub trait KernelParams {
-    /// Lay the parameters in the kernel at `core`, which then holds them alone, every other byte
-    /// zero.
+    /// Lay the parameters in the kernel at `core`, which then holds them alone.
     ///
     /// # Safety
     ///
@@ -3908,9 +3907,8 @@ impl KernelParams for crate::placed::ValueWritten<'_, SessionInitParams> {
 }
 
 impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
-    /// The place of the parameters of the kernel at `at`, which is zeroed first: the making of a
-    /// link writes them there ([`crate::placed::ValuePlace::write`]), and the kernel's other fields
-    /// after them
+    /// The place of the parameters of the kernel at `at`: the making of a link writes them there
+    /// ([`crate::placed::ValuePlace::write`]), and the kernel's other fields after them
     /// ([`KernelParams`]).
     ///
     /// # Safety
@@ -3921,9 +3919,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
     pub unsafe fn params_place<'p>(
         at: *mut Self,
     ) -> crate::placed::ValuePlace<'p, SessionInitParams> {
-        // SAFETY: the caller's contract; a zero byte is a byte of `MaybeUninit`.
+        // SAFETY: the caller's contract; the field is lent as a place that holds nothing.
         unsafe {
-            core::ptr::write_bytes(at, 0, 1);
             crate::placed::ValuePlace::new(
                 &mut *core::ptr::addr_of_mut!((*at).params)
                     .cast::<core::mem::MaybeUninit<SessionInitParams>>(),
@@ -4229,6 +4226,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
     }
 
+    /// Where a kernel's parameters end in it.
+    const PARAMS_END: usize =
+        core::mem::offset_of!(SessionCore<R, T>, params) + size_of::<SessionInitParams>();
+
     /// The kernel half, written into `at`.
     ///
     /// Never inlined, for the stack: the fields are made one at a time here, and a caller that
@@ -4237,10 +4238,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// # Safety
     ///
-    /// `at` is valid for writes of a `SessionCore`, holds no live value but its parameters, laid
-    /// there ([`KernelParams::lay`]), and is zero bytes but those.
+    /// `at` is valid for writes of a `SessionCore` and holds no live value but its parameters,
+    /// laid there ([`KernelParams::lay`]).
     #[inline(never)]
     unsafe fn init_core(at: *mut SessionCore<R, T>, clock: T, seed: LinkSeed, made_in: MadeIn) {
+        // Zeroed on both sides of the parameters, here and not where they are laid: a field whose
+        // first value is zero bytes costs no store of its own only where the compiler sees the
+        // zeroing in the body that writes the field.
+        // SAFETY: both runs lie in the kernel, apart from its parameters, and hold no live value
+        // (the caller's contract).
+        unsafe {
+            let bytes = at.cast::<u8>();
+            bytes.write_bytes(
+                0,
+                const { core::mem::offset_of!(SessionCore<R, T>, params) },
+            );
+            bytes.add(const { Self::PARAMS_END }).write_bytes(
+                0,
+                const { size_of::<SessionCore<R, T>>() - Self::PARAMS_END },
+            );
+        }
         // SAFETY: the parameters are whole at their place (the caller's contract), and no other
         // field is read or written while this reference lives.
         let params = unsafe { &(*at).params };
@@ -4279,9 +4296,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = seed;
             crate::transport_tx::TransportTx::new(initial_frame_sn)
         };
-        // Zeroed before the parameters were laid (`SessionCore::params_place`), so a field whose
-        // first value is zero bytes costs no store of its own: the compiler drops a store of what
-        // the memory already holds.
         write_fields!(
             at,
             SessionCore {

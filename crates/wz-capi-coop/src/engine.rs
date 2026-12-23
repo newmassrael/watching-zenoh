@@ -14393,8 +14393,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The parameters a link's session is opened with, `cookie_signing_key` its own
     /// ([`Self::link_key`]), written at `place`, the kernel's of the row the link is made in
     /// (`kernel_params`), so they are never a value of the making's frames.
-    // Always inlined: the parameters are written from the frame of the making of the link.
-    #[inline(always)]
+    // Not inlined by an attribute: a link's making and a group's join call the one body, and what
+    // it writes is a value of neither's frame.
     fn link_params<'p>(
         &self,
         cookie_signing_key: CookieKey,
