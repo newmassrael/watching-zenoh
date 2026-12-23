@@ -6380,7 +6380,7 @@
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
 # gives way among them
 # (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
-# `std-thread`), its guard that fails a run whose thread waits outside the model
+# `std-thread`), each module's own of what its words read (`src/**::models`), its guard that fails a run whose thread waits outside the model
 # (`tests/model_outside.rs`), and its memory-order model of the crate's atomics, held by the litmus
 # tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
