@@ -811,6 +811,130 @@ fn a_listening_sessions_resident_pages_measured() {
     unsafe { z_session_drop(z_session_move(&mut peer)) };
 }
 
+/// The view of `key`.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn view(key: &std::ffi::CStr) -> wz_capi_pico::z_view_keyexpr_t {
+    let mut view = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { wz_capi_pico::z_view_keyexpr_from_str(&mut view, key.as_ptr()) },
+        Z_OK
+    );
+    view
+}
+
+/// The C sample callback of the measured subscribers: nothing is published, so it is never called.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe extern "C" fn on_sample(
+    _sample: *const wz_capi_pico::z_loaned_sample_t,
+    _ctx: *mut std::ffi::c_void,
+) {
+}
+
+/// Declare a subscriber of `key` on `session`, its handle left to the session's close.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn subscribe(session: &z_owned_session_t, key: &std::ffi::CStr) {
+    unsafe {
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_closure_sample(
+                &mut closure,
+                Some(on_sample),
+                None,
+                std::ptr::null_mut()
+            ),
+            Z_OK
+        );
+        let mut subscriber = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_declare_subscriber(
+                wz_capi_pico::z_session_loan(session),
+                &mut subscriber,
+                wz_capi_pico::z_view_keyexpr_loan(&view(key)),
+                wz_capi_pico::z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+    }
+}
+
+/// Declare a publisher of `key` on `session`, its handle left to the session's close.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn publish(session: &z_owned_session_t, key: &std::ffi::CStr) {
+    unsafe {
+        let mut publisher = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_declare_publisher(
+                wz_capi_pico::z_session_loan(session),
+                &mut publisher,
+                wz_capi_pico::z_view_keyexpr_loan(&view(key)),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+    }
+}
+
+/// Declare the key expression `key` on `session`, its handle left to the session's close.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn name_key(session: &z_owned_session_t, key: &std::ffi::CStr) {
+    unsafe {
+        let mut declared = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_declare_keyexpr(
+                wz_capi_pico::z_session_loan(session),
+                &mut declared,
+                wz_capi_pico::z_view_keyexpr_loan(&view(key)),
+            ),
+            Z_OK
+        );
+    }
+}
+
+/// The pages a session writes as it opens, and as the first and the second entity of a kind are
+/// declared on it: a listener with no face, then the session that dials it. Read of one build whose
+/// tables take their memory at the open and of the same build with `tables-on-use`, `grown_kib`
+/// is what the two moments cost in resident memory.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+#[test]
+#[ignore = "a measurement of the pages an entity writes; run with --ignored --nocapture"]
+fn the_pages_an_open_and_each_entity_write_measured() {
+    let _alone = alone();
+    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+    for (mode, key) in [
+        (c"peer", Z_CONFIG_LISTEN_KEY),
+        (c"client", Z_CONFIG_CONNECT_KEY),
+    ] {
+        let who = mode.to_str().expect("ASCII");
+        // SAFETY (every unsafe call below): the handles are this test's, made and used on this
+        // thread.
+        let opened = unsafe { open_read(mode, key, &endpoint) };
+        let read = |point: &str| {
+            std::thread::sleep(SETTLE);
+            report(
+                &format!("{who}-{point}"),
+                0,
+                opened.reservation,
+                opened.written_before,
+            );
+        };
+        read("open");
+        unsafe { name_key(&opened.session, c"demo/first/key") };
+        read("key-1");
+        unsafe { name_key(&opened.session, c"demo/second/key") };
+        read("key-2");
+        unsafe { subscribe(&opened.session, c"demo/first/subscriber") };
+        read("subscriber-1");
+        unsafe { subscribe(&opened.session, c"demo/second/subscriber") };
+        read("subscriber-2");
+        unsafe { publish(&opened.session, c"demo/first/publisher") };
+        read("publisher-1");
+        unsafe { publish(&opened.session, c"demo/second/publisher") };
+        read("publisher-2");
+        // No session is closed: the peer is the one the client dials.
+    }
+}
+
 /// The parts `zext_session_get_memory_row` states that lie outside the block of a session whose
 /// tables are placed at its open.
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
