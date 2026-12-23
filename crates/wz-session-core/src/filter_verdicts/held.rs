@@ -682,8 +682,7 @@ mod tests {
                     && put.send().express == (at != 0)
                     && put.reached().as_of() == at as u64 + 1
                     && put.reached().only() == Some(at)
-                    && put.key.as_ptr().cast::<u8>().cast_const() == KEYS[at].as_ptr()
-                    && put.key.len() == KEYS[at].len(),
+                    && core::ptr::eq(put.key.as_ptr(), KEYS[at]),
                 "a read of two puts at once"
             );
             counted[at].fetch_add(1, Order::Relaxed);
