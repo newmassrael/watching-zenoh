@@ -6596,8 +6596,11 @@ layer_c0hb_host_bench_gates() {
     # committed table with no figure raised unsaid. No run.
     _runci_leg opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --selftest
     _runci_leg opcount_ratchet --after opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --check
+    # What main's hosted runs kept for the tree, read by a landing in a bounded time
+    # (scripts/lib/hosted_artifacts.py): the listing, the archives and the clone's store, GitHub a literal.
+    _runci_leg hosted_artifacts.selftest -- python3 scripts/lib/hosted_artifacts.py --selftest
     # The road of a cell read below its row, from a lane's receipt to the landing that files it
-    # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees, the hosted runs a literal.
+    # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees.
     _runci_leg opcount_lowered.selftest -- python3 scripts/lib/opcount_lowered.py --selftest
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
     # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
